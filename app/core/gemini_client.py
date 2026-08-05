@@ -1,0 +1,180 @@
+"""Async client for Google Gemini Embedding API."""
+import asyncio
+import base64
+import logging
+from typing import Any, Dict, List
+
+import httpx
+
+from app.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+# Transient upstream conditions worth retrying.
+RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def _tls_verification(settings):
+    """Resolve the httpx `verify` argument from TLS settings.
+
+    Returns a CA bundle path, or False when verification is explicitly
+    disabled. Disabling is loud on purpose: the API key travels in the request
+    URL, so an unverified connection hands it to whatever terminates the TLS.
+    """
+    if not settings.ssl_verify:
+        logger.warning(
+            "TLS certificate verification is DISABLED (SSL_VERIFY=false). "
+            "The Gemini API key is sent in the request URL and can be read by "
+            "any intermediary. Use SSL_CA_BUNDLE with your proxy's CA instead."
+        )
+        return False
+    if settings.ssl_ca_bundle:
+        logger.info("Verifying TLS against CA bundle %s", settings.ssl_ca_bundle)
+        return settings.ssl_ca_bundle
+    return True
+
+
+class GeminiAPIError(RuntimeError):
+    """Raised when the Gemini API rejects a request or returns no embedding.
+
+    The message is deliberately sanitised: the request URL carries the API key
+    as a query parameter, so httpx's own error text must never be surfaced.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class GeminiHTTPClient:
+    """Shared transport for the Gemini REST endpoints.
+
+    Holds the retry policy and the error sanitisation, so a second endpoint
+    (the vision probe in `vision_client`) cannot re-introduce a code path that
+    leaks the key-bearing URL into an exception.
+    """
+
+    def __init__(self, model: str):
+        self.settings = get_settings()
+        self.api_key = self.settings.gemini_api_key
+        # Accept either "gemini-embedding-2" or the fully qualified "models/gemini-embedding-2".
+        self.model = model.removeprefix("models/")
+        self.base_url = self.settings.gemini_base_url.rstrip("/")
+        self.max_retries = self.settings.gemini_max_retries
+        self.client = httpx.AsyncClient(
+            timeout=self.settings.gemini_timeout_seconds,
+            verify=_tls_verification(self.settings),
+        )
+
+    def _retry_delay(self, response: httpx.Response | None, attempt: int) -> float:
+        """Exponential backoff, but honour Retry-After when the server sends one."""
+        if response is not None:
+            retry_after = response.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    return min(float(retry_after), 30.0)
+                except ValueError:
+                    pass
+        return min(2.0**attempt, 30.0)
+
+    @staticmethod
+    def _error_detail(response: httpx.Response) -> str:
+        try:
+            return response.json().get("error", {}).get("message", "")
+        except ValueError:
+            return ""
+
+    async def post(self, method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """POST to `models/<model>:<method>` and return the decoded body.
+
+        Retries the transient statuses, honours Retry-After, and raises
+        GeminiAPIError -- never httpx's own error text -- on anything else.
+        """
+        url = f"{self.base_url}/models/{self.model}:{method}"
+
+        for attempt in range(self.max_retries + 1):
+            last_attempt = attempt == self.max_retries
+            try:
+                response = await self.client.post(url, params={"key": self.api_key}, json=payload)
+            except httpx.RequestError as exc:
+                if last_attempt:
+                    raise GeminiAPIError(
+                        f"Could not reach the Gemini API: {type(exc).__name__}"
+                    ) from None
+                logger.warning(
+                    "Gemini request failed (%s), retrying in %.1fs [attempt %d/%d]",
+                    type(exc).__name__, self._retry_delay(None, attempt), attempt + 1, self.max_retries,
+                )
+                await asyncio.sleep(self._retry_delay(None, attempt))
+                continue
+
+            if response.status_code in RETRYABLE_STATUSES and not last_attempt:
+                delay = self._retry_delay(response, attempt)
+                logger.warning(
+                    "Gemini returned %d, retrying in %.1fs [attempt %d/%d]",
+                    response.status_code, delay, attempt + 1, self.max_retries,
+                )
+                await asyncio.sleep(delay)
+                continue
+
+            if response.status_code != 200:
+                detail = self._error_detail(response)
+                raise GeminiAPIError(
+                    f"Gemini API returned {response.status_code} for model '{self.model}'"
+                    + (f": {detail}" if detail else ""),
+                    status_code=response.status_code,
+                ) from None
+
+            try:
+                return response.json()
+            except ValueError:
+                raise GeminiAPIError(
+                    f"Gemini API returned an unreadable body for model '{self.model}'"
+                ) from None
+
+        # Unreachable: the final attempt always returns or raises.
+        raise GeminiAPIError("Gemini API request failed after retries")
+
+    async def close(self):
+        await self.client.aclose()
+
+
+class GeminiEmbeddingClient(GeminiHTTPClient):
+    """Client for Gemini multimodal embedding API."""
+
+    def __init__(self):
+        super().__init__(get_settings().gemini_embedding_model)
+
+    async def _embed(self, content: Dict[str, Any], task_type: str) -> List[float]:
+        body = await self.post("embedContent", {"content": content, "taskType": task_type})
+        embedding = body.get("embedding", {}).get("values")
+        if not embedding:
+            raise GeminiAPIError(f"Gemini API returned no embedding for model '{self.model}'")
+        return embedding
+
+    async def embed_image(self, image_bytes: bytes, mime_type: str = "image/jpeg", task_type: str = "RETRIEVAL_DOCUMENT") -> List[float]:
+        """Embed an image. The image part must be the only part.
+
+        Adding a text part does not ask the model anything -- embedContent has
+        no instruction channel, so the text is embedded *with* the image and
+        both are fused into one vector. Measured, that moves the result to
+        cosine 0.75 against the image's own vector, far below the 0.95
+        duplicate threshold, so the same photo stops matching itself.
+        """
+        encoded = base64.b64encode(image_bytes).decode("utf-8")
+        content = {"parts": [{"inlineData": {"mimeType": mime_type, "data": encoded}}]}
+        return await self._embed(content, task_type)
+
+    async def embed_text(self, text: str, task_type: str = "RETRIEVAL_QUERY") -> List[float]:
+        content = {"parts": [{"text": text}]}
+        return await self._embed(content, task_type)
+
+
+_gemini_client = None
+
+
+def get_gemini_client():
+    global _gemini_client
+    if _gemini_client is None:
+        _gemini_client = GeminiEmbeddingClient()
+    return _gemini_client

@@ -1,0 +1,204 @@
+"""Download image bytes from a URL.
+
+The main API accepts a picture either as an upload or as a link (the visit
+selfies live in S3, so a link is what the calling system already has). Uploads
+are handled by `app.core.uploads`; this is the other half.
+
+Fetching a caller-supplied URL means the server makes a request on the caller's
+behalf, so the host is checked before every hop: scheme, an optional allow-list,
+and -- unless switched off -- a rejection of any address that is not globally
+routable, which is what stops a request for `http://169.254.169.254/` or
+`http://localhost:8000/` from being answered out of the internal network.
+"""
+import io
+import ipaddress
+import logging
+import socket
+from typing import List, Optional, Tuple
+from urllib.parse import urlparse
+
+import httpx
+from PIL import Image
+from starlette.concurrency import run_in_threadpool
+
+from app.config import get_settings
+from app.core.uploads import UploadValidationError
+
+logger = logging.getLogger(__name__)
+
+_CHUNK_SIZE = 64 * 1024
+
+# Only the formats the image store knows how to write back out. Anything else
+# is refused here rather than saved under a ".bin" that no browser will render.
+_PIL_FORMAT_MIME = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+    "GIF": "image/gif",
+    "BMP": "image/bmp",
+    "TIFF": "image/tiff",
+}
+
+
+class ImageFetchError(UploadValidationError):
+    """Raised when a URL could not be turned into usable image bytes.
+
+    Subclasses `UploadValidationError` so a caller that already handles a bad
+    upload handles a bad link the same way: both are the client's problem, and
+    both are a 400.
+    """
+
+
+def parse_urls(raw: Optional[str]) -> List[str]:
+    """Split the `urls` form field into a list.
+
+    Accepts a JSON array, or the looser thing people actually paste: URLs
+    separated by commas, newlines or spaces. A URL never contains any of those
+    unescaped, so the split is unambiguous.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        import json
+
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            raise ImageFetchError("urls looked like a JSON array but would not parse") from None
+        if not isinstance(parsed, list) or not all(isinstance(u, str) for u in parsed):
+            raise ImageFetchError("urls as JSON must be an array of strings")
+        return [u.strip() for u in parsed if u.strip()]
+
+    for separator in (",", "\n", "\r", "\t"):
+        text = text.replace(separator, " ")
+    return [part for part in text.split(" ") if part]
+
+
+def sniff_mime(data: bytes) -> str:
+    """Decide the MIME type from the bytes themselves.
+
+    S3 hands a lot of these objects back as `binary/octet-stream`, so the
+    declared header cannot be trusted to name the format.
+    """
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt = (img.format or "").upper()
+    except Exception:
+        raise ImageFetchError("The downloaded bytes are not a readable image") from None
+    mime = _PIL_FORMAT_MIME.get(fmt)
+    if mime is None:
+        raise ImageFetchError(f"Unsupported image format '{fmt or 'unknown'}'")
+    return mime
+
+
+def _resolve_and_guard(host: str) -> None:
+    """Refuse hosts that resolve to anything not on the public internet.
+
+    Best effort, and honestly so: this resolves the name, and the HTTP client
+    resolves it again a moment later, so a DNS entry that changes in between
+    would defeat it. It stops the ordinary cases -- loopback, link-local,
+    RFC1918, the cloud metadata endpoint -- not a determined rebinding attack.
+    Set IMAGE_FETCH_ALLOWED_HOSTS to close that gap properly.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise ImageFetchError(f"Could not resolve host '{host}'") from None
+
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        if not address.is_global:
+            raise ImageFetchError(
+                f"Refusing to fetch '{host}': it resolves to the non-public address {address}"
+            )
+
+
+def guard_url(url: str) -> str:
+    """Validate one URL before it is requested. Returns the host."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ImageFetchError(
+            f"Unsupported URL scheme '{parsed.scheme or 'none'}': only http and https are fetched"
+        )
+    host = parsed.hostname
+    if not host:
+        raise ImageFetchError(f"URL has no host: {url}")
+
+    settings = get_settings()
+    allowed = [h.strip().lower() for h in (settings.image_fetch_allowed_hosts or "").split(",") if h.strip()]
+    if allowed:
+        lowered = host.lower()
+        if not any(lowered == entry or lowered.endswith("." + entry) for entry in allowed):
+            raise ImageFetchError(f"Host '{host}' is not in IMAGE_FETCH_ALLOWED_HOSTS")
+
+    return host
+
+
+async def fetch_image(url: str) -> Tuple[bytes, str]:
+    """Download an image and return (bytes, mime_type).
+
+    Redirects are followed by hand rather than by httpx, because each new
+    location is a new host that has to pass the same checks -- an allow-listed
+    URL that 302s to `http://127.0.0.1/` must not be followed.
+    """
+    settings = get_settings()
+    max_bytes = settings.max_upload_bytes
+    verify = settings.ssl_ca_bundle or settings.ssl_verify
+
+    current = (url or "").strip()
+    if not current:
+        raise ImageFetchError("Empty URL")
+
+    async with httpx.AsyncClient(
+        timeout=settings.image_fetch_timeout_seconds, verify=verify, follow_redirects=False
+    ) as client:
+        for _ in range(settings.image_fetch_max_redirects + 1):
+            host = guard_url(current)
+            if settings.image_fetch_block_private:
+                # getaddrinfo blocks, so it does not belong on the event loop.
+                await run_in_threadpool(_resolve_and_guard, host)
+
+            declared = ""
+            chunks: List[bytes] = []
+            total = 0
+            redirect_to: Optional[str] = None
+            try:
+                async with client.stream("GET", current) as response:
+                    if response.is_redirect:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise ImageFetchError(f"{current} redirected without a Location header")
+                        redirect_to = str(response.url.join(location))
+                    elif response.status_code != 200:
+                        raise ImageFetchError(f"{current} returned HTTP {response.status_code}")
+                    else:
+                        declared = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+                        async for chunk in response.aiter_bytes(_CHUNK_SIZE):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ImageFetchError(
+                                    f"{current} exceeds the maximum download size of "
+                                    f"{max_bytes // (1024 * 1024)} MB"
+                                )
+                            chunks.append(chunk)
+            except httpx.HTTPError as exc:
+                # Never echo the exception text: a URL may carry a signed query.
+                raise ImageFetchError(
+                    f"Could not download the image: {type(exc).__name__}"
+                ) from None
+
+            if redirect_to is not None:
+                current = redirect_to
+                continue
+
+            if total == 0:
+                raise ImageFetchError(f"{current} returned an empty body")
+
+            data = b"".join(chunks)
+            # The declared type only wins when it names a format we can store;
+            # otherwise the bytes decide.
+            mime_type = declared if declared in _PIL_FORMAT_MIME.values() else sniff_mime(data)
+            return data, mime_type
+
+    raise ImageFetchError(f"Too many redirects fetching {url}")

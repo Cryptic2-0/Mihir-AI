@@ -1,0 +1,210 @@
+/* Image Matcher — screen styles.
+   Loaded after design-system.css so these rules win where they overlap
+   (e.g. .blueprint's divider border is restated here as neutral-400).
+   Every value is carried over verbatim from `Image Matcher.dc.html`; the
+   design authored them inline, they live in classes here so the JSX reads. */
+
+/* — from the design's <helmet> block — */
+body { margin: 0; background: var(--color-bg); }
+
+a { color: var(--color-accent-700); text-decoration: none; border-bottom: 1px solid var(--color-accent-300); }
+a:hover { color: var(--color-accent-900); border-bottom-color: var(--color-accent-700); }
+
+input[type=file] { font-family: var(--font-body); font-size: 14px; color: var(--color-text); }
+input[type=file]::file-selector-button {
+  font-family: var(--font-heading); text-transform: uppercase; letter-spacing: .06em;
+  background: transparent; border: 1px solid var(--color-accent); color: var(--color-accent-700);
+  padding: 6px 14px; margin-right: 12px; border-radius: 0; cursor: pointer;
+}
+input[type=file]::file-selector-button:hover { background: var(--color-accent-100); }
+
+/* — page shell — */
+.page {
+  min-height: 100vh; background: var(--color-bg);
+  padding: var(--space-8) var(--space-6);
+  font-family: var(--font-body); color: var(--color-text);
+}
+.shell {
+  max-width: 1080px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: var(--space-6);
+}
+
+/* — masthead — */
+.masthead {
+  display: flex; flex-direction: column; gap: 6px;
+  border-bottom: 1px solid var(--color-neutral-300); padding-bottom: var(--space-4);
+}
+.kicker {
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .18em; font-size: 12px; color: var(--color-accent-700);
+}
+.masthead h1 {
+  font-family: var(--font-heading); font-size: 40px; line-height: 1;
+  margin: 0; text-transform: uppercase; letter-spacing: .02em;
+}
+
+/* — tabs — */
+.tabs { display: flex; gap: 0; border: 1px solid var(--color-neutral-400); width: fit-content; }
+.tab {
+  font-family: var(--font-heading); text-transform: uppercase; letter-spacing: .14em;
+  font-size: 13px; padding: 10px 28px; border: none; cursor: pointer;
+  background: transparent; color: var(--color-accent-700);
+}
+.tab[aria-selected="true"] { background: var(--color-accent); color: #fff; }
+
+/* — upload panel — */
+.panel {
+  position: relative; border: 1px solid var(--color-neutral-400);
+  padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4);
+}
+.label {
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .12em; font-size: 13px; color: var(--color-accent-700);
+}
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.controls .btn { white-space: nowrap; }
+.alert {
+  border: 1px solid var(--color-accent-500); background: var(--color-accent-100);
+  padding: var(--space-3) var(--space-4); font-size: 14px; color: var(--color-accent-900);
+}
+
+/* The Industry system has no error role, so one is defined here — a failed
+   embed has to read as failed next to the ones that worked. */
+:root { --color-danger: #a32020; }
+
+/* The runner-up count sits inline with the file picker and the submit button,
+   so it is a label wrapping a short .input rather than a .field block. */
+.field-inline {
+  display: flex; align-items: center; gap: var(--space-2);
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .12em; font-size: 13px; color: var(--color-accent-700);
+}
+.field-inline .input { width: 72px; }
+
+/* — ingestion results — */
+.cards {
+  display: grid; gap: var(--space-6);
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+.card-item {
+  position: relative; margin: 0; border: 1px solid var(--color-neutral-400);
+  padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3);
+}
+.card-item.bad { border-color: var(--color-danger); }
+.dims { font-family: var(--font-heading); font-size: 15px; color: var(--color-neutral-600); }
+.id {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 12px; word-break: break-all; color: var(--color-neutral-700);
+}
+.msg { font-size: 13px; color: var(--color-danger); }
+
+/* — check results — */
+.report { display: flex; flex-direction: column; gap: var(--space-4); }
+.report-head { display: flex; align-items: center; gap: var(--space-3); }
+.alts {
+  display: grid; gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+.alts .frame { aspect-ratio: 1; }
+
+/* — results — */
+.results { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); }
+.result {
+  position: relative; margin: 0; border: 1px solid var(--color-neutral-400);
+  padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-3);
+}
+.result .label { letter-spacing: .14em; }
+.result-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+.score { font-family: var(--font-heading); font-size: 22px; letter-spacing: .02em; }
+
+.frame {
+  border: 1px solid var(--color-neutral-300); aspect-ratio: 4/3;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.frame-empty {
+  border: 1px dashed var(--color-neutral-400); aspect-ratio: 4/3;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-heading); text-transform: uppercase; letter-spacing: .1em;
+  font-size: 14px; color: var(--color-neutral-600);
+}
+.url { font-size: 13px; word-break: break-all; }
+
+/* The two result panels stop being a fair comparison once they are this
+   narrow — stack them rather than shrink them. */
+@media (max-width: 720px) {
+  .results { grid-template-columns: 1fr; }
+}
+
+/* — masthead line-up —
+   The heading is longer on page 2 than page 1; keep it from wrapping the
+   masthead into two heights and making the tabs jump on every switch. */
+.masthead h1 { min-height: 40px; }
+
+/* — scene answers —
+   The eight fields the vision probe returns, shown wherever an image is.
+   A card carrying a whole questionnaire needs more width than a thumbnail
+   grid gives it, so the ingestion grid widens when scenes are on it. */
+.cards-wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+
+.scene { display: flex; flex-direction: column; gap: var(--space-2); }
+.scene-grid {
+  display: grid; gap: var(--space-2) var(--space-4); margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+}
+.scene-cell { display: flex; flex-direction: column; gap: 2px; }
+.scene-cell dt {
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .1em; font-size: 10px; color: var(--color-neutral-600);
+}
+.scene-cell dd { margin: 0; font-size: 14px; line-height: 1.25; }
+
+.scene-items { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.scene-items-name {
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .1em; font-size: 10px; color: var(--color-neutral-600);
+}
+.chip {
+  border: 1px solid var(--color-neutral-400); padding: 1px 7px;
+  font-size: 12px; color: var(--color-neutral-700); white-space: nowrap;
+}
+/* Agreement and disagreement have to be separable at a glance, and the
+   Industry palette has one accent — so the difference is carried by the
+   border weight and the danger colour, not by two similar hues. */
+.chip-ok { border-color: var(--color-accent); color: var(--color-accent-900); }
+.chip-bad { border-color: var(--color-danger); color: var(--color-danger); }
+
+.scene-summary { margin: 0; font-size: 13px; line-height: 1.45; color: var(--color-neutral-700); }
+.scene-note { font-size: 12px; color: var(--color-neutral-600); }
+.scene-flags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* — cost —
+   Shown per image and per batch. Six decimal places because a single image
+   costs about half a thousandth of a dollar; rounding it to cents would
+   print $0.00 for every row. */
+.usage {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3);
+  border-top: 1px solid var(--color-neutral-300); padding-top: var(--space-2);
+}
+.usage-cost { font-family: var(--font-heading); font-size: 15px; }
+
+/* — scene comparison — */
+.compare {
+  border: 1px solid var(--color-neutral-400); padding: var(--space-4);
+  display: flex; flex-direction: column; gap: var(--space-3);
+}
+.compare-scores {
+  display: grid; gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+}
+.metric { display: flex; flex-direction: column; gap: 2px; }
+.metric-name {
+  font-family: var(--font-heading); text-transform: uppercase;
+  letter-spacing: .1em; font-size: 10px; color: var(--color-neutral-600);
+}
+.metric-value { font-family: var(--font-heading); font-size: 18px; }
+.metric-strong .metric-value { color: var(--color-accent-700); font-size: 22px; }
+.compare-fields { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.alts figcaption { font-size: 12px; margin: 4px 0; }
+.alts .alt { display: flex; flex-direction: column; gap: 4px; margin: 0; }

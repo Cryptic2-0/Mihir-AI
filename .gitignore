@@ -1,0 +1,34 @@
+# Secrets -- never commit the real key, only .env.example
+.env
+*.env.local
+
+# Vector database
+chroma_db/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+venv/
+.venv/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Datasets -- 1.4 GB of visit selfies, not source
+test data/
+image_data/
+
+# Per-machine agent settings (settings.json is shared, .local is not)
+.claude/settings.local.json
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+
+# Logs & local artifacts
+*.log

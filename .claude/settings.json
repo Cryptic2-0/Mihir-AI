@@ -1,0 +1,20 @@
+{
+  "enabledPlugins": {
+    "antigravity@antigravity-for-claude-code": true,
+    "caveman@caveman": true
+  },
+  "extraKnownMarketplaces": {
+    "antigravity-for-claude-code": {
+      "source": {
+        "source": "github",
+        "repo": "yuting0624/antigravity-for-claude-code"
+      }
+    },
+    "caveman": {
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman"
+      }
+    }
+  }
+}

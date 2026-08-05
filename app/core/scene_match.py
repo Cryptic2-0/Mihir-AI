@@ -1,0 +1,169 @@
+"""Comparing two images by what the vision model said about them.
+
+Image-vector similarity answers "do these two pictures look alike". It says
+nothing about whether they are the *same kind of site at the same stage of
+work*, and two different sites photographed in the same light can score higher
+against each other than one site photographed twice in different light.
+
+The scene answers give a second, independent opinion, and it arrives in two
+forms that are worth keeping apart:
+
+  * `scene_score`   -- cosine between the two scene descriptions. Semantic, so
+                       "laying brick" and "bricklaying" agree. Comes from
+                       Pinecone, and only exists if the match has a scene
+                       vector.
+  * `agreement`     -- how many of the structured fields are literally equal.
+                       Comes from the CSV record, is cheap, and is the one a
+                       person can check by eye.
+
+Neither replaces the image score. They are blended with it, and the weight is
+configurable, so the existing image-only behaviour is one setting away.
+"""
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+# Compared for exact equality. All four are enums at the schema level, so a
+# near-miss cannot make two identical scenes look different.
+LABEL_FIELDS = ("scene", "construction_state", "activity_level", "ppe_observed")
+# Compared as sets, by Jaccard overlap -- order and count vary between two
+# looks at the same site, membership does not.
+LIST_FIELDS = ("equipment", "materials")
+
+
+@dataclass
+class SceneComparison:
+    """How alike two images' scene answers are."""
+
+    scene_score: Optional[float] = None
+    agreement: Optional[float] = None
+    combined_score: float = 0.0
+    image_score: float = 0.0
+    matched_fields: List[str] = field(default_factory=list)
+    differing_fields: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "scene_score": _round(self.scene_score),
+            "agreement": _round(self.agreement),
+            "combined_score": _round(self.combined_score) or 0.0,
+            "image_score": _round(self.image_score) or 0.0,
+            "matched_fields": list(self.matched_fields),
+            "differing_fields": list(self.differing_fields),
+        }
+
+
+def _round(value: Optional[float]) -> Optional[float]:
+    return None if value is None else round(float(value), 4)
+
+
+def jaccard(left, right) -> Optional[float]:
+    """Overlap of two item lists, case-insensitively.
+
+    Two empty lists are *not* 0.0 -- "neither picture has machinery in it" is
+    agreement, not disagreement, and scoring it zero would push every pair of
+    people-only photos down the ranking.
+    """
+    a = {str(item).strip().lower() for item in (left or []) if str(item).strip()}
+    b = {str(item).strip().lower() for item in (right or []) if str(item).strip()}
+    if not a and not b:
+        return 1.0
+    union = a | b
+    if not union:
+        return 1.0
+    return len(a & b) / len(union)
+
+
+def compare_fields(query: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -> SceneComparison:
+    """Field-by-field agreement between the query's answers and a stored record.
+
+    Fields the candidate has no value for are skipped rather than counted as
+    disagreement, so a record written before a field existed does not drag its
+    image down the ranking.
+    """
+    result = SceneComparison()
+    if not candidate:
+        return result
+
+    scored: List[float] = []
+    for name in LABEL_FIELDS:
+        left, right = query.get(name), candidate.get(name)
+        if not left or not right:
+            continue
+        same = str(left).strip().lower() == str(right).strip().lower()
+        scored.append(1.0 if same else 0.0)
+        (result.matched_fields if same else result.differing_fields).append(name)
+
+    left_count, right_count = query.get("people_count"), candidate.get("people_count")
+    if left_count is not None and right_count is not None:
+        same = int(left_count) == int(right_count)
+        scored.append(1.0 if same else 0.0)
+        (result.matched_fields if same else result.differing_fields).append("people_count")
+
+    for name in LIST_FIELDS:
+        # Absent and empty are different answers. An empty list means the model
+        # looked and saw no machinery, which is comparable; a missing key means
+        # the field was never recorded, which is not.
+        if name not in candidate:
+            continue
+        overlap = jaccard(query.get(name), candidate.get(name))
+        scored.append(overlap)
+        # Half or more of the union in common reads as "the same things are
+        # here"; below that the two lists are describing different sites.
+        (result.matched_fields if overlap >= 0.5 else result.differing_fields).append(name)
+
+    result.agreement = sum(scored) / len(scored) if scored else None
+    return result
+
+
+def combined_score(image_score: float, comparison: SceneComparison, scene_weight: float) -> float:
+    """Blend the image score with whatever scene evidence exists.
+
+    The two scene signals are averaged into one before being weighted, so a
+    match with both does not get counted twice, and a match with only one is
+    not penalised for the missing other. With no scene evidence at all the
+    result is exactly the image score -- an un-probed image ranks the way it
+    always did.
+    """
+    signals = [s for s in (comparison.scene_score, comparison.agreement) if s is not None]
+    if not signals or scene_weight <= 0:
+        return float(image_score)
+    weight = min(max(float(scene_weight), 0.0), 1.0)
+    scene_signal = sum(signals) / len(signals)
+    return (1.0 - weight) * float(image_score) + weight * scene_signal
+
+
+def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Rebuild the scene record from a vector's metadata alone.
+
+    Ingestion writes the whole record twice on purpose -- to the CSV, and onto
+    the vector -- so that a search hit is answerable from Pinecone by itself:
+    delete the CSV, point a second deployment at the same index, or query the
+    index from something that is not this service, and the answers still come
+    back. The CSV remains the thing you open in a spreadsheet and load into
+    MySQL; this is the same data arriving by the other route.
+
+    Returns None only when the metadata carries no scene at all -- a vector
+    written before the probe existed, or one whose probe failed.
+    """
+    if not metadata:
+        return None
+    from app.core.scene_record import split_list
+
+    if not any(metadata.get(name) for name in LABEL_FIELDS):
+        return None
+    return {
+        "people_count": metadata.get("people_count"),
+        "scene": metadata.get("scene"),
+        "construction_state": metadata.get("construction_state"),
+        "activity_level": metadata.get("activity_level"),
+        "ppe_observed": metadata.get("ppe_observed"),
+        "equipment": split_list(metadata.get("equipment")),
+        "materials": split_list(metadata.get("materials")),
+        "summary": metadata.get("summary"),
+        # Written by ingestion from the same release onwards. Older vectors
+        # simply have None here, which is what they had before.
+        "scene_text": metadata.get("scene_text"),
+        "scene_vector_id": metadata.get("scene_vector_id"),
+        "scene_indexed": metadata.get("scene_indexed"),
+        "created_at": metadata.get("ingested_at"),
+    }

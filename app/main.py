@@ -1,0 +1,208 @@
+"""FastAPI application entry point."""
+import logging
+import re
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from app.api.v1.router import api_router
+from app.config import get_settings
+from app.core.gemini_client import GeminiAPIError, get_gemini_client
+from app.core.vector_store import VectorStoreError
+
+logger = logging.getLogger(__name__)
+
+
+class RedactSecretsFilter(logging.Filter):
+    """Strip API keys out of log records.
+
+    The Gemini API takes its key as a URL query parameter, and httpx logs the
+    full request URL. Without this the key is written to the log on every
+    single upstream call.
+    """
+
+    # \b so this catches "?key=", "&key=" and a bare "key=" in prose alike,
+    # without matching words that merely end in "key" (e.g. "monkey=").
+    _key_param = re.compile(r"(\bkey=)[^&\s\"'\\]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        redacted = self._key_param.sub(r"\1<redacted>", message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+def use_binary_format(node: Any) -> Any:
+    """Rewrite OpenAPI 3.1's spelling of a file into the one Swagger UI draws.
+
+    FastAPI emits OpenAPI 3.1, where an upload is
+
+        {"type": "string", "contentMediaType": "application/octet-stream"}
+
+    Swagger UI only renders a file picker for the 3.0 spelling,
+    `{"type": "string", "format": "binary"}`. Given the 3.1 one it falls back to
+    a plain string field -- so `files` shows up as `array<string>` with an "Add
+    string item" button and a *ticked* "Send empty value" box, which posts an
+    empty string and fails validation before the endpoint runs.
+
+    Both spellings mean the same thing to a generator reading the spec; this
+    only changes which one is written, in place, on the finished document.
+    """
+    if isinstance(node, dict):
+        if node.get("type") == "string" and node.get("contentMediaType") == "application/octet-stream":
+            node.pop("contentMediaType")
+            node["format"] = "binary"
+        for value in node.values():
+            use_binary_format(value)
+    elif isinstance(node, list):
+        for item in node:
+            use_binary_format(item)
+    return node
+
+
+def configure_logging() -> None:
+    """Set up root logging once, honouring LOG_LEVEL from the environment."""
+    logging.basicConfig(
+        level=get_settings().log_level.upper(),
+        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+    )
+
+    # Belt and braces: quiet httpx's per-request URL logging, and redact any
+    # key that still reaches a handler (e.g. if LOG_LEVEL is set to DEBUG).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    redactor = RedactSecretsFilter()
+    for handler in logging.getLogger().handlers:
+        if not any(isinstance(f, RedactSecretsFilter) for f in handler.filters):
+            handler.addFilter(redactor)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Connect to Pinecone (creating the index if needed) and seed the sample."""
+    settings = get_settings()
+    logger.info("Starting Image Embedding API")
+    logger.info("Gemini model: %s (dim %d)", settings.gemini_embedding_model, settings.embedding_dimension)
+    logger.info("Pinecone index: %s (%s/%s)", settings.pinecone_index, settings.pinecone_cloud, settings.pinecone_region)
+    logger.info(
+        "Image files: %s",
+        settings.image_storage_path
+        if settings.store_image_files
+        else f"not stored by the main API; uploads go to {settings.image_storage_path}",
+    )
+    if settings.url_csv_enabled:
+        logger.info("URL log: %s", settings.url_csv_path)
+    if settings.match_csv_enabled:
+        logger.info("Match log: %s", settings.match_csv_path)
+
+    if settings.seed_sample_image:
+        # Imported here so the module graph stays importable without credentials.
+        from app.core.seed import seed_sample_image
+        from app.services.embedding_service import get_embedding_service
+
+        try:
+            service = await run_in_threadpool(get_embedding_service)
+            await seed_sample_image(service)
+            logger.info("Index holds %d vectors", await service.count())
+        except Exception:
+            logger.exception("Startup seeding skipped")
+
+    yield
+
+    await get_gemini_client().close()
+    if settings.scene_analysis_enabled:
+        from app.core.vision_client import get_vision_client
+
+        await get_vision_client().close()
+    logger.info("Shutting down Image Embedding API")
+
+
+def create_app() -> FastAPI:
+    """Application factory."""
+    configure_logging()
+
+    app = FastAPI(
+        title="Image Embedding & Match API",
+        description=(
+            "Two APIs over Google Gemini embeddings and a Pinecone vector database. "
+            "Both take image **URLs** — one or many; uploads are not accepted here.\n\n"
+            "**API 1** `POST /api/v1/main/ingest` — download each URL, embed the image, "
+            "read its scene, embed that description too, and store both vectors. The bytes "
+            "are not kept: the URL is the copy, logged to `urls.csv` and ready for MySQL's "
+            "`LOAD DATA` (`GET /api/v1/main/urls`, `/urls/export.csv`, `/urls/schema.sql`).\n\n"
+            "**API 2** `POST /api/v1/main/match` — download, embed and compare without adding "
+            "anything to the corpus; returns the match, or states that nothing is highly "
+            "similar and lists the nearest candidates instead. Every candidate arrives with "
+            "the whole ingest that put it there — source URL, when, at what cost — read off "
+            "the vector itself. The check is logged to `matches.csv`, one row per candidate, "
+            "joined to the ingest side by `candidate_image_id` "
+            "(`GET /api/v1/main/matches`, `/matches/export.csv`, `/matches/schema.sql`).\n\n"
+            "The finer-grained routes below are the earlier surface, kept while callers "
+            "migrate; those still accept a file upload for callers that only have bytes."
+        ),
+        version="2.0.0",
+        lifespan=lifespan
+    )
+
+    # CORS
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Include API routes
+    app.include_router(api_router, prefix="/api/v1")
+
+    generate_openapi = app.openapi
+
+    def openapi_with_file_pickers():
+        """The generated spec, with upload fields Swagger UI can render."""
+        if app.openapi_schema is None:
+            # generate_openapi() caches into app.openapi_schema itself; the
+            # rewrite is in place, so the cached document is the fixed one.
+            app.openapi_schema = use_binary_format(generate_openapi())
+        return app.openapi_schema
+
+    app.openapi = openapi_with_file_pickers
+
+    @app.exception_handler(GeminiAPIError)
+    async def gemini_error_handler(request: Request, exc: GeminiAPIError):
+        """Surface upstream embedding failures as 502 instead of a bare 500."""
+        logger.error("Gemini API failure on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @app.exception_handler(VectorStoreError)
+    async def vector_store_error_handler(request: Request, exc: VectorStoreError):
+        """Vector database problems are upstream failures, not client errors."""
+        logger.error("Vector store failure on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @app.get("/health", tags=["Health"])
+    async def health_check():
+        """Health check endpoint."""
+        return {"status": "healthy", "service": "image-embedding-api"}
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    import uvicorn
+    settings = get_settings()
+    uvicorn.run(
+        "app.main:app",
+        host=settings.app_host,
+        port=settings.app_port,
+        reload=True
+    )

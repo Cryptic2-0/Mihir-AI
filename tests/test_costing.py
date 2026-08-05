@@ -1,0 +1,132 @@
+"""Tests for token accounting and the dollar figure derived from it."""
+import pytest
+
+from app.config import get_settings
+from app.core import costing
+from app.core.costing import IMAGE_EMBED_TOKENS, Usage, estimate_text_tokens
+
+from tests.conftest import ingest, make_image
+
+
+def test_total_tokens_is_the_sum_of_every_call():
+    usage = Usage(
+        vision_input_tokens=803,
+        vision_output_tokens=107,
+        vision_thought_tokens=12,
+        image_embed_tokens=258,
+        scene_embed_tokens=40,
+    )
+    assert usage.total_tokens == 1220
+
+
+def test_cost_prices_input_output_and_embedding_at_their_own_rates():
+    settings = get_settings().model_copy(update={
+        "price_vision_input_per_m": 0.30,
+        "price_vision_output_per_m": 2.50,
+        "price_embed_per_m": 0.15,
+    })
+    usage = Usage(
+        vision_input_tokens=800, vision_output_tokens=100, image_embed_tokens=258
+    )
+    expected = (800 * 0.30 + 100 * 2.50 + 258 * 0.15) / 1_000_000
+    assert usage.cost_usd(settings) == pytest.approx(expected)
+
+
+def test_thought_tokens_bill_at_the_output_rate():
+    """The line that quietly triples a bill, so it is worth pinning down."""
+    settings = get_settings().model_copy(update={
+        "price_vision_input_per_m": 0.30, "price_vision_output_per_m": 2.50,
+    })
+    thinking = Usage(vision_thought_tokens=1000).cost_usd(settings)
+    answering = Usage(vision_output_tokens=1000).cost_usd(settings)
+    assert thinking == answering == pytest.approx(0.0025)
+
+
+def test_usages_add_up():
+    total = costing.total([
+        Usage(vision_input_tokens=800, image_embed_tokens=258),
+        Usage(vision_input_tokens=810, image_embed_tokens=258),
+    ])
+    assert total.vision_input_tokens == 1610
+    assert total.image_embed_tokens == 516
+
+
+def test_an_empty_batch_costs_nothing():
+    assert costing.total([]).total_tokens == 0
+
+
+def test_text_tokens_are_estimated_from_length():
+    assert estimate_text_tokens("a" * 400) == 100
+    assert estimate_text_tokens("") == 0
+
+
+def test_usage_is_flagged_estimated_because_embedcontent_reports_none():
+    """embedContent returns the vector and no usageMetadata. Say so."""
+    usage = costing.from_scene(None) + Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
+    assert usage.estimated is True
+
+
+def test_from_scene_reads_the_probes_reported_usage(fake_vision):
+    usage = costing.from_scene(fake_vision.scene)
+    assert usage.vision_input_tokens == 803
+    assert usage.vision_output_tokens == 107
+    # promptTokenCount already includes the image; counting it again here would
+    # double-bill every ingest.
+    assert usage.image_embed_tokens == 0
+
+
+# --- through the API --------------------------------------------------------
+
+
+def test_an_ingest_reports_what_it_spent(client):
+    usage = ingest(client, make_image(), image_id="cost-1")["usage"]
+
+    assert usage["vision_input_tokens"] == 803
+    assert usage["vision_output_tokens"] == 107
+    assert usage["image_embed_tokens"] == IMAGE_EMBED_TOKENS
+    # The scene description was embedded too, which is the second embed call.
+    assert usage["scene_embed_tokens"] > 0
+    assert usage["total_tokens"] == sum(
+        usage[key] for key in (
+            "vision_input_tokens", "vision_output_tokens", "vision_thought_tokens",
+            "image_embed_tokens", "scene_embed_tokens",
+        )
+    )
+    assert usage["cost_usd"] > 0
+
+
+def test_a_batch_reports_the_sum_of_its_images(client):
+    response = client.post(
+        "/api/v1/images/batch",
+        files=[
+            ("files", ("a.png", make_image(colour=(10, 20, 30)), "image/png")),
+            ("files", ("b.png", make_image(colour=(40, 50, 60)), "image/png")),
+        ],
+    )
+    body = response.json()
+    per_image = [result["usage"]["total_tokens"] for result in body["results"]]
+    assert body["usage"]["total_tokens"] == sum(per_image)
+    assert body["usage"]["cost_usd"] == pytest.approx(
+        sum(result["usage"]["cost_usd"] for result in body["results"]), abs=1e-9
+    )
+
+
+def test_a_failed_probe_is_not_billed_for_tokens_it_never_spent(client, fake_vision, gemini_error):
+    fake_vision.fail_with = gemini_error
+    usage = ingest(client, make_image(), image_id="cost-2")["usage"]
+
+    assert usage["vision_input_tokens"] == 0
+    assert usage["vision_output_tokens"] == 0
+    # The image embed still happened, so it is still charged.
+    assert usage["image_embed_tokens"] == IMAGE_EMBED_TOKENS
+
+
+def test_stats_totals_what_the_corpus_has_cost(client):
+    ingest(client, make_image(colour=(1, 2, 3)), image_id="cost-3")
+    ingest(client, make_image(colour=(4, 5, 6)), image_id="cost-4")
+
+    stats = client.get("/api/v1/stats").json()
+    assert stats["total_scene_records"] == 2
+    assert stats["total_tokens"] > 0
+    assert stats["avg_tokens_per_image"] == pytest.approx(stats["total_tokens"] / 2)
+    assert stats["avg_cost_per_image_usd"] == pytest.approx(stats["total_cost_usd"] / 2, rel=1e-6)
