@@ -25,8 +25,10 @@ import {
   Notice,
   PageHeading,
   PrimaryButton,
+  RotateControl,
   Section,
   Segmented,
+  Slider,
   Toggle,
   badgeStyle,
 } from "../components/Bits.jsx";
@@ -96,6 +98,9 @@ function queryRowFrom(result) {
 export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [url, setUrl] = useState("");
   const [alternatives, setAlternatives] = useState(5);
+  // MATCH_PRIMARY_THRESHOLD's own default. Sent on every run, so the bar the
+  // server decided on and the bar this screen shows are never two numbers.
+  const [threshold, setThreshold] = useState(0.9);
   const [filterMeta, setFilterMeta] = useState("{}");
   const [compareScene, setCompareScene] = useState(true);
   const [indexQuery, setIndexQuery] = useState(false);
@@ -104,6 +109,11 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
   const [selected, setSelected] = useState(0);
+
+  // How far each side-by-side panel is turned. A viewing control: the corpus
+  // keeps the bytes it was given, and nothing here re-runs the match.
+  const [queryRotation, setQueryRotation] = useState(0);
+  const [candidateRotation, setCandidateRotation] = useState(0);
 
   const [visibleColumns, setVisibleColumns] = useState(DEFAULT_COLUMNS);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -118,6 +128,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
       setResult(null);
     }
   }, [handoff]);
+
+  // A different image in the frame is a different photograph: it starts upright.
+  useEffect(() => setQueryRotation(0), [result]);
+  useEffect(() => setCandidateRotation(0), [result, selected]);
 
   const candidates = useMemo(() => {
     if (!result) return [];
@@ -158,6 +172,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
       const body = await runMatch(baseUrl, {
         url: url.trim(),
         alternatives,
+        threshold,
         filter_metadata: filterMeta || "{}",
         compare_scene: compareScene,
         index_query: indexQuery,
@@ -175,6 +190,15 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
 
   const best = candidates[0] || null;
   const bestScore = result?.best_score ?? best?.image_score ?? null;
+
+  // Read live against the field rather than against `result.threshold`, so
+  // moving the slider re-answers the question without paying for a second
+  // check. `staleBar` is what keeps that honest: the run itself was decided at
+  // whatever bar was sent, and the badge below still reports that one.
+  const duplicate = bestScore !== null && bestScore >= threshold;
+  const staleBar =
+    result?.threshold !== undefined && Math.abs(result.threshold - threshold) > 1e-9;
+
   const closeness =
     bestScore === null
       ? null
@@ -225,6 +249,13 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           </Field>
 
           <Field
+            label="Possible-duplicate threshold"
+            hint="A similarity at or above this raises the warning above the results. Sent as `threshold`, so it is also the bar the API reports against and the one written to the match log."
+          >
+            <Slider value={threshold} onChange={setThreshold} min={0} max={1} step={0.01} />
+          </Field>
+
+          <Field
             label="filter_metadata — optional JSON"
             hint="Narrows the search to vectors whose metadata matches."
           >
@@ -267,6 +298,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
         </Section>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+          {duplicate && (
+            <Notice tone="warn">
+              <strong>Possible duplicate.</strong>{" "}
+              {best?.candidate_image_id} scored {bestScore.toFixed(4)}, at or above the{" "}
+              {threshold.toFixed(2)} threshold — it was ingested{" "}
+              {dayOnly(best?.candidate_ingested_at)}.
+              {staleBar &&
+                ` This check ran at ${result.threshold.toFixed(2)}; re-run it to decide the match at ${threshold.toFixed(2)}.`}
+            </Notice>
+          )}
+
           <Section
             bodyless
             style={{
@@ -329,7 +371,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             title="Side by side"
             aside={
               <span style={{ fontSize: "11px", color: "var(--vv-faint)" }}>
-                same size, same ground, no crop
+                same size, same ground, no crop — turning is a viewing control
               </span>
             }
             bodyStyle={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}
@@ -340,6 +382,8 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                 id: result?.query?.image_id,
                 src: result?.query?.source_url || url.trim() || null,
                 meta: result ? "the image you asked about" : "not run yet",
+                rotation: queryRotation,
+                onRotate: setQueryRotation,
               },
               {
                 tag: selected === 0 ? "CLOSEST" : `RANK ${selected + 1}`,
@@ -348,10 +392,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                 meta: chosen
                   ? `${dayOnly(chosen.candidate_ingested_at)} · ${chosen.image_score?.toFixed(4)} similar`
                   : "pick a candidate below",
+                rotation: candidateRotation,
+                onRotate: setCandidateRotation,
               },
             ].map((panel, index) => (
               <div key={index} style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }}>
-                <ImageFrame src={panel.src} alt={panel.tag} tag={panel.tag} />
+                <ImageFrame src={panel.src} alt={panel.tag} tag={panel.tag} rotation={panel.rotation} />
+                <RotateControl
+                  value={panel.rotation}
+                  onChange={panel.onRotate}
+                  disabled={!panel.src}
+                />
                 <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
                   <span style={{ fontFamily: MONO, fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {panel.id || "—"}
