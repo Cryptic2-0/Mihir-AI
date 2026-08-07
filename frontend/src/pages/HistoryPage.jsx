@@ -88,8 +88,11 @@ export default function HistoryPage({ baseUrl, live, revision, onOpenMatch }) {
     return checks.filter((row) => JSON.stringify(row).toLowerCase().includes(needle));
   }, [checks, filter]);
 
-  const spend = checks.reduce((sum, row) => sum + (row.cost_usd || 0), 0);
-  const tokens = checks.reduce((sum, row) => sum + (row.total_tokens || 0), 0);
+  // The server's totals, not this screen's: usage is stamped on every row of a
+  // check, so the log already de-duplicates it per `match_id` — and it counts
+  // the whole file rather than the 1,000 rows fetched here.
+  const tokens = totals?.total_tokens ?? checks.reduce((sum, row) => sum + (row.total_tokens || 0), 0);
+  const spend = totals?.total_cost_usd ?? checks.reduce((sum, row) => sum + (row.cost_usd || 0), 0);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -99,7 +102,7 @@ export default function HistoryPage({ baseUrl, live, revision, onOpenMatch }) {
       </PageHeading>
 
       <StatRow>
-        <Stat label="Checks" value={count(checks.length)} />
+        <Stat label="Checks" value={count(totals?.checks ?? checks.length)} />
         <Stat label="Showing" value={count(visible.length)} />
         <Stat label="Candidate rows" value={count(totals?.rows ?? records.length)} />
         <Stat label="Tokens" value={count(tokens)} />

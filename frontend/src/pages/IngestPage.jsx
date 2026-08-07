@@ -468,18 +468,12 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+          {/* Counted by the server over the whole log, not by this screen over
+              the 1,000 rows it happens to be holding. */}
           <StatRow>
-            <Stat label="Processed" value={count(totals?.images ?? rows.length)} />
-            <Stat
-              label="Indexed"
-              value={count(rows.filter((row) => row.status === "success").length)}
-              tone="--vv-ok"
-            />
-            <Stat
-              label="Failed"
-              value={count(rows.filter((row) => row.status === "error").length)}
-              tone="--vv-bad"
-            />
+            <Stat label="Processed" value={count(totals?.urls ?? rows.length)} />
+            <Stat label="Indexed" value={count(totals?.indexed ?? 0)} tone="--vv-ok" />
+            <Stat label="Failed" value={count(totals?.failed ?? 0)} tone="--vv-bad" />
             <Stat label="Tokens" value={count(totals?.total_tokens ?? 0)} />
             <Stat label="Spend" value={usd(totals?.total_cost_usd ?? 0)} />
           </StatRow>
