@@ -32,3 +32,5 @@ Thumbs.db
 
 # Logs & local artifacts
 *.log
+# restart.sh runs the servers detached and puts their output here
+logs/

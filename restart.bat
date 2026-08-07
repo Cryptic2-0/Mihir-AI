@@ -1,47 +1,80 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM  Stop and restart the FastAPI backend.
+REM  Stop and restart the whole project: FastAPI backend + Vite frontend.
 REM
-REM    restart.bat          stop the API, start it again
-REM    restart.bat stop     stop it and exit
-REM    restart.bat reload   start with --reload (restarts itself on a code edit)
+REM    restart.bat          stop both, start both, open the browser
+REM    restart.bat stop     stop both and exit
+REM    restart.bat reload   same as start, but the API restarts on a code edit
+REM    restart.bat api      API only, no frontend, no browser
 REM
-REM  The server gets its own window so its log stays readable. The window uses
+REM  Each server gets its own window so its log stays readable. The windows use
 REM  `cmd /k`, so a crash leaves the traceback on screen instead of vanishing.
 REM
-REM  The Vite frontend is no longer started here; the API is the whole service
-REM  and its docs are browsable at /docs. Run it by hand from .\frontend if it
-REM  is ever needed again.
+REM  The browser is opened only after both servers answer, so the first paint is
+REM  a working screen rather than a connection error the reviewer has to reload
+REM  past.
 REM ---------------------------------------------------------------------------
 setlocal EnableExtensions EnableDelayedExpansion
 
 set "ROOT=%~dp0"
 set "ROOT=%ROOT:~0,-1%"
 set "VENV_PY=%ROOT%\venv\Scripts\python.exe"
+set "WEB_DIR=%ROOT%\frontend"
 set "API_PORT=8000"
+REM  Pinned in frontend/vite.config.js with strictPort, so this is the port Vite
+REM  uses or it refuses to start. It cannot drift to 5174 behind our back.
+set "WEB_PORT=5173"
+REM  localhost, not 127.0.0.1: Vite binds whatever `localhost` resolves to, which
+REM  on some machines is ::1 only. Polling the IPv4 literal would time out
+REM  against a dev server that had been up for a minute.
+set "WEB_URL=http://localhost:%WEB_PORT%"
 
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=start"
 
-if /I not "%MODE%"=="start" if /I not "%MODE%"=="stop" if /I not "%MODE%"=="reload" (
-    echo Unknown option "%MODE%". Use: start ^| stop ^| reload
+if /I not "%MODE%"=="start" if /I not "%MODE%"=="stop" if /I not "%MODE%"=="reload" if /I not "%MODE%"=="api" (
+    echo Unknown option "%MODE%". Use: start ^| stop ^| reload ^| api
     exit /b 2
 )
 
 if not exist "%VENV_PY%" (
     echo ERROR: no virtualenv python at "%VENV_PY%"
+    echo        python -m venv venv ^&^& venv\Scripts\pip install -r requirements.txt
     exit /b 1
 )
+
+set "WANT_WEB=1"
+if /I "%MODE%"=="api" set "WANT_WEB="
+if /I "%MODE%"=="stop" set "WANT_WEB=1"
 
 echo.
 echo === Stopping ===
 call :stop_port %API_PORT% "API"
 call :stop_matching python.exe "*uvicorn*app.main*" "API (orphan)"
+call :stop_port %WEB_PORT% "Web"
+call :stop_matching node.exe "*vite*" "Web (orphan)"
 
 if /I "%MODE%"=="stop" (
     echo.
-    echo API stopped.
+    echo Both stopped.
     exit /b 0
+)
+
+REM --- the frontend needs its packages before it can be started --------------
+if defined WANT_WEB (
+    if not exist "%WEB_DIR%\node_modules" (
+        echo.
+        echo === Installing frontend packages ===
+        echo   node_modules is missing, running npm install in .\frontend
+        pushd "%WEB_DIR%"
+        call npm install
+        set "NPM_RC=!ERRORLEVEL!"
+        popd
+        if not "!NPM_RC!"=="0" (
+            echo   ERROR: npm install failed ^(exit !NPM_RC!^). Is Node installed?
+            exit /b 1
+        )
+    )
 )
 
 set "RELOAD="
@@ -51,15 +84,51 @@ echo.
 echo === Starting ===
 echo   API   -^> http://127.0.0.1:%API_PORT%
 echo   Docs  -^> http://127.0.0.1:%API_PORT%/docs
-start "Image Matcher API" /D "%ROOT%" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --host 127.0.0.1 --port %API_PORT%%RELOAD%"
+start "Visit Verification API" /D "%ROOT%" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --host 127.0.0.1 --port %API_PORT%%RELOAD%"
+
+if defined WANT_WEB (
+    echo   Web   -^> %WEB_URL%
+    start "Visit Verification Web" /D "%WEB_DIR%" cmd /k "npm run dev"
+)
 
 echo.
 echo === Waiting ===
 call :wait_for "http://127.0.0.1:%API_PORT%/health" "API"
+set "API_UP=%ERRORLEVEL%"
+
+set "WEB_UP=1"
+if defined WANT_WEB (
+    call :wait_for "%WEB_URL%/" "Web"
+    set "WEB_UP=!ERRORLEVEL!"
+)
+
+REM --- only open a browser at something that answered -----------------------
+if defined WANT_WEB (
+    if "!WEB_UP!"=="0" (
+        echo.
+        echo === Opening ===
+        echo   %WEB_URL%
+        start "" "%WEB_URL%"
+    ) else (
+        echo.
+        echo   Not opening a browser: the frontend never answered. Check its window.
+    )
+) else (
+    if "%API_UP%"=="0" (
+        echo.
+        echo === Opening ===
+        echo   http://127.0.0.1:%API_PORT%/docs
+        start "" "http://127.0.0.1:%API_PORT%/docs"
+    )
+)
 
 echo.
-echo Open http://127.0.0.1:%API_PORT%/docs to try the two main APIs.
-echo Close the API window to stop it, or run: restart.bat stop
+if defined WANT_WEB (
+    echo Frontend: %WEB_URL%     API docs: http://127.0.0.1:%API_PORT%/docs
+) else (
+    echo API docs: http://127.0.0.1:%API_PORT%/docs
+)
+echo Close the server windows to stop them, or run: restart.bat stop
 exit /b 0
 
 
@@ -73,8 +142,9 @@ REM  look like it was never running.
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr /I "LISTENING" ^| findstr ":%PORT% "') do (
     if not "%%P"=="0" (
         echo   %NAME%: killing pid %%P on port %PORT%
-        REM /T kills the process tree -- a uvicorn parent can leave a child
-        REM holding the socket, which then blocks the restart with WinError 10048.
+        REM /T kills the process tree -- a uvicorn parent, or npm's node child,
+        REM can leave a child holding the socket, which then blocks the restart
+        REM with WinError 10048.
         taskkill /F /T /PID %%P >nul 2>&1
         set "HIT=1"
     )
