@@ -17,7 +17,7 @@ QUERY = {
     "scene": "Building Construction",
     "construction_state": "Masonry",
     "activity_level": "Moderate",
-    "ppe_observed": "Partially",
+    "ppe_observed": ["helmet"],
     "equipment": ["concrete mixer"],
     "materials": ["bricks", "sand"],
 }
@@ -104,7 +104,7 @@ def test_metadata_is_a_fallback_when_there_is_no_csv_row():
         "scene": "Warehouse",
         "construction_state": "Material Storage",
         "activity_level": "Low",
-        "ppe_observed": "No",
+        "ppe_observed": [],
         "people_count": 1,
         "equipment": "",
         "materials": "sand, aggregate",
@@ -181,7 +181,7 @@ def test_the_comparison_re_ranks_the_candidates(client, service, fake_vision):
     fake_vision.scene = SceneAnalysis(
         people_count=0, scene="Road Construction", construction_state="Road Paving",
         summary="Resurfacing a carriageway.", equipment=["roller"], materials=["asphalt"],
-        activity_level="High", ppe_observed="Yes", model="fake-vision",
+        activity_level="High", ppe_observed=["helmet"], model="fake-vision",
         prompt_tokens=800, output_tokens=100, thought_tokens=0,
     )
     ingest(client, make_image(colour=(200, 10, 10)), image_id="road")
@@ -189,7 +189,7 @@ def test_the_comparison_re_ranks_the_candidates(client, service, fake_vision):
     fake_vision.scene = SceneAnalysis(
         people_count=9, scene="Demolition", construction_state="Demolition",
         summary="A structure being taken down.", equipment=["breaker"], materials=["rubble"],
-        activity_level="None", ppe_observed="No", model="fake-vision",
+        activity_level="None", ppe_observed=[], model="fake-vision",
         prompt_tokens=800, output_tokens=100, thought_tokens=0,
     )
     ingest(client, make_image(colour=(201, 11, 11)), image_id="demo")
@@ -198,7 +198,7 @@ def test_the_comparison_re_ranks_the_candidates(client, service, fake_vision):
     fake_vision.scene = SceneAnalysis(
         people_count=0, scene="Road Construction", construction_state="Road Paving",
         summary="Resurfacing a carriageway.", equipment=["roller"], materials=["asphalt"],
-        activity_level="High", ppe_observed="Yes", model="fake-vision",
+        activity_level="High", ppe_observed=["helmet"], model="fake-vision",
         prompt_tokens=800, output_tokens=100, thought_tokens=0,
     )
     service.settings = service.settings.model_copy(update={"match_scene_weight": 0.9})

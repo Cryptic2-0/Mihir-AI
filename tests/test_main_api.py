@@ -113,7 +113,9 @@ def test_the_main_api_advertises_no_upload_field_at_all(client):
     ingest_fields = spec["components"]["schemas"][
         "Body_ingest_api_v1_main_ingest_post"
     ]["properties"]
-    assert set(ingest_fields) == {"urls", "image_ids", "metadata"}
+    # Every field the ingest body may carry, listed exhaustively so that adding
+    # one is a deliberate edit here rather than a silent widening of the surface.
+    assert set(ingest_fields) == {"urls", "image_ids", "metadata", "scene", "store_files"}
     assert "file" not in spec["components"]["schemas"][
         "Body_match_api_v1_main_match_post"
     ]["properties"]

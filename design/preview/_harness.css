@@ -1,0 +1,46 @@
+/* Preview harness only — the theme switcher strip at the top of each preview.
+   Nothing in this file is part of the design system; do not port it. */
+
+.pv-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--vv-space-2);
+  padding: var(--vv-space-2) var(--vv-space-5);
+  border-bottom: var(--vv-border-w) solid var(--vv-border);
+  background: var(--vv-sunken);
+  font-size: var(--vv-text-xs);
+  color: var(--vv-faint);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+.pv-bar strong {
+  color: var(--vv-muted);
+  font-weight: var(--vv-weight-semibold);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.pv-bar .vv-spacer { flex: 1; }
+.pv-bar a { font-size: var(--vv-text-xs); }
+
+.pv-body { padding: var(--vv-space-6); display: flex; flex-direction: column; gap: var(--vv-space-6); }
+.pv-body--flush { padding: 0; }
+
+.pv-sect { display: flex; flex-direction: column; gap: var(--vv-space-3); }
+.pv-sect__note { font-size: var(--vv-text-sm); color: var(--vv-muted); max-width: 68ch; margin: 0; line-height: var(--vv-leading-prose); }
+.pv-sect__note code { font-family: var(--vv-font-mono); font-size: 0.92em; color: var(--vv-text); }
+
+.pv-specimens { display: flex; flex-wrap: wrap; gap: var(--vv-space-5); align-items: flex-start; }
+.pv-cell { display: flex; flex-direction: column; gap: var(--vv-space-2); }
+.pv-cell__cap { font-size: var(--vv-text-xs); color: var(--vv-faint); font-family: var(--vv-font-mono); }
+
+/* A swatch grid, for the foundations page. */
+.pv-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--vv-space-3); }
+.pv-swatch {
+  border: var(--vv-border-w) solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  overflow: hidden;
+  background: var(--vv-surface);
+}
+.pv-swatch__chip { height: 44px; }
+.pv-swatch__name { padding: var(--vv-space-2) var(--vv-space-3); font-family: var(--vv-font-mono); font-size: var(--vv-text-xs); color: var(--vv-muted); }

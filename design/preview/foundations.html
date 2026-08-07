@@ -1,0 +1,154 @@
+<!-- @dsCard group="Foundations" -->
+<!doctype html>
+<html lang="en" data-theme="neutral" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foundations — Visit Verification</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+<style>
+  .sw { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: var(--space-3); }
+  .sw__item { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--surface); }
+  .sw__chip { height: 46px; }
+  .sw__meta { padding: var(--space-2); display: flex; flex-direction: column; gap: 1px; }
+  .sw__name { font-family: var(--font-mono); font-size: var(--text-xs); }
+  .sw__use { font-size: var(--text-xs); color: var(--text-faint); }
+  .sp { display: flex; align-items: flex-end; gap: var(--space-3); }
+  .sp__bar { background: var(--accent); border-radius: 2px; width: 26px; }
+</style>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Foundations</strong>
+  <span>Colour · type · space · density</span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Neutral / light</span>
+  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="pv-body">
+
+  <!-- ================================================================== -->
+  <section class="pv-sect">
+    <h2 class="vv-section">Verdict colour</h2>
+    <p class="pv-sect__note">
+      The three outcomes of <code>POST /api/v1/fraud/check</code>. These are the
+      only meaningful colours in the product. If a surface is red, something is
+      a duplicate — nothing else may be red, in any theme.
+    </p>
+    <div class="sw">
+      <div class="sw__item"><div class="sw__chip" style="background:var(--clean)"></div>
+        <div class="sw__meta"><span class="sw__name">--clean</span><span class="sw__use">verdict: clean</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--alert)"></div>
+        <div class="sw__meta"><span class="sw__name">--alert</span><span class="sw__use">verdict: alert</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--duplicate)"></div>
+        <div class="sw__meta"><span class="sw__name">--duplicate</span><span class="sw__use">verdict: duplicate</span></div></div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section class="pv-sect">
+    <h2 class="vv-section">Severity ramp</h2>
+    <p class="pv-sect__note">
+      Cosine similarity read as risk. Deliberately inverted against instinct:
+      here a <em>high</em> score is the bad result, so the ramp runs cold to hot
+      as the number rises. Applied only where high means suspicious — the fraud
+      cascade and the duplicate column. On the Match screen the same number
+      means confidence and uses <code>--accent</code> with no ramp.
+    </p>
+    <div class="sw">
+      <div class="sw__item"><div class="sw__chip" style="background:var(--sev-0)"></div>
+        <div class="sw__meta"><span class="sw__name">--sev-0</span><span class="sw__use">far below any bar</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--sev-1)"></div>
+        <div class="sw__meta"><span class="sw__name">--sev-1</span><span class="sw__use">approaching</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--sev-2)"></div>
+        <div class="sw__meta"><span class="sw__name">--sev-2</span><span class="sw__use">over HIGH</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--sev-3)"></div>
+        <div class="sw__meta"><span class="sw__name">--sev-3</span><span class="sw__use">over DUPLICATE</span></div></div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section class="pv-sect">
+    <h2 class="vv-section">Surface &amp; text</h2>
+    <p class="pv-sect__note">
+      Chrome. Four surfaces, two borders, three text weights — enough to build
+      a dense reviewer tool and not enough to invent a fifth panel style.
+    </p>
+    <div class="sw">
+      <div class="sw__item"><div class="sw__chip" style="background:var(--bg)"></div>
+        <div class="sw__meta"><span class="sw__name">--bg</span><span class="sw__use">page ground</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--surface)"></div>
+        <div class="sw__meta"><span class="sw__name">--surface</span><span class="sw__use">panels, rows</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--surface-sunken)"></div>
+        <div class="sw__meta"><span class="sw__name">--surface-sunken</span><span class="sw__use">table head, wells</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--surface-hover)"></div>
+        <div class="sw__meta"><span class="sw__name">--surface-hover</span><span class="sw__use">row hover</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--border)"></div>
+        <div class="sw__meta"><span class="sw__name">--border</span><span class="sw__use">default rule</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--border-strong)"></div>
+        <div class="sw__meta"><span class="sw__name">--border-strong</span><span class="sw__use">inputs, buttons</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--accent)"></div>
+        <div class="sw__meta"><span class="sw__name">--accent</span><span class="sw__use">primary action only</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--text)"></div>
+        <div class="sw__meta"><span class="sw__name">--text</span><span class="sw__use">body</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--text-muted)"></div>
+        <div class="sw__meta"><span class="sw__name">--text-muted</span><span class="sw__use">secondary</span></div></div>
+      <div class="sw__item"><div class="sw__chip" style="background:var(--text-faint)"></div>
+        <div class="sw__meta"><span class="sw__name">--text-faint</span><span class="sw__use">labels, nulls</span></div></div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section class="pv-sect">
+    <h2 class="vv-section">Type</h2>
+    <p class="pv-sect__note">
+      Two families. Sans for language, mono for everything a machine produced —
+      ids, hashes, scores, coordinates, timestamps, URLs, column names. Mono
+      here always carries <code>tabular-nums</code>: in a reviewer's table the
+      eye scans a column of digits, and figures that do not line up are a defect.
+    </p>
+    <div class="vv-stack">
+      <div class="vv-title">Page title — 19 / semibold</div>
+      <div class="vv-section">Section title — 15 / semibold</div>
+      <div style="font-size:var(--text-md)">Body — 13 / normal. The default for everything the interface says in words.</div>
+      <div class="vv-muted" style="font-size:var(--text-sm)">Table body — 12 / muted. Dense data, 32px rows.</div>
+      <div class="vv-label">Column label — 11 / uppercase / faint</div>
+      <div class="vv-hero-num">0.994</div>
+      <div class="vv-mono" style="font-size:var(--text-sm)">a3f19c04e7 · 21.534786, 84.734650 · 2026-08-06T11:04:12Z</div>
+      <div class="vv-mono" style="font-size:var(--text-sm)">0.994<br>0.417<br>0.088</div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section class="pv-sect">
+    <h2 class="vv-section">Space &amp; density</h2>
+    <p class="pv-sect__note">
+      4px base. Table rows are 32px so about twenty fit above the fold — a
+      reviewer clears a queue, and scrolling is the cost. The comfortable 44px
+      row exists only in the evidence panel, where the work is looking rather
+      than scanning.
+    </p>
+    <div class="sp">
+      <div class="pv-cell"><div class="sp__bar" style="height:4px"></div><span class="sw__name">1 · 4</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:8px"></div><span class="sw__name">2 · 8</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:12px"></div><span class="sw__name">3 · 12</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:16px"></div><span class="sw__name">4 · 16</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:24px"></div><span class="sw__name">5 · 24</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:32px"></div><span class="sw__name">6 · 32</span></div>
+      <div class="pv-cell"><div class="sp__bar" style="height:48px"></div><span class="sw__name">7 · 48</span></div>
+    </div>
+    <div class="pv-specimens" style="margin-top:var(--space-3)">
+      <div class="pv-cell"><span class="vv-label">radius-sm 4</span><div style="width:80px;height:40px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-sm)"></div></div>
+      <div class="pv-cell"><span class="vv-label">radius-md 6</span><div style="width:80px;height:40px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-md)"></div></div>
+      <div class="pv-cell"><span class="vv-label">radius-lg 10</span><div style="width:80px;height:40px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-lg)"></div></div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

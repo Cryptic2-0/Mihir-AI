@@ -41,9 +41,13 @@ class GeminiAPIError(RuntimeError):
     as a query parameter, so httpx's own error text must never be surfaced.
     """
 
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None, usage: dict | None = None):
         super().__init__(message)
         self.status_code = status_code
+        # What the failed call was nonetheless billed for. A truncated answer is
+        # discarded by us and charged for by Google, and a bill that reports
+        # only the calls that worked understates the expensive ones.
+        self.usage = usage or {}
 
 
 class GeminiHTTPClient:

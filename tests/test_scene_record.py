@@ -19,7 +19,7 @@ def row(image_id="img-1", **overrides):
         "equipment": ["concrete mixer", "scaffolding"],
         "materials": ["bricks", "sand"],
         "activity_level": "Moderate",
-        "ppe_observed": "Partially",
+        "ppe_observed": ["helmet"],
         "scene_text": "Scene: Building Construction. Construction state: Masonry.",
         "scene_vector_id": f"{image_id}::scene",
         "scene_indexed": True,
@@ -161,7 +161,7 @@ def test_ingesting_an_image_writes_its_row(client, scene_records):
     assert record["equipment"] == ["concrete mixer"]
     assert record["materials"] == ["bricks", "sand"]
     assert record["activity_level"] == "Moderate"
-    assert record["ppe_observed"] == "Partially"
+    assert record["ppe_observed"] == ["helmet"]
     assert record["scene_vector_id"] == "csv-1::scene"
 
 

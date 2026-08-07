@@ -9,7 +9,7 @@ def analysis(**overrides):
     base = dict(
         people_count=2, scene="Building Construction", construction_state="Masonry",
         summary="Workers laying brick.", equipment=["concrete mixer"],
-        materials=["bricks", "sand"], activity_level="Moderate", ppe_observed="Partially",
+        materials=["bricks", "sand"], activity_level="Moderate", ppe_observed=["helmet"],
         model="fake-vision", prompt_tokens=800, output_tokens=100, thought_tokens=0,
     )
     base.update(overrides)

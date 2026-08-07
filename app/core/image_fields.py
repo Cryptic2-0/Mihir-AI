@@ -1,0 +1,573 @@
+"""The questionnaire the vision probe asks of every ingested image.
+
+This is `docs/image_fields.md` as code. Every field below was **observed in the
+corpus** -- 979 free-form descriptions of a random 1,000-image sample -- not
+invented, and the spec doc records how often each one showed up.
+
+The old probe asked eight construction-site questions. Fewer than half the
+images in this corpus are construction sites: 29% are dealer shopfronts, 19%
+are indoor/office, 14% are roads, 14% are documents or screens. A schema built
+only for sites has nothing to say about 60% of what field staff actually
+photograph, and "Other / Unknown" is not evidence anyone can act on.
+
+Three ways a field says "nothing here", and the difference is the point:
+
+  * A presence boolean (`steel_visible`, `watermark_present`) is **never null**.
+    Its whole job is to separate absent from unstated. A nullable boolean
+    reintroduces the presence bias this questionnaire exists to remove.
+  * A list (`materials_present`, `brands_visible`) comes back **empty**, not
+    null. An empty list is an answer: nothing of that kind is in the picture.
+  * A detail field that depends on another (`construction_stage` when nothing
+    is under construction) comes back **null**. Not applicable is not false.
+
+FIELDS is the single source of truth. The response schema, the prompt's field
+list, the CSV header and the scene text are all generated from it, so they
+cannot drift apart. `scripts/extract_fields.py` reads the same list, which is
+why a row produced by the batch script and a row produced by the live API are
+the same row.
+"""
+import json
+import re
+from typing import Any, Dict, List, Optional
+
+# Lists flatten for the spreadsheet with a semicolon, not a comma: model values
+# contain commas ("excavator, tracked") and splitting a re-read row on "," would
+# turn one item into two. Same separator app/core/scene_record.py already uses.
+LIST_SEPARATOR = "; "
+
+# Observed live: a model degenerated into a repeat loop and returned 700+ array
+# entries of its own reasoning. Unbounded, all of that lands in Pinecone
+# metadata. Measured across 145 real answers, the most brands ever read off one
+# image was 4, so six is the observed maximum plus headroom, not a guess.
+MAX_LIST_ITEMS = 6
+
+
+# --- field constructors ------------------------------------------------------
+#
+# kind:
+#   "enum"  closed string enum
+#   "bool"  true/false, never null
+#   "int"   integer
+#   "text"  free string, verbatim transcription only
+#   "list"  array of enum (when `values` given) or of free strings
+# null: True  -> nullable; the model must emit null when the field does not apply
+#       False -> the model must commit to a value
+
+
+def enum(name, values, *, null=True, note=""):
+    return {"name": name, "kind": "enum", "values": values, "null": null, "note": note}
+
+
+def flag(name, *, note=""):
+    return {"name": name, "kind": "bool", "values": None, "null": False, "note": note}
+
+
+def count(name, *, null=False, note=""):
+    return {"name": name, "kind": "int", "values": None, "null": null, "note": note}
+
+
+def text(name, *, max_len, note=""):
+    """A free string, with a ceiling.
+
+    `max_len` is not a formatting preference. Greedy decoding at temperature 0
+    with an unbounded STRING field is exactly the condition for a repetition
+    loop, and one was observed live: a brand read off a signboard repeated until
+    the output cap, six times in the first 94 images. The bound is structural.
+    """
+    return {"name": name, "kind": "text", "values": None, "null": True,
+            "max_len": max_len, "note": note}
+
+
+def items(name, values=None, *, max_len=None, note=""):
+    return {"name": name, "kind": "list", "values": values, "null": False,
+            "max_len": max_len, "note": note}
+
+
+SUBJECTS = [
+    "construction_site", "dealer_shop_exterior", "dealer_shop_interior",
+    "material_stock", "office_indoor", "office_outdoor", "person_only",
+    "document_or_screen", "road_or_street", "vehicle", "farmland",
+    "other", "unusable",
+]
+
+FIELDS: List[Dict[str, Any]] = [
+    # --- B. what the picture is ---------------------------------------------
+    enum("primary_subject", SUBJECTS, null=False,
+         note="the single best description of what this photograph is of. "
+              "office_indoor is inside an office; office_outdoor is an office "
+              "building or its frontage seen from outside"),
+    enum("secondary_subject", SUBJECTS,
+         note="a second subject genuinely present; null if there is only one"),
+    # `indeterminate` is not decoration. Measured across 145 answers: on all 5
+    # images the model itself called `unusable` -- black, very_blurry,
+    # image_usable false -- it answered `indoor`, every time, because the field
+    # forced a commitment and there was nothing to see. A field with no way to
+    # say "cannot tell" does not get honest silence, it gets an invented value.
+    enum("setting", ["outdoor", "indoor", "covered_outdoor", "indeterminate"], null=False),
+    enum("locale", ["urban", "semi_urban", "rural", "indeterminate"], null=False),
+    enum("subject_confidence", ["high", "medium", "low"], null=False,
+         note="how sure you are of primary_subject"),
+
+    # --- C. construction state ----------------------------------------------
+    flag("construction_present", note="any building work, finished or not, visible"),
+    enum("construction_stage",
+         ["not_started", "excavation_foundation", "structural_frame", "walls_masonry",
+          "roofing_slab", "plastering_finishing", "complete", "renovation", "indeterminate"],
+         note="null when construction_present is false"),
+    count("storeys_visible", null=True,
+          note="storeys you can actually count; null if not countable"),
+    flag("scaffolding_present"),
+    flag("formwork_present", note="shuttering or centring for concrete"),
+    items("equipment_present",
+          ["mixer", "crane", "excavator_jcb", "ladder", "generator", "hand_tools", "other"],
+          note="machinery physically present; empty list when none is visible"),
+    enum("work_activity", ["active_work", "idle", "no_workers", "indeterminate"],
+         note="null when construction_present is false"),
+
+    # --- D. materials --------------------------------------------------------
+    # Measured defect this wording fixes: on a picture of a man at a desk under
+    # JK Cement wall posters, two of three models answered cement_bags_visible
+    # true and put cement_bags in materials_present. There were no bags. An
+    # advertisement for a material is not the material, and for a dealer-visit
+    # corpus -- where nearly every wall carries a brand poster -- the confusion
+    # is systematic, not occasional.
+    items("materials_present",
+          ["tmt_bars_rods", "steel_sections", "steel_coils", "wire_mesh", "roofing_sheets",
+           "cement_bags", "bricks", "blocks", "sand", "aggregate_gravel", "tiles",
+           "pipes", "timber", "paint", "hardware"],
+          note="physical material actually present as stock or in use. A poster, banner, "
+               "hoarding or painted advertisement for a material is NOT the material. "
+               "Empty list when none"),
+    flag("steel_visible", note="physical steel, not a steel brand's advertising"),
+    enum("steel_form",
+         ["tmt_bars", "coils", "sections_angles", "wire_mesh", "sheets", "mixed", "indeterminate"],
+         note="null when steel_visible is false"),
+    enum("steel_quantity_band",
+         ["few_pieces", "one_bundle", "several_bundles", "large_stock", "indeterminate"],
+         note="null when steel_visible is false; a band, never a count"),
+    flag("cement_bags_visible", note="actual bags. A cement advertisement is not a bag"),
+    enum("cement_bag_band", ["1_10", "11_50", "51_200", "over_200", "indeterminate"],
+         note="null when cement_bags_visible is false"),
+    flag("bricks_visible"),
+    flag("sand_or_aggregate_visible"),
+
+    # --- E. signage, text, brands -------------------------------------------
+    flag("text_present", note="any writing at all, legible or not"),
+    flag("signboard_present",
+         note="a board, hoarding, banner or painted shop sign, indoors or out"),
+    # The one field that can carry a real business's identifiers off this
+    # pipeline and into a flat file. The spec's stated default is flag-only for
+    # phone and GST, so the transcription has to honour it too -- otherwise the
+    # rule is enforced on two dedicated booleans and defeated by the free-text
+    # field sitting next to them. Belt and braces: scrub() below strips them
+    # again after the answer comes back.
+    text("signboard_text", max_len=200,
+         note="transcribe the wording exactly, but leave OUT any phone number or GST "
+              "number -- write [phone] or [gst] in their place. Null if none or unreadable"),
+    text("shop_name_text", max_len=60, note="the business name as written; null if not written"),
+    enum("text_language",
+         ["english", "hindi", "bengali", "telugu", "odia", "tamil", "marathi",
+          "gujarati", "other", "mixed"],
+         note="null when text_present is false"),
+    enum("text_legibility", ["legible", "partial", "illegible"],
+         note="null when text_present is false"),
+    items("brands_visible", max_len=40,
+          note="company or brand names you can actually read, verbatim. Never write a brand "
+               "you cannot literally read in the image. Empty list when none"),
+    flag("own_brand_visible", note="Shyam Steel specifically, anywhere in the image"),
+    flag("competitor_brand_visible",
+         note="any other steel or cement brand: Tata, JSW, Jindal, SAIL, Kamdhenu, "
+              "UltraTech, ACC, Ambuja, Dalmia, Ramco, Birla, Bangur, Nuvoco, Prism, "
+              "Panther, Shyam Century, JK"),
+    flag("gst_number_visible", note="presence only -- do NOT transcribe it"),
+    flag("phone_number_visible",
+         note="presence only -- do NOT transcribe it. A toll-free number counts"),
+
+    # --- F. people -----------------------------------------------------------
+    count("people_count", note="0 if nobody is in the picture"),
+    flag("is_selfie", note="held at arm's length, front camera, subject facing the lens"),
+    count("faces_visible_count", note="faces you can see, not people you infer"),
+    enum("people_activity",
+         ["working", "posing_for_camera", "standing_idle", "sitting", "walking", "indeterminate"],
+         note="null when people_count is 0"),
+    items("ppe_observed", ["helmet", "hi_vis_vest", "gloves", "boots", "mask"],
+          note="empty list when nobody is wearing any"),
+    enum("primary_person_gender", ["male", "female", "indeterminate"],
+         note="apparent presentation of the most prominent person; null when people_count is 0"),
+
+    # --- G. capture conditions ----------------------------------------------
+    # These are what make two photographs of one place on one day agree, which
+    # is the signal the fraud check reads when the image vectors are ambiguous.
+    enum("lighting_condition",
+         ["daylight_bright", "daylight_overcast", "indoor_natural", "indoor_artificial",
+          "dusk_dawn", "night_artificial", "dark"], null=False),
+    enum("time_of_day_estimate",
+         ["morning", "midday", "afternoon", "evening", "night", "indeterminate"], null=False,
+         note="from light and shadow direction only"),
+    enum("sky_condition", ["clear", "partly_cloudy", "overcast", "hazy", "not_visible"], null=False),
+    enum("weather_signs", ["dry", "wet_or_rain", "fog", "dusty", "indeterminate"], null=False),
+    enum("ground_surface",
+         ["concrete", "tiled", "soil_earth", "mud", "gravel", "asphalt", "grass",
+          "sand", "indoor_floor", "not_visible"], null=False),
+    flag("vegetation_present"),
+    flag("shadows_visible"),
+
+    # --- H. technical and tamper signals ------------------------------------
+    # The fraud payload. `timestamp_overlay_text` is the highest-value single
+    # field here: it can be compared against the visit record's own timestamp,
+    # and a disagreement is evidence no image vector can produce.
+    enum("image_orientation",
+         ["portrait", "landscape", "rotated_90cw", "rotated_90ccw", "upside_down", "tilted"],
+         null=False),
+    enum("image_quality", ["sharp", "slightly_soft", "blurry", "very_blurry"], null=False),
+    enum("exposure", ["normal", "overexposed", "underexposed", "backlit"], null=False),
+    flag("image_usable", note="false only when there is genuinely nothing to judge"),
+    flag("watermark_present"),
+    text("watermark_text", max_len=60, note="null when watermark_present is false"),
+    flag("timestamp_overlay_present", note="a date or time burned into the pixels"),
+    text("timestamp_overlay_text", max_len=40,
+         note="transcribe the overlay exactly as printed; null when there is none"),
+    flag("rephotograph_suspected",
+         note="this is a photograph of a screen, a monitor or another printed photograph"),
+    flag("mirrored_text_present", note="text reversed left-to-right, the front-camera artefact"),
+
+    # --- I. prose -------------------------------------------------------------
+    text("description", max_len=450, note="2 to 4 sentences of plain prose; never null"),
+]
+
+MODEL_FIELDS = [f["name"] for f in FIELDS]
+FIELD_BY_NAME = {f["name"]: f for f in FIELDS}
+LIST_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "list"]
+INT_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "int"]
+BOOL_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "bool"]
+TEXT_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "text"]
+ENUM_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "enum"]
+
+
+# --- schema and prompt, both generated from FIELDS ---------------------------
+
+
+def build_schema() -> Dict[str, Any]:
+    """The responseSchema. Every field is required; nullability does the rest.
+
+    `required` is what forces the key onto every answer -- that is the whole
+    mechanism for killing presence bias. `nullable` is what lets a field that
+    does not apply say so explicitly instead of going missing.
+    """
+    properties: Dict[str, Any] = {}
+    for spec in FIELDS:
+        kind = spec["kind"]
+        if kind == "enum":
+            node: Dict[str, Any] = {"type": "STRING", "enum": list(spec["values"])}
+        elif kind == "bool":
+            node = {"type": "BOOLEAN"}
+        elif kind == "int":
+            node = {"type": "INTEGER"}
+        elif kind == "list":
+            item: Dict[str, Any] = {"type": "STRING"}
+            if spec["values"]:
+                item["enum"] = list(spec["values"])
+            elif spec.get("max_len"):
+                item["maxLength"] = spec["max_len"]
+            # `maxItems` matters as much as the per-item bound, and its absence
+            # was the actual hole. A repetition loop inside an array emits
+            # schema-legal output at every step -- "SISCON TMT" as item after
+            # item, or "bricks" repeated, since duplicates are valid JSON and
+            # every item is in the allowed set -- so nothing but the token cap
+            # ever stopped it. Bounding the strings closed six doors and left
+            # this one open, which is why maxLength alone recovered 3 of 5.
+            node = {"type": "ARRAY", "items": item, "maxItems": MAX_LIST_ITEMS}
+        else:
+            node = {"type": "STRING"}
+            if spec.get("max_len"):
+                node["maxLength"] = spec["max_len"]
+        if spec["null"]:
+            node["nullable"] = True
+        if spec["note"]:
+            node["description"] = spec["note"]
+        properties[spec["name"]] = node
+
+    return {
+        "type": "OBJECT",
+        "properties": properties,
+        "required": list(MODEL_FIELDS),
+        # Without this the model is free to reorder, and the questionnaire reads
+        # in the order the answers were asked for.
+        "propertyOrdering": list(MODEL_FIELDS),
+    }
+
+
+def render_field_list() -> str:
+    """The field list as the prompt sees it, so the two cannot disagree."""
+    lines = []
+    for spec in FIELDS:
+        kind = spec["kind"]
+        if kind == "enum":
+            shape = "one of: " + ", ".join(spec["values"])
+        elif kind == "bool":
+            shape = "true or false"
+        elif kind == "int":
+            shape = "a whole number"
+        elif kind == "list":
+            shape = ("a list, each item one of: " + ", ".join(spec["values"])) \
+                if spec["values"] else "a list of short strings"
+        else:
+            shape = f"a string, at most {spec['max_len']} characters"
+        nullable = "  [null allowed]" if spec["null"] else ""
+        note = f" -- {spec['note']}" if spec["note"] else ""
+        lines.append(f"- {spec['name']}: {shape}{nullable}{note}")
+    return "\n".join(lines)
+
+
+PROMPT_HEADER = """You are reading one photograph and filling in a fixed set of database fields about it. This is data entry, not description: tens of thousands of photographs are being read the same way, and the answers will be counted and compared, so the same picture must always produce the same answer.
+
+These are geo-tagged photographs submitted by field staff visiting customers of a steel and construction-materials business. Expect construction sites, building-material dealer shops and godowns inside and out, stock of steel bars, cement bags, bricks and sand, shopfronts with signage, selfies taken at the visit, roads and village surroundings -- and occasionally something unrelated, indoors, dark or unreadable.
+
+How to answer:
+
+- Report only what is genuinely visible. Never infer a value to fill a field.
+- Answer every field. A field is never left out.
+- Where a field allows null, use null when the field does not apply to this image, or when you genuinely cannot tell. Do not guess, and do not substitute a plausible-looking value for a null.
+- A true/false field is never null. false means you looked and it is not there.
+- A list field is never null. An empty list means nothing of that kind is in the image.
+- Advertising is not inventory. A poster, banner, hoarding, painted wall, calendar or printed carton showing a brand of cement or steel is signage, not stock. Record it under the brand and signage fields; do not record the advertised material as present unless the physical material itself is in the picture.
+- Text fields are transcriptions. Copy exactly what is written, including a spelling you think is wrong. If you cannot read it, the answer is null, not a guess. Never reconstruct a name, a brand or a number you cannot actually read.
+- Describe people by clothing, posture and activity. Do not identify anyone.
+- Do not transcribe phone numbers or GST numbers anywhere, including inside a signboard transcription. Say only whether one is visible.
+
+The fields:
+
+"""
+
+PROMPT_FOOTER = """
+
+Return JSON with exactly these keys, in this order, and nothing else."""
+
+
+def build_prompt() -> str:
+    return PROMPT_HEADER + render_field_list() + PROMPT_FOOTER
+
+
+PROMPT = build_prompt()
+RESPONSE_SCHEMA = build_schema()
+
+
+# --- redaction ---------------------------------------------------------------
+#
+# The prompt asks the model to leave identifiers out of the transcription. That
+# is an instruction, and instructions are followed most of the time -- which is
+# not the standard a privacy default should be held to when the output is
+# written to a flat file, a CSV and a vector database. So the same rule is
+# applied again in code, where it is not optional.
+
+# 15 characters, fixed shape: 2 state digits, 5 PAN letters, 4 digits, 1 letter,
+# 1 entity digit, "Z", 1 checksum character. Specific enough not to fire on an
+# ordinary word.
+GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z0-9]{2}\b", re.IGNORECASE)
+# Indian mobile numbers are 10 digits opening 6-9, often written with a +91, a
+# leading 0, or spaces and dashes inside. Toll-free numbers open 1800.
+PHONE = re.compile(r"(?:\+?91[\s-]*)?(?:0[\s-]*)?(?:1800|[6-9]\d{2})[\s-]*\d{3}[\s-]*\d{3,5}\b")
+
+
+def scrub(value: str) -> str:
+    """Strip GST and phone numbers out of one transcribed string.
+
+    Placeholders rather than deletion: "GSTIN No.-[gst]" still records that the
+    board carried a registration number, which is the fact worth keeping, while
+    the number itself never lands anywhere it could be joined against.
+    """
+    if not value:
+        return value
+    return PHONE.sub("[phone]", GSTIN.sub("[gst]", value))
+
+
+def scrub_answer(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Apply `scrub` to every free-text field of one answer, in place."""
+    for name in TEXT_FIELDS:
+        current = answer.get(name)
+        if isinstance(current, str):
+            answer[name] = scrub(current)
+    return answer
+
+
+# --- salvage -------------------------------------------------------------------
+
+
+def salvage_json(text: str) -> Optional[Dict[str, Any]]:
+    """Recover the complete fields from an object that was cut off mid-write.
+
+    The last resort, after every temperature has been tried. A truncated answer
+    is not an empty one: the fields are written in `propertyOrdering`, so an
+    answer that died inside `signboard_text` still has every subject, material,
+    people and lighting field before it correctly filled in. Throwing all
+    fifty-odd away because the fifty-first ran long loses far more than it
+    protects, and the caller is told the row is partial either way.
+
+    Returns None only when not even one complete pair survived, which is a real
+    failure rather than a partial one.
+    """
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        pass
+
+    # Walk to the last comma that separates two top-level pairs. Everything
+    # before it is complete by construction; everything after it is the pair
+    # that was still being written when the cap hit.
+    depth, in_string, escaped, cut = 0, False, False, None
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if in_string:
+            if char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+        elif char == "," and depth == 1:
+            cut = index
+
+    if cut is None:
+        return None
+    try:
+        parsed = json.loads(text[:cut] + "}")
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+# --- validation ---------------------------------------------------------------
+
+
+def validate(answer: Dict[str, Any]) -> List[str]:
+    """Complaints about one answer. An empty list means it is well formed.
+
+    Recorded rather than raised: one field of the fifty-odd coming back off-enum
+    is worth knowing about and is not worth throwing the other fifty away for.
+    """
+    problems: List[str] = []
+    for spec in FIELDS:
+        name = spec["name"]
+        if name not in answer:
+            problems.append(f"{name}: missing")
+            continue
+        value = answer[name]
+        if value is None:
+            if not spec["null"]:
+                problems.append(f"{name}: null but not nullable")
+            continue
+        kind = spec["kind"]
+        if kind == "enum" and value not in spec["values"]:
+            problems.append(f"{name}: off-enum {value!r}")
+        elif kind == "bool" and not isinstance(value, bool):
+            problems.append(f"{name}: not a boolean {value!r}")
+        elif kind == "int" and not isinstance(value, int):
+            problems.append(f"{name}: not an integer {value!r}")
+        elif kind == "list":
+            if not isinstance(value, list):
+                problems.append(f"{name}: not a list {value!r}")
+            elif spec["values"]:
+                for entry in value:
+                    if entry not in spec["values"]:
+                        problems.append(f"{name}: off-enum item {entry!r}")
+    return problems
+
+
+# --- coercion ------------------------------------------------------------------
+
+
+def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Force one raw answer into the declared shape, field by field.
+
+    Structured output should make most of this unnecessary. It is here because
+    "should" is not a guarantee the rest of the pipeline can be written against:
+    an off-enum string that reaches Pinecone is a metadata filter that silently
+    never matches, and a `null` in a boolean is a presence bias reintroduced.
+    """
+    out: Dict[str, Any] = {}
+    for spec in FIELDS:
+        name, kind = spec["name"], spec["kind"]
+        value = answer.get(name)
+
+        if kind == "bool":
+            out[name] = _as_bool(value)
+        elif kind == "int":
+            out[name] = _as_int(value, nullable=spec["null"])
+        elif kind == "list":
+            out[name] = _as_list(value, spec.get("values"), spec.get("max_len"))
+        elif kind == "enum":
+            out[name] = _as_enum(value, spec["values"], spec["null"])
+        else:
+            out[name] = _as_text(value, spec.get("max_len"))
+    return scrub_answer(out)
+
+
+_FALSE_WORDS = {"false", "no", "0", "none", "null", ""}
+_NULL_WORDS = {"null", "none", "n/a", "na", ""}
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() not in _FALSE_WORDS
+
+
+def _as_int(value: Any, nullable: bool):
+    if isinstance(value, bool):
+        # A JSON true would otherwise coerce to 1 and read as a real count.
+        return None if nullable else 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None if nullable else 0
+
+
+def _as_list(value: Any, allowed, max_len) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    seen: List[str] = []
+    for entry in value:
+        item = str(entry).strip()
+        if max_len:
+            item = item[:max_len]
+        if allowed:
+            # Snap onto the closed set; anything that does not belong is
+            # dropped, because an unmatchable value is worse than an absent one.
+            item = {v.lower(): v for v in allowed}.get(item.lower(), "")
+        if item and item not in seen:
+            seen.append(item)
+        if len(seen) >= MAX_LIST_ITEMS:
+            break
+    return seen
+
+
+def _as_enum(value: Any, allowed, nullable: bool):
+    if value is None:
+        return None if nullable else allowed[-1]
+    match = {v.lower(): v for v in allowed}.get(str(value).strip().lower())
+    if match is not None:
+        return match
+    # The last member of every enum here is the "indeterminate"/"other" end of
+    # the scale, which is the honest answer for a value we could not place.
+    return None if nullable else allowed[-1]
+
+
+def _as_text(value: Any, max_len):
+    if value is None:
+        return None
+    body = " ".join(str(value).split())
+    if body.lower() in _NULL_WORDS:
+        return None
+    return body[:max_len] if max_len else body

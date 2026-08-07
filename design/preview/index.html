@@ -1,0 +1,119 @@
+<!-- @dsCard group="Overview" -->
+<!doctype html>
+<html lang="en" data-theme="mill">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visit Verification — design system</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+<style>
+  .idx { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--vv-space-3); }
+  .idx a {
+    display: flex; flex-direction: column; gap: var(--vv-space-1);
+    padding: var(--vv-space-5);
+    border: 1px solid var(--vv-border); border-radius: var(--vv-radius-lg);
+    background: var(--vv-surface); color: var(--vv-text); text-decoration: none;
+    transition: border-color var(--vv-transition), background var(--vv-transition);
+  }
+  .idx a:hover { border-color: var(--vv-accent); background: var(--vv-hover); text-decoration: none; }
+  .idx strong { font-size: var(--vv-text-md); }
+  .idx span { font-size: var(--vv-text-xs); color: var(--vv-faint); }
+</style>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Visit Verification</strong>
+  <span>Design system · v2</span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Mill — steel grey</span>
+  <button class="vv-btn" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="pv-body">
+
+  <section class="pv-sect">
+    <h1 class="vv-title">Visit Verification</h1>
+    <p class="pv-sect__note">
+      The reviewer-facing surface over the fraud-detection API. A field visit
+      selfie arrives with a user, a dealer and a GPS fix, and someone has to
+      decide whether it is a real visit. Four screens do that work: put images
+      into the corpus, ask the corpus what it already holds, read back every
+      check that has run, and see what the whole thing cost.
+    </p>
+    <p class="pv-sect__note">
+      One token vocabulary, five themes. Use the switch above to compare them;
+      the choice is one attribute on <code>&lt;html&gt;</code> and has not been
+      made yet.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Screens</h2>
+    <div class="idx">
+      <a href="page-ingest.html"><strong>Ingest</strong><span>POST /main/db/ingest, /main/ingest — window, ceiling, urls.csv</span></a>
+      <a href="page-match.html"><strong>Match</strong><span>POST /main/match — score, evidence pair, 55 metafields</span></a>
+      <a href="page-history.html"><strong>History</strong><span>GET /main/matches — one row per check</span></a>
+      <a href="page-corpus.html"><strong>Corpus</strong><span>GET /main/corpus — what it holds, where the money went</span></a>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Foundations &amp; components</h2>
+    <div class="idx">
+      <a href="foundations.html"><strong>Foundations</strong><span>Five themes, status colour, type, space, control heights</span></a>
+      <a href="components-table.html"><strong>Data table</strong><span>The CSV surface — 10 to 55 columns, and the column picker</span></a>
+      <a href="components-evidence.html"><strong>Evidence</strong><span>Score readout, image pair, candidate rail, mix bars</span></a>
+      <a href="components-controls.html"><strong>Controls</strong><span>Buttons, inputs, segments, toggles, chips, badges, tiles</span></a>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">The four rules</h2>
+    <p class="pv-sect__note">
+      <strong>1. A null is an em dash, never a blank cell.</strong> A field the
+      stored record has no value for was <em>skipped</em>, not disagreed with,
+      and an empty cell reads as the second. This is the rule most likely to be
+      lost when someone writes a new table.
+    </p>
+    <p class="pv-sect__note">
+      <strong>2. Similarity is reported, not judged.</strong> The screen shows
+      the score and, next to it, whether it cleared the threshold — in those
+      words. It never collapses the two into a verdict like "duplicate". The
+      call belongs to the reviewer.
+    </p>
+    <p class="pv-sect__note">
+      <strong>3. A difference is marked, not coloured in.</strong> A cell that
+      differs from the query gets an inset accent rule. Red already means
+      <code>error</code> on an ingest row, and a red cell that only meant
+      "different" would say the wrong thing.
+    </p>
+    <p class="pv-sect__note">
+      <strong>4. Status colour is never decorative.</strong> Green, amber and
+      red mean <code>success</code>, <code>partial</code> and <code>error</code>
+      — and nothing else may use them, which is why they sit outside the theme
+      blocks in <code>tokens.css</code>.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Every option costs something</h2>
+    <p class="pv-sect__note">
+      This product spends money per image, and a control that changes the bill
+      says so where it is. That is why every <code>.vv-toggle</code> has a note
+      under it, and why the cost estimate is always the line directly above the
+      button that would spend it. The estimate is not the screen's own
+      arithmetic: it comes from <code>GET /main/db/links</code>, which prices a
+      window with the same code the <code>max-cost</code> ceiling then enforces.
+    </p>
+  </section>
+
+</div>
+</body>
+</html>

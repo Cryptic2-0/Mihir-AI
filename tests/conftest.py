@@ -91,7 +91,7 @@ class FakeVisionClient:
             equipment=["concrete mixer"],
             materials=["bricks", "sand"],
             activity_level="Moderate",
-            ppe_observed="Partially",
+            ppe_observed=["helmet"],
             model="fake-vision",
             total_tokens=910,
             prompt_tokens=803,

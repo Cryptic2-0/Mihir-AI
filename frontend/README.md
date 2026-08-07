@@ -1,7 +1,7 @@
-# Image Matcher — frontend
+# Visit Verification — frontend
 
-React + Vite UI for the two APIs. Ported from the Claude Design source
-`Image Matcher.dc.html` ("Industry" design system).
+React + Vite UI over the two main APIs. Ported from the Claude Design source
+`Visit Verification.dc.html`.
 
 ```bash
 npm install
@@ -9,48 +9,70 @@ npm run dev       # http://localhost:5173
 ```
 
 The FastAPI service must be running on `http://127.0.0.1:8000` (it already
-allows cross-origin requests). Point elsewhere with `.env`:
+allows cross-origin requests). Point elsewhere either in the header's **API**
+box — which persists — or with `.env`:
 
 ```
-VITE_API_BASE=http://127.0.0.1:8000/api/v1
+VITE_API_BASE=http://127.0.0.1:8000
 ```
 
-## What it does
+The origin, not the `/api/v1` prefix. A pasted `.../api/v1` is trimmed, so
+both work.
 
-Two pages. Ingestion and retrieval never happen in the same request, so the
-corpus only grows when you meant it to.
+## The four screens
 
-| Page | Calls | Writes to the index |
+| Screen | Calls | Writes to the index |
 | --- | --- | --- |
-| **Upload** | `POST /images` (one file) or `POST /images/batch` (several) | yes — that is the point |
-| **Check** | `POST /match` per file, with `store_query=false` | no |
+| **Ingest** | `GET /main/db/links`, `POST /main/db/ingest`, `POST /main/ingest`, `GET /main/urls` | yes — that is the point |
+| **Match** | `POST /main/match` | no, unless *Index this query* is ticked |
+| **History** | `GET /main/matches` | no |
+| **Corpus** | `GET /main/corpus` | no |
 
-**Upload** embeds every file picked and prints one card per result: the
-thumbnail, the `image_id`, the vector width, and the stored link. Failures keep
-their place in the grid with the API's reason.
+**Ingest** has two modes over one panel of options. *Ingest all* reads
+`dealerhistory.selfieimage_s3` through the API's visit-database route, narrowed
+by date range and `post_user`; *Ingest single* posts one link. The estimate
+above the button comes from `GET /main/db/links`, which prices the window with
+the same code the `max-cost` ceiling then enforces — so the number shown before
+the run and the number spent during it cannot drift apart. *Dry run* prices
+without fetching anything. *Reset the index first* asks you to type `DELETE`.
 
-**Check** matches each file against the database and writes nothing — not the
-vector, not even the file. The submitted image is previewed from a local object
-URL, next to the closest stored image with its cosine score and link, plus as
-many runner-ups as the *Runner-ups* box asks for. A hit at or above 0.99 is
-tagged **Already in the database**: perfect matches are shown, not hidden.
+**Match** reports a similarity; it does not return a verdict. The headline is
+the closest score, the rail is every candidate, and the table underneath is the
+argument: all 55 metafields from `app/core/image_fields.py` are available as
+columns, the query is the pinned first row, and a value differing from the
+query's is marked with an accent rule — never recoloured, because red already
+means "duplicate" everywhere else in this app.
 
-Clearing the index has no page; call `DELETE /images?confirm=DELETE` directly.
+**History** folds `matches.csv` from one row per candidate to one row per
+check. A match writes nothing to Pinecone, so that log is the only record it
+happened. Click a row to reopen the check on the Match screen.
+
+**Corpus** counts what the index holds and splits the bill four ways. Every
+number is the API's; nothing is computed here.
 
 ## Layout
 
 ```
-index.html                    Vite entry
-src/main.jsx                  Mounts <App>, imports both stylesheets
-src/App.jsx                   Shell — masthead and the two-page switch
-src/pages/UploadPage.jsx      Page 1 — embed and index
-src/pages/CheckPage.jsx       Page 2 — match, read-only
-src/components/Bits.jsx       Shared frame/link pieces + usePreviews()
-src/api.js                    postForm(): multipart POST + FastAPI `detail` errors
-src/styles/design-system.css  "Industry" tokens and classes, copied verbatim
-src/styles/app.css            Screen styles (the design's <helmet> block + layout)
+index.html                    Vite entry; loads IBM Plex Sans/Mono
+src/main.jsx                  Mounts <App>, imports app.css
+src/App.jsx                   Shell — header, theme switch, API box, screen switch
+src/theme.js                  The five themes. The only file with a hex in it.
+src/api.js                    Every call, and FastAPI `detail` errors surfaced verbatim
+src/lib/fields.js             Which columns exist, in which group, under which label
+src/lib/format.js             One stored value → one cell of text. Nulls are em dashes.
+src/components/Bits.jsx       Section, Field, Stat, Toggle, badges, image frames
+src/components/DataTable.jsx  The table all three screens share
+src/pages/IngestPage.jsx      Screen 1
+src/pages/MatchPage.jsx       Screen 2
+src/pages/HistoryPage.jsx     Screen 3
+src/pages/CorpusPage.jsx      Screen 4
+src/styles/app.css            Base layer + the three fixed verdict colours
 ```
 
-`design-system.css` is a vendored copy of the design project's stylesheet — edit
-it only to re-sync with that project. Screen-specific rules belong in `app.css`,
-which loads second and therefore wins.
+## Themes
+
+Five are shipped and switchable from the header: **Mill**, **Foundry**,
+**Ledger**, **Survey**, **Signal**. The choice has not been made. Nothing
+outside `theme.js` and the verdict block in `app.css` names a colour, so
+picking one is deleting four objects from an array, and reskinning to Shyam
+Steel brand colours later is an edit to one file.

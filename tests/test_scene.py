@@ -6,6 +6,13 @@ import httpx
 import pytest
 
 from app.core.gemini_client import GeminiAPIError
+from app.core.image_fields import (
+    BOOL_FIELDS,
+    LIST_FIELDS,
+    MAX_LIST_ITEMS,
+    MODEL_FIELDS,
+    TEXT_FIELDS,
+)
 from app.core.vision_client import (
     PROMPT,
     GeminiVisionClient,
@@ -38,7 +45,7 @@ def test_ingest_probes_the_scene_and_reports_it(client, fake_vision):
     assert scene["equipment"] == ["concrete mixer"]
     assert scene["materials"] == ["bricks", "sand"]
     assert scene["activity_level"] == "Moderate"
-    assert scene["ppe_observed"] == "Partially"
+    assert scene["ppe_observed"] == ["helmet"]
 
 
 def test_scene_lands_on_the_image_vector_metadata(client, fake_store):
@@ -81,7 +88,7 @@ def test_scene_text_is_what_gets_embedded(client, fake_gemini):
     text, task_type = fake_gemini.text_calls[-1]
     assert text == (
         "Scene: Building Construction. Construction state: Masonry. "
-        "People visible: 2 people. Activity level: Moderate. PPE observed: Partially. "
+        "People visible: 2 people. Activity level: Moderate. PPE observed: helmet. "
         "Equipment: concrete mixer. Materials: bricks, sand. "
         "Workers laying brick on an unfinished two-storey structure."
     )
@@ -268,20 +275,39 @@ def test_fraud_check_reports_the_scene(fraud_client):
 def test_schema_covers_every_question_the_prompt_asks():
     schema = build_schema()
 
-    assert schema["required"] == [
-        "people_count", "scene", "construction_state", "summary",
-        "equipment", "materials", "activity_level", "ppe_observed",
-    ]
+    # `required` on every field is the whole mechanism for killing presence
+    # bias: it forces the key onto every answer, so a blank means blank rather
+    # than "the model did not think this worth mentioning".
+    assert schema["required"] == MODEL_FIELDS
+    assert schema["propertyOrdering"] == MODEL_FIELDS
+    assert set(schema["properties"]) == set(MODEL_FIELDS)
+
+    # Enums, so a near-miss like "Dealer Shop" can never be returned and then
+    # miss an exact-match Pinecone filter.
+    assert "dealer_shop_exterior" in schema["properties"]["primary_subject"]["enum"]
     assert schema["properties"]["people_count"]["type"] == "INTEGER"
-    # Enums, so a near-miss like "Building construction" can never be returned
-    # and then miss an exact-match Pinecone filter.
-    assert "Building Construction" in schema["properties"]["scene"]["enum"]
-    assert "Cannot Determine" in schema["properties"]["ppe_observed"]["enum"]
-    # Every choice the prompt offers has to be answerable under the schema.
-    for line in PROMPT.splitlines():
-        option = line.strip().lstrip("- ").strip()
-        if option in ("Site Preparation", "Road Paving", "Warehouse", "Partially"):
-            assert any(option in prop.get("enum", []) for prop in schema["properties"].values())
+    assert schema["properties"]["steel_visible"]["type"] == "BOOLEAN"
+    assert schema["properties"]["materials_present"]["type"] == "ARRAY"
+
+    # A presence flag is never nullable: separating absent from unstated is its
+    # entire job, and a null reintroduces the bias it exists to remove.
+    for name in BOOL_FIELDS:
+        assert "nullable" not in schema["properties"][name], name
+    # Every place the model can emit free text is bounded *structurally*, in
+    # the schema, not trimmed afterwards -- by then the tokens are spent and a
+    # runaway has already cut the JSON off mid-string.
+    assert schema["properties"]["signboard_text"]["maxLength"] == 200
+    for name in TEXT_FIELDS:
+        assert schema["properties"][name].get("maxLength"), name
+    # Arrays need the count bounded as well as the items. A loop emitting
+    # "bricks" over and over is schema-legal at every step: duplicates are valid
+    # JSON and each item is in the enum. Only maxItems stops it.
+    for name in LIST_FIELDS:
+        assert schema["properties"][name].get("maxItems"), name
+
+    # Every field the prompt lists has to be answerable under the schema.
+    asked = {line[2:].split(":", 1)[0] for line in PROMPT.splitlines() if line.startswith("- ")}
+    assert set(MODEL_FIELDS) <= asked
 
 
 def _parse(body):
@@ -295,14 +321,37 @@ def _candidate(text, **extra):
 
 
 ANSWER = {
+    "primary_subject": "construction_site",
+    "setting": "outdoor",
+    "locale": "semi_urban",
+    "subject_confidence": "high",
+    "construction_present": True,
+    "construction_stage": "structural_frame",
+    "equipment_present": ["mixer", "ladder"],
+    "work_activity": "active_work",
+    "materials_present": ["tmt_bars_rods", "sand"],
+    "steel_visible": True,
+    "steel_form": "tmt_bars",
+    "steel_quantity_band": "several_bundles",
+    "text_present": True,
+    "signboard_present": True,
+    "signboard_text": "SHYAM STEEL DEALER",
+    "brands_visible": ["Shyam Steel"],
+    "own_brand_visible": True,
     "people_count": 3,
-    "scene": "Road Construction",
-    "construction_state": "Road Paving",
-    "summary": "A crew paves a stretch of road.",
-    "equipment": ["roller", "paver"],
-    "materials": ["asphalt"],
-    "activity_level": "High",
-    "ppe_observed": "Yes",
+    "is_selfie": False,
+    "faces_visible_count": 2,
+    "people_activity": "working",
+    "ppe_observed": ["helmet", "gloves"],
+    "lighting_condition": "daylight_bright",
+    "time_of_day_estimate": "midday",
+    "sky_condition": "clear",
+    "ground_surface": "soil_earth",
+    "image_orientation": "landscape",
+    "image_quality": "sharp",
+    "exposure": "normal",
+    "image_usable": True,
+    "description": "A crew works on the frame of a two-storey building.",
 }
 
 
@@ -318,32 +367,63 @@ def test_parse_reads_the_structured_answer():
             "candidatesTokenCount": 230, "thoughtsTokenCount": 0,
         },
     })
+    # The whole questionnaire is kept...
+    assert scene.fields["primary_subject"] == "construction_site"
+    assert scene.fields["steel_quantity_band"] == "several_bundles"
+    assert scene.fields["own_brand_visible"] is True
+    # ...and a field the answer left out still gets a value, because `required`
+    # means a missing key is the model's mistake, not a third kind of answer.
+    assert scene.fields["watermark_present"] is False
+    assert scene.fields["watermark_text"] is None
+
+    # The eight legacy names are aliases into it, not a second reading.
     assert scene.people_count == 3
-    assert scene.scene == "Road Construction"
-    assert scene.construction_state == "Road Paving"
-    assert scene.summary == "A crew paves a stretch of road."
-    assert scene.equipment == ["roller", "paver"]
-    assert scene.materials == ["asphalt"]
-    assert scene.activity_level == "High"
-    assert scene.ppe_observed == "Yes"
+    assert scene.scene == "construction_site"
+    assert scene.construction_state == "structural_frame"
+    assert scene.summary == "A crew works on the frame of a two-storey building."
+    assert scene.equipment == ["mixer", "ladder"]
+    assert scene.materials == ["tmt_bars_rods", "sand"]
+    assert scene.activity_level == "active_work"
+    assert scene.ppe_observed == ["helmet", "gloves"]
     assert (scene.total_tokens, scene.prompt_tokens, scene.output_tokens) == (1580, 1350, 230)
 
 
 def test_parse_snaps_a_near_miss_label_onto_the_allowed_set():
     """A value outside the enum would miss every exact-match metadata filter."""
-    scene = _parse(_answer(scene="building construction", activity_level="medium"))
+    scene = _parse(_answer(primary_subject="Construction_Site", ground_surface="tarmac"))
 
-    assert scene.scene == "Building Construction"
-    assert scene.activity_level == "None"
+    assert scene.fields["primary_subject"] == "construction_site"
+    # Unplaceable, and the field forbids null, so it lands on the honest end of
+    # the scale rather than on a value that was never observed.
+    assert scene.fields["ground_surface"] == "not_visible"
+
+
+def test_parse_drops_an_item_that_is_not_in_the_enum():
+    """An off-enum list item is unmatchable, which is worse than absent."""
+    scene = _parse(_answer(materials_present=["bricks", "unicorns", "sand"]))
+
+    assert scene.fields["materials_present"] == ["bricks", "sand"]
 
 
 def test_parse_bounds_a_runaway_list():
     """Observed live: a model looped and emitted 700+ array entries of its own
     reasoning. Unbounded, that all lands in the metadata."""
-    scene = _parse(_answer(equipment=["crane", "crane", "excavator"] + [f"item-{i}" for i in range(99)]))
+    scene = _parse(_answer(brands_visible=["Tata", "Tata", "ACC"] + [f"item-{i}" for i in range(99)]))
 
-    assert scene.equipment[:3] == ["crane", "excavator", "item-0"]
-    assert len(scene.equipment) == 15
+    assert scene.fields["brands_visible"][:3] == ["Tata", "ACC", "item-0"]
+    assert len(scene.fields["brands_visible"]) == MAX_LIST_ITEMS
+
+
+def test_parse_never_lets_an_identifier_through_a_transcription():
+    """The prompt asks for this. The prompt is an instruction, not a guarantee,
+    and the answer is written to a CSV, a vector store and a flat file."""
+    scene = _parse(_answer(
+        signboard_text="KUNDAN TRADERS GSTIN No.-09EKPPK5854F1Z5 Mob. 9835000000",
+    ))
+
+    assert "09EKPPK5854F1Z5" not in scene.fields["signboard_text"]
+    assert "9835000000" not in scene.fields["signboard_text"]
+    assert "KUNDAN TRADERS" in scene.fields["signboard_text"]
 
 
 def test_parse_coerces_a_nonsense_people_count():
@@ -399,7 +479,13 @@ async def test_request_payload_matches_the_shape_verified_against_the_live_model
     # an invalid argument" and wants thinkingLevel instead.
     assert config["thinkingConfig"] == {"thinkingBudget": 0}
     assert config["responseMimeType"] == "application/json"
-    assert config["responseSchema"]["properties"]["summary"] == {"type": "STRING"}
+    assert config["responseSchema"]["required"] == MODEL_FIELDS
+    # The same picture has to produce the same row, or the answers cannot be
+    # counted or compared across a re-run.
+    assert config["temperature"] == 0.0
+    # A ceiling, not a reservation: a call capped here that uses 1,343 tokens
+    # bills 1,343. It exists so a long answer is never cut off mid-JSON.
+    assert config["maxOutputTokens"] == 2000
 
 
 @pytest.mark.parametrize("setting,expected", [
@@ -425,6 +511,176 @@ async def test_thinking_setting_maps_onto_the_right_field(setting, expected):
         await client.close()
 
     assert seen["body"]["generationConfig"].get("thinkingConfig") == expected
+
+
+async def test_a_truncated_answer_is_retried_hotter_and_the_waste_is_billed():
+    """The one failure a different temperature is known to fix.
+
+    At temperature 0 the decoder can fall into a repetition loop inside a free
+    text field and run to the output cap, so the JSON is cut off. Measured on a
+    live 50-image run: 5 images, each burning the full 10,000-token cap.
+    """
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body["generationConfig"]["temperature"])
+        if len(calls) == 1:
+            return httpx.Response(200, json={
+                "candidates": [{"content": {"parts": [{"text": '{"primary_sub'}]},
+                                "finishReason": "MAX_TOKENS"}],
+                "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 10000},
+            })
+        return httpx.Response(200, json={
+            **_answer(),
+            "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 600},
+        })
+
+    client = GeminiVisionClient()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        scene = await client.analyse_image(b"raw-png-bytes")
+    finally:
+        await client.close()
+
+    assert calls == [0.0, 0.5]
+    assert scene.fields["primary_subject"] == "construction_site"
+    # Both attempts are on the bill. Google charges for the runaway whether or
+    # not we could parse it, and a total that omits it understates the run.
+    assert scene.prompt_tokens == 4800
+    assert scene.output_tokens == 10600
+
+
+async def test_a_probe_that_fails_every_rung_still_reports_what_it_spent():
+    def handler(request):
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"parts": [{"text": '{"primary_sub'}]},
+                            "finishReason": "MAX_TOKENS"}],
+            "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 10000},
+        })
+
+    client = GeminiVisionClient()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(GeminiAPIError) as exc:
+            await client.analyse_image(b"raw-png-bytes")
+    finally:
+        await client.close()
+
+    # Both rungs tried, both answers thrown away, both answers paid for. This
+    # body has no complete pair in it, so there is nothing to salvage either.
+    assert exc.value.usage["candidatesTokenCount"] == 20000
+
+
+async def test_an_answer_that_truncates_at_every_rung_is_salvaged_not_lost():
+    """The fields come back in a fixed order, so an answer that died inside a
+    transcription still has everything before it correctly filled in. Throwing
+    fifty good fields away because the fifty-first ran long is the worse trade."""
+    body = json.dumps(ANSWER)
+    # Cut it off *inside* the value of `signboard_text`, which is where a
+    # non-Latin transcription actually runs away.
+    cut = body[:body.index('"signboard_text"') + len('"signboard_text": "SHYAM')]
+    assert not cut.endswith('"')  # genuinely mid-string, not on a boundary
+
+    def handler(request):
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"parts": [{"text": cut}]},
+                            "finishReason": "MAX_TOKENS"}],
+            "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 2000},
+        })
+
+    client = GeminiVisionClient()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        scene = await client.analyse_image(b"raw-png-bytes")
+    finally:
+        await client.close()
+
+    assert scene.truncated is True
+    assert scene.answer_temperature == 0.5
+    # Everything written before the cut survived.
+    assert scene.fields["primary_subject"] == "construction_site"
+    assert scene.fields["materials_present"] == ["tmt_bars_rods", "sand"]
+    assert scene.fields["steel_visible"] is True
+    assert scene.fields["text_present"] is True
+    # Everything after it was never written. A nullable field says so...
+    assert scene.fields["signboard_text"] is None
+    assert scene.fields["description"] is None
+    # ...but a field that forbids null cannot, and falls back to its default.
+    # `people_count` reads 0 here and a genuine empty photograph also reads 0,
+    # which is precisely the presence bias this schema exists to remove. That
+    # is why `truncated` is recorded: nothing downstream may count a partial
+    # row's unwritten fields as observations.
+    assert scene.fields["people_count"] == 0
+    assert scene.truncated is True
+    # Both attempts billed.
+    assert scene.output_tokens == 4000
+
+
+def test_salvage_gives_up_when_nothing_complete_survived():
+    from app.core.image_fields import salvage_json
+
+    assert salvage_json('{"primary_sub') is None
+    assert salvage_json("") is None
+    # A whole object needs no repair.
+    assert salvage_json('{"a": 1}') == {"a": 1}
+    # A cut inside a nested array drops that array, not the fields before it.
+    assert salvage_json('{"a": 1, "b": ["x", "y') == {"a": 1}
+    # A comma inside a string is not a field separator.
+    assert salvage_json('{"a": "x, y", "b": "unfin') == {"a": "x, y"}
+    # Nor is an escaped quote a string terminator.
+    assert salvage_json('{"a": "he said \\"hi\\", ok", "b": "unfin') == {"a": 'he said "hi", ok'}
+
+
+async def test_a_schema_the_model_rejects_is_retried_without_the_array_bound():
+    """`maxItems` is documented on Gemini's Schema type but unverified against
+    2.5-flash. If it were wrong, every ingest would 400 -- not just the images
+    the bound protects -- so the client gives the bound up rather than the run."""
+    seen = []
+
+    def handler(request):
+        schema = json.loads(request.content)["generationConfig"]["responseSchema"]
+        seen.append("maxItems" in json.dumps(schema))
+        if seen[-1]:
+            return httpx.Response(400, json={"error": {"message": "Invalid JSON payload"}})
+        return httpx.Response(200, json=_answer())
+
+    client = GeminiVisionClient()
+    client.max_retries = 0
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        scene = await client.analyse_image(b"raw-png-bytes")
+    finally:
+        await client.close()
+
+    assert seen == [True, False]
+    assert scene.fields["primary_subject"] == "construction_site"
+    # Given up structurally, still enforced on the way in.
+    assert client.schema["properties"]["brands_visible"].get("maxItems") is None
+    runaway = _parse(_answer(brands_visible=[f"b{i}" for i in range(50)]))
+    assert len(runaway.fields["brands_visible"]) == MAX_LIST_ITEMS
+
+
+async def test_a_400_is_not_retried_hotter():
+    """Only truncation is temperature's to fix; everything else is final."""
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content)["generationConfig"]["temperature"])
+        return httpx.Response(400, json={"error": {"message": "invalid argument"}})
+
+    client = GeminiVisionClient()
+    client.max_retries = 0
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(GeminiAPIError):
+            await client.analyse_image(b"raw-png-bytes")
+    finally:
+        await client.close()
+
+    # Two calls, both at 0.0: the second is the schema fallback giving up
+    # `maxItems`, not a hotter rung. A 400 that survives that is final.
+    assert calls == [0.0, 0.0]
 
 
 async def test_vision_errors_never_contain_the_api_key():

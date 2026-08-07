@@ -29,14 +29,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.links import image_url, viewable_url
 from app.config import get_settings
+from app.core.budget import Budget
 from app.core.costing import IMAGE_EMBED_TOKENS, Usage
 from app.core.image_fetch import ImageFetchError, fetch_image, parse_urls
+from app.core.image_fields import FIELDS
 from app.core.image_store import InvalidImageIdError, content_id, validate_image_id
 from app.core.uploads import UploadValidationError, validate_image
+from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
+    CorpusReport,
+    DbIngestResponse,
     EmbedResponse,
     EmbedResult,
     IngestRecord,
@@ -44,11 +50,13 @@ from app.models.schemas import (
     MatchedImageRef,
     MatchRecord,
     MatchRecordsResponse,
+    MixSlice,
     QueryImageRef,
     SceneComparison,
     UrlRecord,
     UrlRecordsResponse,
     UsageReport,
+    VisitLinksResponse,
 )
 from app.services.embedding_service import EmbeddingService, get_embedding_service, usage_report
 
@@ -126,6 +134,20 @@ def ingest_record(metadata: Optional[Dict[str, Any]]) -> Optional[IngestRecord]:
     )
 
 
+def _as_usage(report: Optional[UsageReport]) -> Usage:
+    """A reported usage back as a `Usage`, so it can be added to another one."""
+    if report is None:
+        return Usage(estimated=False)
+    return Usage(
+        vision_input_tokens=report.vision_input_tokens,
+        vision_output_tokens=report.vision_output_tokens,
+        vision_thought_tokens=report.vision_thought_tokens,
+        image_embed_tokens=report.image_embed_tokens,
+        scene_embed_tokens=report.scene_embed_tokens,
+        estimated=report.estimated,
+    )
+
+
 def _batch_usage(results: List[EmbedResult]) -> UsageReport:
     """Add up what a batch cost, so the caller does not have to.
 
@@ -178,6 +200,19 @@ async def ingest(
     metadata: str = Form(
         default="{}", description="Optional JSON object, applied to every image in the request"
     ),
+    scene: Optional[bool] = Form(
+        default=None,
+        json_schema_extra={"default": get_settings().scene_analysis_enabled},
+        description="Read each image's scene with the vision probe; defaults to "
+                    "SCENE_ANALYSIS_ENABLED. False is the vector-only path, about "
+                    "one fifteenth of the cost. It can only switch the probe off.",
+    ),
+    store_files: Optional[bool] = Form(
+        default=None,
+        json_schema_extra={"default": get_settings().store_image_files},
+        description="Keep a local copy of the bytes as well as the link; "
+                    "defaults to STORE_IMAGE_FILES",
+    ),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
     """Download images from URLs and store them in the vector database.
@@ -204,6 +239,7 @@ async def ingest(
     """
     settings = get_settings()
     base_metadata = _parse_json_object(metadata, "metadata")
+    keep_files = settings.store_image_files if store_files is None else store_files
 
     try:
         links = parse_urls(urls)
@@ -265,14 +301,13 @@ async def ingest(
                 image_id=ids[index],
                 metadata=item_metadata,
                 # The URL is the copy. Nothing is written to our disk unless
-                # STORE_IMAGE_FILES says otherwise.
-                store_file=settings.store_image_files,
+                # STORE_IMAGE_FILES -- or this request -- says otherwise.
+                store_file=keep_files,
+                with_scene=scene,
             )
             result.source_url = url
             if result.status == "success":
-                result.url = (
-                    image_url(request, result.image_id) if settings.store_image_files else url
-                )
+                result.url = image_url(request, result.image_id) if keep_files else url
             await service.record_url(
                 url,
                 result,
@@ -332,6 +367,12 @@ async def match(
         description="Also compare what the vision model reads in each image; "
                     "defaults to MATCH_COMPARE_SCENE. Costs one extra model call.",
     ),
+    index_query: bool = Form(
+        default=False,
+        description="Also add the query image to the corpus, so the search doubles "
+                    "as ingestion. Off by default: a match is a read, and a caller "
+                    "asking what the corpus holds has not asked to change it.",
+    ),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
     """Find what the database holds that looks like the image at this URL.
@@ -341,6 +382,12 @@ async def match(
     answers exist only for the length of the request; they are compared against
     the stored vectors and discarded, and the URL is not added to the URL log,
     because nothing was ingested from it.
+
+    Unless `index_query` is set, which makes the search double as ingestion:
+    the query is indexed *after* the search has run, so it cannot be its own
+    match, and it then appears in the URL log like any other ingest. That costs
+    a second reading of the same image, because what is stored has to be what
+    ingestion would have stored rather than a by-product of a comparison.
 
     The check itself *is* recorded: one row per candidate in the match log, under
     the `match_id` this response returns. See `GET /main/matches`.
@@ -429,6 +476,32 @@ async def match(
 
     refs = [await to_ref(hit) for hit in hits]
 
+    # After the search, never before: a query indexed first would be returned
+    # as its own nearest neighbour at a score of 1.0, and every later candidate
+    # would be pushed one place down the list the caller asked to see.
+    indexed_as = None
+    if index_query:
+        ingested = await service.ingest_image(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            metadata={"source_url": link, "source": "match"},
+            store_file=settings.store_image_files,
+        )
+        ingested.source_url = link
+        await service.record_url(
+            link,
+            ingested,
+            size_bytes=len(image_bytes),
+            mime_type=mime_type,
+            metadata={
+                "source_url": link,
+                "source": "match",
+                "content_sha256": content_id(image_bytes, prefix="sha")[4:],
+            },
+        )
+        usage = usage + _as_usage(ingested.usage)
+        indexed_as = ingested.image_id if ingested.status == "success" else None
+
     # The threshold is read against the image-vector score, not the blended
     # one: that is the number the corpus was calibrated on, and it is the one
     # that answers "is this the same photograph".
@@ -451,6 +524,13 @@ async def match(
             f"No highly similar image in the database: the closest scored "
             f"{best_score:.4f}, below the threshold of {bar:.2f}. "
             f"{len(rest)} nearest candidate(s) listed as alternatives."
+        )
+
+    if index_query:
+        message += (
+            f" The query was also indexed, as {indexed_as}."
+            if indexed_as
+            else " Indexing the query was asked for but failed; nothing was added."
         )
 
     report = usage_report(usage, settings)
@@ -482,6 +562,7 @@ async def match(
         ranked_by=ranked_by,
         total_candidates=len(refs),
         match_id=match_id,
+        query_indexed=indexed_as is not None,
         usage=report,
     )
 
@@ -648,3 +729,390 @@ async def matches_schema(service: EmbeddingService = Depends(get_embedding_servi
         media_type="application/sql",
         headers={"Content-Disposition": 'attachment; filename="matches_schema.sql"'},
     )
+
+
+# --- ingesting straight from the visit database ------------------------------
+
+
+def _window(
+    date_from: Optional[str],
+    date_to: Optional[str],
+    post_user: Optional[str],
+    limit: int,
+    with_scene: bool,
+    total: int,
+    settings,
+) -> VisitLinksResponse:
+    """The window, the count in it, and what ingesting it would cost."""
+    budget = Budget(0.0, settings, with_scene=with_scene)
+    selected = min(total, limit) if limit > 0 else total
+    per_image = budget.expected_image
+    return VisitLinksResponse(
+        total=total,
+        selected=selected,
+        limit=limit,
+        date_from=date_from or None,
+        date_to=date_to or None,
+        post_user=(post_user or "").strip() or None,
+        scene=with_scene,
+        expected_cost_usd=round(per_image * selected, 6),
+        worst_case_cost_usd=round(budget.worst_case_image * selected, 6),
+        cost_per_image_usd=round(per_image, 8),
+    )
+
+
+def _visit_db_or_503():
+    """The visit database handle, or the reason there isn't one.
+
+    A missing DB_HOST and an unreachable host are both 503 rather than 500:
+    the service itself is fine, and the screen that asks this question can say
+    so and fall back to ingesting single URLs.
+    """
+    try:
+        return get_visit_db()
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+def _checked_dates(date_from: Optional[str], date_to: Optional[str]) -> None:
+    """Reject a malformed date here, so it is a 400 and not an empty window."""
+    for value, field in ((date_from, "date_from"), (date_to, "date_to")):
+        if value:
+            try:
+                window_date(value, field)
+            except VisitDatabaseError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get("/db/links", response_model=VisitLinksResponse, tags=["Main API 1 - Ingest"])
+async def db_links(
+    date_from: Optional[str] = Query(None, description="Earliest visit date, YYYY-MM-DD, inclusive"),
+    date_to: Optional[str] = Query(None, description="Latest visit date, YYYY-MM-DD, inclusive"),
+    post_user: Optional[str] = Query(None, description="One field user; blank for every user"),
+    limit: int = Query(250, ge=0, le=100000, description="Cap on how many would be ingested"),
+    scene: Optional[bool] = Query(
+        None, description="Price the run with the vision probe; defaults to SCENE_ANALYSIS_ENABLED"
+    ),
+):
+    """How many selfie links match this window, and what ingesting them costs.
+
+    The number the Ingest screen shows before anything is spent, and the
+    estimate under it. Nothing is fetched, no model is called: this is one
+    `COUNT(*)` against the visit database.
+
+    Only the count crosses the boundary. The window is expressed in columns the
+    caller already knows the values of -- the date they picked and the user they
+    typed -- so naming them in the query returns no visit data, only a number.
+    """
+    settings = get_settings()
+    _checked_dates(date_from, date_to)
+    db = _visit_db_or_503()
+    with_scene = settings.scene_analysis_enabled if scene is None else scene
+
+    try:
+        total = await asyncio.to_thread(db.count, date_from, date_to, post_user)
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    return _window(date_from, date_to, post_user, limit, with_scene, total, settings)
+
+
+@router.post("/db/ingest", response_model=DbIngestResponse, tags=["Main API 1 - Ingest"])
+async def db_ingest(
+    request: Request,
+    date_from: Optional[str] = Form(default=None, description="Earliest visit date, YYYY-MM-DD"),
+    date_to: Optional[str] = Form(default=None, description="Latest visit date, YYYY-MM-DD"),
+    post_user: Optional[str] = Form(default=None, description="One field user; blank for all"),
+    limit: int = Form(default=250, ge=1, le=100000, description="How many of the newest to ingest"),
+    max_cost: float = Form(
+        default=0.50,
+        ge=0.0,
+        description="Dollar ceiling for this run. The worst case of each image is reserved "
+                    "before it is dispatched, so the run stops with budget to spare rather "
+                    "than discovering the overrun afterwards. 0 means no ceiling.",
+    ),
+    concurrency: Optional[int] = Form(
+        default=None, ge=1, le=64, description="Images in flight at once; defaults to BATCH_CONCURRENCY"
+    ),
+    scene: Optional[bool] = Form(
+        default=None, description="Run the vision probe; defaults to SCENE_ANALYSIS_ENABLED"
+    ),
+    store_files: Optional[bool] = Form(
+        default=None, description="Keep a local copy too; defaults to STORE_IMAGE_FILES"
+    ),
+    dry_run: bool = Form(
+        default=False, description="Read the links and price them. No model calls, no writes."
+    ),
+    reset: bool = Form(
+        default=False, description="Empty both Pinecone namespaces before the run"
+    ),
+    reset_confirm: str = Form(
+        default="",
+        description='Must be the literal "DELETE" when `reset` is set. Wiping the index is '
+                    'not something a mis-ticked checkbox should be able to do.',
+    ),
+    metadata: str = Form(default="{}", description="Optional JSON object, applied to every image"),
+    service: EmbeddingService = Depends(get_embedding_service),
+):
+    """Ingest the newest visit selfies straight out of the visit database.
+
+    The same run `scripts/ingest_from_db.py` performs, reachable from the
+    screen that prices it -- and priced by the same code, so the estimate shown
+    before the button and the ceiling enforced after it cannot disagree.
+
+    **The ceiling is the point.** `max_cost` reserves each image's *worst* case
+    before dispatching it: two vision calls at the output cap, because a
+    truncated answer is retried and Google bills the discarded one. A run that
+    hits the ceiling stops and reports `stopped_early` with the number it did
+    not attempt, rather than overrunning by however many were already in flight.
+
+    `dry_run` reads the links and prices them without fetching an image or
+    calling a model. It is the honest way to answer "what would this cost", and
+    it is what the Ingest screen's dry-run checkbox sends.
+    """
+    settings = get_settings()
+    _checked_dates(date_from, date_to)
+    base_metadata = _parse_json_object(metadata, "metadata")
+    with_scene = settings.scene_analysis_enabled if scene is None else scene
+    keep_files = settings.store_image_files if store_files is None else store_files
+    lanes = concurrency or settings.batch_concurrency
+
+    if reset and reset_confirm != "DELETE":
+        raise HTTPException(
+            status_code=400,
+            detail='Set reset_confirm to "DELETE" to empty the index. This cannot be undone.',
+        )
+    if reset and dry_run:
+        raise HTTPException(
+            status_code=400,
+            detail="A dry run writes nothing, so it cannot also reset the index.",
+        )
+
+    db = _visit_db_or_503()
+    try:
+        total = await asyncio.to_thread(db.count, date_from, date_to, post_user)
+        links = await asyncio.to_thread(db.latest_urls, limit, date_from, date_to, post_user)
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    window = _window(date_from, date_to, post_user, limit, with_scene, total, settings)
+    budget = Budget(max_cost, settings, with_scene=with_scene)
+
+    if not links:
+        return DbIngestResponse(
+            dry_run=dry_run,
+            window=window,
+            message="No links match this window.",
+            usage=UsageReport(estimated=False),
+        )
+
+    if dry_run:
+        admits = budget.affordable(len(links))
+        return DbIngestResponse(
+            dry_run=True,
+            window=window,
+            urls=links,
+            skipped=len(links) - admits,
+            stopped_early=admits < len(links),
+            usage=UsageReport(estimated=True),
+            message=(
+                f"{len(links)} link(s) would be ingested at about "
+                f"${budget.expected_image * len(links):.4f} "
+                f"(${budget.expected_image:.6f}/image, from 100 measured images); "
+                f"worst case ${budget.worst_case_image * len(links):.4f}."
+                + (
+                    f" The ${max_cost:.2f} ceiling admits about {admits}, so the run "
+                    f"would stop early."
+                    if admits < len(links)
+                    else ""
+                )
+            ),
+        )
+
+    reset_done = False
+    if reset:
+        from app.core.vector_store import get_scene_vector_store, get_vector_store
+
+        # The CSV logs are deliberately left alone. Wiping the index is a
+        # decision about what the matcher can see; the logs are the record of
+        # what was done, and a record deleted whenever the thing it describes is
+        # rebuilt is not a record.
+        await run_in_threadpool(get_vector_store().clear)
+        await run_in_threadpool(get_scene_vector_store().clear)
+        reset_done = True
+
+    semaphore = asyncio.Semaphore(lanes)
+    skipped = 0
+    results: List[EmbedResult] = []
+    lock = asyncio.Lock()
+
+    async def process(index: int, url: str) -> Optional[Tuple[int, EmbedResult]]:
+        nonlocal skipped
+        async with semaphore:
+            # Claimed inside the lane, not before it: a reservation taken while
+            # the coroutine is still queued would hold budget that nothing is
+            # spending, and the ceiling would admit fewer images than it can
+            # afford.
+            async with lock:
+                if budget.stopped or not budget.reserve():
+                    budget.stopped = True
+                    skipped += 1
+                    return None
+
+            item_metadata = dict(base_metadata)
+            item_metadata["source_url"] = url
+            item_metadata.setdefault("source", "visit_db")
+
+            try:
+                image_bytes, mime_type = await _load_url(url)
+            except UploadValidationError as exc:
+                async with lock:
+                    budget.release()
+                failed = EmbedResult(
+                    image_id=url.split("?", 1)[0].rsplit("/", 1)[-1] or f"url-{index}",
+                    status="error",
+                    source_url=url,
+                    message=str(exc),
+                )
+                await service.record_url(url, failed, metadata=item_metadata)
+                return index, failed
+
+            result = await service.ingest_image(
+                image_bytes=image_bytes,
+                mime_type=mime_type,
+                metadata=item_metadata,
+                store_file=keep_files,
+                with_scene=with_scene,
+            )
+            result.source_url = url
+            if result.status == "success":
+                result.url = image_url(request, result.image_id) if keep_files else url
+
+            async with lock:
+                budget.record(_as_usage(result.usage))
+
+            await service.record_url(
+                url,
+                result,
+                size_bytes=len(image_bytes),
+                mime_type=mime_type,
+                metadata={
+                    **item_metadata,
+                    "content_sha256": content_id(image_bytes, prefix="sha")[4:],
+                },
+            )
+            return index, result
+
+    done = await asyncio.gather(*(process(i, url) for i, url in enumerate(links)))
+    results = [result for _, result in sorted((d for d in done if d), key=lambda row: row[0])]
+
+    succeeded = sum(1 for r in results if r.status == "success")
+    spent = _batch_usage(results)
+    message = (
+        f"{succeeded} of {len(results)} attempted image(s) indexed for "
+        f"${spent.cost_usd:.4f}."
+    )
+    if skipped:
+        message += (
+            f" The ${max_cost:.2f} ceiling stopped the run with {skipped} link(s) "
+            f"unattempted."
+        )
+    if reset_done:
+        message = "Index emptied first. " + message
+
+    return DbIngestResponse(
+        dry_run=False,
+        reset=reset_done,
+        window=window,
+        urls=links,
+        results=results,
+        total_processed=succeeded,
+        total_failed=len(results) - succeeded,
+        stopped_early=skipped > 0,
+        skipped=skipped,
+        usage=spent,
+        message=message,
+    )
+
+
+# --- the corpus, in aggregate ------------------------------------------------
+
+
+@router.get("/corpus", response_model=CorpusReport, tags=["Main API 1 - Ingest"])
+async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
+    """What the index holds, and what putting it there cost.
+
+    Two questions the Corpus screen asks: what are these pictures *of*
+    (`primary_subject`, most common first) and where did the money go (the four
+    billable lines, largest first). Both are read off the scene CSV, which is
+    the readable copy of every vector; Pinecone cannot answer either without
+    downloading the corpus.
+    """
+    settings = get_settings()
+    rows = await service.scene_records()
+
+    subjects: Dict[str, int] = {}
+    totals = Usage(estimated=False)
+    for row in rows:
+        subject = (row.get("primary_subject") or "").strip() or "unknown"
+        subjects[subject] = subjects.get(subject, 0) + 1
+        totals = totals + Usage(
+            vision_input_tokens=_as_int(row.get("vision_input_tokens")),
+            vision_output_tokens=_as_int(row.get("vision_output_tokens")),
+            vision_thought_tokens=_as_int(row.get("vision_thought_tokens")),
+            image_embed_tokens=_as_int(row.get("image_embed_tokens")),
+            scene_embed_tokens=_as_int(row.get("scene_embed_tokens")),
+        )
+
+    images = len(rows)
+    subject_mix = [
+        MixSlice(
+            key=name,
+            label=name.replace("_", " ").capitalize(),
+            count=count,
+            value=float(count),
+            share=count / images if images else 0.0,
+        )
+        for name, count in sorted(subjects.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+    # Thought tokens bill at the output rate, so they are folded into that line
+    # rather than given one of their own -- but they are still counted, which is
+    # what makes an unbounded thinking budget visible in this number at all.
+    output_tokens = totals.vision_output_tokens + totals.vision_thought_tokens
+    lines = [
+        ("vision_output_tokens", "Vision output", output_tokens, settings.price_vision_output_per_m),
+        ("vision_input_tokens", "Vision input", totals.vision_input_tokens, settings.price_vision_input_per_m),
+        ("image_embed_tokens", "Image embed", totals.image_embed_tokens, settings.price_embed_per_m),
+        ("scene_embed_tokens", "Scene embed", totals.scene_embed_tokens, settings.price_embed_per_m),
+    ]
+    priced = [(key, label, tokens, tokens * rate / 1_000_000.0) for key, label, tokens, rate in lines]
+    spend = sum(usd for _, _, _, usd in priced) or 0.0
+    cost_mix = [
+        MixSlice(key=key, label=label, count=tokens, value=round(usd, 8),
+                 share=(usd / spend) if spend else 0.0)
+        for key, label, tokens, usd in sorted(priced, key=lambda row: -row[3])
+    ]
+
+    return CorpusReport(
+        total_images=images,
+        total_embeddings=await service.count(),
+        total_scene_embeddings=await service.scene_count(),
+        dimension=settings.embedding_dimension,
+        index=settings.pinecone_index,
+        total_tokens=totals.total_tokens,
+        total_cost_usd=round(spend, 8),
+        avg_tokens_per_image=round(totals.total_tokens / images, 2) if images else 0.0,
+        avg_cost_per_image_usd=round(spend / images, 8) if images else 0.0,
+        field_count=len(FIELDS),
+        subject_mix=subject_mix,
+        cost_mix=cost_mix,
+    )
+
+
+def _as_int(value) -> int:
+    """A CSV cell as a count. A blank, a null or a dash is zero."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0

@@ -36,6 +36,42 @@ class Settings(BaseSettings):
     # `thinkingLevel` (3.x answers the old field with a 400), blank sends
     # neither.
     scene_thinking: str = "0"
+    # A ceiling on the questionnaire's answer, not a reservation: a call capped
+    # here that uses 1,343 tokens bills 1,343.
+    #
+    # Measured across 145 real answers, the largest honest one was 714 output
+    # tokens. Every field is now bounded in the schema, so the arithmetic worst
+    # case is 1,542 tokens even if the entire transcription comes back in a
+    # non-Latin script -- Odia and Bengali tokenise at roughly one token per
+    # character, against four for Latin, which is why the five images that ever
+    # blew this cap were all Odia or Bengali. 2,000 is that worst case plus 23%.
+    #
+    # The cap does not decide correctness. A repetition loop does not overshoot
+    # slightly; it runs to whatever ceiling exists. What the cap decides is the
+    # PRICE of a failure: at 10,000 a runaway cost $0.025, at 2,000 it costs
+    # $0.005.
+    scene_max_output_tokens: int = 2000
+    # Zero, and not configurable higher without a reason: the same photograph
+    # has to produce the same row, or answers cannot be counted or compared
+    # across a re-run. Raise it only to break a decoder repetition loop, which
+    # is the one failure temperature is known to fix here.
+    scene_temperature: float = 0.0
+    # ...with one exception, and it is a measured one. At temperature 0 greedy
+    # decoding sometimes falls into a repetition loop inside a free-text field
+    # and emits one token until the output cap, so the JSON is cut off and the
+    # whole answer is lost -- 5 of 50 images on a live run, each burning the
+    # full cap before being discarded. Out of five such images, recovery was:
+    #   temperature 0.0   1/5      temperature 0.3   4/5      temperature 1.0   5/5
+    # Capped at 0.5 by choice: hotter recovers marginally more but the answers
+    # stop being reproducible, and an answer that still truncates at 0.5 is
+    # salvaged rather than lost -- see salvage_json in app/core/image_fields.py.
+    # frequencyPenalty, the usual instrument, is not available: gemini-2.5-flash
+    # answers it with "400 Penalty is not enabled".
+    # So: every image is asked at `scene_temperature` first and only a truncated
+    # answer is asked again, hotter. Reproducibility is kept for the images that
+    # do not need it, and the few that do are recovered rather than lost.
+    # Blank disables the retry.
+    scene_retry_temperatures: str = "0.5"
     # Embed the scene description and index it as its own vector. This is a
     # SECOND embedContent call per image, so on the free tier's 1,000/day
     # ceiling it halves how many images can be ingested in a day. Off keeps the
@@ -104,7 +140,44 @@ class Settings(BaseSettings):
     # rather than in code when Google republishes.
     price_vision_input_per_m: float = 0.30
     price_vision_output_per_m: float = 2.50
-    price_embed_per_m: float = 0.15
+    # 0.45, not the 0.15 this carried until now. 0.15 is the rate for the
+    # retired text-only embedding-001; gemini-embedding-2, which is what both
+    # embedContent calls actually go to, lists at 0.45. See
+    # docs/vision_probe_findings.md. The correction moves a per-image bill by
+    # about 0.0001 USD -- immaterial to any decision, but costs.md is written
+    # to be quoted later, and a figure that is 3x low on one of its four lines
+    # should not be the one on the record.
+    price_embed_per_m: float = 0.45
+    # Where the run's cost report is written. Regenerated in full on every
+    # ingest run, so the file always describes the last run rather than
+    # accumulating.
+    cost_report_path: str = "./costs.md"
+
+    # --- The visit database -------------------------------------------------
+    # Where the selfie links come from. This is a *read* of one column: the
+    # ingest reads `db_url_column` and nothing else out of `db_table`, and the
+    # account it connects with holds SELECT on that one table. Latitude,
+    # dealer, user and timestamp are all deliberately left in the database --
+    # the pipeline is given the picture, not the visit.
+    #
+    # Blank db_host disables the whole path, so an install that has no database
+    # still starts.
+    db_host: Optional[str] = None
+    db_port: int = 3306
+    db_user: Optional[str] = None
+    db_password: Optional[str] = None
+    db_name: Optional[str] = None
+    db_table: str = "dealerhistory"
+    db_url_column: str = "selfieimage_s3"
+    # Named in ORDER BY to define "latest", and in WHERE to define a date
+    # window. Its *value* is never selected, so it never enters this process --
+    # it only decides which rows come back, and in what order.
+    db_order_column: str = "entry_timestamp"
+    # Named in WHERE when a run is narrowed to one field user. Never selected
+    # either: the answer to "whose visits" is the caller's input, not output.
+    db_user_column: str = "post_user"
+    db_connect_timeout: int = 20
+    db_read_timeout: int = 120
 
     # --- Pinecone -----------------------------------------------------------
     pinecone_api_key: str

@@ -1,0 +1,186 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" data-theme="neutral" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data table — Visit Verification</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Components</strong>
+  <span>Data table — the CSV surface</span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Neutral / light</span>
+  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="pv-body">
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Data table</h2>
+    <p class="pv-sect__note">
+      The primary component of this product, not a supporting one. Both screens
+      are CSV surfaces — <code>URL_COLUMNS</code> (15 columns),
+      <code>SCENE_COLUMNS</code> (~30) and <code>MATCH_COLUMNS</code> (25). So
+      it is built for a spreadsheet, not a list: sticky header, sticky first
+      column, horizontal scroll owned by the wrapper, one row per record at
+      32px.
+    </p>
+    <p class="pv-sect__note">
+      Every column is one of four roles, and the role decides the styling —
+      there are no per-column decisions to make when a new field is added to
+      the CSV.
+    </p>
+    <div class="pv-specimens">
+      <span class="vv-chip"><span class="vv-chip__key">.vv-col-num</span><span class="vv-chip__val">right, mono, tabular</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">.vv-col-id</span><span class="vv-chip__val">mono, muted</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">.vv-col-text</span><span class="vv-chip__val">clamped, ellipsis</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">.vv-col-bool</span><span class="vv-chip__val">centred</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">.vv-col-pin</span><span class="vv-chip__val">sticky left</span></span>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <div class="vv-panel">
+      <div class="vv-panel__head">
+        <div class="vv-row">
+          <h2 class="vv-section">scene_records.csv</h2>
+          <span class="vv-chip"><span class="vv-chip__key">rows</span><span class="vv-chip__val">41,208</span></span>
+        </div>
+        <div class="vv-row">
+          <input class="vv-input" placeholder="Filter rows…" style="width:170px" type="search">
+          <button class="vv-btn vv-btn--sm" type="button">Columns</button>
+          <button class="vv-btn vv-btn--sm" type="button">Download CSV</button>
+        </div>
+      </div>
+      <div class="vv-tablewrap">
+        <table class="vv-table">
+          <thead>
+            <tr>
+              <th class="vv-col-pin">image_id</th>
+              <th>created_at</th>
+              <th class="vv-col-num">people_count</th>
+              <th>scene</th>
+              <th>construction_state</th>
+              <th>activity_level</th>
+              <th>summary</th>
+              <th>materials</th>
+              <th>equipment</th>
+              <th>ppe_observed</th>
+              <th class="vv-col-bool">scene_indexed</th>
+              <th class="vv-col-bool">scene_truncated</th>
+              <th class="vv-col-num">answer_temperature</th>
+              <th class="vv-col-num">total_tokens</th>
+              <th class="vv-col-num">cost_usd</th>
+              <th>vision_model</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="vv-col-pin vv-col-id">a3f19c04e7</td>
+              <td class="vv-col-id">2026-08-02T09:31:07Z</td>
+              <td class="vv-col-num">3</td>
+              <td>Building Construction</td>
+              <td>Masonry</td>
+              <td>Moderate</td>
+              <td class="vv-col-text">Three men laying brick on a partially built ground floor; TMT bar stacked at left.</td>
+              <td class="vv-col-text">brick, cement, TMT bar</td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-col-bool">true</td>
+              <td class="vv-col-bool">false</td>
+              <td class="vv-col-num">0.0</td>
+              <td class="vv-col-num">1,164</td>
+              <td class="vv-col-num">0.002828</td>
+              <td class="vv-col-id">gemini-flash</td>
+            </tr>
+            <tr aria-selected="true">
+              <td class="vv-col-pin vv-col-id">b71d5e88a2</td>
+              <td class="vv-col-id">2026-08-06T11:04:14Z</td>
+              <td class="vv-col-num">2</td>
+              <td>Building Construction</td>
+              <td>Masonry</td>
+              <td>Moderate</td>
+              <td class="vv-col-text">Two men beside a brick wall under construction, one holding a trowel.</td>
+              <td class="vv-col-text">brick, cement, TMT bar</td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-col-bool">true</td>
+              <td class="vv-col-bool">false</td>
+              <td class="vv-col-num">0.0</td>
+              <td class="vv-col-num">1,190</td>
+              <td class="vv-col-num">0.002841</td>
+              <td class="vv-col-id">gemini-flash</td>
+            </tr>
+            <!-- The truncation case from docs/vision_probe_findings.md: a
+                 temperature-0 repeat loop on non-Latin signage. The row is
+                 real data, so it is shown as data — the two boolean columns
+                 carry the fact, no row tinting required. -->
+            <tr>
+              <td class="vv-col-pin vv-col-id">c02aa7f310</td>
+              <td class="vv-col-id">2026-08-06T11:04:17Z</td>
+              <td class="vv-null"></td>
+              <td>Retail Storefront</td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-col-text">Shopfront with Odia signage; text repeats past the token limit.</td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-col-bool">false</td>
+              <td class="vv-col-bool">true</td>
+              <td class="vv-col-num">0.4</td>
+              <td class="vv-col-num">8,192</td>
+              <td class="vv-col-num">0.006104</td>
+              <td class="vv-col-id">gemini-flash</td>
+            </tr>
+            <tr>
+              <td class="vv-col-pin vv-col-id">e5c837ab19</td>
+              <td class="vv-col-id">2026-08-06T11:04:22Z</td>
+              <td class="vv-col-num">1</td>
+              <td>Retail Storefront</td>
+              <td class="vv-null"></td>
+              <td>Low</td>
+              <td class="vv-col-text">A single man in front of a shuttered shop holding a delivery slip.</td>
+              <td class="vv-null"></td>
+              <td class="vv-null"></td>
+              <td class="vv-col-text">none</td>
+              <td class="vv-col-bool">true</td>
+              <td class="vv-col-bool">false</td>
+              <td class="vv-col-num">0.0</td>
+              <td class="vv-col-num">1,141</td>
+              <td class="vv-col-num">0.002810</td>
+              <td class="vv-col-id">gemini-flash</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      A missing value renders as an em dash in faint italic, never as an empty
+      cell. In a CSV of model answers, "the probe returned nothing for this
+      field" and "the column is blank because it scrolled" are different facts,
+      and the reviewer has to be able to tell them apart.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Empty</h2>
+    <div class="vv-panel">
+      <div class="vv-empty">
+        <strong style="color:var(--text-muted);font-size:var(--text-md)">No rows yet</strong>
+        <span style="font-size:var(--text-sm)">Ingest images to populate <code class="vv-mono">urls.csv</code>.</span>
+        <button class="vv-btn vv-btn--sm" type="button" style="margin-top:var(--space-2)">Go to Ingest</button>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,194 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" data-theme="neutral" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evidence &amp; Cascade — Visit Verification</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Components</strong>
+  <span>Evidence pair · Stage cascade</span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Neutral / light</span>
+  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="pv-body">
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Evidence pair</h2>
+    <p class="pv-sect__note">
+      The only place in the product where images are shown large. Both sides
+      are the same size, on the same neutral ground, with <code>object-fit:
+      contain</code> and no crop. A reviewer is deciding whether two
+      photographs are the same photograph; any asymmetry in how they are
+      presented is a thumb on the scale.
+    </p>
+    <div class="vv-panel">
+      <div class="vv-panel__body">
+        <div class="vv-evidence">
+          <div class="vv-evidence__side">
+            <div class="vv-evidence__frame">
+              <svg viewBox="0 0 90 120" width="100%" height="100%" role="img" aria-label="Query selfie placeholder">
+                <rect width="90" height="120" fill="currentColor" opacity="0.06"/>
+                <circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/>
+                <path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/>
+              </svg>
+              <span class="vv-evidence__tag">QUERY</span>
+            </div>
+            <div class="vv-stack" style="gap:2px">
+              <span class="vv-mono" style="font-size:var(--text-xs)">b71d5e88a2</span>
+              <span class="vv-faint" style="font-size:var(--text-xs)">2026-08-06 · user 4482 · 21.5348, 84.7347</span>
+            </div>
+          </div>
+          <div class="vv-evidence__side">
+            <div class="vv-evidence__frame">
+              <svg viewBox="0 0 90 120" width="100%" height="100%" role="img" aria-label="Candidate selfie placeholder">
+                <rect width="90" height="120" fill="currentColor" opacity="0.06"/>
+                <circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/>
+                <path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/>
+              </svg>
+              <span class="vv-evidence__tag">MATCH · rank 1</span>
+            </div>
+            <div class="vv-stack" style="gap:2px">
+              <span class="vv-mono" style="font-size:var(--text-xs)">a3f19c04e7</span>
+              <span class="vv-faint" style="font-size:var(--text-xs)">2026-08-02 · user 4482 · 21.5348, 84.7347 · 0 m away</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      Distance is on the candidate caption because it is a property of the
+      pair, not of either image. <code>app/core/geo.py</code> produces a true
+      haversine metre count after the bounding box is trimmed, so it is exact
+      and can be stated as a number rather than "nearby".
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Stage cascade</h2>
+    <p class="pv-sect__note">
+      All four stages of <code>POST /api/v1/fraud/check</code> always run, so
+      all four are always drawn. A stage that did not fire is dimmed, not
+      removed — absence of a finding is itself a result, and a collapsed list
+      would make "checked and clean" indistinguishable from "not checked".
+      Order is worst-first, matching the API's <code>findings</code> array.
+    </p>
+    <div class="vv-panel">
+      <div class="vv-panel__body vv-panel__body--flush">
+        <div class="vv-stages">
+          <div class="vv-stage vv-stage--fired-duplicate">
+            <span class="vv-stage__index">1</span>
+            <div>
+              <div class="vv-stage__name">same_user_same_area</div>
+              <div class="vv-stage__msg">duplicate_same_area — user 4482 submitted this image at this dealer on 2026-08-02.</div>
+            </div>
+            <div class="vv-score vv-score--sev-3">
+              <div class="vv-score__row"><span class="vv-score__value">0.994</span><span class="vv-score__caption">/ 0.97</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:99.4%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--fired">
+            <span class="vv-stage__index">2</span>
+            <div>
+              <div class="vv-stage__name">same_user_elsewhere</div>
+              <div class="vv-stage__msg">reused_elsewhere — same image at dealer 233150881, 41 km away.</div>
+            </div>
+            <div class="vv-score vv-score--sev-2">
+              <div class="vv-score__row"><span class="vv-score__value">0.902</span><span class="vv-score__caption">/ 0.88</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:90.2%"></div><div class="vv-score__threshold" style="left:88%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--quiet">
+            <span class="vv-stage__index">3</span>
+            <div>
+              <div class="vv-stage__name">cross_user_same_area</div>
+              <div class="vv-stage__msg">No other user within 250 m cleared 0.85. 12 neighbours checked.</div>
+            </div>
+            <div class="vv-score">
+              <div class="vv-score__row"><span class="vv-score__value">0.417</span><span class="vv-score__caption">/ 0.85</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:41.7%"></div><div class="vv-score__threshold" style="left:85%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--fired-duplicate">
+            <span class="vv-stage__index">4</span>
+            <div>
+              <div class="vv-stage__name">global_near_duplicate</div>
+              <div class="vv-stage__msg">global_near_duplicate — best corpus-wide match is the stage 1 hit.</div>
+            </div>
+            <div class="vv-score vv-score--sev-3">
+              <div class="vv-score__row"><span class="vv-score__value">0.994</span><span class="vv-score__caption">/ 0.97</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:99.4%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      A fired stage is marked on its leading edge, not by tinting the whole
+      row. Four tinted rows read as a heat map; four rows with a coloured edge
+      read as a list of findings, which is what they are.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">All clean</h2>
+    <p class="pv-sect__note">
+      The common case. It has to look like a completed check, not like an empty
+      screen — four dimmed rows, each stating what it looked at.
+    </p>
+    <div class="vv-panel">
+      <div class="vv-panel__body vv-panel__body--flush">
+        <div class="vv-stages">
+          <div class="vv-stage vv-stage--quiet">
+            <span class="vv-stage__index">1</span>
+            <div><div class="vv-stage__name">same_user_same_area</div>
+              <div class="vv-stage__msg">3 prior submissions by user 4482 here; best 0.284.</div></div>
+            <div class="vv-score">
+              <div class="vv-score__row"><span class="vv-score__value">0.284</span><span class="vv-score__caption">/ 0.97</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:28.4%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--quiet">
+            <span class="vv-stage__index">2</span>
+            <div><div class="vv-stage__name">same_user_elsewhere</div>
+              <div class="vv-stage__msg">41 prior submissions elsewhere; best 0.331.</div></div>
+            <div class="vv-score">
+              <div class="vv-score__row"><span class="vv-score__value">0.331</span><span class="vv-score__caption">/ 0.88</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:33.1%"></div><div class="vv-score__threshold" style="left:88%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--quiet">
+            <span class="vv-stage__index">3</span>
+            <div><div class="vv-stage__name">cross_user_same_area</div>
+              <div class="vv-stage__msg">No other user within 250 m.</div></div>
+            <div class="vv-score">
+              <div class="vv-score__row"><span class="vv-score__value vv-null"></span><span class="vv-score__caption">/ 0.85</span></div>
+              <div class="vv-score__bar"><div class="vv-score__threshold" style="left:85%"></div></div>
+            </div>
+          </div>
+          <div class="vv-stage vv-stage--quiet">
+            <span class="vv-stage__index">4</span>
+            <div><div class="vv-stage__name">global_near_duplicate</div>
+              <div class="vv-stage__msg">41,208 vectors searched; best 0.512.</div></div>
+            <div class="vv-score">
+              <div class="vv-score__row"><span class="vv-score__value">0.512</span><span class="vv-score__caption">/ 0.97</span></div>
+              <div class="vv-score__bar"><div class="vv-score__fill" style="width:51.2%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

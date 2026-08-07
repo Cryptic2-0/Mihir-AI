@@ -127,6 +127,24 @@ def from_scene(scene) -> Usage:
     )
 
 
+def from_usage_metadata(usage: Optional[Dict[str, Any]]) -> Usage:
+    """The vision half of the bill, read off a raw `usageMetadata` block.
+
+    Used for a call whose answer we threw away. A questionnaire that ran to the
+    output cap and came back as truncated JSON is unusable to us and billed in
+    full by Google; leaving it out of the total would make the failures look
+    free, when they are in fact the most expensive calls the pipeline makes.
+    """
+    if not usage:
+        return Usage(estimated=False)
+    return Usage(
+        vision_input_tokens=int(usage.get("promptTokenCount") or 0),
+        vision_output_tokens=int(usage.get("candidatesTokenCount") or 0),
+        vision_thought_tokens=int(usage.get("thoughtsTokenCount") or 0),
+        estimated=False,
+    )
+
+
 def _settings():
     from app.config import get_settings
 

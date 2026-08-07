@@ -1,0 +1,481 @@
+/* ==========================================================================
+   Visit Verification — component layer
+   --------------------------------------------------------------------------
+   Depends only on tokens.css. Nothing here contains a colour literal.
+
+   Class naming is flat and predicate-free (`vv-badge`, `vv-badge--error`) so
+   the same markup ports to a Tailwind `@apply` layer or a shadcn/ui `cva()`
+   variant map without renaming anything.
+   ========================================================================== */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html, body { margin: 0; padding: 0; }
+
+body {
+  background: var(--vv-bg);
+  color: var(--vv-text);
+  font-family: var(--vv-font-ui);
+  font-size: var(--vv-text-md);
+  line-height: var(--vv-leading-normal);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Every numeric surface in the product. Tabular figures are not optional:
+   scores are compared down a column, not read as prose. */
+.vv-num,
+.vv-mono {
+  font-family: var(--vv-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+:where(a) { color: var(--vv-accent); text-decoration: none; }
+:where(a):hover { color: var(--vv-accent-hover); text-decoration: underline; }
+
+:where(button, input, select, textarea) { font: inherit; }
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: var(--vv-focus-w) solid var(--vv-accent);
+  outline-offset: 2px;
+  border-radius: var(--vv-radius-sm);
+}
+
+::selection { background: var(--vv-accent-subtle); }
+
+input[type="checkbox"] {
+  accent-color: var(--vv-accent);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Text roles
+   -------------------------------------------------------------------------- */
+
+.vv-title    { font-size: var(--vv-text-xl); font-weight: var(--vv-weight-semibold); line-height: var(--vv-leading-tight); margin: 0; letter-spacing: -0.01em; }
+.vv-section  { font-size: var(--vv-text-lg); font-weight: var(--vv-weight-semibold); line-height: var(--vv-leading-tight); margin: 0; }
+.vv-label    { font-size: var(--vv-text-xs); font-weight: var(--vv-weight-medium); text-transform: uppercase; letter-spacing: 0.06em; color: var(--vv-faint); }
+.vv-muted    { color: var(--vv-muted); }
+.vv-faint    { color: var(--vv-faint); }
+.vv-note     { font-size: var(--vv-text-xs); color: var(--vv-faint); line-height: var(--vv-leading-normal); }
+.vv-prose    { color: var(--vv-muted); line-height: var(--vv-leading-prose); max-width: 70ch; margin: 0; }
+
+.vv-stat-num { font-family: var(--vv-font-mono); font-variant-numeric: tabular-nums; font-size: var(--vv-text-2xl); font-weight: var(--vv-weight-semibold); line-height: 1.15; letter-spacing: -0.02em; }
+.vv-hero-num { font-family: var(--vv-font-mono); font-variant-numeric: tabular-nums; font-size: var(--vv-text-3xl); font-weight: var(--vv-weight-semibold); line-height: 1.05; letter-spacing: -0.02em; }
+
+.vv-endpoint { font-family: var(--vv-font-mono); font-size: var(--vv-text-xs); color: var(--vv-faint); }
+
+/* --------------------------------------------------------------------------
+   Layout
+   -------------------------------------------------------------------------- */
+
+.vv-app  { min-height: 100vh; display: flex; flex-direction: column; background: var(--vv-bg); color: var(--vv-text); }
+.vv-main { flex: 1; padding: var(--vv-space-6); display: flex; flex-direction: column; gap: var(--vv-space-5); max-width: 1680px; width: 100%; margin: 0 auto; }
+.vv-stack { display: flex; flex-direction: column; gap: var(--vv-space-4); min-width: 0; }
+.vv-stack--lg { gap: var(--vv-space-5); }
+.vv-row  { display: flex; align-items: center; gap: var(--vv-space-3); flex-wrap: wrap; }
+.vv-spacer { flex: 1; }
+
+/* The two-column working layout: controls at a fixed width on the left,
+   evidence taking whatever is left. `minmax(0, 1fr)` and not `1fr`, or a wide
+   table pushes the grid past the viewport instead of scrolling inside it. */
+.vv-split { display: grid; grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); gap: var(--vv-space-5); align-items: start; }
+.vv-split--wide { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
+
+@media (max-width: 1080px) {
+  .vv-split, .vv-split--wide { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* --------------------------------------------------------------------------
+   Top bar
+   -------------------------------------------------------------------------- */
+
+.vv-topbar {
+  display: flex; align-items: center; gap: var(--vv-space-4) var(--vv-space-5); flex-wrap: wrap;
+  min-height: 52px; padding: var(--vv-space-3) var(--vv-space-6);
+  border-bottom: var(--vv-border-w) solid var(--vv-border);
+  background: var(--vv-surface);
+  position: sticky; top: 0; z-index: 20;
+}
+.vv-brand { display: flex; align-items: center; gap: var(--vv-space-3); font-weight: var(--vv-weight-semibold); letter-spacing: -0.01em; white-space: nowrap; flex: none; }
+.vv-brand__mark {
+  width: 22px; height: 22px; border-radius: var(--vv-radius-sm);
+  background: var(--vv-accent); color: var(--vv-accent-fg);
+  display: grid; place-items: center;
+  font-size: var(--vv-text-xs); font-weight: var(--vv-weight-semibold);
+}
+
+.vv-tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; }
+.vv-tab {
+  height: var(--vv-h-control); padding: 0 var(--vv-space-4);
+  display: inline-flex; align-items: center;
+  border: var(--vv-border-w) solid transparent; border-radius: var(--vv-radius-pill);
+  background: transparent; color: var(--vv-muted);
+  font-size: var(--vv-text-md); font-weight: var(--vv-weight-medium);
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--vv-transition), color var(--vv-transition);
+}
+.vv-tab:hover { color: var(--vv-text); }
+.vv-tab[aria-selected="true"] { background: var(--vv-accent-subtle); border-color: var(--vv-accent-border); color: var(--vv-accent); }
+
+/* The theme picker: five dots, each showing its own accent over its own
+   ground, so the choice is legible without switching to make it. */
+.vv-themes { display: flex; align-items: center; gap: var(--vv-space-1); padding-left: var(--vv-space-4); border-left: var(--vv-border-w) solid var(--vv-border); flex: none; }
+.vv-swatch { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--vv-radius-pill); border: var(--vv-border-w) solid transparent; background: transparent; padding: 0; cursor: pointer; }
+.vv-swatch[aria-pressed="true"] { background: var(--vv-sunken); border-color: var(--vv-border-strong); }
+.vv-swatch__dot { width: 13px; height: 13px; border-radius: var(--vv-radius-pill); display: block; }
+
+/* --------------------------------------------------------------------------
+   Surfaces
+   -------------------------------------------------------------------------- */
+
+.vv-panel {
+  background: var(--vv-surface);
+  border: var(--vv-border-w) solid var(--vv-border);
+  border-radius: var(--vv-radius-lg);
+  box-shadow: var(--vv-shadow-sm);
+  min-width: 0;
+}
+.vv-panel__head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--vv-space-4); padding: var(--vv-space-4) var(--vv-space-5);
+  border-bottom: var(--vv-border-w) solid var(--vv-border);
+  min-height: var(--vv-h-head); flex-wrap: wrap;
+}
+.vv-panel__body { padding: var(--vv-space-5); display: flex; flex-direction: column; gap: var(--vv-space-4); }
+.vv-panel__foot {
+  padding: var(--vv-space-4) var(--vv-space-5);
+  border-top: var(--vv-border-w) solid var(--vv-border);
+  font-size: var(--vv-text-xs); color: var(--vv-faint); line-height: var(--vv-leading-prose);
+}
+/* A strip of controls between two sections of one panel -- the metafield
+   toolbar sits here, between the card rail and the table. */
+.vv-panel__bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--vv-space-4);
+  padding: var(--vv-space-4) var(--vv-space-5); flex-wrap: wrap;
+  background: var(--vv-sunken);
+  border-top: var(--vv-border-w) solid var(--vv-border);
+  border-bottom: var(--vv-border-w) solid var(--vv-border);
+}
+
+.vv-well {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--vv-space-3);
+  padding: var(--vv-space-4);
+  background: var(--vv-sunken);
+  border: var(--vv-border-w) solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  font-size: var(--vv-text-sm); color: var(--vv-muted);
+}
+
+/* --------------------------------------------------------------------------
+   Stat tiles
+   -------------------------------------------------------------------------- */
+
+.vv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--vv-space-4); }
+.vv-stats--wide { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.vv-stat {
+  padding: var(--vv-space-4) var(--vv-space-5);
+  border: var(--vv-border-w) solid var(--vv-border);
+  border-radius: var(--vv-radius-lg);
+  background: var(--vv-surface);
+  display: flex; flex-direction: column; gap: var(--vv-space-1);
+  min-width: 0;
+}
+.vv-stat--ok  .vv-stat-num { color: var(--vv-ok); }
+.vv-stat--bad .vv-stat-num { color: var(--vv-bad); }
+
+/* --------------------------------------------------------------------------
+   Controls
+   -------------------------------------------------------------------------- */
+
+.vv-field { display: flex; flex-direction: column; gap: var(--vv-space-1); min-width: 0; flex: 1; }
+
+.vv-input, .vv-area {
+  padding: 0 var(--vv-space-4);
+  border: var(--vv-border-w) solid var(--vv-border-strong);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-surface); color: var(--vv-text);
+  font-family: var(--vv-font-mono); font-size: var(--vv-text-sm);
+  width: 100%;
+}
+.vv-input { height: var(--vv-h-control); }
+.vv-input--sm { height: var(--vv-h-control-sm); font-family: var(--vv-font-ui); }
+.vv-area { padding: var(--vv-space-3) var(--vv-space-4); font-size: var(--vv-text-xs); line-height: 1.6; resize: vertical; }
+
+.vv-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--vv-space-2);
+  height: var(--vv-h-control-sm); padding: 0 var(--vv-space-4);
+  border: var(--vv-border-w) solid var(--vv-border-strong);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-surface); color: var(--vv-text);
+  font-size: var(--vv-text-sm); font-weight: var(--vv-weight-medium);
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--vv-transition), border-color var(--vv-transition);
+}
+.vv-btn:hover { background: var(--vv-hover); }
+.vv-btn[aria-pressed="true"] { background: var(--vv-accent-subtle); border-color: var(--vv-accent-border); color: var(--vv-accent); }
+.vv-btn--pill { border-radius: var(--vv-radius-pill); height: 20px; padding: 0 7px; font-size: var(--vv-text-xs); border-color: var(--vv-border); color: var(--vv-muted); }
+.vv-btn--accent { background: var(--vv-accent); border-color: var(--vv-accent); color: var(--vv-accent-fg); }
+.vv-btn--accent:hover { background: var(--vv-accent-hover); border-color: var(--vv-accent-hover); }
+
+/* The one action a screen is for. Full width, pill, at the bottom of the
+   controls column -- so the cost estimate is always the line above it. */
+.vv-btn--primary {
+  width: 100%; height: var(--vv-h-button);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-accent); border-color: var(--vv-accent); color: var(--vv-accent-fg);
+  font-size: var(--vv-text-md);
+}
+.vv-btn--primary:hover { background: var(--vv-accent-hover); border-color: var(--vv-accent-hover); }
+.vv-btn[disabled], .vv-btn[aria-busy="true"] { opacity: 0.7; cursor: not-allowed; }
+
+/* Two or three mutually exclusive choices, inset in a sunken track. */
+.vv-seg { display: flex; gap: 2px; padding: 3px; background: var(--vv-sunken); border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-md); }
+.vv-seg__btn {
+  flex: 1; height: var(--vv-h-control-sm);
+  display: inline-flex; align-items: center; justify-content: center;
+  border: var(--vv-border-w) solid transparent; border-radius: var(--vv-radius-md);
+  background: transparent; color: var(--vv-muted);
+  font-size: var(--vv-text-sm); font-weight: var(--vv-weight-medium);
+  cursor: pointer;
+}
+.vv-seg__btn[aria-pressed="true"] { background: var(--vv-surface); border-color: var(--vv-border-strong); color: var(--vv-text); box-shadow: var(--vv-shadow-sm); }
+
+/* A checkbox and its consequence. The note is not decoration: every option on
+   these screens either costs money or changes what is stored, and the note is
+   where that is said. */
+.vv-toggle { display: flex; gap: var(--vv-space-4); align-items: flex-start; cursor: pointer; }
+.vv-toggle input { margin-top: 3px; }
+.vv-toggle__text { display: flex; flex-direction: column; gap: 1px; }
+.vv-toggle__note { font-size: var(--vv-text-xs); color: var(--vv-faint); }
+.vv-toggle[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+
+.vv-inline-check { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: var(--vv-text-sm); color: var(--vv-muted); }
+
+.vv-progress { height: 4px; background: var(--vv-sunken); overflow: hidden; }
+.vv-progress__fill { height: 100%; background: var(--vv-accent); transition: width 160ms linear; }
+
+/* --------------------------------------------------------------------------
+   Chips and badges
+   -------------------------------------------------------------------------- */
+
+/* `label: value`, for the identifiers under a headline number. */
+.vv-chip {
+  display: inline-flex; align-items: center; gap: var(--vv-space-1);
+  height: var(--vv-h-chip); padding: 0 var(--vv-space-3);
+  border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-sm);
+  background: var(--vv-sunken); color: var(--vv-muted);
+  font-size: var(--vv-text-xs); white-space: nowrap;
+}
+.vv-chip__key { color: var(--vv-faint); }
+.vv-chip__val { font-family: var(--vv-font-mono); color: var(--vv-text); }
+
+/* Status. Three variants and no fourth -- see the note in tokens.css. */
+.vv-badge {
+  display: inline-flex; align-items: center; gap: var(--vv-space-2);
+  height: var(--vv-h-chip); padding: 0 9px;
+  border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-pill);
+  background: var(--vv-sunken); color: var(--vv-faint);
+  font-size: var(--vv-text-xs); font-weight: var(--vv-weight-semibold);
+  letter-spacing: 0.03em; white-space: nowrap; text-transform: capitalize;
+}
+.vv-badge--success { color: var(--vv-ok);   background: var(--vv-ok-bg);   border-color: var(--vv-ok-border); }
+.vv-badge--partial { color: var(--vv-warn); background: var(--vv-warn-bg); border-color: var(--vv-warn-border); }
+.vv-badge--error   { color: var(--vv-bad);  background: var(--vv-bad-bg);  border-color: var(--vv-bad-border); }
+
+.vv-notice {
+  padding: var(--vv-space-4);
+  border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-md);
+  background: var(--vv-sunken); color: var(--vv-muted);
+  font-size: var(--vv-text-sm); line-height: var(--vv-leading-normal);
+}
+.vv-notice--ok   { color: var(--vv-ok);   background: var(--vv-ok-bg);   border-color: var(--vv-ok-border); }
+.vv-notice--warn { color: var(--vv-warn); background: var(--vv-warn-bg); border-color: var(--vv-warn-border); }
+.vv-notice--bad  { color: var(--vv-bad);  background: var(--vv-bad-bg);  border-color: var(--vv-bad-border); }
+
+/* --------------------------------------------------------------------------
+   Evidence: image frames and the candidate rail
+   -------------------------------------------------------------------------- */
+
+/* `object-fit: contain`, never `cover`. Two selfies compared side by side have
+   to be the same size on the same ground: a crop makes the comparison one
+   between two framings rather than two photographs. */
+.vv-frame {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border: var(--vv-border-w) solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-sunken);
+  overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--vv-faint);
+}
+.vv-frame--square { aspect-ratio: 1 / 1; }
+.vv-frame img, .vv-frame svg { width: 100%; height: 100%; display: block; }
+.vv-frame img { object-fit: contain; }
+.vv-frame__tag {
+  position: absolute; top: var(--vv-space-3); left: var(--vv-space-3);
+  padding: 2px var(--vv-space-3); border-radius: var(--vv-radius-sm);
+  background: var(--vv-scrim); color: #fff;
+  font-size: var(--vv-text-xs); font-weight: var(--vv-weight-medium); letter-spacing: 0.04em;
+}
+.vv-frame__rank {
+  position: absolute; top: var(--vv-space-2); left: var(--vv-space-2);
+  padding: 2px 7px; border-radius: var(--vv-radius-pill);
+  background: var(--vv-scrim); color: #fff;
+  font-size: var(--vv-text-2xs); font-weight: var(--vv-weight-semibold); letter-spacing: 0.06em;
+}
+.vv-frame__rank--closest { background: var(--vv-accent); }
+
+.vv-evidence { display: grid; grid-template-columns: 1fr 1fr; gap: var(--vv-space-5); }
+.vv-evidence__meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vv-evidence__id { font-family: var(--vv-font-mono); font-size: var(--vv-text-xs); overflow: hidden; text-overflow: ellipsis; }
+
+.vv-rail { display: flex; gap: var(--vv-space-4); overflow-x: auto; padding: var(--vv-space-5); }
+.vv-card {
+  flex: 0 0 132px; width: 132px; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; gap: var(--vv-space-2);
+  text-align: left; padding: var(--vv-space-3);
+  border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-lg);
+  background: var(--vv-surface); color: var(--vv-text);
+  cursor: pointer;
+  transition: border-color var(--vv-transition), background var(--vv-transition);
+}
+.vv-card:hover { border-color: var(--vv-border-strong); }
+.vv-card[aria-pressed="true"] { background: var(--vv-accent-subtle); border-color: var(--vv-accent); box-shadow: var(--vv-shadow-md); }
+.vv-card__score { display: flex; align-items: baseline; justify-content: space-between; gap: var(--vv-space-2); }
+.vv-card__score b { font-family: var(--vv-font-mono); font-variant-numeric: tabular-nums; font-size: 16px; font-weight: var(--vv-weight-semibold); letter-spacing: -0.01em; }
+.vv-card__score span { font-size: 10px; color: var(--vv-faint); text-transform: uppercase; letter-spacing: 0.05em; }
+.vv-card__meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow: hidden; }
+.vv-card__meta span { display: block; max-width: 100%; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vv-card__meta .vv-mono { color: var(--vv-muted); }
+
+/* One share of a whole: a similarity, or a line of the bill. */
+.vv-bar { height: 4px; border-radius: var(--vv-radius-pill); background: var(--vv-sunken); overflow: hidden; }
+.vv-bar--framed { height: 5px; border: var(--vv-border-w) solid var(--vv-border); }
+.vv-bar__fill { height: 100%; background: var(--vv-accent); border-radius: var(--vv-radius-pill); }
+
+.vv-mix { display: flex; flex-direction: column; gap: var(--vv-space-1); }
+.vv-mix__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--vv-space-4); }
+.vv-mix__key { font-size: var(--vv-text-sm); color: var(--vv-muted); }
+.vv-mix__pct { font-family: var(--vv-font-mono); font-variant-numeric: tabular-nums; font-size: var(--vv-text-sm); font-weight: var(--vv-weight-medium); }
+
+/* --------------------------------------------------------------------------
+   The data table
+   --------------------------------------------------------------------------
+   The CSV surface: 10 to 55 columns, most of them narrow. Head and first
+   column are both sticky, because a reviewer scrolled 30 columns right has
+   otherwise lost both what they are reading and which row it belongs to.
+   -------------------------------------------------------------------------- */
+
+.vv-tablewrap { overflow: auto; max-height: 60vh; border-radius: 0 0 var(--vv-radius-lg) var(--vv-radius-lg); }
+.vv-tablewrap--tall { max-height: 70vh; }
+.vv-tablewrap--short { max-height: 56vh; }
+
+.vv-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--vv-text-sm); white-space: nowrap; }
+
+.vv-table th {
+  position: sticky; top: 0; z-index: 2;
+  height: var(--vv-h-head); padding: 5px var(--vv-space-4);
+  background: var(--vv-sunken);
+  border-bottom: var(--vv-border-w) solid var(--vv-border-strong);
+  text-align: left; vertical-align: bottom;
+  font-size: var(--vv-text-xs); font-weight: var(--vv-weight-semibold); letter-spacing: 0.01em;
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+.vv-table th[aria-sort] { color: var(--vv-accent); }
+.vv-table th > span { display: flex; flex-direction: column; gap: 1px; }
+/* The stored field name under the human label, so the column a reviewer is
+   reading and the field an engineer would grep for are the same thing. */
+.vv-table th small { font-family: var(--vv-font-mono); font-size: var(--vv-text-2xs); font-weight: var(--vv-weight-normal); color: var(--vv-faint); letter-spacing: 0; }
+
+.vv-table td {
+  height: var(--vv-h-row); padding: 0 var(--vv-space-4);
+  border-bottom: var(--vv-border-w) solid var(--vv-border);
+  vertical-align: middle;
+  max-width: 320px; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* First column pinned. z-index above the body cells but below the header, so
+   the corner cell is drawn by the header rule rather than fighting it. */
+.vv-table th:first-child, .vv-table td:first-child {
+  position: sticky; left: 0;
+  border-right: var(--vv-border-w) solid var(--vv-border);
+}
+.vv-table th:first-child { z-index: 3; }
+.vv-table td:first-child { z-index: 1; background: var(--vv-surface); }
+
+.vv-col-num, .vv-col-score, .vv-col-rank {
+  text-align: right;
+  font-family: var(--vv-font-mono); font-variant-numeric: tabular-nums;
+}
+.vv-col-id, .vv-col-date { font-family: var(--vv-font-mono); color: var(--vv-muted); }
+.vv-col-bool { text-align: center; color: var(--vv-muted); }
+
+/* A null is an em dash, never a blank cell. A field the stored record has no
+   value for was *skipped*, not disagreed with, and an empty cell reads as the
+   second. `.vv-null` only greys it; the em dash is in the markup. */
+.vv-null { color: var(--vv-faint); }
+
+/* The query row, pinned at the top and never sorted: it is the thing every
+   other row is being compared against. */
+.vv-table tr[data-query] td {
+  background: var(--vv-sunken);
+  font-weight: var(--vv-weight-medium);
+  border-bottom: 2px solid var(--vv-border-strong);
+}
+.vv-table tr[aria-selected="true"] td { background: var(--vv-accent-subtle); }
+
+/* A difference is *marked*, not coloured in: an inset rule in the accent.
+   Red already means "error" everywhere else here, and a red cell that only
+   meant "different from the query" would say the wrong thing. */
+.vv-diff { box-shadow: inset 2px 0 0 var(--vv-accent); color: var(--vv-text); font-weight: var(--vv-weight-medium); }
+
+.vv-table tr[data-selectable] td { cursor: pointer; }
+.vv-table tr[data-selectable]:hover td { background: var(--vv-hover); }
+
+.vv-empty { padding: 28px var(--vv-space-5); text-align: center; color: var(--vv-faint); }
+
+/* --------------------------------------------------------------------------
+   The column picker
+   -------------------------------------------------------------------------- */
+
+.vv-picker { padding: var(--vv-space-5); border-bottom: var(--vv-border-w) solid var(--vv-border); display: flex; flex-direction: column; gap: 14px; max-height: 320px; overflow: auto; }
+.vv-picker__group { display: flex; flex-direction: column; gap: var(--vv-space-2); }
+.vv-picker__head { display: flex; align-items: center; gap: var(--vv-space-3); }
+.vv-picker__title { font-size: var(--vv-text-xs); font-weight: var(--vv-weight-semibold); text-transform: uppercase; letter-spacing: 0.06em; color: var(--vv-muted); }
+.vv-picker__cols { display: flex; flex-wrap: wrap; gap: var(--vv-space-2); }
+.vv-pill {
+  height: 26px; padding: 0 var(--vv-space-4);
+  border: var(--vv-border-w) solid var(--vv-border); border-radius: var(--vv-radius-pill);
+  background: var(--vv-surface); color: var(--vv-muted);
+  font-size: 11.5px; cursor: pointer;
+}
+.vv-pill[aria-pressed="true"] { background: var(--vv-accent-subtle); border-color: var(--vv-accent-border); color: var(--vv-accent); }
+
+/* --------------------------------------------------------------------------
+   Footer
+   -------------------------------------------------------------------------- */
+
+.vv-footer {
+  padding: 14px var(--vv-space-6);
+  border-top: var(--vv-border-w) solid var(--vv-border);
+  background: var(--vv-surface);
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--vv-space-5); flex-wrap: wrap;
+  font-size: var(--vv-text-xs); color: var(--vv-faint);
+}
+
+/* --------------------------------------------------------------------------
+   Scrollbars
+   -------------------------------------------------------------------------- */
+
+.vv-tablewrap, .vv-rail, .vv-tabs, .vv-picker { scrollbar-width: thin; scrollbar-color: var(--vv-border-strong) transparent; }
+.vv-tablewrap::-webkit-scrollbar, .vv-rail::-webkit-scrollbar, .vv-tabs::-webkit-scrollbar, .vv-picker::-webkit-scrollbar { width: 10px; height: 10px; }
+.vv-tablewrap::-webkit-scrollbar-thumb, .vv-rail::-webkit-scrollbar-thumb, .vv-tabs::-webkit-scrollbar-thumb, .vv-picker::-webkit-scrollbar-thumb {
+  background: var(--vv-border-strong); border: 3px solid transparent; border-radius: var(--vv-radius-pill); background-clip: content-box;
+}

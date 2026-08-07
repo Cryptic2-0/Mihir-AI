@@ -130,3 +130,60 @@ def test_stats_totals_what_the_corpus_has_cost(client):
     assert stats["total_tokens"] > 0
     assert stats["avg_tokens_per_image"] == pytest.approx(stats["total_tokens"] / 2)
     assert stats["avg_cost_per_image_usd"] == pytest.approx(stats["total_cost_usd"] / 2, rel=1e-6)
+
+
+# --- what a failed ingest reports having spent ---------------------------------
+#
+# Google bills a call that answered, whatever happened to the ingest afterwards.
+# An error result that says nothing about its spend is how a run of nothing but
+# failures reports itself as free -- which is exactly the shape of the failure
+# the free tier produces, because it caps embedContent and leaves
+# generateContent working.
+
+
+@pytest.mark.asyncio
+async def test_a_failed_embed_still_reports_what_the_probe_was_billed(
+    service, fake_gemini, fake_vision, gemini_error
+):
+    """The two calls run together: one failing does not make the other free."""
+    fake_gemini.fail_with = gemini_error
+
+    result = await service.ingest_image(image_bytes=make_image(), mime_type="image/png")
+
+    assert result.status == "error"
+    assert result.usage is not None
+    # The probe answered, and 803 + 107 tokens were spent whatever the embed did.
+    assert result.usage.vision_input_tokens == fake_vision.scene.prompt_tokens
+    assert result.usage.vision_output_tokens == fake_vision.scene.output_tokens
+    # The embed itself never produced a vector, so it is not charged for one.
+    assert result.usage.image_embed_tokens == 0
+    assert result.usage.cost_usd > 0
+
+
+@pytest.mark.asyncio
+async def test_a_failure_before_any_call_reports_zero_rather_than_nothing(service):
+    """Zero is an answer. A missing usage block is not."""
+    result = await service.ingest_image(
+        image_bytes=make_image(), mime_type="image/png", image_id="not a valid id!"
+    )
+
+    assert result.status == "error"
+    assert result.usage is not None
+    assert result.usage.total_tokens == 0
+    assert result.usage.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_batch_total_includes_what_the_failures_spent(
+    service, fake_gemini, fake_vision, gemini_error
+):
+    """main_api._batch_usage documents this; now it is true."""
+    from app.api.v1.main_api import _batch_usage
+
+    good = await service.ingest_image(image_bytes=make_image(colour=(9, 9, 9)), mime_type="image/png")
+    fake_gemini.fail_with = gemini_error
+    bad = await service.ingest_image(image_bytes=make_image(colour=(8, 8, 8)), mime_type="image/png")
+
+    assert good.status == "success" and bad.status == "error"
+    totals = _batch_usage([good, bad])
+    assert totals.vision_input_tokens == 2 * fake_vision.scene.prompt_tokens

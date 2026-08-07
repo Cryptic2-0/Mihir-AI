@@ -1,0 +1,146 @@
+<!-- @dsCard group="Components" -->
+<!doctype html>
+<html lang="en" data-theme="neutral" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controls — Visit Verification</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Components</strong>
+  <span>Buttons · inputs · chips · dropzone · progress · stat tiles</span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Neutral / light</span>
+  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="pv-body">
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Buttons</h2>
+    <p class="pv-sect__note">
+      One primary per screen, and it is the one that spends money — Ingest, or
+      Run check. Everything else is default or ghost. Accent is reserved for
+      that single action, which is why no other component is allowed to use it
+      as a fill.
+    </p>
+    <div class="pv-specimens">
+      <div class="pv-cell"><span class="vv-label">primary</span><button class="vv-btn vv-btn--primary" type="button">Ingest 248 images</button></div>
+      <div class="pv-cell"><span class="vv-label">default</span><button class="vv-btn" type="button">Download CSV</button></div>
+      <div class="pv-cell"><span class="vv-label">ghost</span><button class="vv-btn vv-btn--ghost" type="button">Clear</button></div>
+      <div class="pv-cell"><span class="vv-label">small</span><button class="vv-btn vv-btn--sm" type="button">Columns</button></div>
+      <div class="pv-cell"><span class="vv-label">disabled</span><button class="vv-btn vv-btn--primary" type="button" disabled>Ingest</button></div>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Inputs</h2>
+    <div class="pv-specimens">
+      <div class="pv-cell" style="width:220px">
+        <span class="vv-label">text</span>
+        <input class="vv-input" placeholder="Filter rows…" type="search">
+      </div>
+      <div class="pv-cell" style="width:220px">
+        <span class="vv-label">mono — ids, coords, URLs</span>
+        <input class="vv-input vv-input--mono" value="21.534786">
+      </div>
+      <div class="pv-cell" style="width:220px">
+        <span class="vv-label">with field label</span>
+        <div class="vv-field">
+          <label class="vv-label" for="pu">post_user</label>
+          <input class="vv-input vv-input--mono" id="pu" value="4482">
+        </div>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      Any field whose value the API compares byte-for-byte — ids, hashes,
+      coordinates, URLs — is set in mono. It makes a transposed digit visible
+      before the request is sent rather than after.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Chips</h2>
+    <p class="pv-sect__note">
+      Neutral metadata, always <code>key</code> + <code>value</code>. Chips are
+      never coloured by verdict; the accent variant means "this is the one that
+      differs" and nothing stronger.
+    </p>
+    <div class="pv-specimens">
+      <span class="vv-chip"><span class="vv-chip__key">index</span><span class="vv-chip__val">visit-selfies</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">vectors</span><span class="vv-chip__val">41,208</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">ranked_by</span><span class="vv-chip__val">combined</span></span>
+      <span class="vv-chip"><span class="vv-chip__key">scene</span><span class="vv-chip__val">Building Construction</span></span>
+      <span class="vv-chip vv-chip--accent"><span class="vv-chip__key">people_count</span><span class="vv-chip__val">2 vs 3</span></span>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Dropzone</h2>
+    <div style="max-width:420px">
+      <div class="vv-drop">
+        <strong style="font-size:var(--text-md)">Drop images or a CSV</strong>
+        <span style="font-size:var(--text-sm)">.jpg .png .webp · or a CSV with a <code class="vv-mono">selfieimage_s3</code> column</span>
+      </div>
+    </div>
+    <div style="max-width:420px">
+      <span class="vv-label">active</span>
+      <div class="vv-drop vv-drop--active">
+        <strong style="font-size:var(--text-md)">Release to add 248 files</strong>
+        <span style="font-size:var(--text-sm)">Estimated $0.70 at $0.002828 each</span>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      The drop target states the cost of what is being dropped. A bulk ingest
+      is the one action in this product that spends real money, so the estimate
+      belongs on the control, not in a confirmation after the fact.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Progress</h2>
+    <div style="max-width:420px" class="vv-stack">
+      <div class="vv-progress"><div class="vv-progress__fill" style="width:64%"></div></div>
+      <div class="vv-row" style="justify-content:space-between">
+        <span class="vv-faint" style="font-size:var(--text-xs)">159 / 248 · 7 failed</span>
+        <span class="vv-num vv-faint" style="font-size:var(--text-xs)">$0.45 spent</span>
+      </div>
+    </div>
+    <p class="pv-sect__note">
+      A bulk ingest runs for minutes, so the bar reports count, failures and
+      running spend — the three things that would make a reviewer stop it.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Stat tiles</h2>
+    <div class="vv-stats" style="max-width:820px">
+      <div class="vv-stat"><span class="vv-label">Processed</span><span class="vv-stat__value">248</span></div>
+      <div class="vv-stat vv-stat--clean"><span class="vv-label">Indexed</span><span class="vv-stat__value">241</span></div>
+      <div class="vv-stat vv-stat--duplicate"><span class="vv-label">Failed</span><span class="vv-stat__value">7</span></div>
+      <div class="vv-stat"><span class="vv-label">Tokens</span><span class="vv-stat__value">288,417</span></div>
+      <div class="vv-stat"><span class="vv-label">Spend</span><span class="vv-stat__value">$0.70</span></div>
+    </div>
+    <p class="pv-sect__note">
+      A tile is coloured only when its number is a verdict count. "Processed"
+      and "Tokens" are neutral because there is no good or bad value for them.
+    </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Tabs</h2>
+    <div class="vv-tabs" style="margin-left:0">
+      <button class="vv-tab" aria-current="page" type="button">Ingest</button>
+      <button class="vv-tab" type="button">Match</button>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

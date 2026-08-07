@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config import get_settings
 from app.core import costing, scene_match
 from app.core.costing import Usage
-from app.core.gemini_client import get_gemini_client
+from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.image_store import content_id, get_image_store, validate_image_id
 from app.core.match_record import get_match_record_store
 from app.core.scene_record import get_scene_record_store
@@ -74,6 +74,7 @@ def scene_report_from_analysis(scene: SceneAnalysis) -> SceneReport:
         ppe_observed=scene.ppe_observed,
         model=scene.model or None,
         scene_text=scene.to_text(),
+        fields=dict(scene.fields),
     )
 
 
@@ -85,8 +86,13 @@ def scene_report_from_record(record: Optional[Dict[str, Any]]) -> Optional[Scene
     """
     if not record:
         return None
+    from app.core.image_fields import MODEL_FIELDS
+
     return SceneReport(
         status="success",
+        # Only the names the record actually carries: a row written before a
+        # field existed should read as silent on it, not as null-answered.
+        fields={name: record[name] for name in MODEL_FIELDS if name in record},
         people_count=record.get("people_count"),
         scene=record.get("scene"),
         construction_state=record.get("construction_state"),
@@ -94,7 +100,7 @@ def scene_report_from_record(record: Optional[Dict[str, Any]]) -> Optional[Scene
         equipment=list(record.get("equipment") or []),
         materials=list(record.get("materials") or []),
         activity_level=record.get("activity_level"),
-        ppe_observed=record.get("ppe_observed"),
+        ppe_observed=list(record.get("ppe_observed") or []),
         model=record.get("vision_model"),
         indexed=bool(record.get("scene_indexed")),
         scene_vector_id=record.get("scene_vector_id"),
@@ -178,7 +184,7 @@ class EmbeddingService:
 
     # --- ingestion ----------------------------------------------------------
 
-    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, store_file: bool = True) -> EmbedResult:
+    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, store_file: bool = True, with_scene: Optional[bool] = None) -> EmbedResult:
         """Embed an image, read its scene, index both vectors, and index it.
 
         Returns a per-item result rather than raising, so batch callers get a
@@ -190,11 +196,32 @@ class EmbeddingService:
         off: the image was fetched from a URL that is recorded on the vector and
         in the URL log, so a second copy on our disk earns nothing and grows
         without bound. A caller that uploaded bytes has no such URL and stores.
+
+        `with_scene` overrides SCENE_ANALYSIS_ENABLED for this one image. None
+        follows the setting; False is the vector-only path, which is the
+        difference between $0.002828 and $0.000181 an image and so is worth
+        being a per-request decision rather than a deployment-wide one. It can
+        only ever switch the probe *off*: a run cannot turn on a vision client
+        the install was started without.
         """
         resolved_id = image_id or content_id(image_bytes)
+        # Kept outside the try so the failure path can report it. Google bills
+        # for a call that answered, whatever happened to the ingest afterwards,
+        # and an error result that says nothing about what it spent is how a
+        # run of nothing but failures reports itself as free.
+        usage = Usage(estimated=False)
         try:
             validate_image_id(resolved_id)
-            embedding, scene, scene_error = await self._embed_and_probe(image_bytes, mime_type)
+            embedding, scene, scene_error, burned, embed_error = await self._embed_and_probe(
+                image_bytes, mime_type, with_scene=with_scene
+            )
+            # Counted before the embed's failure is raised: the probe ran
+            # alongside it and is billed whether or not the embed survived.
+            usage = costing.from_scene(scene) + costing.from_usage_metadata(burned)
+            if embed_error is not None:
+                raise embed_error
+            usage = usage + Usage(image_embed_tokens=costing.IMAGE_EMBED_TOKENS)
+
             filename = (
                 await run_in_threadpool(self.images.save, resolved_id, image_bytes, mime_type)
                 if store_file
@@ -216,16 +243,13 @@ class EmbeddingService:
                 # carry the scene without a second lookup.
                 meta.update(sanitize_metadata(scene.to_metadata()))
 
-            # The image embed always happened by this point; the vision half is
-            # whatever the probe reported, and is zero when it failed or is off.
-            usage = costing.from_scene(scene) + Usage(
-                image_embed_tokens=costing.IMAGE_EMBED_TOKENS
-            )
             # The scene vector goes in *before* the image vector, so the image
             # vector's metadata can state whether it exists and under what id.
             # A match hit is then answerable from Pinecone alone -- no CSV, no
             # second query -- which is what makes the two sides interchangeable.
-            report, scene_usage = await self._index_scene(resolved_id, scene, scene_error, meta)
+            report, scene_usage = await self._index_scene(
+                resolved_id, scene, scene_error, meta, with_scene=with_scene
+            )
             usage = usage + scene_usage
             meta.update(self._ingest_metadata(report, usage))
 
@@ -242,7 +266,15 @@ class EmbeddingService:
             )
         except Exception as exc:
             logger.exception("Failed to ingest image_id=%s", resolved_id)
-            return EmbedResult(image_id=resolved_id, status="error", message=str(exc))
+            return EmbedResult(
+                image_id=resolved_id,
+                status="error",
+                message=str(exc),
+                # Whatever had been billed by the time this fell over. Zero when
+                # it failed before any call went out, which is the honest answer
+                # in that case rather than a missing one.
+                usage=usage_report(usage, self.settings),
+            )
 
     def _ingest_metadata(self, report: SceneReport, usage: Usage) -> Dict[str, Any]:
         """The rest of the ingest record, for the image vector's metadata.
@@ -271,27 +303,57 @@ class EmbeddingService:
 
     # --- scene analysis -----------------------------------------------------
 
-    async def _embed_and_probe(self, image_bytes: bytes, mime_type: str) -> Tuple[List[float], Optional[SceneAnalysis], Optional[str]]:
+    async def _embed_and_probe(self, image_bytes: bytes, mime_type: str, with_scene: Optional[bool] = None) -> Tuple[Optional[List[float]], Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[Exception]]:
         """Embed the image and read its scene concurrently.
 
         Two different endpoints and neither result feeds the other, so running
         them in sequence would only add the slower one's latency to every
         ingest.
+
+        The fourth return value is what a *failed* probe was billed for, which
+        is zero on success and on a failure that never reached the model.
+
+        The fifth is the embed's own failure, **returned rather than raised**.
+        The two calls run together, so an embed that fails does so alongside a
+        probe that may well have succeeded and been billed for it -- and
+        letting the embed's exception out of the gather would discard that
+        answer along with its cost. The caller raises it a moment later, once
+        the probe's spend has been counted.
         """
-        vision = self.vision
+        # None follows the setting; False switches the probe off for this image.
+        # Never the other way round -- `self.vision` is already None when the
+        # install has no vision client, and a request cannot conjure one.
+        vision = None if with_scene is False else self.vision
         embed = self.gemini.embed_image(
             image_bytes=image_bytes, mime_type=mime_type, task_type="RETRIEVAL_DOCUMENT"
         )
         if vision is None:
-            return await embed, None, None
+            try:
+                return await embed, None, None, {}, None
+            except Exception as exc:
+                # No probe ran, so nothing was spent that needs preserving --
+                # but the shape of the answer stays the same either way.
+                return None, None, None, {}, exc
 
-        embedding, (scene, error) = await asyncio.gather(
-            embed, self._probe(vision, image_bytes, mime_type)
+        embedding, probe = await asyncio.gather(
+            embed, self._probe(vision, image_bytes, mime_type), return_exceptions=True
         )
-        return embedding, scene, error
+        if isinstance(probe, BaseException):
+            # _probe does not raise, so this is belt-and-braces.
+            scene, error, burned = None, str(probe), {}
+        else:
+            scene, error, burned = probe
+
+        if isinstance(embedding, BaseException):
+            if not isinstance(embedding, Exception):
+                # Cancellation is the run being torn down, not an ingest that
+                # failed; it has to keep propagating.
+                raise embedding
+            return None, scene, error, burned, embedding
+        return embedding, scene, error, burned, None
 
     @staticmethod
-    async def _probe(vision, image_bytes: bytes, mime_type: str) -> Tuple[Optional[SceneAnalysis], Optional[str]]:
+    async def _probe(vision, image_bytes: bytes, mime_type: str) -> Tuple[Optional[SceneAnalysis], Optional[str], Dict[str, Any]]:
         """Run the vision probe. Never raises.
 
         The probe is an extra, and the free tier rate-limits it hard enough
@@ -300,18 +362,26 @@ class EmbeddingService:
         """
         try:
             scene = await vision.analyse_image(image_bytes=image_bytes, mime_type=mime_type)
-            return scene, None
+            return scene, None, {}
+        except GeminiAPIError as exc:
+            logger.warning("Scene analysis failed: %s", exc)
+            return None, str(exc), exc.usage
         except Exception as exc:
             logger.warning("Scene analysis failed: %s", exc)
-            return None, str(exc)
+            return None, str(exc), {}
 
-    async def _index_scene(self, image_id: str, scene: Optional[SceneAnalysis], error: Optional[str], image_meta: Dict[str, Any]) -> Tuple[SceneReport, Usage]:
+    async def _index_scene(self, image_id: str, scene: Optional[SceneAnalysis], error: Optional[str], image_meta: Dict[str, Any], with_scene: Optional[bool] = None) -> Tuple[SceneReport, Usage]:
         """Embed the scene description and store it in the scene namespace.
 
         Returns the report and the tokens the second embed spent, which is
         zero when SCENE_INDEX_TEXT is off or the call failed.
+
+        A probe that was never asked to run reports "disabled", not "error" --
+        whether it was switched off by the setting or by this one request. The
+        difference matters downstream: an error means a scene is missing that
+        should be there, and something should go and get it.
         """
-        if not self.settings.scene_analysis_enabled:
+        if with_scene is False or not self.settings.scene_analysis_enabled:
             return SceneReport(status="disabled"), Usage(estimated=False)
         if scene is None:
             return (
@@ -319,20 +389,8 @@ class EmbeddingService:
                 Usage(estimated=False),
             )
 
-        text = scene.to_text()
-        report = SceneReport(
-            status="success",
-            people_count=scene.people_count,
-            scene=scene.scene,
-            construction_state=scene.construction_state,
-            summary=scene.summary,
-            equipment=list(scene.equipment),
-            materials=list(scene.materials),
-            activity_level=scene.activity_level,
-            ppe_observed=scene.ppe_observed,
-            model=scene.model or None,
-            scene_text=text,
-        )
+        report = scene_report_from_analysis(scene)
+        text = report.scene_text or ""
         if not self.settings.scene_index_text:
             return report, Usage(estimated=False)
 
@@ -365,6 +423,9 @@ class EmbeddingService:
         if not self.settings.scene_csv_enabled or scene is None:
             return
         row = {
+            # The questionnaire first, so the eight names below -- which are
+            # aliases into it -- win on the keys the two share.
+            **scene.to_row(),
             "image_id": image_id,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "people_count": scene.people_count,
@@ -379,6 +440,8 @@ class EmbeddingService:
             "scene_vector_id": report.scene_vector_id,
             "scene_indexed": report.indexed,
             "vision_model": scene.model,
+            "answer_temperature": scene.answer_temperature,
+            "scene_truncated": scene.truncated,
             "vision_input_tokens": usage.vision_input_tokens,
             "vision_output_tokens": usage.vision_output_tokens,
             "vision_thought_tokens": usage.vision_thought_tokens,
@@ -741,7 +804,7 @@ class EmbeddingService:
                 if name == "indexed":
                     setattr(preferred, name, bool(value or other))
                 continue
-            if value in (None, "", []) and other not in (None, "", []):
+            if value in (None, "", [], {}) and other not in (None, "", [], {}):
                 setattr(preferred, name, other)
         return preferred
 
@@ -774,9 +837,11 @@ class EmbeddingService:
         vision = self.vision
         if vision is None:
             return None, Usage(estimated=False)
-        scene, _error = await self._probe(vision, image_bytes, mime_type)
+        scene, _error, burned = await self._probe(vision, image_bytes, mime_type)
         if scene is None:
-            return None, Usage(estimated=False)
+            # Nothing to compare against, but a probe that ran to the output cap
+            # and was discarded is still on the bill.
+            return None, costing.from_usage_metadata(burned)
         return scene_report_from_analysis(scene), costing.from_scene(scene)
 
     async def scene_similarity(self, scene_text: str, image_ids: List[str]) -> Tuple[Dict[str, float], Usage]:

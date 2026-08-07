@@ -1,0 +1,206 @@
+/* ==========================================================================
+   Visit Verification — design tokens
+   --------------------------------------------------------------------------
+   One token vocabulary, five themes.
+
+     data-theme="mill"      steel grey ground, blue-steel accent. The default.
+     data-theme="foundry"   kraft paper ground, rust accent.
+     data-theme="ledger"    audit paper, ink navy accent.
+     data-theme="survey"    field green, surveyor teal accent.
+     data-theme="signal"    telemetry white, indigo accent.
+
+   The choice has not been made. All five are complete and switching is one
+   attribute on <html>; shipping one is deleting the other four blocks below.
+
+   Every value is *semantic*. Components never reference a raw hex or a palette
+   step -- they reference what the colour means. Reskinning to Shyam Steel brand
+   colours later is a change to this file and nothing else.
+
+   The variable names are the same ones the React app sets in
+   `frontend/src/theme.js`. One vocabulary, so markup ports either direction
+   without a rename.
+
+   Rule that outranks the rest: **status colour is never decorative.** Green,
+   amber and red mean success, partial and error on an ingest row, and above or
+   below the threshold on a match. Nothing else may use them -- which is why
+   they sit outside the theme blocks: they must mean the same thing in all five.
+   ========================================================================== */
+
+:root {
+  /* --- Type ------------------------------------------------------------- */
+  --vv-font-ui: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
+  /* Every number, id, hash, score, timestamp and URL is set in mono with
+     tabular figures. In a reviewer's table, digits that do not line up are a
+     defect: the eye scans the column, not the row. */
+  --vv-font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Mono",
+    Menlo, Consolas, monospace;
+
+  --vv-text-2xs: 9.5px;  /* the stored field name under a column header */
+  --vv-text-xs: 11px;    /* labels, meta chips, notes */
+  --vv-text-sm: 12px;    /* table body, dense data */
+  --vv-text-md: 13px;    /* default UI text */
+  --vv-text-lg: 15px;    /* section titles */
+  --vv-text-xl: 19px;    /* page title */
+  --vv-text-2xl: 26px;   /* a stat tile's number */
+  --vv-text-3xl: 34px;   /* the one number a screen is about */
+
+  --vv-leading-tight: 1.25;
+  --vv-leading-normal: 1.5;
+  --vv-leading-prose: 1.55;
+
+  --vv-weight-normal: 400;
+  --vv-weight-medium: 500;
+  --vv-weight-semibold: 600;
+
+  /* --- Space ------------------------------------------------------------ */
+  --vv-space-1: 4px;
+  --vv-space-2: 6px;
+  --vv-space-3: 8px;
+  --vv-space-4: 12px;
+  --vv-space-5: 16px;
+  --vv-space-6: 20px;
+
+  /* --- Shape ------------------------------------------------------------ */
+  --vv-radius-sm: 4px;
+  --vv-radius-md: 6px;
+  --vv-radius-lg: 10px;
+  --vv-radius-pill: 999px;
+  --vv-border-w: 1px;
+  --vv-focus-w: 2px;
+
+  /* --- Sizes ------------------------------------------------------------ */
+  /* Control heights are tokens because a row of them has to line up, and a
+     28px button next to a 32px input is the most visible defect a dense
+     screen can have. */
+  --vv-h-chip: 22px;
+  --vv-h-control-sm: 28px;
+  --vv-h-control: 32px;
+  --vv-h-button: 34px;
+  --vv-h-row: 34px;
+  --vv-h-head: 44px;
+
+  --vv-transition: 120ms ease;
+
+  /* --- Status ----------------------------------------------------------- */
+  /* Fixed across every theme, on purpose: their whole job is to mean the same
+     thing whatever ground they sit on. Three states, and no fourth --
+     "partial" is amber because the image is indexed and the scene is not,
+     which is neither a success nor a failure. */
+  --vv-ok: #12704a;
+  --vv-ok-bg: #e4f5ec;
+  --vv-ok-border: #a7dcc2;
+  --vv-warn: #94560a;
+  --vv-warn-bg: #fdf2df;
+  --vv-warn-border: #edcd94;
+  --vv-bad: #b3221f;
+  --vv-bad-bg: #fdeaea;
+  --vv-bad-border: #f4b7b6;
+
+  --vv-shadow-sm: 0 1px 2px rgba(16, 22, 28, 0.06);
+  --vv-shadow-md: 0 2px 8px rgba(16, 22, 28, 0.08);
+  /* The strip over the top-left corner of a thumbnail. Not a theme colour: it
+     has to hold white text legibly over an arbitrary photograph. */
+  --vv-scrim: rgba(16, 22, 28, 0.45);
+}
+
+/* --------------------------------------------------------------------------
+   Mill — steel grey, blue-steel accent. The default.
+   -------------------------------------------------------------------------- */
+:root,
+[data-theme="mill"] {
+  --vv-bg: #f4f6f8;
+  --vv-surface: #ffffff;
+  --vv-sunken: #eaeef2;
+  --vv-hover: #f1f4f7;
+  --vv-border: #dfe5ea;
+  --vv-border-strong: #c2cbd4;
+  --vv-text: #12171c;
+  --vv-muted: #58636e;
+  --vv-faint: #8894a0;
+  --vv-accent: #2f6fed;
+  --vv-accent-hover: #2459c9;
+  --vv-accent-fg: #ffffff;
+  --vv-accent-subtle: #e9f0ff;
+  --vv-accent-border: #bcd2fb;
+}
+
+/* --------------------------------------------------------------------------
+   Foundry — kraft ground, rust accent.
+   -------------------------------------------------------------------------- */
+[data-theme="foundry"] {
+  --vv-bg: #f7f3ec;
+  --vv-surface: #fffdf9;
+  --vv-sunken: #efe8dd;
+  --vv-hover: #f6f1e8;
+  --vv-border: #e4dbcb;
+  --vv-border-strong: #cbbda6;
+  --vv-text: #1e1a15;
+  --vv-muted: #6a6053;
+  --vv-faint: #9b9184;
+  --vv-accent: #9c4221;
+  --vv-accent-hover: #7d3419;
+  --vv-accent-fg: #fffdf9;
+  --vv-accent-subtle: #f9eae0;
+  --vv-accent-border: #e6c4ab;
+}
+
+/* --------------------------------------------------------------------------
+   Ledger — audit paper, ink navy accent.
+   -------------------------------------------------------------------------- */
+[data-theme="ledger"] {
+  --vv-bg: #f5f5f3;
+  --vv-surface: #ffffff;
+  --vv-sunken: #ebebe7;
+  --vv-hover: #f2f2ef;
+  --vv-border: #e0e0da;
+  --vv-border-strong: #c4c4bc;
+  --vv-text: #14161a;
+  --vv-muted: #5a5f66;
+  --vv-faint: #8a9098;
+  --vv-accent: #1f3d7a;
+  --vv-accent-hover: #16305f;
+  --vv-accent-fg: #ffffff;
+  --vv-accent-subtle: #e8edf8;
+  --vv-accent-border: #c2cee8;
+}
+
+/* --------------------------------------------------------------------------
+   Survey — field green, surveyor teal accent.
+   -------------------------------------------------------------------------- */
+[data-theme="survey"] {
+  --vv-bg: #f0f5f4;
+  --vv-surface: #ffffff;
+  --vv-sunken: #e5eeec;
+  --vv-hover: #edf4f3;
+  --vv-border: #d9e6e3;
+  --vv-border-strong: #bacfca;
+  --vv-text: #101a19;
+  --vv-muted: #506661;
+  --vv-faint: #849692;
+  --vv-accent: #0d7d6e;
+  --vv-accent-hover: #096255;
+  --vv-accent-fg: #ffffff;
+  --vv-accent-subtle: #e0f4f0;
+  --vv-accent-border: #a9ded4;
+}
+
+/* --------------------------------------------------------------------------
+   Signal — telemetry white, indigo accent.
+   -------------------------------------------------------------------------- */
+[data-theme="signal"] {
+  --vv-bg: #f6f6fa;
+  --vv-surface: #ffffff;
+  --vv-sunken: #eeeef5;
+  --vv-hover: #f3f3f9;
+  --vv-border: #e3e3ee;
+  --vv-border-strong: #c6c6d8;
+  --vv-text: #14141f;
+  --vv-muted: #5a5a70;
+  --vv-faint: #8a8aa0;
+  --vv-accent: #5b45d6;
+  --vv-accent-hover: #4834b4;
+  --vv-accent-fg: #ffffff;
+  --vv-accent-subtle: #eeeaff;
+  --vv-accent-border: #cbc0f7;
+}

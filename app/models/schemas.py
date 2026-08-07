@@ -46,9 +46,13 @@ class SceneReport(BaseModel):
     summary: Optional[str] = Field(default=None, description="One or two sentences on what is happening")
     equipment: List[str] = Field(default_factory=list, description="Major visible equipment")
     materials: List[str] = Field(default_factory=list, description="Major visible materials")
-    activity_level: Optional[str] = Field(default=None, description="None, Low, Moderate or High")
-    ppe_observed: Optional[str] = Field(
-        default=None, description="Yes, Partially, No or Cannot Determine"
+    activity_level: Optional[str] = Field(
+        default=None, description="active_work, idle, no_workers or indeterminate"
+    )
+    ppe_observed: List[str] = Field(
+        default_factory=list,
+        description="Protective equipment being worn: helmet, hi_vis_vest, gloves, boots, mask. "
+                    "Empty when nobody is wearing any.",
     )
     model: Optional[str] = Field(default=None, description="Vision model that answered")
     indexed: bool = Field(default=False, description="Whether the description was embedded and stored")
@@ -58,6 +62,12 @@ class SceneReport(BaseModel):
     )
     recorded: bool = Field(
         default=False, description="Whether the answers were written to the scene CSV"
+    )
+    fields: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="The full image-fields questionnaire: subject, materials, signage, "
+                    "brands, people, capture conditions and tamper signals. See "
+                    "docs/image_fields.md. The nine fields above are aliases into this.",
     )
     message: Optional[str] = None
 
@@ -247,6 +257,11 @@ class MainMatchResponse(BaseModel):
         description="Key of this check in the match log; every candidate above has a row "
                     "under it. Null when match logging is off.",
     )
+    query_indexed: bool = Field(
+        default=False,
+        description="Whether `index_query` was asked for and succeeded, so the query is "
+                    "now in the corpus under `query.image_id`",
+    )
     usage: Optional[UsageReport] = Field(default=None, description="Tokens and cost for this call")
 
 
@@ -351,6 +366,99 @@ class StatsResponse(BaseModel):
     avg_cost_per_image_usd: float = 0.0
 
 
+# --- The corpus, in aggregate -------------------------------------------------
+
+
+class MixSlice(BaseModel):
+    """One share of a whole -- a subject, or a line of the bill."""
+
+    key: str = Field(..., description="The value counted, e.g. construction_site")
+    label: str = Field(..., description="The same value, written for a person")
+    count: int = Field(default=0, description="Images with this value; 0 for a cost line")
+    value: float = Field(default=0.0, description="Tokens or dollars, for a cost line")
+    share: float = Field(..., description="Fraction of the whole, 0-1")
+
+
+class CorpusReport(BaseModel):
+    """What the index holds, and what putting it there cost.
+
+    Read from the scene CSV rather than from Pinecone: the questions this
+    answers -- what are these pictures *of*, and where did the money go -- are
+    questions about the readable side of the corpus, and a vector database
+    cannot answer either without downloading every vector.
+    """
+
+    total_images: int = Field(default=0, description="Rows in the scene CSV")
+    total_embeddings: int = Field(default=0, description="Image vectors in the index")
+    total_scene_embeddings: int = Field(default=0, description="Scene vectors in the index")
+    dimension: int = 0
+    index: str = ""
+    total_tokens: int = 0
+    total_cost_usd: float = 0.0
+    avg_tokens_per_image: float = 0.0
+    avg_cost_per_image_usd: float = 0.0
+    field_count: int = Field(default=0, description="Metafields read per image")
+    subject_mix: List[MixSlice] = Field(
+        default_factory=list, description="primary_subject, most common first"
+    )
+    cost_mix: List[MixSlice] = Field(
+        default_factory=list, description="Where the money went, largest line first"
+    )
+
+
+# --- The visit database -------------------------------------------------------
+
+
+class VisitLinksResponse(BaseModel):
+    """How many selfie links match a window, and what ingesting them would cost.
+
+    The count the Ingest screen shows before anything is spent. `limit` is the
+    caller's own cap echoed back, and `selected` is the smaller of the two --
+    the number the estimate is actually multiplied by.
+    """
+
+    total: int = Field(..., description="Links in the window, before the limit")
+    selected: int = Field(..., description="How many would be ingested: min(total, limit)")
+    limit: int = 0
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    post_user: Optional[str] = None
+    scene: bool = Field(default=True, description="Whether the estimate includes the vision probe")
+    expected_cost_usd: float = Field(
+        default=0.0, description="`selected` images at the measured mean"
+    )
+    worst_case_cost_usd: float = Field(
+        default=0.0, description="`selected` images with every answer truncating and retrying"
+    )
+    cost_per_image_usd: float = 0.0
+
+
+class DbIngestResponse(BaseModel):
+    """The outcome of a run driven from the visit database.
+
+    `EmbedResponse` plus what the run *chose* to do: which window it read, how
+    many links the ceiling admitted, and whether it stopped early. A dry run
+    fills in everything except `results`, which stays empty because nothing was
+    fetched.
+    """
+
+    dry_run: bool = False
+    reset: bool = Field(default=False, description="Whether the index was emptied first")
+    window: VisitLinksResponse
+    urls: List[str] = Field(
+        default_factory=list, description="The links read, newest first, before any were dropped"
+    )
+    results: List[EmbedResult] = Field(default_factory=list)
+    total_processed: int = 0
+    total_failed: int = 0
+    stopped_early: bool = Field(
+        default=False, description="True when the cost ceiling ended the run before the list did"
+    )
+    skipped: int = Field(default=0, description="Links the ceiling would not admit")
+    usage: Optional[UsageReport] = None
+    message: str = ""
+
+
 # --- Scene records ------------------------------------------------------------
 
 
@@ -372,7 +480,7 @@ class SceneRecord(BaseModel):
     equipment: List[str] = Field(default_factory=list)
     materials: List[str] = Field(default_factory=list)
     activity_level: Optional[str] = None
-    ppe_observed: Optional[str] = None
+    ppe_observed: List[str] = Field(default_factory=list)
     scene_text: Optional[str] = None
     scene_vector_id: Optional[str] = None
     scene_indexed: bool = False

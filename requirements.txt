@@ -9,3 +9,6 @@ pillow==12.3.0
 python-dotenv==1.2.2
 pytest==9.1.1
 pytest-asyncio==1.4.0
+# Reads the selfie links out of the visit database. Pure Python, so it needs no
+# compiler on Windows -- mysqlclient, which this replaced, is a C extension.
+PyMySQL==1.2.0

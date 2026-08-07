@@ -27,13 +27,23 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.core.image_fields import (
+    BOOL_FIELDS as FIELD_BOOLS,
+    INT_FIELDS as FIELD_INTS,
+    LIST_FIELDS as FIELD_LISTS,
+    MODEL_FIELDS,
+)
+
 logger = logging.getLogger(__name__)
 
-# Order is the order a person reads them in: identity, then the eight answers,
-# then how it was stored, then what it cost, then the file it came from.
-SCENE_COLUMNS = [
-    "image_id",
-    "created_at",
+# Order is the order a person reads them in: identity, then the eight legacy
+# names the ranking and the API are written against, then the full
+# questionnaire from app/core/image_fields.py, then how it was stored, then
+# what it cost, then the file it came from.
+# `people_count` and `ppe_observed` are questionnaire fields *and* legacy names.
+# They are listed once, in the legacy block, because a repeated fieldname makes
+# DictWriter emit the column twice and DictReader read only the last of them.
+_LEGACY_COLUMNS = [
     "people_count",
     "scene",
     "construction_state",
@@ -42,10 +52,22 @@ SCENE_COLUMNS = [
     "materials",
     "activity_level",
     "ppe_observed",
+]
+
+SCENE_COLUMNS = [
+    "image_id",
+    "created_at",
+    *_LEGACY_COLUMNS,
+    *[name for name in MODEL_FIELDS if name not in _LEGACY_COLUMNS],
     "scene_text",
     "scene_vector_id",
     "scene_indexed",
     "vision_model",
+    # Which rung of the temperature ladder produced the row, and whether it is
+    # a partial one. A row obtained the unusual way should be visible in the
+    # spreadsheet, not inferable only from the logs.
+    "answer_temperature",
+    "scene_truncated",
     "vision_input_tokens",
     "vision_output_tokens",
     "vision_thought_tokens",
@@ -63,9 +85,10 @@ SCENE_COLUMNS = [
 # re-read row on "," would turn one item into two.
 LIST_SEPARATOR = "; "
 
-LIST_COLUMNS = ("equipment", "materials")
+LIST_COLUMNS = ("equipment", "materials", *FIELD_LISTS)
 INT_COLUMNS = (
     "people_count",
+    *[name for name in FIELD_INTS if name != "people_count"],
     "vision_input_tokens",
     "vision_output_tokens",
     "vision_thought_tokens",
@@ -73,6 +96,9 @@ INT_COLUMNS = (
     "scene_embed_tokens",
     "total_tokens",
 )
+# Read back as real booleans rather than the strings "true"/"false", so a
+# caller filtering on `steel_visible` does not have to know how a CSV spells it.
+BOOL_COLUMNS = ("scene_indexed", "scene_truncated", *FIELD_BOOLS)
 
 
 def join_list(values) -> str:
@@ -102,7 +128,11 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     out["cost_usd"] = _as_float(out.get("cost_usd"))
     for column in LIST_COLUMNS:
         out[column] = split_list(out.get(column))
-    out["scene_indexed"] = str(out.get("scene_indexed") or "").lower() in ("true", "1", "yes")
+    for column in BOOL_COLUMNS:
+        out[column] = _as_bool(out.get(column))
+    # A row written before the questionnaire existed has no value here, and
+    # "was this indexed" is a fact about our own storage: unknown reads as no.
+    out["scene_indexed"] = bool(out.get("scene_indexed"))
     return out
 
 
@@ -118,6 +148,21 @@ def _as_float(value) -> Optional[float]:
         return float(str(value).strip())
     except (TypeError, ValueError):
         return None
+
+
+def _as_bool(value) -> Optional[bool]:
+    """None for a blank cell. Blank is "never answered", which is not false.
+
+    Telling the two apart is the whole reason the questionnaire forces a value
+    onto every presence flag; a reader that cannot see the difference on the way
+    back out has lost it again.
+    """
+    if isinstance(value, bool):
+        return value
+    word = str(value or "").strip().lower()
+    if not word:
+        return None
+    return word in ("true", "1", "yes")
 
 
 class SceneRecordStore:

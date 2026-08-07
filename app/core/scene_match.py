@@ -22,12 +22,14 @@ configurable, so the existing image-only behaviour is one setting away.
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-# Compared for exact equality. All four are enums at the schema level, so a
+# Compared for exact equality. All three are enums at the schema level, so a
 # near-miss cannot make two identical scenes look different.
-LABEL_FIELDS = ("scene", "construction_state", "activity_level", "ppe_observed")
+LABEL_FIELDS = ("scene", "construction_state", "activity_level")
 # Compared as sets, by Jaccard overlap -- order and count vary between two
-# looks at the same site, membership does not.
-LIST_FIELDS = ("equipment", "materials")
+# looks at the same site, membership does not. `ppe_observed` belongs here and
+# not above: it is a list of what is being worn, and one model listing
+# helmet-then-gloves where another listed gloves-then-helmet is agreement.
+LIST_FIELDS = ("equipment", "materials", "ppe_observed")
 
 
 @dataclass
@@ -147,16 +149,26 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
     """
     if not metadata:
         return None
+    from app.core.image_fields import LIST_FIELDS as FIELD_LISTS, MODEL_FIELDS
     from app.core.scene_record import split_list
 
     if not any(metadata.get(name) for name in LABEL_FIELDS):
         return None
+    # The whole questionnaire, where the vector carries it. Lists were joined
+    # on the way in because Pinecone stores scalars; they are split back here
+    # so a record rebuilt from metadata reads the same as one from the CSV.
+    questionnaire = {
+        name: split_list(metadata[name]) if name in FIELD_LISTS else metadata[name]
+        for name in MODEL_FIELDS
+        if name in metadata
+    }
     return {
+        **questionnaire,
         "people_count": metadata.get("people_count"),
         "scene": metadata.get("scene"),
         "construction_state": metadata.get("construction_state"),
         "activity_level": metadata.get("activity_level"),
-        "ppe_observed": metadata.get("ppe_observed"),
+        "ppe_observed": split_list(metadata.get("ppe_observed")),
         "equipment": split_list(metadata.get("equipment")),
         "materials": split_list(metadata.get("materials")),
         "summary": metadata.get("summary"),

@@ -1,0 +1,266 @@
+<!-- @dsCard group="Pages" -->
+<!doctype html>
+<html lang="en" data-theme="neutral" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ingest — Visit Verification</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Page template</strong>
+  <span>Ingest — <code>POST /api/v1/main/ingest</code></span>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Neutral / light</span>
+  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="vv-app">
+
+  <!-- ===================================================================
+       Top bar. Two destinations, because the reviewer has two jobs:
+       put images in, and ask what the corpus already holds.
+       =================================================================== -->
+  <header class="vv-topbar">
+    <div class="vv-brand"><span class="vv-brand__mark">VV</span> Visit Verification</div>
+    <nav class="vv-tabs">
+      <button class="vv-tab" aria-current="page" type="button">Ingest</button>
+      <button class="vv-tab" type="button">Match</button>
+    </nav>
+    <span class="vv-spacer"></span>
+    <span class="vv-chip"><span class="vv-chip__key">index</span><span class="vv-chip__val">visit-selfies</span></span>
+    <span class="vv-chip"><span class="vv-chip__key">vectors</span><span class="vv-chip__val">41,208</span></span>
+    <button class="vv-btn vv-btn--sm" type="button">Stats</button>
+  </header>
+
+  <main class="vv-main">
+
+    <div class="vv-row">
+      <h1 class="vv-title">Ingest</h1>
+      <span class="vv-muted" style="font-size:var(--text-md)">Embed images and write them to the corpus. Every row below is one line of <code class="vv-mono">urls.csv</code>.</span>
+    </div>
+
+    <div class="vv-grid-2">
+
+      <!-- ===============================================================
+           LEFT — the input. Everything the caller decides before the run,
+           in the order the API takes it.
+           =============================================================== -->
+      <div class="vv-stack">
+
+        <section class="vv-panel">
+          <div class="vv-panel__head"><h2 class="vv-section">Source</h2></div>
+          <div class="vv-panel__body vv-stack">
+
+            <div class="vv-row" role="tablist" style="gap:var(--space-1)">
+              <button class="vv-tab" aria-current="page" type="button">URLs</button>
+              <button class="vv-tab" type="button">Upload</button>
+              <button class="vv-tab" type="button">From DB</button>
+            </div>
+
+            <div class="vv-field">
+              <label class="vv-label" for="urls">Image URLs — one per line</label>
+              <textarea class="vv-input vv-input--mono" id="urls" rows="7"
+                style="height:auto;padding:var(--space-2) var(--space-3);line-height:1.6"
+                spellcheck="false">https://s3.ap-south-1.amazonaws.com/dealer/selfie/4482_233152626_0812.jpg
+https://s3.ap-south-1.amazonaws.com/dealer/selfie/4482_233152626_0913.jpg
+https://s3.ap-south-1.amazonaws.com/dealer/selfie/5107_233150881_1044.jpg</textarea>
+              <span class="vv-faint" style="font-size:var(--text-xs)">3 URLs · deduplicated on <code class="vv-mono">url_sha256</code> before any call is made</span>
+            </div>
+
+            <div class="vv-drop">
+              <strong style="font-size:var(--text-md)">Drop images or a CSV</strong>
+              <span style="font-size:var(--text-sm)">.jpg .png .webp · or a CSV with a <code class="vv-mono">selfieimage_s3</code> column</span>
+            </div>
+
+          </div>
+        </section>
+
+        <section class="vv-panel">
+          <div class="vv-panel__head"><h2 class="vv-section">Options</h2></div>
+          <div class="vv-panel__body vv-stack">
+            <label class="vv-row" style="gap:var(--space-2);cursor:pointer">
+              <input type="checkbox" checked>
+              <span>Run the scene probe<br><span class="vv-faint" style="font-size:var(--text-xs)">One <code class="vv-mono">generateContent</code> call per image. Off = vector only.</span></span>
+            </label>
+            <label class="vv-row" style="gap:var(--space-2);cursor:pointer">
+              <input type="checkbox">
+              <span>Store image bytes locally<br><span class="vv-faint" style="font-size:var(--text-xs)"><code class="vv-mono">STORE_IMAGE_FILES</code> · off keeps the disk flat</span></span>
+            </label>
+            <label class="vv-row" style="gap:var(--space-2);cursor:pointer">
+              <input type="checkbox">
+              <span>Dry run<br><span class="vv-faint" style="font-size:var(--text-xs)">Price the batch, make no API calls</span></span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Cost is a first-class control, not a footnote. A bulk ingest is
+             the one action in this product that spends real money, and the
+             estimate is shown before the button, not after the bill. -->
+        <section class="vv-panel">
+          <div class="vv-panel__body vv-stack">
+            <div class="vv-row" style="justify-content:space-between">
+              <span class="vv-label">Estimated cost</span>
+              <span class="vv-num" style="font-size:var(--text-lg);font-weight:var(--weight-semibold)">$0.0085</span>
+            </div>
+            <span class="vv-faint" style="font-size:var(--text-xs)">3 images × $0.002828 measured · vision output is ~67% of it</span>
+            <button class="vv-btn vv-btn--primary" type="button" style="width:100%">Ingest 3 images</button>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- ===============================================================
+           RIGHT — the result. Counters, then the CSV.
+           =============================================================== -->
+      <div class="vv-stack">
+
+        <div class="vv-stats">
+          <div class="vv-stat">
+            <span class="vv-label">Processed</span>
+            <span class="vv-stat__value">248</span>
+          </div>
+          <div class="vv-stat vv-stat--clean">
+            <span class="vv-label">Indexed</span>
+            <span class="vv-stat__value">241</span>
+          </div>
+          <div class="vv-stat vv-stat--duplicate">
+            <span class="vv-label">Failed</span>
+            <span class="vv-stat__value">7</span>
+          </div>
+          <div class="vv-stat">
+            <span class="vv-label">Tokens</span>
+            <span class="vv-stat__value">288,417</span>
+          </div>
+          <div class="vv-stat">
+            <span class="vv-label">Spend</span>
+            <span class="vv-stat__value">$0.70</span>
+          </div>
+        </div>
+
+        <section class="vv-panel">
+          <div class="vv-panel__head">
+            <div class="vv-row">
+              <h2 class="vv-section">urls.csv</h2>
+              <span class="vv-chip"><span class="vv-chip__key">rows</span><span class="vv-chip__val">248</span></span>
+            </div>
+            <div class="vv-row">
+              <input class="vv-input" placeholder="Filter rows…" style="width:180px" type="search">
+              <button class="vv-btn vv-btn--sm" type="button">Columns</button>
+              <button class="vv-btn vv-btn--sm" type="button">Download CSV</button>
+            </div>
+          </div>
+
+          <!-- The run is live; the bar sits between the header and the data
+               so it does not push the table down when it disappears. -->
+          <div class="vv-progress"><div class="vv-progress__fill" style="width:64%"></div></div>
+
+          <div class="vv-tablewrap">
+            <table class="vv-table">
+              <thead>
+                <tr>
+                  <th class="vv-col-pin">image_id</th>
+                  <th>status</th>
+                  <th>source_url</th>
+                  <th>ingested_at</th>
+                  <th>mime_type</th>
+                  <th class="vv-col-num">size_bytes</th>
+                  <th class="vv-col-bool">vector_indexed</th>
+                  <th class="vv-col-bool">scene_indexed</th>
+                  <th class="vv-col-num">dimensions</th>
+                  <th class="vv-col-num">total_tokens</th>
+                  <th class="vv-col-num">cost_usd</th>
+                  <th>message</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="vv-col-pin vv-col-id">a3f19c04e7</td>
+                  <td><span class="vv-verdict vv-verdict--clean">ok</span></td>
+                  <td class="vv-col-text vv-col-id">…/selfie/4482_233152626_0812.jpg</td>
+                  <td class="vv-col-id">2026-08-06T11:04:12Z</td>
+                  <td class="vv-col-id">image/jpeg</td>
+                  <td class="vv-col-num">184,220</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-num">1408</td>
+                  <td class="vv-col-num">1,164</td>
+                  <td class="vv-col-num">0.002828</td>
+                  <td class="vv-null"></td>
+                </tr>
+                <tr>
+                  <td class="vv-col-pin vv-col-id">b71d5e88a2</td>
+                  <td><span class="vv-verdict vv-verdict--clean">ok</span></td>
+                  <td class="vv-col-text vv-col-id">…/selfie/4482_233152626_0913.jpg</td>
+                  <td class="vv-col-id">2026-08-06T11:04:14Z</td>
+                  <td class="vv-col-id">image/jpeg</td>
+                  <td class="vv-col-num">201,554</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-num">1408</td>
+                  <td class="vv-col-num">1,190</td>
+                  <td class="vv-col-num">0.002841</td>
+                  <td class="vv-null"></td>
+                </tr>
+                <!-- A truncated scene probe still produced a vector. The row is
+                     not a failure and must not be coloured as one — but the
+                     partial answer has to be visible, so `alert` carries it. -->
+                <tr>
+                  <td class="vv-col-pin vv-col-id">c02aa7f310</td>
+                  <td><span class="vv-verdict vv-verdict--alert">partial</span></td>
+                  <td class="vv-col-text vv-col-id">…/selfie/5107_233150881_1044.jpg</td>
+                  <td class="vv-col-id">2026-08-06T11:04:17Z</td>
+                  <td class="vv-col-id">image/jpeg</td>
+                  <td class="vv-col-num">166,910</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-bool">false</td>
+                  <td class="vv-col-num">1408</td>
+                  <td class="vv-col-num">8,192</td>
+                  <td class="vv-col-num">0.006104</td>
+                  <td class="vv-col-text">scene_truncated · MAX_TOKENS at temperature 0</td>
+                </tr>
+                <tr>
+                  <td class="vv-col-pin vv-col-id">d94b0c2fe5</td>
+                  <td><span class="vv-verdict vv-verdict--duplicate">error</span></td>
+                  <td class="vv-col-text vv-col-id">…/selfie/5107_233150881_1102.jpg</td>
+                  <td class="vv-col-id">2026-08-06T11:04:19Z</td>
+                  <td class="vv-null"></td>
+                  <td class="vv-col-num">0</td>
+                  <td class="vv-col-bool">false</td>
+                  <td class="vv-col-bool">false</td>
+                  <td class="vv-col-num">0</td>
+                  <td class="vv-col-num">0</td>
+                  <td class="vv-col-num">0.000000</td>
+                  <td class="vv-col-text">404 fetching source_url</td>
+                </tr>
+                <tr>
+                  <td class="vv-col-pin vv-col-id">e5c837ab19</td>
+                  <td><span class="vv-verdict vv-verdict--clean">ok</span></td>
+                  <td class="vv-col-text vv-col-id">…/selfie/6620_233149204_0930.jpg</td>
+                  <td class="vv-col-id">2026-08-06T11:04:22Z</td>
+                  <td class="vv-col-id">image/png</td>
+                  <td class="vv-col-num">312,004</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-bool">true</td>
+                  <td class="vv-col-num">1408</td>
+                  <td class="vv-col-num">1,141</td>
+                  <td class="vv-col-num">0.002810</td>
+                  <td class="vv-null"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>
