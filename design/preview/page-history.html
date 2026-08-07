@@ -1,0 +1,156 @@
+<!-- @dsCard group="Screens" -->
+<!doctype html>
+<html lang="en" data-theme="mill">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History — Visit Verification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Screen · History</strong>
+  <a href="index.html">← index</a>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Mill — steel grey</span>
+  <button class="vv-btn" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="vv-app">
+
+  <header class="vv-topbar">
+    <div class="vv-brand"><span class="vv-brand__mark">VV</span> Visit Verification</div>
+    <nav class="vv-tabs" style="margin-left: var(--vv-space-3)">
+      <button class="vv-tab" type="button">Ingest</button>
+      <button class="vv-tab" type="button">Match</button>
+      <button class="vv-tab" type="button" aria-selected="true">History</button>
+      <button class="vv-tab" type="button">Corpus</button>
+    </nav>
+    <span class="vv-spacer"></span>
+    <div class="vv-row" style="gap: var(--vv-space-2)">
+      <span class="vv-label">API</span>
+      <input class="vv-input" value="http://localhost:8000" spellcheck="false" style="height: 26px; width: 190px; font-size: var(--vv-text-xs)">
+      <span class="vv-badge vv-badge--success">live</span>
+    </div>
+    <div class="vv-themes">
+      <button class="vv-swatch" data-theme-pick type="button" title="Mill"><span class="vv-swatch__dot" style="background:#2f6fed;box-shadow:inset 0 0 0 3px #f4f6f8, 0 0 0 1px #c2cbd4"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Foundry"><span class="vv-swatch__dot" style="background:#9c4221;box-shadow:inset 0 0 0 3px #f7f3ec, 0 0 0 1px #cbbda6"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Ledger"><span class="vv-swatch__dot" style="background:#1f3d7a;box-shadow:inset 0 0 0 3px #f5f5f3, 0 0 0 1px #c4c4bc"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Survey"><span class="vv-swatch__dot" style="background:#0d7d6e;box-shadow:inset 0 0 0 3px #f0f5f4, 0 0 0 1px #bacfca"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Signal"><span class="vv-swatch__dot" style="background:#5b45d6;box-shadow:inset 0 0 0 3px #f6f6fa, 0 0 0 1px #c6c6d8"></span></button>
+    </div>
+  </header>
+
+  <main class="vv-main">
+
+    <div class="vv-row" style="align-items: baseline; gap: var(--vv-space-4)">
+      <h1 class="vv-title">Match history</h1>
+      <span class="vv-muted">Every check that has run. A match writes nothing to the index, so this log is the only record it happened.</span>
+    </div>
+
+    <div class="vv-stats">
+      <div class="vv-stat"><span class="vv-label">Checks</span><span class="vv-stat-num">6</span></div>
+      <div class="vv-stat"><span class="vv-label">Showing</span><span class="vv-stat-num">6</span></div>
+      <div class="vv-stat"><span class="vv-label">Candidate rows</span><span class="vv-stat-num">33</span></div>
+      <div class="vv-stat"><span class="vv-label">Tokens</span><span class="vv-stat-num">7,146</span></div>
+      <div class="vv-stat"><span class="vv-label">Spend</span><span class="vv-stat-num">$0.0027</span></div>
+    </div>
+
+    <section class="vv-panel">
+      <div class="vv-panel__head">
+        <code class="vv-endpoint" style="font-size: var(--vv-text-sm); color: var(--vv-muted)">GET /api/v1/main/matches</code>
+        <div class="vv-row" style="gap: var(--vv-space-2)">
+          <input class="vv-input vv-input--sm" type="search" placeholder="Filter by id or URL…" style="width: 210px">
+          <button class="vv-btn vv-btn--accent" type="button">Download match log</button>
+        </div>
+      </div>
+      <div class="vv-tablewrap vv-tablewrap--tall">
+        <table class="vv-table">
+          <thead>
+            <tr>
+              <th class="vv-col-date" aria-sort="descending"><span><span>Checked ↓</span><small>checked_at</small></span></th>
+              <th class="vv-col-id"><span><span>Match</span><small>match_id</small></span></th>
+              <th class="vv-col-id"><span><span>Query image</span><small>query_image_id</small></span></th>
+              <th class="vv-col-id"><span><span>Query URL</span><small>query_url</small></span></th>
+              <th class="vv-col-num"><span><span>Candidates</span><small>total_candidates</small></span></th>
+              <th class="vv-col-score"><span><span>Closest</span><small>best_score</small></span></th>
+              <th class="vv-col-badge"><span><span>Verdict</span><small>verdict</small></span></th>
+              <th class="vv-col-id"><span><span>Ranked by</span><small>ranked_by</small></span></th>
+              <th class="vv-col-num"><span><span>Tokens</span><small>total_tokens</small></span></th>
+              <th class="vv-col-num"><span><span>Cost</span><small>cost_usd</small></span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-06 12:18</td><td class="vv-col-id">mtc_8f21ba0c</td>
+              <td class="vv-col-id">b71d5e88a2c04f13</td><td class="vv-col-id">…/image/SELFI_4482-233152626-0913.png</td>
+              <td class="vv-col-num">6</td><td class="vv-col-score">0.9941</td>
+              <td><span class="vv-badge vv-badge--success">match</span></td>
+              <td class="vv-col-id">combined</td><td class="vv-col-num">1,204</td><td class="vv-col-num">0.000512</td>
+            </tr>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-06 11:52</td><td class="vv-col-id">mtc_5d0e77b1</td>
+              <td class="vv-col-id">a3f19c04e7b21d55</td><td class="vv-col-id">…/image/SELFI_5107-233150881-1102.png</td>
+              <td class="vv-col-num">6</td><td class="vv-col-score">0.8177</td>
+              <td><span class="vv-badge vv-badge--error">no match</span></td>
+              <td class="vv-col-id">combined</td><td class="vv-col-num">1,188</td><td class="vv-col-num">0.000505</td>
+            </tr>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-06 10:31</td><td class="vv-col-id">mtc_1a9c34fe</td>
+              <td class="vv-col-id">f18c4d0b7390aa21</td><td class="vv-col-id">…/image/SELFI_6620-233148771-1644.png</td>
+              <td class="vv-col-num">5</td><td class="vv-col-score">0.6402</td>
+              <td><span class="vv-badge vv-badge--error">no match</span></td>
+              <td class="vv-col-id">image</td><td class="vv-col-num">206</td><td class="vv-col-num">0.000181</td>
+            </tr>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-05 17:04</td><td class="vv-col-id">mtc_c7b40e29</td>
+              <td class="vv-col-id">2b90ee6c15d7c084</td><td class="vv-col-id">…/image/SELFI_2094-233147330-1203.png</td>
+              <td class="vv-col-num">6</td><td class="vv-col-score">0.9718</td>
+              <td><span class="vv-badge vv-badge--success">match</span></td>
+              <td class="vv-col-id">combined</td><td class="vv-col-num">1,231</td><td class="vv-col-num">0.000523</td>
+            </tr>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-05 09:12</td><td class="vv-col-id">mtc_36f8a05d</td>
+              <td class="vv-col-id">7ac1f2d840e93b16</td><td class="vv-col-id">…/image/SELFI_1296-233146115-0755.png</td>
+              <td class="vv-col-num">6</td><td class="vv-col-score">0.4419</td>
+              <td><span class="vv-badge vv-badge--error">no match</span></td>
+              <td class="vv-col-id">combined</td><td class="vv-col-num">1,177</td><td class="vv-col-num">0.000501</td>
+            </tr>
+            <tr data-selectable>
+              <td class="vv-col-date">2026-08-04 14:47</td><td class="vv-col-id">mtc_92ea1b73</td>
+              <td class="vv-col-id">cd5fb79f07745433</td><td class="vv-col-id">…/image/SELFI_4110-1782879050-9501.png</td>
+              <td class="vv-col-num">4</td><td class="vv-col-score">0.7803</td>
+              <td><span class="vv-badge vv-badge--error">no match</span></td>
+              <td class="vv-col-id">combined</td><td class="vv-col-num">1,160</td><td class="vv-col-num">0.000494</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="vv-panel__foot">Click a row to reopen that check on the Match screen.</div>
+    </section>
+
+    <p class="pv-sect__note">
+      The log holds one row <em>per candidate</em>; this screen shows one row
+      <em>per check</em>, folded from each check's rank-0 candidate. The fold
+      happens in the screen and not in the API because the log's grain is the
+      thing an auditor joins on — flattening it upstream would make the
+      interesting version of the data the one you cannot get.
+    </p>
+
+  </main>
+
+  <footer class="vv-footer">
+    <span>Similarity is reported, not judged. This screen shows what the corpus holds that looks closest; the call on what that means is yours.</span>
+    <span class="vv-mono">Mill · live</span>
+  </footer>
+
+</div>
+</body>
+</html>

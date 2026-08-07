@@ -1,10 +1,13 @@
-<!-- @dsCard group="Pages" -->
+<!-- @dsCard group="Screens" -->
 <!doctype html>
-<html lang="en" data-theme="neutral" data-mode="light">
+<html lang="en" data-theme="mill">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Match — Visit Verification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="../tokens.css">
 <link rel="stylesheet" href="../system.css">
 <link rel="stylesheet" href="_harness.css">
@@ -13,397 +16,315 @@
 <body>
 
 <div class="pv-bar">
-  <strong>Page template</strong>
-  <span>Match — <code>POST /api/v1/main/match</code> + <code>POST /api/v1/fraud/check</code></span>
+  <strong>Screen · Match</strong>
+  <a href="index.html">← index</a>
   <span class="vv-spacer"></span>
-  <span data-theme-label>Neutral / light</span>
-  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+  <span data-theme-label>Mill — steel grey</span>
+  <button class="vv-btn" data-theme-toggle type="button">Switch theme</button>
 </div>
 
 <div class="vv-app">
 
   <header class="vv-topbar">
     <div class="vv-brand"><span class="vv-brand__mark">VV</span> Visit Verification</div>
-    <nav class="vv-tabs">
+    <nav class="vv-tabs" style="margin-left: var(--vv-space-3)">
       <button class="vv-tab" type="button">Ingest</button>
-      <button class="vv-tab" aria-current="page" type="button">Match</button>
+      <button class="vv-tab" type="button" aria-selected="true">Match</button>
+      <button class="vv-tab" type="button">History</button>
+      <button class="vv-tab" type="button">Corpus</button>
     </nav>
     <span class="vv-spacer"></span>
-    <span class="vv-chip"><span class="vv-chip__key">index</span><span class="vv-chip__val">visit-selfies</span></span>
-    <span class="vv-chip"><span class="vv-chip__key">vectors</span><span class="vv-chip__val">41,208</span></span>
-    <button class="vv-btn vv-btn--sm" type="button">Stats</button>
+    <div class="vv-row" style="gap: var(--vv-space-2)">
+      <span class="vv-label">API</span>
+      <input class="vv-input" value="http://localhost:8000" spellcheck="false" style="height: 26px; width: 190px; font-size: var(--vv-text-xs)">
+      <span class="vv-badge vv-badge--success">live</span>
+    </div>
+    <div class="vv-themes">
+      <button class="vv-swatch" data-theme-pick type="button" title="Mill"><span class="vv-swatch__dot" style="background:#2f6fed;box-shadow:inset 0 0 0 3px #f4f6f8, 0 0 0 1px #c2cbd4"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Foundry"><span class="vv-swatch__dot" style="background:#9c4221;box-shadow:inset 0 0 0 3px #f7f3ec, 0 0 0 1px #cbbda6"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Ledger"><span class="vv-swatch__dot" style="background:#1f3d7a;box-shadow:inset 0 0 0 3px #f5f5f3, 0 0 0 1px #c4c4bc"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Survey"><span class="vv-swatch__dot" style="background:#0d7d6e;box-shadow:inset 0 0 0 3px #f0f5f4, 0 0 0 1px #bacfca"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Signal"><span class="vv-swatch__dot" style="background:#5b45d6;box-shadow:inset 0 0 0 3px #f6f6fa, 0 0 0 1px #c6c6d8"></span></button>
+    </div>
   </header>
 
   <main class="vv-main">
 
-    <div class="vv-row">
+    <div class="vv-row" style="align-items: baseline; gap: var(--vv-space-4)">
       <h1 class="vv-title">Match</h1>
-      <span class="vv-muted" style="font-size:var(--text-md)">Ask the corpus what it already holds that looks like this visit selfie.</span>
+      <span class="vv-muted">The closest images the corpus already holds, nearest first.</span>
     </div>
 
-    <div class="vv-grid-2">
+    <div class="vv-split">
 
-      <!-- ===============================================================
-           LEFT — the query
-           =============================================================== -->
+      <section class="vv-panel">
+        <div class="vv-panel__head">
+          <h2 class="vv-section">Query</h2>
+          <code class="vv-endpoint">POST /main/match</code>
+        </div>
+        <div class="vv-panel__body">
+          <div class="vv-frame vv-frame--square" style="max-height: 190px">
+            <svg viewBox="0 0 120 120" role="img" aria-label="Query image placeholder">
+              <rect width="120" height="120" fill="currentColor" opacity="0.06"/>
+              <circle cx="60" cy="46" r="17" fill="currentColor" opacity="0.22"/>
+              <path d="M26 108c0-19 15-30 34-30s34 11 34 30z" fill="currentColor" opacity="0.22"/>
+            </svg>
+            <span class="vv-frame__tag">QUERY</span>
+          </div>
+
+          <label class="vv-field">
+            <span class="vv-label">Image URL</span>
+            <textarea class="vv-area" rows="3" spellcheck="false">https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/SELFI_4482-233152626-0913.png</textarea>
+          </label>
+
+          <div class="vv-field">
+            <span class="vv-label">How many closest to show</span>
+            <div class="vv-seg">
+              <button class="vv-seg__btn" type="button">3</button>
+              <button class="vv-seg__btn" type="button" aria-pressed="true">5</button>
+              <button class="vv-seg__btn" type="button">10</button>
+              <button class="vv-seg__btn" type="button">20</button>
+            </div>
+          </div>
+
+          <label class="vv-field">
+            <span class="vv-label">filter_metadata — optional JSON</span>
+            <textarea class="vv-area" rows="2" spellcheck="false">{}</textarea>
+            <span class="vv-note">Narrows the search to vectors whose metadata matches.</span>
+          </label>
+
+          <label class="vv-toggle">
+            <input type="checkbox" checked>
+            <span class="vv-toggle__text"><span>Compare the scene answers</span><span class="vv-toggle__note">MATCH_COMPARE_SCENE · re-ranks candidates, one extra call</span></span>
+          </label>
+          <label class="vv-toggle">
+            <input type="checkbox">
+            <span class="vv-toggle__text"><span>Index this query</span><span class="vv-toggle__note">index_query=true · the search doubles as ingestion, and costs a second reading</span></span>
+          </label>
+
+          <button class="vv-btn vv-btn--primary" type="button">Find closest matches</button>
+          <span class="vv-note" style="text-align: center">~$0.0005 · one generateContent + one embedContent</span>
+        </div>
+      </section>
+
       <div class="vv-stack">
 
-        <section class="vv-panel">
-          <div class="vv-panel__head"><h2 class="vv-section">Query</h2></div>
-          <div class="vv-panel__body vv-stack">
-
-            <div class="vv-evidence__frame" style="aspect-ratio:1/1;max-height:220px">
-              <svg viewBox="0 0 120 120" width="100%" height="100%" role="img" aria-label="Query selfie placeholder">
-                <rect width="120" height="120" fill="currentColor" opacity="0.06"/>
-                <circle cx="60" cy="46" r="17" fill="currentColor" opacity="0.22"/>
-                <path d="M26 108c0-19 15-30 34-30s34 11 34 30z" fill="currentColor" opacity="0.22"/>
-              </svg>
-              <span class="vv-evidence__tag">QUERY</span>
+        <section class="vv-panel" style="padding: var(--vv-space-5)">
+          <div class="vv-row" style="gap: var(--vv-space-6); align-items: center">
+            <div style="display:flex;flex-direction:column;gap:2px">
+              <span class="vv-label">Closest similarity</span>
+              <span class="vv-hero-num">0.9941</span>
             </div>
-
-            <div class="vv-field">
-              <label class="vv-label" for="q-url">Image URL</label>
-              <input class="vv-input vv-input--mono" id="q-url" value="…/selfie/4482_233152626_0913.jpg" spellcheck="false">
-            </div>
-
-            <!-- These four are what turn a plain /match into a fraud check.
-                 Without post_user and coordinates, stages 1-3 cannot run, so
-                 they are on the query form, not hidden in an advanced panel. -->
-            <div class="vv-row" style="gap:var(--space-2)">
-              <div class="vv-field" style="flex:1">
-                <label class="vv-label" for="q-user">post_user</label>
-                <input class="vv-input vv-input--mono" id="q-user" value="4482">
-              </div>
-              <div class="vv-field" style="flex:1">
-                <label class="vv-label" for="q-dealer">dealer_id</label>
-                <input class="vv-input vv-input--mono" id="q-dealer" value="233152626">
-              </div>
-            </div>
-            <div class="vv-row" style="gap:var(--space-2)">
-              <div class="vv-field" style="flex:1">
-                <label class="vv-label" for="q-lat">latitude</label>
-                <input class="vv-input vv-input--mono" id="q-lat" value="21.534786">
-              </div>
-              <div class="vv-field" style="flex:1">
-                <label class="vv-label" for="q-lng">longitude</label>
-                <input class="vv-input vv-input--mono" id="q-lng" value="84.734650">
-              </div>
-            </div>
-
-            <label class="vv-row" style="gap:var(--space-2);cursor:pointer">
-              <input type="checkbox">
-              <span>Index this query<br><span class="vv-faint" style="font-size:var(--text-xs)"><code class="vv-mono">index_query=true</code> · search doubles as ingestion</span></span>
-            </label>
-
-            <button class="vv-btn vv-btn--primary" type="button" style="width:100%">Run check</button>
-            <span class="vv-faint" style="font-size:var(--text-xs);text-align:center">~$0.0005 · one generateContent + one embedContent</span>
-          </div>
-        </section>
-
-        <section class="vv-panel">
-          <div class="vv-panel__head"><h2 class="vv-section">Thresholds</h2></div>
-          <div class="vv-panel__body vv-stack" style="gap:var(--space-2)">
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">FRAUD_DUPLICATE_THRESHOLD</span><span class="vv-num">0.97</span></div>
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">FRAUD_HIGH_THRESHOLD</span><span class="vv-num">0.88</span></div>
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">FRAUD_CROSS_USER_THRESHOLD</span><span class="vv-num">0.85</span></div>
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">FRAUD_MISMATCH_THRESHOLD</span><span class="vv-num">0.35</span></div>
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">FRAUD_CROSS_USER_RADIUS_M</span><span class="vv-num">250</span></div>
-            <div class="vv-row" style="justify-content:space-between"><span class="vv-muted">MATCH_SCENE_WEIGHT</span><span class="vv-num">0.30</span></div>
-          </div>
-        </section>
-
-      </div>
-
-      <!-- ===============================================================
-           RIGHT — the answer
-           =============================================================== -->
-      <div class="vv-stack">
-
-        <!-- The verdict is the first thing on the screen and it is one word.
-             Everything under it is the reason for that word. -->
-        <section class="vv-panel">
-          <div class="vv-panel__body">
-            <div class="vv-row" style="justify-content:space-between;align-items:flex-start">
-              <div class="vv-stack" style="gap:var(--space-2)">
-                <span class="vv-verdict vv-verdict--duplicate vv-verdict--lg">duplicate</span>
-                <p class="vv-muted" style="margin:0;max-width:60ch">
-                  This user submitted this same photograph at this dealer four days ago.
-                  Both submissions are indexed; the earlier one is the original.
-                </p>
-              </div>
-              <div class="vv-row">
-                <button class="vv-btn vv-btn--sm" type="button">Copy match_id</button>
-                <button class="vv-btn vv-btn--sm" type="button">Export row</button>
+            <div style="width:1px;align-self:stretch;background:var(--vv-border)"></div>
+            <div style="display:flex;flex-direction:column;gap:var(--vv-space-1);flex:1;min-width:220px">
+              <p class="vv-prose">
+                The closest image in the corpus is near-identical to this one —
+                00fdb99dfb23a72b, ingested 2026-08-02. 5 further candidates are
+                listed below, best first.
+              </p>
+              <div class="vv-row" style="gap: var(--vv-space-2)">
+                <span class="vv-badge vv-badge--success">above the 0.90 threshold</span>
+                <span class="vv-chip"><span class="vv-chip__key">match_id</span><span class="vv-chip__val">mtc_8f21ba0c</span></span>
+                <span class="vv-chip"><span class="vv-chip__key">ranked_by</span><span class="vv-chip__val">combined</span></span>
+                <span class="vv-chip"><span class="vv-chip__key">candidates</span><span class="vv-chip__val">6</span></span>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Evidence. Two images, same size, same ground. -->
         <section class="vv-panel">
           <div class="vv-panel__head">
-            <h2 class="vv-section">Evidence</h2>
-            <span class="vv-chip"><span class="vv-chip__key">ranked_by</span><span class="vv-chip__val">combined</span></span>
+            <h2 class="vv-section">Side by side</h2>
+            <span class="vv-note">same size, same ground, no crop</span>
           </div>
           <div class="vv-panel__body">
             <div class="vv-evidence">
-
-              <div class="vv-evidence__side">
-                <div class="vv-evidence__frame">
-                  <svg viewBox="0 0 90 120" width="100%" height="100%" role="img" aria-label="Query selfie placeholder">
-                    <rect width="90" height="120" fill="currentColor" opacity="0.06"/>
-                    <circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/>
-                    <path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/>
-                  </svg>
-                  <span class="vv-evidence__tag">QUERY</span>
+              <div class="vv-stack" style="gap: var(--vv-space-3)">
+                <div class="vv-frame" style="max-height: 300px">
+                  <svg viewBox="0 0 90 120" role="img" aria-label="Query"><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg>
+                  <span class="vv-frame__tag">QUERY</span>
                 </div>
-                <div class="vv-stack" style="gap:2px">
-                  <span class="vv-mono" style="font-size:var(--text-xs)">b71d5e88a2</span>
-                  <span class="vv-faint" style="font-size:var(--text-xs)">2026-08-06 · user 4482 · 21.5348, 84.7347</span>
+                <div class="vv-evidence__meta">
+                  <span class="vv-evidence__id">b71d5e88a2c04f13</span>
+                  <span class="vv-note">the image you asked about</span>
                 </div>
               </div>
-
-              <div class="vv-evidence__side">
-                <div class="vv-evidence__frame">
-                  <svg viewBox="0 0 90 120" width="100%" height="100%" role="img" aria-label="Candidate selfie placeholder">
-                    <rect width="90" height="120" fill="currentColor" opacity="0.06"/>
-                    <circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/>
-                    <path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/>
-                  </svg>
-                  <span class="vv-evidence__tag">MATCH · rank 1</span>
+              <div class="vv-stack" style="gap: var(--vv-space-3)">
+                <div class="vv-frame" style="max-height: 300px">
+                  <svg viewBox="0 0 90 120" role="img" aria-label="Closest"><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg>
+                  <span class="vv-frame__tag">CLOSEST</span>
                 </div>
-                <div class="vv-stack" style="gap:2px">
-                  <span class="vv-mono" style="font-size:var(--text-xs)">a3f19c04e7</span>
-                  <span class="vv-faint" style="font-size:var(--text-xs)">2026-08-02 · user 4482 · 21.5348, 84.7347 · 0 m away</span>
+                <div class="vv-evidence__meta">
+                  <span class="vv-evidence__id">00fdb99dfb23a72b</span>
+                  <span class="vv-note">2026-08-02 · 0.9941 similar</span>
                 </div>
               </div>
-
             </div>
           </div>
         </section>
 
-        <!-- The four numbers, each with the bar it had to clear. -->
-        <section class="vv-panel">
-          <div class="vv-panel__head"><h2 class="vv-section">Comparison</h2></div>
-          <div class="vv-panel__body">
-            <div class="vv-stats">
-
-              <div class="vv-score vv-score--sev-3">
-                <div class="vv-score__row"><span class="vv-label">image_score</span><span class="vv-score__value">0.994</span></div>
-                <div class="vv-score__bar">
-                  <div class="vv-score__fill" style="width:99.4%"></div>
-                  <div class="vv-score__threshold" style="left:97%"></div>
-                </div>
-                <span class="vv-score__caption">bar 0.97 · cleared</span>
-              </div>
-
-              <div class="vv-score vv-score--sev-2">
-                <div class="vv-score__row"><span class="vv-label">scene_score</span><span class="vv-score__value">0.912</span></div>
-                <div class="vv-score__bar">
-                  <div class="vv-score__fill" style="width:91.2%"></div>
-                  <div class="vv-score__threshold" style="left:97%"></div>
-                </div>
-                <span class="vv-score__caption">bar 0.97 · under</span>
-              </div>
-
-              <div class="vv-score vv-score--sev-2">
-                <div class="vv-score__row"><span class="vv-label">agreement</span><span class="vv-score__value">0.875</span></div>
-                <div class="vv-score__bar">
-                  <div class="vv-score__fill" style="width:87.5%"></div>
-                </div>
-                <span class="vv-score__caption">7 of 8 fields equal</span>
-              </div>
-
-              <div class="vv-score vv-score--sev-3">
-                <div class="vv-score__row"><span class="vv-label">combined_score</span><span class="vv-score__value">0.971</span></div>
-                <div class="vv-score__bar">
-                  <div class="vv-score__fill" style="width:97.1%"></div>
-                  <div class="vv-score__threshold" style="left:97%"></div>
-                </div>
-                <span class="vv-score__caption">w = 0.30 · the ranking key</span>
-              </div>
-
-            </div>
-          </div>
-        </section>
-
-        <!-- Field-level agreement. This is the part a reviewer can check by
-             eye against the two photographs, so it is written out in words
-             rather than reduced to the agreement number above. -->
         <section class="vv-panel">
           <div class="vv-panel__head">
-            <h2 class="vv-section">Scene fields</h2>
-            <span class="vv-faint" style="font-size:var(--text-xs)">matched 7 · differing 1</span>
-          </div>
-          <div class="vv-panel__body">
-            <div class="vv-row">
-              <span class="vv-chip"><span class="vv-chip__key">scene</span><span class="vv-chip__val">Building Construction</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">construction_state</span><span class="vv-chip__val">Masonry</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">activity_level</span><span class="vv-chip__val">Moderate</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">materials</span><span class="vv-chip__val">brick, cement, TMT bar</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">equipment</span><span class="vv-chip__val">none</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">ppe_observed</span><span class="vv-chip__val">none</span></span>
-              <span class="vv-chip"><span class="vv-chip__key">vision_model</span><span class="vv-chip__val">gemini-flash</span></span>
-              <span class="vv-chip vv-chip--accent"><span class="vv-chip__key">people_count</span><span class="vv-chip__val">2 vs 3</span></span>
-            </div>
-            <p class="vv-faint" style="font-size:var(--text-xs);margin:var(--space-3) 0 0">
-              Accent marks the one field that differs. A field the stored record has no value for is skipped, not counted against the match.
-            </p>
-          </div>
-        </section>
-
-        <!-- All four stages, always. A stage that did not fire is still shown. -->
-        <section class="vv-panel">
-          <div class="vv-panel__head">
-            <h2 class="vv-section">Fraud cascade</h2>
-            <span class="vv-faint" style="font-size:var(--text-xs)">4 stages · one embedding · worst first</span>
-          </div>
-          <div class="vv-panel__body vv-panel__body--flush">
-            <div class="vv-stages">
-
-              <div class="vv-stage vv-stage--fired-duplicate">
-                <span class="vv-stage__index">1</span>
-                <div>
-                  <div class="vv-stage__name">same_user_same_area</div>
-                  <div class="vv-stage__msg">duplicate_same_area — user 4482 submitted this image at this dealer on 2026-08-02.</div>
-                </div>
-                <div class="vv-score vv-score--sev-3">
-                  <div class="vv-score__row"><span class="vv-score__value">0.994</span><span class="vv-score__caption">/ 0.97</span></div>
-                  <div class="vv-score__bar"><div class="vv-score__fill" style="width:99.4%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
-                </div>
-              </div>
-
-              <div class="vv-stage vv-stage--fired">
-                <span class="vv-stage__index">2</span>
-                <div>
-                  <div class="vv-stage__name">same_user_elsewhere</div>
-                  <div class="vv-stage__msg">reused_elsewhere — same image at dealer 233150881, 41 km away.</div>
-                </div>
-                <div class="vv-score vv-score--sev-2">
-                  <div class="vv-score__row"><span class="vv-score__value">0.902</span><span class="vv-score__caption">/ 0.88</span></div>
-                  <div class="vv-score__bar"><div class="vv-score__fill" style="width:90.2%"></div><div class="vv-score__threshold" style="left:88%"></div></div>
-                </div>
-              </div>
-
-              <div class="vv-stage vv-stage--quiet">
-                <span class="vv-stage__index">3</span>
-                <div>
-                  <div class="vv-stage__name">cross_user_same_area</div>
-                  <div class="vv-stage__msg">No other user within 250 m cleared 0.85. 12 neighbours checked.</div>
-                </div>
-                <div class="vv-score">
-                  <div class="vv-score__row"><span class="vv-score__value">0.417</span><span class="vv-score__caption">/ 0.85</span></div>
-                  <div class="vv-score__bar"><div class="vv-score__fill" style="width:41.7%"></div><div class="vv-score__threshold" style="left:85%"></div></div>
-                </div>
-              </div>
-
-              <div class="vv-stage vv-stage--fired-duplicate">
-                <span class="vv-stage__index">4</span>
-                <div>
-                  <div class="vv-stage__name">global_near_duplicate</div>
-                  <div class="vv-stage__msg">global_near_duplicate — best corpus-wide match is the stage 1 hit.</div>
-                </div>
-                <div class="vv-score vv-score--sev-3">
-                  <div class="vv-score__row"><span class="vv-score__value">0.994</span><span class="vv-score__caption">/ 0.97</span></div>
-                  <div class="vv-score__bar"><div class="vv-score__fill" style="width:99.4%"></div><div class="vv-score__threshold" style="left:97%"></div></div>
-                </div>
-              </div>
-
+            <div class="vv-row" style="gap: var(--vv-space-4); align-items: baseline">
+              <h2 class="vv-section">Closest matches</h2>
+              <span class="vv-muted" style="font-size: var(--vv-text-sm)">pick one to compare against the query</span>
             </div>
           </div>
-        </section>
 
-        <!-- The CSV again. Same table component as Ingest, MATCH_COLUMNS. -->
-        <section class="vv-panel">
-          <div class="vv-panel__head">
-            <div class="vv-row">
-              <h2 class="vv-section">Candidates</h2>
-              <span class="vv-chip"><span class="vv-chip__key">total_candidates</span><span class="vv-chip__val">10</span></span>
+          <div class="vv-rail">
+            <button class="vv-card" type="button" aria-pressed="true">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank vv-frame__rank--closest">CLOSEST</span>
+              </div>
+              <div class="vv-card__score"><b>0.994</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:99.4%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">00fdb99dfb23a72b</span><span class="vv-faint">2026-08-02</span></div>
+            </button>
+            <button class="vv-card" type="button">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank">#2</span>
+              </div>
+              <div class="vv-card__score"><b>0.902</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:90.2%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">078cba303586eae5</span><span class="vv-faint">2026-07-28</span></div>
+            </button>
+            <button class="vv-card" type="button">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank">#3</span>
+              </div>
+              <div class="vv-card__score"><b>0.643</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:64.3%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">1357dd6c7477b6bb</span><span class="vv-faint">2026-07-19</span></div>
+            </button>
+            <button class="vv-card" type="button">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank">#4</span>
+              </div>
+              <div class="vv-card__score"><b>0.587</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:58.7%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">19bcc303c9322873</span><span class="vv-faint">2026-07-11</span></div>
+            </button>
+            <button class="vv-card" type="button">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank">#5</span>
+              </div>
+              <div class="vv-card__score"><b>0.417</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:41.7%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">2c33cb735043f1bd</span><span class="vv-faint">2026-06-30</span></div>
+            </button>
+            <button class="vv-card" type="button">
+              <div style="position:relative">
+                <div class="vv-frame" style="border-radius: var(--vv-radius-md)"><svg viewBox="0 0 90 120" role="img" aria-label=""><rect width="90" height="120" fill="currentColor" opacity="0.06"/><circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22"/><path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22"/></svg></div>
+                <span class="vv-frame__rank">#6</span>
+              </div>
+              <div class="vv-card__score"><b>0.332</b><span>similar</span></div>
+              <div class="vv-bar"><div class="vv-bar__fill" style="width:33.2%"></div></div>
+              <div class="vv-card__meta"><span class="vv-mono">34059b1f7e19e806</span><span class="vv-faint">2026-06-21</span></div>
+            </button>
+          </div>
+
+          <div class="vv-panel__bar">
+            <div class="vv-row" style="gap: 14px">
+              <span class="vv-picker__title">Metafields</span>
+              <label class="vv-inline-check"><input type="checkbox"> Only fields that differ from the query</label>
+              <label class="vv-inline-check"><input type="checkbox" checked> Mark differences</label>
             </div>
-            <div class="vv-row">
-              <button class="vv-btn vv-btn--sm" type="button">Columns</button>
-              <button class="vv-btn vv-btn--sm" type="button">Download CSV</button>
+            <div class="vv-row" style="gap: var(--vv-space-2)">
+              <span class="vv-mono vv-faint" style="font-size: var(--vv-text-xs)">9 of 55 fields</span>
+              <button class="vv-btn" type="button">Choose fields</button>
+              <button class="vv-btn vv-btn--accent" type="button">CSV</button>
             </div>
           </div>
-          <div class="vv-tablewrap" style="max-height:none">
+
+          <div class="vv-tablewrap">
             <table class="vv-table">
               <thead>
                 <tr>
-                  <th class="vv-col-pin">candidate_image_id</th>
-                  <th class="vv-col-num">rank</th>
-                  <th class="vv-col-bool">is_primary</th>
-                  <th class="vv-col-num">image_score</th>
-                  <th class="vv-col-num">scene_score</th>
-                  <th class="vv-col-num">agreement</th>
-                  <th class="vv-col-num">combined_score</th>
-                  <th class="vv-col-num">threshold</th>
-                  <th>verdict</th>
-                  <th>candidate_scene</th>
-                  <th>candidate_ingested_at</th>
+                  <th class="vv-col-id"><span><span>Image</span><small>candidate_image_id</small></span></th>
+                  <th class="vv-col-rank"><span><span>Rank</span><small>candidate_rank</small></span></th>
+                  <th class="vv-col-score" aria-sort="descending"><span><span>Image similarity ↓</span><small>image_score</small></span></th>
+                  <th class="vv-col-score"><span><span>Combined</span><small>combined_score</small></span></th>
+                  <th class="vv-col-enum"><span><span>Primary subject</span><small>primary_subject</small></span></th>
+                  <th class="vv-col-enum"><span><span>Secondary subject</span><small>secondary_subject</small></span></th>
+                  <th class="vv-col-enum"><span><span>Setting</span><small>setting</small></span></th>
+                  <th class="vv-col-enum"><span><span>Locale</span><small>locale</small></span></th>
+                  <th class="vv-col-enum"><span><span>Confidence</span><small>subject_confidence</small></span></th>
                 </tr>
               </thead>
               <tbody>
-                <tr aria-selected="true">
-                  <td class="vv-col-pin vv-col-id">a3f19c04e7</td>
-                  <td class="vv-col-num">1</td>
-                  <td class="vv-col-bool">true</td>
-                  <td class="vv-col-num">0.994</td>
-                  <td class="vv-col-num">0.912</td>
-                  <td class="vv-col-num">0.875</td>
-                  <td class="vv-col-num">0.971</td>
-                  <td class="vv-col-num">0.970</td>
-                  <td><span class="vv-verdict vv-verdict--duplicate">duplicate</span></td>
-                  <td class="vv-col-text">Building Construction</td>
-                  <td class="vv-col-id">2026-08-02T09:31:07Z</td>
+                <tr data-query>
+                  <td class="vv-col-id">b71d5e88a2c04f13</td>
+                  <td class="vv-col-rank vv-null">—</td>
+                  <td class="vv-col-score vv-null">—</td>
+                  <td class="vv-col-score vv-null">—</td>
+                  <td class="vv-col-enum">Construction site</td>
+                  <td class="vv-col-enum">Material stock</td>
+                  <td class="vv-col-enum">Outdoor</td>
+                  <td class="vv-col-enum">Semi urban</td>
+                  <td class="vv-col-enum">High</td>
                 </tr>
-                <tr>
-                  <td class="vv-col-pin vv-col-id">f18c4d0b73</td>
-                  <td class="vv-col-num">2</td>
-                  <td class="vv-col-bool">false</td>
-                  <td class="vv-col-num">0.902</td>
-                  <td class="vv-col-num">0.884</td>
-                  <td class="vv-col-num">0.750</td>
-                  <td class="vv-col-num">0.878</td>
-                  <td class="vv-col-num">0.970</td>
-                  <td><span class="vv-verdict vv-verdict--alert">alert</span></td>
-                  <td class="vv-col-text">Building Construction</td>
-                  <td class="vv-col-id">2026-07-28T14:12:44Z</td>
+                <tr aria-selected="true" data-selectable>
+                  <td class="vv-col-id">00fdb99dfb23a72b</td><td class="vv-col-rank">#1</td>
+                  <td class="vv-col-score">0.9941</td><td class="vv-col-score">0.9714</td>
+                  <td class="vv-col-enum">Construction site</td><td class="vv-col-enum">Material stock</td>
+                  <td class="vv-col-enum">Outdoor</td><td class="vv-col-enum">Semi urban</td><td class="vv-col-enum">High</td>
                 </tr>
-                <tr>
-                  <td class="vv-col-pin vv-col-id">2b90ee6c15</td>
-                  <td class="vv-col-num">3</td>
-                  <td class="vv-col-bool">false</td>
-                  <td class="vv-col-num">0.643</td>
-                  <td class="vv-col-num">0.701</td>
-                  <td class="vv-col-num">0.625</td>
-                  <td class="vv-col-num">0.648</td>
-                  <td class="vv-col-num">0.970</td>
-                  <td><span class="vv-verdict vv-verdict--clean">clean</span></td>
-                  <td class="vv-col-text">Retail Storefront</td>
-                  <td class="vv-col-id">2026-07-19T10:05:31Z</td>
+                <tr data-selectable>
+                  <td class="vv-col-id">078cba303586eae5</td><td class="vv-col-rank">#2</td>
+                  <td class="vv-col-score">0.9024</td><td class="vv-col-score">0.8969</td>
+                  <td class="vv-col-enum">Construction site</td><td class="vv-col-enum">Material stock</td>
+                  <td class="vv-col-enum">Outdoor</td><td class="vv-col-enum vv-diff">Rural</td><td class="vv-col-enum">High</td>
                 </tr>
-                <tr>
-                  <td class="vv-col-pin vv-col-id">7ac1f2d840</td>
-                  <td class="vv-col-num">4</td>
-                  <td class="vv-col-bool">false</td>
-                  <td class="vv-col-num">0.417</td>
-                  <td class="vv-null"></td>
-                  <td class="vv-null"></td>
-                  <td class="vv-col-num">0.417</td>
-                  <td class="vv-col-num">0.970</td>
-                  <td><span class="vv-verdict vv-verdict--clean">clean</span></td>
-                  <td class="vv-null"></td>
-                  <td class="vv-col-id">2026-06-30T16:44:02Z</td>
+                <tr data-selectable>
+                  <td class="vv-col-id">1357dd6c7477b6bb</td><td class="vv-col-rank">#3</td>
+                  <td class="vv-col-score">0.6433</td><td class="vv-col-score">0.6607</td>
+                  <td class="vv-col-enum vv-diff">Dealer shop exterior</td><td class="vv-col-enum">Material stock</td>
+                  <td class="vv-col-enum vv-diff">Covered outdoor</td><td class="vv-col-enum vv-diff">Urban</td><td class="vv-col-enum">High</td>
+                </tr>
+                <tr data-selectable>
+                  <td class="vv-col-id">19bcc303c9322873</td><td class="vv-col-rank">#4</td>
+                  <td class="vv-col-score">0.5871</td><td class="vv-col-score">0.5871</td>
+                  <td class="vv-col-enum vv-diff">Road or street</td><td class="vv-col-enum vv-null vv-diff">—</td>
+                  <td class="vv-col-enum">Outdoor</td><td class="vv-col-enum vv-diff">Rural</td><td class="vv-col-enum vv-diff">Medium</td>
+                </tr>
+                <tr data-selectable>
+                  <td class="vv-col-id">2c33cb735043f1bd</td><td class="vv-col-rank">#5</td>
+                  <td class="vv-col-score">0.4172</td><td class="vv-col-score">0.4117</td>
+                  <td class="vv-col-enum vv-diff">Office indoor</td><td class="vv-col-enum vv-diff">Document or screen</td>
+                  <td class="vv-col-enum vv-diff">Indoor</td><td class="vv-col-enum vv-diff">Urban</td><td class="vv-col-enum">High</td>
+                </tr>
+                <tr data-selectable>
+                  <td class="vv-col-id">34059b1f7e19e806</td><td class="vv-col-rank">#6</td>
+                  <td class="vv-col-score">0.3318</td><td class="vv-col-score">0.3643</td>
+                  <td class="vv-col-enum vv-diff">Material stock</td><td class="vv-col-enum vv-diff">Dealer shop interior</td>
+                  <td class="vv-col-enum vv-diff">Covered outdoor</td><td class="vv-col-enum">Semi urban</td><td class="vv-col-enum">High</td>
                 </tr>
               </tbody>
             </table>
           </div>
+
+          <div class="vv-panel__foot">
+            The first row is the query. A null is drawn as an em dash, never as a
+            blank cell — a field the stored record has no value for is skipped
+            rather than counted against the match. This check cost $0.000512.
+          </div>
         </section>
 
       </div>
     </div>
-  </main>
-</div>
 
+  </main>
+
+  <footer class="vv-footer">
+    <span>Similarity is reported, not judged. This screen shows what the corpus holds that looks closest; the call on what that means is yours.</span>
+    <span class="vv-mono">Mill · live</span>
+  </footer>
+
+</div>
 </body>
 </html>

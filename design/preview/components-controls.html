@@ -1,10 +1,13 @@
 <!-- @dsCard group="Components" -->
 <!doctype html>
-<html lang="en" data-theme="neutral" data-mode="light">
+<html lang="en" data-theme="mill">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Controls — Visit Verification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="../tokens.css">
 <link rel="stylesheet" href="../system.css">
 <link rel="stylesheet" href="_harness.css">
@@ -13,131 +16,256 @@
 <body>
 
 <div class="pv-bar">
-  <strong>Components</strong>
-  <span>Buttons · inputs · chips · dropzone · progress · stat tiles</span>
+  <strong>Controls</strong>
+  <a href="index.html">← index</a>
   <span class="vv-spacer"></span>
-  <span data-theme-label>Neutral / light</span>
-  <button class="vv-btn vv-btn--sm" data-theme-toggle type="button">Switch theme</button>
+  <span data-theme-label>Mill — steel grey</span>
+  <button class="vv-btn" data-theme-toggle type="button">Switch theme</button>
 </div>
 
 <div class="pv-body">
 
   <section class="pv-sect">
-    <h2 class="vv-section">Buttons</h2>
+    <h1 class="vv-title">Controls</h1>
     <p class="pv-sect__note">
-      One primary per screen, and it is the one that spends money — Ingest, or
-      Run check. Everything else is default or ghost. Accent is reserved for
-      that single action, which is why no other component is allowed to use it
-      as a fill.
+      Every option on these screens either costs money or changes what is stored.
+      That is why each toggle carries a note saying which, and why the cost
+      estimate is always the line directly above the button that would spend it.
     </p>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Buttons</h2>
     <div class="pv-specimens">
-      <div class="pv-cell"><span class="vv-label">primary</span><button class="vv-btn vv-btn--primary" type="button">Ingest 248 images</button></div>
-      <div class="pv-cell"><span class="vv-label">default</span><button class="vv-btn" type="button">Download CSV</button></div>
-      <div class="pv-cell"><span class="vv-label">ghost</span><button class="vv-btn vv-btn--ghost" type="button">Clear</button></div>
-      <div class="pv-cell"><span class="vv-label">small</span><button class="vv-btn vv-btn--sm" type="button">Columns</button></div>
-      <div class="pv-cell"><span class="vv-label">disabled</span><button class="vv-btn vv-btn--primary" type="button" disabled>Ingest</button></div>
+      <div class="pv-cell"><button class="vv-btn" type="button">Choose fields</button><span class="pv-cell__cap">.vv-btn</span></div>
+      <div class="pv-cell"><button class="vv-btn" type="button" aria-pressed="true">Choose fields</button><span class="pv-cell__cap">aria-pressed</span></div>
+      <div class="pv-cell"><button class="vv-btn vv-btn--accent" type="button">Download URL log</button><span class="pv-cell__cap">--accent</span></div>
+      <div class="pv-cell"><button class="vv-btn vv-btn--pill" type="button">all</button><span class="pv-cell__cap">--pill</span></div>
+      <div class="pv-cell" style="width: 240px"><button class="vv-btn vv-btn--primary" type="button">Ingest 250 images</button><span class="pv-cell__cap">--primary</span></div>
+      <div class="pv-cell" style="width: 240px"><button class="vv-btn vv-btn--primary" type="button" disabled>Searching…</button><span class="pv-cell__cap">--primary [disabled]</span></div>
     </div>
   </section>
 
   <section class="pv-sect">
     <h2 class="vv-section">Inputs</h2>
+    <p class="pv-sect__note">
+      Mono by default. Almost every value typed on these screens is an id, a URL,
+      a date, a count or a dollar figure, and prose is the exception.
+      <code>.vv-input--sm</code> is the filter box, which really is prose.
+    </p>
     <div class="pv-specimens">
-      <div class="pv-cell" style="width:220px">
-        <span class="vv-label">text</span>
-        <input class="vv-input" placeholder="Filter rows…" type="search">
+      <div class="vv-field" style="width: 220px">
+        <span class="vv-label">post_user — blank for every user</span>
+        <input class="vv-input" placeholder="all users" spellcheck="false">
       </div>
-      <div class="pv-cell" style="width:220px">
-        <span class="vv-label">mono — ids, coords, URLs</span>
-        <input class="vv-input vv-input--mono" value="21.534786">
+      <div class="vv-field" style="width: 150px">
+        <span class="vv-label">max-cost $</span>
+        <input class="vv-input" type="number" step="0.05" value="0.50">
       </div>
-      <div class="pv-cell" style="width:220px">
-        <span class="vv-label">with field label</span>
-        <div class="vv-field">
-          <label class="vv-label" for="pu">post_user</label>
-          <input class="vv-input vv-input--mono" id="pu" value="4482">
+      <div class="vv-field" style="width: 150px">
+        <span class="vv-label">From date</span>
+        <input class="vv-input" type="date" value="2026-08-01">
+      </div>
+      <div class="vv-field" style="width: 300px">
+        <span class="vv-label">Image URL</span>
+        <textarea class="vv-area" rows="3" spellcheck="false">https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/SELFI_4482-233152626-0913.png</textarea>
+        <span class="vv-note">One link. The bytes are not kept — the URL is the copy.</span>
+      </div>
+      <div class="pv-cell">
+        <input class="vv-input vv-input--sm" type="search" placeholder="Filter rows…" style="width: 170px">
+        <span class="pv-cell__cap">.vv-input--sm</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Segmented</h2>
+    <p class="pv-sect__note">
+      Two to four mutually exclusive choices, inset in a sunken track. Used for
+      the ingest mode and for how many candidates to fetch — both cases where the
+      options are few, fixed and worth seeing all at once.
+    </p>
+    <div class="pv-specimens">
+      <div class="pv-cell" style="width: 300px">
+        <div class="vv-seg">
+          <button class="vv-seg__btn" type="button" aria-pressed="true">Ingest all</button>
+          <button class="vv-seg__btn" type="button">Ingest single</button>
         </div>
+        <span class="pv-cell__cap">two options</span>
+      </div>
+      <div class="pv-cell" style="width: 240px">
+        <div class="vv-seg">
+          <button class="vv-seg__btn" type="button">3</button>
+          <button class="vv-seg__btn" type="button" aria-pressed="true">5</button>
+          <button class="vv-seg__btn" type="button">10</button>
+          <button class="vv-seg__btn" type="button">20</button>
+        </div>
+        <span class="pv-cell__cap">four options</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="pv-sect">
+    <h2 class="vv-section">Toggles — the note is the point</h2>
+    <p class="pv-sect__note">
+      A checkbox on these screens is a decision about money or about what
+      survives the request. The note under the label is where that is said, in
+      the same place every time, so nobody has to read the API docs to know what
+      a tick costs.
+    </p>
+    <div class="vv-panel" style="max-width: 420px">
+      <div class="vv-panel__head"><h3 class="vv-section">Options</h3></div>
+      <div class="vv-panel__body">
+        <label class="vv-toggle">
+          <input type="checkbox" checked>
+          <span class="vv-toggle__text">
+            <span>Run the scene probe</span>
+            <span class="vv-toggle__note">One generateContent per image. Off = vector only, about a fifteenth of the cost.</span>
+          </span>
+        </label>
+        <label class="vv-toggle">
+          <input type="checkbox">
+          <span class="vv-toggle__text">
+            <span>Store image bytes locally</span>
+            <span class="vv-toggle__note">STORE_IMAGE_FILES · off keeps the disk flat</span>
+          </span>
+        </label>
+        <label class="vv-toggle">
+          <input type="checkbox">
+          <span class="vv-toggle__text">
+            <span>Dry run</span>
+            <span class="vv-toggle__note">Price the batch, make no API calls</span>
+          </span>
+        </label>
+        <label class="vv-toggle" aria-disabled="true">
+          <input type="checkbox" disabled>
+          <span class="vv-toggle__text">
+            <span>Reset the index first</span>
+            <span class="vv-toggle__note">Batch runs only — emptying the index to add one image is never the intent.</span>
+          </span>
+        </label>
       </div>
     </div>
     <p class="pv-sect__note">
-      Any field whose value the API compares byte-for-byte — ids, hashes,
-      coordinates, URLs — is set in mono. It makes a transposed digit visible
-      before the request is sent rather than after.
+      <strong>Reset is the exception to the checkbox.</strong> It empties both
+      Pinecone namespaces and cannot be undone, so ticking it is not consent: the
+      app asks for the word <code>DELETE</code> to be typed, and the API refuses
+      the request without a matching <code>reset_confirm</code>. A checkbox that
+      was ticked three fields ago is not a decision.
     </p>
   </section>
 
   <section class="pv-sect">
-    <h2 class="vv-section">Chips</h2>
+    <h2 class="vv-section">The cost card</h2>
     <p class="pv-sect__note">
-      Neutral metadata, always <code>key</code> + <code>value</code>. Chips are
-      never coloured by verdict; the accent variant means "this is the one that
-      differs" and nothing stronger.
+      The estimate is not this screen's arithmetic — it comes from
+      <code>GET /main/db/links</code>, which prices the window with the same code
+      the <code>max-cost</code> ceiling then enforces. So the number shown before
+      the run and the number spent during it cannot drift apart.
     </p>
     <div class="pv-specimens">
-      <span class="vv-chip"><span class="vv-chip__key">index</span><span class="vv-chip__val">visit-selfies</span></span>
-      <span class="vv-chip"><span class="vv-chip__key">vectors</span><span class="vv-chip__val">41,208</span></span>
-      <span class="vv-chip"><span class="vv-chip__key">ranked_by</span><span class="vv-chip__val">combined</span></span>
-      <span class="vv-chip"><span class="vv-chip__key">scene</span><span class="vv-chip__val">Building Construction</span></span>
-      <span class="vv-chip vv-chip--accent"><span class="vv-chip__key">people_count</span><span class="vv-chip__val">2 vs 3</span></span>
+      <div class="vv-panel" style="width: 340px; padding: var(--vv-space-5); display: flex; flex-direction: column; gap: var(--vv-space-4)">
+        <div class="vv-row" style="justify-content: space-between; gap: var(--vv-space-4)">
+          <span class="vv-label">Estimated cost</span>
+          <span class="vv-mono" style="font-size: var(--vv-text-xl); font-weight: var(--vv-weight-semibold); letter-spacing: -0.02em">$0.7070</span>
+        </div>
+        <span class="vv-note">250 images × $0.002828 measured · vision output is ~67% of it</span>
+        <button class="vv-btn vv-btn--primary" type="button">Ingest 250 images</button>
+      </div>
+      <div class="vv-panel" style="width: 340px; padding: var(--vv-space-5); display: flex; flex-direction: column; gap: var(--vv-space-4)">
+        <div class="vv-row" style="justify-content: space-between; gap: var(--vv-space-4)">
+          <span class="vv-label">Estimated cost</span>
+          <span class="vv-mono" style="font-size: var(--vv-text-xl); font-weight: var(--vv-weight-semibold); letter-spacing: -0.02em">$0.7070</span>
+        </div>
+        <span class="vv-note">250 images × $0.002828 measured · worst case $2.8125 is over the $0.50 ceiling, so the run will stop early</span>
+        <button class="vv-btn vv-btn--primary" type="button">Ingest 250 images</button>
+      </div>
     </div>
   </section>
 
   <section class="pv-sect">
-    <h2 class="vv-section">Dropzone</h2>
-    <div style="max-width:420px">
-      <div class="vv-drop">
-        <strong style="font-size:var(--text-md)">Drop images or a CSV</strong>
-        <span style="font-size:var(--text-sm)">.jpg .png .webp · or a CSV with a <code class="vv-mono">selfieimage_s3</code> column</span>
+    <h2 class="vv-section">Chips, badges, notices</h2>
+    <div class="pv-specimens">
+      <div class="pv-cell">
+        <span class="vv-chip"><span class="vv-chip__key">match_id</span><span class="vv-chip__val">mtc_8f21ba0c</span></span>
+        <span class="pv-cell__cap">.vv-chip</span>
+      </div>
+      <div class="pv-cell">
+        <span class="vv-badge vv-badge--success">success</span>
+        <span class="pv-cell__cap">.vv-badge--success</span>
+      </div>
+      <div class="pv-cell">
+        <span class="vv-badge vv-badge--partial">partial</span>
+        <span class="pv-cell__cap">--partial</span>
+      </div>
+      <div class="pv-cell">
+        <span class="vv-badge vv-badge--error">error</span>
+        <span class="pv-cell__cap">--error</span>
       </div>
     </div>
-    <div style="max-width:420px">
-      <span class="vv-label">active</span>
-      <div class="vv-drop vv-drop--active">
-        <strong style="font-size:var(--text-md)">Release to add 248 files</strong>
-        <span style="font-size:var(--text-sm)">Estimated $0.70 at $0.002828 each</span>
-      </div>
+    <div class="vv-stack" style="max-width: 520px">
+      <div class="vv-notice vv-notice--ok">6 of 6 attempted images indexed for $0.0170.</div>
+      <div class="vv-notice vv-notice--warn">6 links would be ingested at about $0.0170. The $0.01 ceiling admits about 3, so the run would stop early.</div>
+      <div class="vv-notice vv-notice--bad">DB_HOST is not set, so there is no visit database to read.</div>
+      <div class="vv-notice">Nothing has been ingested yet.</div>
     </div>
-    <p class="pv-sect__note">
-      The drop target states the cost of what is being dropped. A bulk ingest
-      is the one action in this product that spends real money, so the estimate
-      belongs on the control, not in a confirmation after the fact.
-    </p>
-  </section>
-
-  <section class="pv-sect">
-    <h2 class="vv-section">Progress</h2>
-    <div style="max-width:420px" class="vv-stack">
-      <div class="vv-progress"><div class="vv-progress__fill" style="width:64%"></div></div>
-      <div class="vv-row" style="justify-content:space-between">
-        <span class="vv-faint" style="font-size:var(--text-xs)">159 / 248 · 7 failed</span>
-        <span class="vv-num vv-faint" style="font-size:var(--text-xs)">$0.45 spent</span>
-      </div>
-    </div>
-    <p class="pv-sect__note">
-      A bulk ingest runs for minutes, so the bar reports count, failures and
-      running spend — the three things that would make a reviewer stop it.
-    </p>
   </section>
 
   <section class="pv-sect">
     <h2 class="vv-section">Stat tiles</h2>
-    <div class="vv-stats" style="max-width:820px">
-      <div class="vv-stat"><span class="vv-label">Processed</span><span class="vv-stat__value">248</span></div>
-      <div class="vv-stat vv-stat--clean"><span class="vv-label">Indexed</span><span class="vv-stat__value">241</span></div>
-      <div class="vv-stat vv-stat--duplicate"><span class="vv-label">Failed</span><span class="vv-stat__value">7</span></div>
-      <div class="vv-stat"><span class="vv-label">Tokens</span><span class="vv-stat__value">288,417</span></div>
-      <div class="vv-stat"><span class="vv-label">Spend</span><span class="vv-stat__value">$0.70</span></div>
-    </div>
     <p class="pv-sect__note">
-      A tile is coloured only when its number is a verdict count. "Processed"
-      and "Tokens" are neutral because there is no good or bad value for them.
+      Green and red on a tile are the same two colours as everywhere else and
+      mean the same two things. A neutral count stays neutral: a tile is not an
+      opportunity to colour something in.
     </p>
+    <div class="vv-stats">
+      <div class="vv-stat"><span class="vv-label">Processed</span><span class="vv-stat-num">8</span></div>
+      <div class="vv-stat vv-stat--ok"><span class="vv-label">Indexed</span><span class="vv-stat-num">6</span></div>
+      <div class="vv-stat vv-stat--bad"><span class="vv-label">Failed</span><span class="vv-stat-num">2</span></div>
+      <div class="vv-stat"><span class="vv-label">Tokens</span><span class="vv-stat-num">14,032</span></div>
+      <div class="vv-stat"><span class="vv-label">Spend</span><span class="vv-stat-num">$0.0271</span></div>
+    </div>
+    <div class="vv-stats vv-stats--wide">
+      <div class="vv-stat"><span class="vv-label">Image vectors</span><span class="vv-stat-num">41,208</span><span class="vv-note">default namespace</span></div>
+      <div class="vv-stat"><span class="vv-label">Avg / image</span><span class="vv-stat-num">$0.002828</span><span class="vv-note">measured, not modelled</span></div>
+      <div class="vv-stat"><span class="vv-label">Scene records</span><span class="vv-stat-num">39,884</span><span class="vv-note">1,324 out of step with the vectors</span></div>
+    </div>
   </section>
 
   <section class="pv-sect">
-    <h2 class="vv-section">Tabs</h2>
-    <div class="vv-tabs" style="margin-left:0">
-      <button class="vv-tab" aria-current="page" type="button">Ingest</button>
-      <button class="vv-tab" type="button">Match</button>
+    <h2 class="vv-section">Header</h2>
+    <p class="pv-sect__note">
+      The API address is editable and the pill next to it says whether anything
+      answered. A reviewer pointing the screen at a staging box should not have to
+      rebuild anything, and a screen that silently shows nothing is worse than one
+      that says why.
+    </p>
+    <div class="vv-panel" style="overflow: hidden">
+      <div class="vv-topbar" style="position: static; border-radius: 0">
+        <div class="vv-brand"><span class="vv-brand__mark">VV</span> Visit Verification</div>
+        <nav class="vv-tabs" style="margin-left: var(--vv-space-3)">
+          <button class="vv-tab" type="button">Ingest</button>
+          <button class="vv-tab" type="button" aria-selected="true">Match</button>
+          <button class="vv-tab" type="button">History</button>
+          <button class="vv-tab" type="button">Corpus</button>
+        </nav>
+        <span class="vv-spacer"></span>
+        <div class="vv-row" style="gap: var(--vv-space-2)">
+          <span class="vv-label">API</span>
+          <input class="vv-input" value="http://localhost:8000" spellcheck="false" style="height: 26px; width: 190px; font-size: var(--vv-text-xs)">
+          <span class="vv-badge vv-badge--success">live</span>
+        </div>
+        <div class="vv-themes">
+          <button class="vv-swatch" data-theme-pick type="button" aria-pressed="true" title="Mill"><span class="vv-swatch__dot" style="background:#2f6fed;box-shadow:inset 0 0 0 3px #f4f6f8, 0 0 0 1px #c2cbd4"></span></button>
+          <button class="vv-swatch" data-theme-pick type="button" title="Foundry"><span class="vv-swatch__dot" style="background:#9c4221;box-shadow:inset 0 0 0 3px #f7f3ec, 0 0 0 1px #cbbda6"></span></button>
+          <button class="vv-swatch" data-theme-pick type="button" title="Ledger"><span class="vv-swatch__dot" style="background:#1f3d7a;box-shadow:inset 0 0 0 3px #f5f5f3, 0 0 0 1px #c4c4bc"></span></button>
+          <button class="vv-swatch" data-theme-pick type="button" title="Survey"><span class="vv-swatch__dot" style="background:#0d7d6e;box-shadow:inset 0 0 0 3px #f0f5f4, 0 0 0 1px #bacfca"></span></button>
+          <button class="vv-swatch" data-theme-pick type="button" title="Signal"><span class="vv-swatch__dot" style="background:#5b45d6;box-shadow:inset 0 0 0 3px #f6f6fa, 0 0 0 1px #c6c6d8"></span></button>
+        </div>
+      </div>
+      <div style="padding: var(--vv-space-5)">
+        <span class="vv-note">And when nothing answers: <span class="vv-badge">no API</span></span>
+      </div>
     </div>
   </section>
 

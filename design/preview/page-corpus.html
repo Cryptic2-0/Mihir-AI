@@ -1,0 +1,152 @@
+<!-- @dsCard group="Screens" -->
+<!doctype html>
+<html lang="en" data-theme="mill">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corpus — Visit Verification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../system.css">
+<link rel="stylesheet" href="_harness.css">
+<script src="_theme.js"></script>
+</head>
+<body>
+
+<div class="pv-bar">
+  <strong>Screen · Corpus</strong>
+  <a href="index.html">← index</a>
+  <span class="vv-spacer"></span>
+  <span data-theme-label>Mill — steel grey</span>
+  <button class="vv-btn" data-theme-toggle type="button">Switch theme</button>
+</div>
+
+<div class="vv-app">
+
+  <header class="vv-topbar">
+    <div class="vv-brand"><span class="vv-brand__mark">VV</span> Visit Verification</div>
+    <nav class="vv-tabs" style="margin-left: var(--vv-space-3)">
+      <button class="vv-tab" type="button">Ingest</button>
+      <button class="vv-tab" type="button">Match</button>
+      <button class="vv-tab" type="button">History</button>
+      <button class="vv-tab" type="button" aria-selected="true">Corpus</button>
+    </nav>
+    <span class="vv-spacer"></span>
+    <div class="vv-row" style="gap: var(--vv-space-2)">
+      <span class="vv-label">API</span>
+      <input class="vv-input" value="http://localhost:8000" spellcheck="false" style="height: 26px; width: 190px; font-size: var(--vv-text-xs)">
+      <span class="vv-badge vv-badge--success">live</span>
+    </div>
+    <div class="vv-themes">
+      <button class="vv-swatch" data-theme-pick type="button" title="Mill"><span class="vv-swatch__dot" style="background:#2f6fed;box-shadow:inset 0 0 0 3px #f4f6f8, 0 0 0 1px #c2cbd4"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Foundry"><span class="vv-swatch__dot" style="background:#9c4221;box-shadow:inset 0 0 0 3px #f7f3ec, 0 0 0 1px #cbbda6"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Ledger"><span class="vv-swatch__dot" style="background:#1f3d7a;box-shadow:inset 0 0 0 3px #f5f5f3, 0 0 0 1px #c4c4bc"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Survey"><span class="vv-swatch__dot" style="background:#0d7d6e;box-shadow:inset 0 0 0 3px #f0f5f4, 0 0 0 1px #bacfca"></span></button>
+      <button class="vv-swatch" data-theme-pick type="button" title="Signal"><span class="vv-swatch__dot" style="background:#5b45d6;box-shadow:inset 0 0 0 3px #f6f6fa, 0 0 0 1px #c6c6d8"></span></button>
+    </div>
+  </header>
+
+  <main class="vv-main">
+
+    <div class="vv-row" style="align-items: baseline; gap: var(--vv-space-4)">
+      <h1 class="vv-title">Corpus</h1>
+      <span class="vv-muted">What the index holds, and what putting it there cost.</span>
+    </div>
+
+    <div class="vv-stats vv-stats--wide">
+      <div class="vv-stat"><span class="vv-label">Image vectors</span><span class="vv-stat-num">41,208</span><span class="vv-note">default namespace</span></div>
+      <div class="vv-stat"><span class="vv-label">Scene vectors</span><span class="vv-stat-num">39,884</span><span class="vv-note">scene namespace</span></div>
+      <div class="vv-stat"><span class="vv-label">Dimension</span><span class="vv-stat-num">1,408</span><span class="vv-note">multimodal embedding</span></div>
+      <div class="vv-stat"><span class="vv-label">Scene records</span><span class="vv-stat-num">39,884</span><span class="vv-note">rows in scenes.csv</span></div>
+      <div class="vv-stat"><span class="vv-label">Total tokens</span><span class="vv-stat-num">47,912,004</span><span class="vv-note">everything ingested so far</span></div>
+      <div class="vv-stat"><span class="vv-label">Total spend</span><span class="vv-stat-num">$116.53</span><span class="vv-note">vision + embeddings</span></div>
+      <div class="vv-stat"><span class="vv-label">Avg / image</span><span class="vv-stat-num">$0.002828</span><span class="vv-note">measured, not modelled</span></div>
+      <div class="vv-stat"><span class="vv-label">Metafields</span><span class="vv-stat-num">55</span><span class="vv-note">per image, from FIELDS</span></div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--vv-space-5); align-items: start">
+
+      <section class="vv-panel">
+        <div class="vv-panel__head">
+          <h2 class="vv-section">What the corpus is of</h2>
+          <code class="vv-endpoint">primary_subject</code>
+        </div>
+        <div class="vv-panel__body">
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key">Construction site</span><span class="vv-mix__pct">40%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:40%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key">Dealer shop exterior</span><span class="vv-mix__pct">29%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:29%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key">Office indoor</span><span class="vv-mix__pct">19%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:19%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key">Road or street</span><span class="vv-mix__pct">8%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:8%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key">Document or screen</span><span class="vv-mix__pct">4%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:4%"></div></div>
+          </div>
+          <span class="vv-note">
+            Measured over 39,884 ingested images. The questionnaire covers
+            shopfronts, interiors, roads and documents as well as construction
+            sites, because fewer than half of these are building work.
+          </span>
+        </div>
+      </section>
+
+      <section class="vv-panel">
+        <div class="vv-panel__head">
+          <h2 class="vv-section">Where the money goes</h2>
+          <span class="vv-note">$0.002828 / image measured</span>
+        </div>
+        <div class="vv-panel__body">
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key vv-mono">vision_output_tokens</span><span class="vv-mix__pct">67%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:67%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key vv-mono">vision_input_tokens</span><span class="vv-mix__pct">24%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:24%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key vv-mono">image_embed_tokens</span><span class="vv-mix__pct">6%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:6%"></div></div>
+          </div>
+          <div class="vv-mix">
+            <div class="vv-mix__head"><span class="vv-mix__key vv-mono">scene_embed_tokens</span><span class="vv-mix__pct">3%</span></div>
+            <div class="vv-bar vv-bar--framed"><div class="vv-bar__fill" style="width:3%"></div></div>
+          </div>
+          <span class="vv-note">
+            Vision output is the line to attack before any of the others. Thought
+            tokens bill at the output rate and are counted inside it.
+          </span>
+        </div>
+      </section>
+
+    </div>
+
+    <p class="pv-sect__note">
+      Every number here is <code>GET /main/corpus</code>, read off the scene CSV.
+      None of the arithmetic happens in the screen: a page that computed its own
+      totals would be a second opinion about the bill, and the bill only has one
+      correct answer.
+    </p>
+
+  </main>
+
+  <footer class="vv-footer">
+    <span>Similarity is reported, not judged. This screen shows what the corpus holds that looks closest; the call on what that means is yours.</span>
+    <span class="vv-mono">Mill · live</span>
+  </footer>
+
+</div>
+</body>
+</html>
