@@ -57,7 +57,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
   const [postUser, setPostUser] = useState("");
   const [limit, setLimit] = useState(250);
   const [maxCost, setMaxCost] = useState(0.5);
-  const [concurrency, setConcurrency] = useState(8);
+  const [concurrency, setConcurrency] = useState(3);
 
   // The single link.
   const [singleUrl, setSingleUrl] = useState("");
