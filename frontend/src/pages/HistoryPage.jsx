@@ -45,6 +45,11 @@ function foldChecks(records) {
     match_id: row.match_id,
     query_image_id: row.query_image_id,
     query_url: row.query_url,
+    // The closest candidate, carried through rather than dropped: "what did we
+    // compare it against" is half the question this log exists to answer, and
+    // the id alone cannot be opened — the URL is where the bytes still are.
+    candidate_image_id: row.candidate_image_id,
+    candidate_url: row.candidate_url,
     total_candidates: row.total_candidates,
     best_score: row.image_score,
     verdict: row.verdict,

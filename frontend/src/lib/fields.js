@@ -201,6 +201,8 @@ export const HISTORY_COLUMNS = [
   ["match_id", "id", "Match"],
   ["query_image_id", "id", "Query image"],
   ["query_url", "id", "Query URL"],
+  ["candidate_image_id", "id", "Closest image"],
+  ["candidate_url", "id", "Closest URL"],
   ["total_candidates", "num", "Candidates"],
   ["best_score", "score", "Closest"],
   ["verdict", "badge", "Verdict"],
