@@ -1,0 +1,2935 @@
+openapi: 3.1.0
+info:
+  title: Image Embedding & Match API
+  description: "Two APIs over Google Gemini embeddings and a Pinecone vector database.\
+    \ Both take image **URLs** â\x80\x94 one or many; uploads are not accepted here.\n\
+    \n**API 1** `POST /api/v1/main/ingest` â\x80\x94 download each URL, embed the\
+    \ image, read its scene, embed that description too, and store both vectors. The\
+    \ bytes are not kept: the URL is the copy, logged to `urls.csv` and ready for\
+    \ MySQL's `LOAD DATA` (`GET /api/v1/main/urls`, `/urls/export.csv`, `/urls/schema.sql`).\n\
+    \n**API 2** `POST /api/v1/main/match` â\x80\x94 download, embed and compare without\
+    \ adding anything to the corpus; returns the match, or states that nothing is\
+    \ highly similar and lists the nearest candidates instead. Every candidate arrives\
+    \ with the whole ingest that put it there â\x80\x94 source URL, when, at what\
+    \ cost â\x80\x94 read off the vector itself. The check is logged to `matches.csv`,\
+    \ one row per candidate, joined to the ingest side by `candidate_image_id` (`GET\
+    \ /api/v1/main/matches`, `/matches/export.csv`, `/matches/schema.sql`).\n\nThe\
+    \ finer-grained routes below are the earlier surface, kept while callers migrate;\
+    \ those still accept a file upload for callers that only have bytes."
+  version: 2.0.0
+servers:
+- url: http://127.0.0.1:8000
+  description: Local development server
+paths:
+  /api/v1/main/ingest:
+    post:
+      tags:
+      - Main API 1 - Ingest
+      summary: Ingest
+      description: 'Download images from URLs and store them in the vector database.
+
+
+        One URL or many, in one field, e.g.
+
+        `https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/SELFI_4110-1782879050-9501.png`
+
+
+        Each image is processed independently: it is downloaded, embedded, the
+
+        vision probe reads what is in it, that description is embedded as a second
+
+        vector, and both are written to Pinecone -- the image vector in the default
+
+        namespace, the scene vector in its own.
+
+
+        **The downloaded bytes are not kept.** The URL they came from is the copy,
+
+        and it is recorded twice: on the vector as `source_url`, and as a row in the
+
+        URL CSV. So `url` on each result is that same link -- where the image
+
+        actually lives -- rather than a route on this server. Set
+
+        `STORE_IMAGE_FILES=true` to keep a local copy too, and `url` becomes the
+
+        local one.
+
+
+        One bad item does not fail the request. Every URL gets its own entry in
+
+        `results` with `status` "success" or "error", in the order it was
+
+        submitted, so a batch returns a partial success rather than nothing -- and
+
+        a dead link is still logged, which is the point of logging URLs at all.'
+      operationId: ingest_api_v1_main_ingest_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Body_ingest_api_v1_main_ingest_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbedResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/match:
+    post:
+      tags:
+      - Main API 2 - Match
+      summary: Match
+      description: 'Find what the database holds that looks like the image at this
+        URL.
+
+
+        Takes the same input as ingestion -- a link -- and runs the same reading of
+
+        the image, but **adds nothing to the corpus**. The embedding and the scene
+
+        answers exist only for the length of the request; they are compared against
+
+        the stored vectors and discarded, and the URL is not added to the URL log,
+
+        because nothing was ingested from it.
+
+
+        Unless `index_query` is set, which makes the search double as ingestion:
+
+        the query is indexed *after* the search has run, so it cannot be its own
+
+        match, and it then appears in the URL log like any other ingest. That costs
+
+        a second reading of the same image, because what is stored has to be what
+
+        ingestion would have stored rather than a by-product of a comparison.
+
+
+        The check itself *is* recorded: one row per candidate in the match log, under
+
+        the `match_id` this response returns. See `GET /main/matches`.
+
+
+        Every candidate comes back with the whole ingest that put it there --
+
+        `ingest` carries its source URL, when it was indexed, whether its scene was
+
+        embedded and what the two model calls cost, read off the vector''s own
+
+        metadata rather than from any local file.
+
+
+        Two comparisons run, not one: the **image vectors** (do these two pictures
+
+        look alike) and the **scene answers** (same kind of site, same stage of
+
+        work, same equipment, same number of people). The image search chooses the
+
+        candidates; the scene evidence only re-ranks them.
+
+
+        **The threshold is the point of this endpoint.** If the top candidate''s
+
+        image score is below `threshold` (0.90 by default), no `primary_match` is
+
+        returned at all -- `primary_match_found` is false and `message` says the
+
+        database holds nothing highly similar. Every candidate is still listed in
+
+        `alternatives`, best first, so the caller can see what came closest; what
+
+        is withheld is the assertion that one of them *is* the same picture.
+
+        Above the threshold, the winner is in `primary_match` and the runners-up
+
+        are the alternatives.'
+      operationId: match_api_v1_main_match_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Body_match_api_v1_main_match_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MainMatchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/urls:
+    get:
+      tags:
+      - Main API 1 - Ingest
+      summary: List Urls
+      description: 'Every URL that has been submitted to ingest, and what became of
+        it.
+
+
+        Read from the CSV rather than from Pinecone: "which links have I sent, and
+
+        which of them failed" is a question about the log, and answering it locally
+
+        costs nothing and no query units.'
+      operationId: list_urls_api_v1_main_urls_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Only rows with this status: "success" or "error"'
+          title: Status
+        description: 'Only rows with this status: "success" or "error"'
+      - name: image_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Only rows that resolved to this image
+          title: Image Id
+        description: Only rows that resolved to this image
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UrlRecordsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/urls/export.csv:
+    get:
+      tags:
+      - Main API 1 - Ingest
+      summary: Export Urls
+      description: 'Download the URL log as CSV -- the file on disk, served verbatim.
+
+
+        Written to be read by MySQL: every field quoted, quotes doubled, rows
+
+        terminated by a bare newline, one header row. `GET /main/urls/schema.sql`
+
+        returns the `CREATE TABLE` and `LOAD DATA` that import it.'
+      operationId: export_urls_api_v1_main_urls_export_csv_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/main/urls/schema.sql:
+    get:
+      tags:
+      - Main API 1 - Ingest
+      summary: Urls Schema
+      description: 'The MySQL table definition and the `LOAD DATA` that fills it.
+
+
+        The same text is written next to the CSV as `urls_schema.sql` the first
+
+        time the log is created, so the import does not depend on this endpoint
+
+        being reachable.'
+      operationId: urls_schema_api_v1_main_urls_schema_sql_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/main/matches:
+    get:
+      tags:
+      - Main API 2 - Match
+      summary: List Matches
+      description: 'Every match check that has run, one row per candidate considered.
+
+
+        A match writes nothing to Pinecone -- it is a read -- so this file is the
+
+        only record that the check happened. `match_id` groups the candidates of one
+
+        check; `candidate_rank` orders them, 0 first; `is_primary` marks the one
+
+        that was reported as the match.'
+      operationId: list_matches_api_v1_main_matches_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: match_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Only the rows of this one check
+          title: Match Id
+        description: Only the rows of this one check
+      - name: candidate_image_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Only checks in which this ingested image was a candidate
+          title: Candidate Image Id
+        description: Only checks in which this ingested image was a candidate
+      - name: verdict
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: '"match" or "no_match"'
+          title: Verdict
+        description: '"match" or "no_match"'
+      - name: primary_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Only the row that was reported as the match, one per successful
+            check
+          default: false
+          title: Primary Only
+        description: Only the row that was reported as the match, one per successful
+          check
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchRecordsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/matches/export.csv:
+    get:
+      tags:
+      - Main API 2 - Match
+      summary: Export Matches
+      description: 'Download the match log as CSV -- the file on disk, served verbatim.
+
+
+        Same dialect as the URL log, for the same reason: every field quoted, quotes
+
+        doubled, rows terminated by a bare newline, one header row.
+
+        `GET /main/matches/schema.sql` returns the statements that import it.'
+      operationId: export_matches_api_v1_main_matches_export_csv_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/main/matches/schema.sql:
+    get:
+      tags:
+      - Main API 2 - Match
+      summary: Matches Schema
+      description: 'The MySQL table definition and the `LOAD DATA` that fills it.
+
+
+        The generated file notes the join back to the ingest side:
+
+        `image_matches.candidate_image_id = image_urls.image_id`.'
+      operationId: matches_schema_api_v1_main_matches_schema_sql_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/main/db/links:
+    get:
+      tags:
+      - Main API 1 - Ingest
+      summary: Db Links
+      description: 'How many selfie links match this window, and what ingesting them
+        costs.
+
+
+        The number the Ingest screen shows before anything is spent, and the
+
+        estimate under it. Nothing is fetched, no model is called: this is one
+
+        `COUNT(*)` against the visit database.
+
+
+        Only the count crosses the boundary. The window is expressed in columns the
+
+        caller already knows the values of -- the date they picked and the user they
+
+        typed -- so naming them in the query returns no visit data, only a number.'
+      operationId: db_links_api_v1_main_db_links_get
+      parameters:
+      - name: date_from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Earliest visit date, YYYY-MM-DD, inclusive
+          title: Date From
+        description: Earliest visit date, YYYY-MM-DD, inclusive
+      - name: date_to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Latest visit date, YYYY-MM-DD, inclusive
+          title: Date To
+        description: Latest visit date, YYYY-MM-DD, inclusive
+      - name: post_user
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: One field user; blank for every user
+          title: Post User
+        description: One field user; blank for every user
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100000
+          minimum: 0
+          description: Cap on how many would be ingested
+          default: 250
+          title: Limit
+        description: Cap on how many would be ingested
+      - name: scene
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Price the run with the vision probe; defaults to SCENE_ANALYSIS_ENABLED
+          title: Scene
+        description: Price the run with the vision probe; defaults to SCENE_ANALYSIS_ENABLED
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VisitLinksResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/db/ingest:
+    post:
+      tags:
+      - Main API 1 - Ingest
+      summary: Db Ingest
+      description: 'Ingest the newest visit selfies straight out of the visit database.
+
+
+        The same run `scripts/ingest_from_db.py` performs, reachable from the
+
+        screen that prices it -- and priced by the same code, so the estimate shown
+
+        before the button and the ceiling enforced after it cannot disagree.
+
+
+        **The ceiling is the point.** `max_cost` reserves each image''s *worst* case
+
+        before dispatching it: two vision calls at the output cap, because a
+
+        truncated answer is retried and Google bills the discarded one. A run that
+
+        hits the ceiling stops and reports `stopped_early` with the number it did
+
+        not attempt, rather than overrunning by however many were already in flight.
+
+
+        `dry_run` reads the links and prices them without fetching an image or
+
+        calling a model. It is the honest way to answer "what would this cost", and
+
+        it is what the Ingest screen''s dry-run checkbox sends.'
+      operationId: db_ingest_api_v1_main_db_ingest_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Body_db_ingest_api_v1_main_db_ingest_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DbIngestResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/main/corpus:
+    get:
+      tags:
+      - Main API 1 - Ingest
+      summary: Corpus
+      description: 'What the index holds, and what putting it there cost.
+
+
+        Two questions the Corpus screen asks: what are these pictures *of*
+
+        (`primary_subject`, most common first) and where did the money go (the four
+
+        billable lines, largest first). Both are read off the scene CSV, which is
+
+        the readable copy of every vector; Pinecone cannot answer either without
+
+        downloading the corpus.'
+      operationId: corpus_api_v1_main_corpus_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CorpusReport'
+  /api/v1/images:
+    post:
+      tags:
+      - 1. Ingestion
+      summary: Ingest Image
+      description: Embed an uploaded image and store it in the vector database.
+      operationId: ingest_image_api_v1_images_post
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_ingest_image_api_v1_images_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbedResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Images
+      summary: Clear Database
+      description: 'Empty the vector database.
+
+
+        Unrecoverable, so it will not run on a bare call: `confirm=DELETE` has to
+
+        be spelled out. `delete_files` is a second, separate switch because the
+
+        image files may be the only copy in existence, while the vectors can
+
+        always be rebuilt by re-ingesting them.'
+      operationId: clear_database_api_v1_images_delete
+      parameters:
+      - name: confirm
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Type the literal word DELETE to proceed
+          title: Confirm
+        description: Type the literal word DELETE to proceed
+      - name: delete_files
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Also delete the stored image files from disk
+          default: false
+          title: Delete Files
+        description: Also delete the stored image files from disk
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClearResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/images/batch:
+    post:
+      tags:
+      - 1. Ingestion
+      summary: Ingest Batch
+      description: Embed and store several images in one call.
+      operationId: ingest_batch_api_v1_images_batch_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_ingest_batch_api_v1_images_batch_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbedResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/images/{image_id}/file:
+    get:
+      tags:
+      - Images
+      summary: Get Image File
+      description: Serve the stored image bytes. This is what the returned links point
+        at.
+      operationId: get_image_file_api_v1_images__image_id__file_get
+      parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Image Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/images/{image_id}:
+    get:
+      tags:
+      - Images
+      summary: Get Image
+      description: Return the metadata, scene answers and link for an indexed image.
+      operationId: get_image_api_v1_images__image_id__get
+      parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Image Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageDetail'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Images
+      summary: Delete Image
+      description: Remove an image's vector and its stored file.
+      operationId: delete_image_api_v1_images__image_id__delete
+      parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Image Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/match:
+    post:
+      tags:
+      - 2. Matching
+      summary: Match Image
+      description: "Return the database image most similar to the uploaded one.\n\n\
+        Two comparisons run, not one:\n\n* the **image vectors** -- do these two pictures\
+        \ look alike, which is what\n  this endpoint has always answered; and\n* the\
+        \ **scene answers** -- is this the same kind of site, at the same stage\n\
+        \  of work, with the same equipment and the same number of people, which is\n\
+        \  what the vision probe recorded at ingestion time.\n\nThe image search still\
+        \ chooses the candidates. Scene evidence only re-ranks\nthem, so a filter\
+        \ or threshold calibrated on image-to-image scores keeps\nits meaning; `score`\
+        \ remains the image similarity and `comparison.\ncombined_score` is the blended\
+        \ figure the list is ordered by. `ranked_by`\nsays which of the two did the\
+        \ ordering.\n\n`store_query` and `index_query` are the caller's call: by default\
+        \ the\nupload is saved (so its link resolves) but is *not* indexed, which\
+        \ keeps\nrepeated searching from growing the corpus or matching itself.\n\n\
+        A copy of the upload already sitting in the corpus is returned like any\n\
+        other hit, scoring 1.0 -- that a submitted picture is already on file is\n\
+        the answer a check is asking for, not noise to hide."
+      operationId: match_image_api_v1_match_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_match_image_api_v1_match_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/fraud/check:
+    post:
+      tags:
+      - 3. Fraud detection
+      summary: Check Image
+      description: "Run the four staged checks and store the image.\n\nStages, in\
+        \ order:\n\n1. **Same user, same area** -- the picture this user already submitted\
+        \ at\n   this spot. At or above the duplicate threshold the verdict is\n \
+        \  `duplicate`.\n2. **Same user, elsewhere** -- the same picture reused at\
+        \ another location.\n3. **Cross user, wider radius** -- another user submitting\
+        \ this picture nearby.\n4. **Whole database** -- any near-identical image,\
+        \ regardless of user or place.\n\nThe stages report; they do not gate storage.\
+        \ Every submission is indexed\nwith its coordinates unless `store=false`,\
+        \ so it becomes a comparison point\nfor every later submission."
+      operationId: check_image_api_v1_fraud_check_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_check_image_api_v1_fraud_check_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FraudCheckResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/search/image:
+    post:
+      tags:
+      - Search
+      summary: Search By Image
+      description: Return the top-K most similar images. Use /match for the single
+        best hit plus links.
+      operationId: search_by_image_api_v1_search_image_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_search_by_image_api_v1_search_image_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/search/text:
+    post:
+      tags:
+      - Search
+      summary: Search By Text
+      description: 'Text-to-image search: the embedding space is shared, so text finds
+        images.'
+      operationId: search_by_text_api_v1_search_text_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Body_search_by_text_api_v1_search_text_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/search/scene:
+    post:
+      tags:
+      - Search
+      summary: Search By Scene
+      description: 'Search the scene descriptions the vision model wrote at ingestion
+        time.
+
+
+        `/text` compares your words against the *image* vectors, across modalities.
+
+        This compares them against a description of the image, text to text, so a
+
+        query phrased like a description ("unfinished brick structure, no people")
+
+        matches on the same terms the description was written in.'
+      operationId: search_by_scene_api_v1_search_scene_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Body_search_by_scene_api_v1_search_scene_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/scenes:
+    get:
+      tags:
+      - Scenes
+      summary: List Scenes
+      description: 'List the recorded scene answers.
+
+
+        Filtering happens over the local rows rather than in Pinecone: this is the
+
+        "what is in my corpus" question, and answering it from the CSV costs
+
+        nothing and needs no query units.'
+      operationId: list_scenes_api_v1_scenes_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: scene
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Only rows with this scene label
+          title: Scene
+        description: Only rows with this scene label
+      - name: construction_state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Only rows at this stage of work
+          title: Construction State
+        description: Only rows at this stage of work
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SceneRecordsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/scenes/export.csv:
+    get:
+      tags:
+      - Scenes
+      summary: Export Scenes
+      description: Download every row as CSV -- the file on disk, served verbatim.
+      operationId: export_scenes_api_v1_scenes_export_csv_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/scenes/{image_id}:
+    get:
+      tags:
+      - Scenes
+      summary: Get Scene
+      description: One image's recorded answers, joined by image_id.
+      operationId: get_scene_api_v1_scenes__image_id__get
+      parameters:
+      - name: image_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Image Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SceneRecord'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/stats:
+    get:
+      tags:
+      - Images
+      summary: Stats
+      description: 'How many vectors the index holds, and what putting them there
+        cost.
+
+
+        `total_scene_records` should track `total_scene_embeddings`. A gap between
+
+        them means one side of the pair failed to write -- a probe that never ran,
+
+        or a CSV that could not be opened.'
+      operationId: stats_api_v1_stats_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsResponse'
+  /health:
+    get:
+      tags:
+      - Health
+      summary: Health Check
+      description: Health check endpoint.
+      operationId: health_check_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+components:
+  schemas:
+    Body_check_image_api_v1_fraud_check_post:
+      properties:
+        file:
+          type: string
+          title: File
+          description: The visit selfie being submitted
+          format: binary
+        post_user:
+          type: string
+          title: Post User
+          description: The field user submitting the visit
+        latitude:
+          type: number
+          maximum: 90.0
+          minimum: -90.0
+          title: Latitude
+          description: Latitude of the visit
+        longitude:
+          type: number
+          maximum: 180.0
+          minimum: -180.0
+          title: Longitude
+          description: Longitude of the visit
+        dealer_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dealer Id
+          description: Dealer the visit is logged against
+        entry_timestamp:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Entry Timestamp
+          description: Visit timestamp, as recorded by the app
+        store:
+          type: boolean
+          title: Store
+          description: Index the image after the check runs
+          default: true
+        top_k:
+          anyOf:
+          - type: integer
+            maximum: 50.0
+            minimum: 1.0
+          - type: 'null'
+          title: Top K
+          description: Neighbours to retrieve per stage
+      type: object
+      required:
+      - file
+      - post_user
+      - latitude
+      - longitude
+      title: Body_check_image_api_v1_fraud_check_post
+    Body_db_ingest_api_v1_main_db_ingest_post:
+      properties:
+        date_from:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date From
+          description: Earliest visit date, YYYY-MM-DD
+        date_to:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date To
+          description: Latest visit date, YYYY-MM-DD
+        post_user:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Post User
+          description: One field user; blank for all
+        limit:
+          type: integer
+          maximum: 100000.0
+          minimum: 1.0
+          title: Limit
+          description: How many of the newest to ingest
+          default: 250
+        max_cost:
+          type: number
+          minimum: 0.0
+          title: Max Cost
+          description: Dollar ceiling for this run. The worst case of each image is
+            reserved before it is dispatched, so the run stops with budget to spare
+            rather than discovering the overrun afterwards. 0 means no ceiling.
+          default: 0.5
+        concurrency:
+          anyOf:
+          - type: integer
+            maximum: 64.0
+            minimum: 1.0
+          - type: 'null'
+          title: Concurrency
+          description: Images in flight at once; defaults to BATCH_CONCURRENCY
+        scene:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Scene
+          description: Run the vision probe; defaults to SCENE_ANALYSIS_ENABLED
+        store_files:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Store Files
+          description: Keep a local copy too; defaults to STORE_IMAGE_FILES
+        dry_run:
+          type: boolean
+          title: Dry Run
+          description: Read the links and price them. No model calls, no writes.
+          default: false
+        reset:
+          type: boolean
+          title: Reset
+          description: Empty both Pinecone namespaces before the run
+          default: false
+        reset_confirm:
+          type: string
+          title: Reset Confirm
+          description: Must be the literal "DELETE" when `reset` is set. Wiping the
+            index is not something a mis-ticked checkbox should be able to do.
+          default: ''
+        metadata:
+          type: string
+          title: Metadata
+          description: Optional JSON object, applied to every image
+          default: '{}'
+      type: object
+      title: Body_db_ingest_api_v1_main_db_ingest_post
+    Body_ingest_api_v1_main_ingest_post:
+      properties:
+        urls:
+          type: string
+          title: Urls
+          description: 'Image URLs to download and index. One, or many: a JSON array,
+            or URLs separated by commas, spaces or newlines.'
+          default: ''
+        image_ids:
+          type: string
+          title: Image Ids
+          description: Optional comma-separated ids, one per URL, in the order given.
+            Omit to file each image under a hash of its own bytes, which deduplicates
+            the same picture arriving from two links.
+          default: ''
+        metadata:
+          type: string
+          title: Metadata
+          description: Optional JSON object, applied to every image in the request
+          default: '{}'
+        scene:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Scene
+          description: Read each image's scene with the vision probe; defaults to
+            SCENE_ANALYSIS_ENABLED. False is the vector-only path, about one fifteenth
+            of the cost. It can only switch the probe off.
+          default: true
+        store_files:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Store Files
+          description: Keep a local copy of the bytes as well as the link; defaults
+            to STORE_IMAGE_FILES
+          default: false
+      type: object
+      title: Body_ingest_api_v1_main_ingest_post
+    Body_ingest_batch_api_v1_images_batch_post:
+      properties:
+        files:
+          items:
+            type: string
+            format: binary
+          type: array
+          title: Files
+        image_ids:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Image Ids
+          description: Optional comma-separated ids, one per file
+      type: object
+      required:
+      - files
+      title: Body_ingest_batch_api_v1_images_batch_post
+    Body_ingest_image_api_v1_images_post:
+      properties:
+        file:
+          type: string
+          title: File
+          description: The image to embed and store
+          format: binary
+        image_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Image Id
+          description: Optional id; defaults to a content hash so re-uploads deduplicate
+        metadata:
+          type: string
+          title: Metadata
+          description: Optional JSON object
+          default: '{}'
+      type: object
+      required:
+      - file
+      title: Body_ingest_image_api_v1_images_post
+    Body_match_api_v1_main_match_post:
+      properties:
+        url:
+          type: string
+          title: Url
+          description: Link to the image to look for
+          default: ''
+        alternatives:
+          type: integer
+          maximum: 20.0
+          minimum: 0.0
+          title: Alternatives
+          description: How many runner-up candidates to return
+          default: 5
+        threshold:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Threshold
+          description: Score a candidate must clear to be reported as the match; defaults
+            to MATCH_PRIMARY_THRESHOLD
+          default: 0.9
+        filter_metadata:
+          type: string
+          title: Filter Metadata
+          description: Optional JSON metadata filter
+          default: '{}'
+        compare_scene:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Compare Scene
+          description: Also compare what the vision model reads in each image; defaults
+            to MATCH_COMPARE_SCENE. Costs one extra model call.
+          default: true
+        index_query:
+          type: boolean
+          title: Index Query
+          description: 'Also add the query image to the corpus, so the search doubles
+            as ingestion. Off by default: a match is a read, and a caller asking what
+            the corpus holds has not asked to change it.'
+          default: false
+      type: object
+      title: Body_match_api_v1_main_match_post
+    Body_match_image_api_v1_match_post:
+      properties:
+        file:
+          type: string
+          title: File
+          description: The image to look for
+          format: binary
+        alternatives:
+          type: integer
+          maximum: 20.0
+          minimum: 0.0
+          title: Alternatives
+          description: How many runner-up matches to include
+          default: 0
+        filter_metadata:
+          type: string
+          title: Filter Metadata
+          description: Optional JSON metadata filter
+          default: '{}'
+        store_query:
+          type: boolean
+          title: Store Query
+          description: Persist the uploaded image so it gets a durable link
+          default: true
+        index_query:
+          type: boolean
+          title: Index Query
+          description: Also add the uploaded image to the searchable index
+          default: false
+        compare_scene:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Compare Scene
+          description: Also compare what the vision model reads in each image; defaults
+            to MATCH_COMPARE_SCENE. Costs one extra model call.
+      type: object
+      required:
+      - file
+      title: Body_match_image_api_v1_match_post
+    Body_search_by_image_api_v1_search_image_post:
+      properties:
+        file:
+          type: string
+          title: File
+          format: binary
+        top_k:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Top K
+          default: 5
+        filter_metadata:
+          type: string
+          title: Filter Metadata
+          default: '{}'
+      type: object
+      required:
+      - file
+      title: Body_search_by_image_api_v1_search_image_post
+    Body_search_by_scene_api_v1_search_scene_post:
+      properties:
+        query:
+          type: string
+          minLength: 1
+          title: Query
+        top_k:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Top K
+          default: 5
+        filter_metadata:
+          type: string
+          title: Filter Metadata
+          default: '{}'
+      type: object
+      required:
+      - query
+      title: Body_search_by_scene_api_v1_search_scene_post
+    Body_search_by_text_api_v1_search_text_post:
+      properties:
+        query:
+          type: string
+          minLength: 1
+          title: Query
+        top_k:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Top K
+          default: 5
+        filter_metadata:
+          type: string
+          title: Filter Metadata
+          default: '{}'
+      type: object
+      required:
+      - query
+      title: Body_search_by_text_api_v1_search_text_post
+    ClearResponse:
+      properties:
+        deleted_embeddings:
+          type: integer
+          title: Deleted Embeddings
+        deleted_files:
+          type: integer
+          title: Deleted Files
+        deleted_scene_embeddings:
+          type: integer
+          title: Deleted Scene Embeddings
+          default: 0
+        deleted_scene_records:
+          type: integer
+          title: Deleted Scene Records
+          default: 0
+        deleted_url_records:
+          type: integer
+          title: Deleted Url Records
+          default: 0
+        deleted_match_records:
+          type: integer
+          title: Deleted Match Records
+          default: 0
+        index:
+          type: string
+          title: Index
+      type: object
+      required:
+      - deleted_embeddings
+      - deleted_files
+      - index
+      title: ClearResponse
+      description: Outcome of wiping the database.
+    CorpusReport:
+      properties:
+        total_images:
+          type: integer
+          title: Total Images
+          description: Rows in the scene CSV
+          default: 0
+        total_embeddings:
+          type: integer
+          title: Total Embeddings
+          description: Image vectors in the index
+          default: 0
+        total_scene_embeddings:
+          type: integer
+          title: Total Scene Embeddings
+          description: Scene vectors in the index
+          default: 0
+        dimension:
+          type: integer
+          title: Dimension
+          default: 0
+        index:
+          type: string
+          title: Index
+          default: ''
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        total_cost_usd:
+          type: number
+          title: Total Cost Usd
+          default: 0.0
+        avg_tokens_per_image:
+          type: number
+          title: Avg Tokens Per Image
+          default: 0.0
+        avg_cost_per_image_usd:
+          type: number
+          title: Avg Cost Per Image Usd
+          default: 0.0
+        field_count:
+          type: integer
+          title: Field Count
+          description: Metafields read per image
+          default: 0
+        subject_mix:
+          items:
+            $ref: '#/components/schemas/MixSlice'
+          type: array
+          title: Subject Mix
+          description: primary_subject, most common first
+        cost_mix:
+          items:
+            $ref: '#/components/schemas/MixSlice'
+          type: array
+          title: Cost Mix
+          description: Where the money went, largest line first
+      type: object
+      title: CorpusReport
+      description: 'What the index holds, and what putting it there cost.
+
+
+        Read from the scene CSV rather than from Pinecone: the questions this
+
+        answers -- what are these pictures *of*, and where did the money go -- are
+
+        questions about the readable side of the corpus, and a vector database
+
+        cannot answer either without downloading every vector.'
+    DbIngestResponse:
+      properties:
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+        reset:
+          type: boolean
+          title: Reset
+          description: Whether the index was emptied first
+          default: false
+        window:
+          $ref: '#/components/schemas/VisitLinksResponse'
+        urls:
+          items:
+            type: string
+          type: array
+          title: Urls
+          description: The links read, newest first, before any were dropped
+        results:
+          items:
+            $ref: '#/components/schemas/EmbedResult'
+          type: array
+          title: Results
+        total_processed:
+          type: integer
+          title: Total Processed
+          default: 0
+        total_failed:
+          type: integer
+          title: Total Failed
+          default: 0
+        stopped_early:
+          type: boolean
+          title: Stopped Early
+          description: True when the cost ceiling ended the run before the list did
+          default: false
+        skipped:
+          type: integer
+          title: Skipped
+          description: Links the ceiling would not admit
+          default: 0
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+        message:
+          type: string
+          title: Message
+          default: ''
+      type: object
+      required:
+      - window
+      title: DbIngestResponse
+      description: 'The outcome of a run driven from the visit database.
+
+
+        `EmbedResponse` plus what the run *chose* to do: which window it read, how
+
+        many links the ceiling admitted, and whether it stopped early. A dry run
+
+        fills in everything except `results`, which stays empty because nothing was
+
+        fetched.'
+    DeleteResponse:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        deleted:
+          type: boolean
+          title: Deleted
+      type: object
+      required:
+      - image_id
+      - deleted
+      title: DeleteResponse
+    EmbedResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/EmbedResult'
+          type: array
+          title: Results
+        total_processed:
+          type: integer
+          title: Total Processed
+        total_failed:
+          type: integer
+          title: Total Failed
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+          description: Tokens and cost for the batch
+      type: object
+      required:
+      - results
+      - total_processed
+      - total_failed
+      title: EmbedResponse
+    EmbedResult:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        status:
+          type: string
+          title: Status
+          description: success or error
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        dimensions:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Dimensions
+        source_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Url
+          description: The URL this image was downloaded from
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: 'Where the image can be fetched: the source URL when no local
+            copy was kept (the default for the main API), otherwise this server''s
+            file route'
+        scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+          description: Tokens and cost for this image
+      type: object
+      required:
+      - image_id
+      - status
+      title: EmbedResult
+    FraudCheckResponse:
+      properties:
+        verdict:
+          type: string
+          title: Verdict
+          description: clean, alert or duplicate
+        image_id:
+          type: string
+          title: Image Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        stored:
+          type: boolean
+          title: Stored
+          description: Whether this call actually persisted the image
+        indexed:
+          type: boolean
+          title: Indexed
+          description: Whether it was added to the searchable index
+        findings:
+          items:
+            $ref: '#/components/schemas/FraudFinding'
+          type: array
+          title: Findings
+        stages_run:
+          items:
+            type: string
+          type: array
+          title: Stages Run
+        stage_details:
+          additionalProperties: true
+          type: object
+          title: Stage Details
+        scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+          description: Vision probe result, when the image was indexed
+      type: object
+      required:
+      - verdict
+      - image_id
+      - stored
+      - indexed
+      title: FraudCheckResponse
+    FraudFinding:
+      properties:
+        code:
+          type: string
+          title: Code
+          description: Machine-readable finding code
+        stage:
+          type: string
+          title: Stage
+          description: Which of the four checks produced it
+        message:
+          type: string
+          title: Message
+        score:
+          type: number
+          title: Score
+        neighbours:
+          items:
+            $ref: '#/components/schemas/NeighbourRef'
+          type: array
+          title: Neighbours
+      type: object
+      required:
+      - code
+      - stage
+      - message
+      - score
+      title: FraudFinding
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    ImageDetail:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        metadata:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Metadata
+        scene:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Scene
+          description: The image's row from the scene CSV, joined by image_id
+      type: object
+      required:
+      - image_id
+      title: ImageDetail
+    IngestRecord:
+      properties:
+        ingested_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ingested At
+          description: UTC, as 'YYYY-MM-DD HH:MM:SS' -- a MySQL DATETIME literal
+        source_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Url
+          description: The link the image was downloaded from
+        mime_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mime Type
+        content_sha256:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content Sha256
+          description: Hash of the bytes; identifies the picture independent of its
+            URL
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          default: 0
+        dimensions:
+          type: integer
+          title: Dimensions
+          description: Length of the stored image vector
+          default: 0
+        stored_locally:
+          type: boolean
+          title: Stored Locally
+          description: Whether a copy of the bytes was kept on this server
+          default: false
+        filename:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Filename
+          description: That copy's name, when there is one
+        scene_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Status
+          description: Outcome of the vision probe at ingest time
+        scene_indexed:
+          type: boolean
+          title: Scene Indexed
+          description: Whether the description was embedded as its own vector
+          default: false
+        scene_vector_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Vector Id
+        vision_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Vision Model
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+          description: Tokens and dollars this image cost to ingest
+      type: object
+      title: IngestRecord
+      description: 'What was recorded when this image was ingested.
+
+
+        Read straight off the vector''s own metadata, which ingestion writes as a
+
+        complete record rather than a pointer to one. So a match answers "where did
+
+        this image come from, when, and what did indexing it cost" without a second
+
+        lookup, and without a local file having to exist.'
+    MainMatchResponse:
+      properties:
+        query:
+          $ref: '#/components/schemas/QueryImageRef'
+        primary_match_found:
+          type: boolean
+          title: Primary Match Found
+          description: Whether any candidate cleared the threshold
+        primary_match:
+          anyOf:
+          - $ref: '#/components/schemas/MatchedImageRef'
+          - type: 'null'
+          description: The match, when one cleared the threshold; otherwise null
+        alternatives:
+          items:
+            $ref: '#/components/schemas/MatchedImageRef'
+          type: array
+          title: Alternatives
+          description: Remaining candidates. When no primary was found, every candidate
+            is listed here, best first.
+        best_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Best Score
+          description: Image-vector score of the top-ranked candidate, whether or
+            not it passed
+        threshold:
+          type: number
+          title: Threshold
+          description: The bar that had to be cleared
+        message:
+          type: string
+          title: Message
+          description: Plain-language statement of the outcome
+        query_scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+          description: What the vision model read off the submitted image
+        ranked_by:
+          type: string
+          title: Ranked By
+          description: '"image" for image similarity alone, "combined" when scene
+            evidence re-ranked the list'
+          default: image
+        total_candidates:
+          type: integer
+          title: Total Candidates
+          default: 0
+        match_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Match Id
+          description: Key of this check in the match log; every candidate above has
+            a row under it. Null when match logging is off.
+        query_indexed:
+          type: boolean
+          title: Query Indexed
+          description: Whether `index_query` was asked for and succeeded, so the query
+            is now in the corpus under `query.image_id`
+          default: false
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+          description: Tokens and cost for this call
+      type: object
+      required:
+      - query
+      - primary_match_found
+      - threshold
+      - message
+      title: MainMatchResponse
+      description: 'Result of checking one image against the corpus.
+
+
+        `primary_match` is deliberately null when nothing cleared the threshold.
+
+        A best hit at 0.7 is not "the match", and showing it beside the query
+
+        invites the reader to conclude the two are the same picture. The
+
+        candidates are still returned in `alternatives`, so nothing is hidden --
+
+        only the claim that one of them is *the* answer is withheld.'
+    MatchRecord:
+      properties:
+        match_row_id:
+          type: string
+          title: Match Row Id
+          description: 'Key of the row: hash of match_id and rank'
+        match_id:
+          type: string
+          title: Match Id
+          description: Groups every candidate of one check
+          default: ''
+        checked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Checked At
+          description: UTC, as 'YYYY-MM-DD HH:MM:SS' -- a MySQL DATETIME literal
+        query_image_id:
+          type: string
+          title: Query Image Id
+          description: Content hash of the submitted image; it was not stored
+          default: ''
+        query_url:
+          type: string
+          title: Query Url
+          default: ''
+        query_scene:
+          type: string
+          title: Query Scene
+          default: ''
+        query_construction_state:
+          type: string
+          title: Query Construction State
+          default: ''
+        candidate_rank:
+          type: integer
+          title: Candidate Rank
+          description: Position in the ranking, 0 first
+          default: 0
+        is_primary:
+          type: boolean
+          title: Is Primary
+          description: This candidate was reported as the match
+          default: false
+        candidate_image_id:
+          type: string
+          title: Candidate Image Id
+          description: Join key to the vectors, the scene CSV and the URL log
+          default: ''
+        candidate_url:
+          type: string
+          title: Candidate Url
+          default: ''
+        candidate_scene:
+          type: string
+          title: Candidate Scene
+          default: ''
+        candidate_construction_state:
+          type: string
+          title: Candidate Construction State
+          default: ''
+        candidate_ingested_at:
+          type: string
+          title: Candidate Ingested At
+          default: ''
+        image_score:
+          type: number
+          title: Image Score
+          default: 0.0
+        scene_score:
+          type: number
+          title: Scene Score
+          default: 0.0
+        agreement:
+          type: number
+          title: Agreement
+          default: 0.0
+        combined_score:
+          type: number
+          title: Combined Score
+          default: 0.0
+        threshold:
+          type: number
+          title: Threshold
+          default: 0.0
+        primary_match_found:
+          type: boolean
+          title: Primary Match Found
+          default: false
+        verdict:
+          type: string
+          title: Verdict
+          description: match or no_match
+          default: ''
+        ranked_by:
+          type: string
+          title: Ranked By
+          default: ''
+        matched_fields:
+          items:
+            type: string
+          type: array
+          title: Matched Fields
+        differing_fields:
+          items:
+            type: string
+          type: array
+          title: Differing Fields
+        total_candidates:
+          type: integer
+          title: Total Candidates
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          description: For the whole check, not this row
+          default: 0
+        cost_usd:
+          type: number
+          title: Cost Usd
+          description: For the whole check, not this row
+          default: 0.0
+        message:
+          type: string
+          title: Message
+          default: ''
+        metadata_json:
+          type: string
+          title: Metadata Json
+          default: ''
+      additionalProperties: true
+      type: object
+      required:
+      - match_row_id
+      title: MatchRecord
+      description: 'One row of the match CSV -- one candidate, in one check.
+
+
+        The rows of a single check share `match_id` and differ by `candidate_rank`,
+
+        0 first. Extra keys are allowed through so a column added to the CSV shows
+
+        up in the API without a schema change.'
+    MatchRecordsResponse:
+      properties:
+        records:
+          items:
+            $ref: '#/components/schemas/MatchRecord'
+          type: array
+          title: Records
+        total:
+          type: integer
+          title: Total
+          description: Rows held, before the limit/offset window
+        totals:
+          additionalProperties: true
+          type: object
+          title: Totals
+          description: Checks run, how many found their image, and what the checking
+            cost
+        csv_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Csv Path
+          description: Where the file is written on the server
+      type: object
+      required:
+      - records
+      - total
+      title: MatchRecordsResponse
+    MatchResponse:
+      properties:
+        uploaded_image:
+          $ref: '#/components/schemas/UploadedImageRef'
+        match:
+          anyOf:
+          - $ref: '#/components/schemas/MatchedImageRef'
+          - type: 'null'
+          description: Best match, or null if the database is empty
+        alternatives:
+          items:
+            $ref: '#/components/schemas/MatchedImageRef'
+          type: array
+          title: Alternatives
+          description: Next-best matches
+        query_scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+          description: What the vision model read off the uploaded image
+        ranked_by:
+          type: string
+          title: Ranked By
+          description: '"image" for image similarity alone, "combined" when scene
+            evidence re-ranked the list'
+          default: image
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/UsageReport'
+          - type: 'null'
+          description: Tokens and cost for this call
+      type: object
+      required:
+      - uploaded_image
+      title: MatchResponse
+    MatchedImageRef:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: Link to the matched image in the database
+        score:
+          type: number
+          title: Score
+          description: Similarity score (0-1); higher is more similar
+        metadata:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Metadata
+        ingest:
+          anyOf:
+          - $ref: '#/components/schemas/IngestRecord'
+          - type: 'null'
+          description: 'The ingest that put this image in the database: its source
+            URL, when it was indexed, and what that cost'
+        scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+          description: What the vision model recorded about this stored image
+        comparison:
+          anyOf:
+          - $ref: '#/components/schemas/SceneComparison'
+          - type: 'null'
+          description: Scene-level comparison against the upload
+      type: object
+      required:
+      - image_id
+      - score
+      title: MatchedImageRef
+      description: An image from the database that resembles the uploaded one.
+    MixSlice:
+      properties:
+        key:
+          type: string
+          title: Key
+          description: The value counted, e.g. construction_site
+        label:
+          type: string
+          title: Label
+          description: The same value, written for a person
+        count:
+          type: integer
+          title: Count
+          description: Images with this value; 0 for a cost line
+          default: 0
+        value:
+          type: number
+          title: Value
+          description: Tokens or dollars, for a cost line
+          default: 0.0
+        share:
+          type: number
+          title: Share
+          description: Fraction of the whole, 0-1
+      type: object
+      required:
+      - key
+      - label
+      - share
+      title: MixSlice
+      description: One share of a whole -- a subject, or a line of the bill.
+    NeighbourRef:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        score:
+          type: number
+          title: Score
+          description: Cosine similarity (0-1); higher is more alike
+        distance_m:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Distance M
+          description: Metres between the two GPS fixes
+        post_user:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Post User
+        dealer_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dealer Id
+        entry_timestamp:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Entry Timestamp
+      type: object
+      required:
+      - image_id
+      - score
+      title: NeighbourRef
+      description: A database image the check compared the submission against.
+    QueryImageRef:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+          description: Content hash of the submitted image; not stored
+        source:
+          type: string
+          title: Source
+          description: '"upload" or "url"'
+        source_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Url
+          description: The URL it was downloaded from
+      type: object
+      required:
+      - image_id
+      - source
+      title: QueryImageRef
+      description: 'The image a main-API match request was asked about.
+
+
+        Nothing here is persisted: a match is a read against the corpus, so the
+
+        query image is embedded, compared and dropped. `image_id` is the content
+
+        hash, which is what the same picture *would* be filed under had it been
+
+        ingested -- useful for correlating a check with a later ingest.'
+    SceneComparison:
+      properties:
+        image_score:
+          type: number
+          title: Image Score
+          description: Image-vector similarity (0-1)
+        scene_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Scene Score
+          description: Cosine between the two scene descriptions, if the match has
+            one
+        agreement:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Agreement
+          description: Fraction of the structured fields that agree (0-1)
+        combined_score:
+          type: number
+          title: Combined Score
+          description: Image and scene evidence blended; the ranking key
+        matched_fields:
+          items:
+            type: string
+          type: array
+          title: Matched Fields
+        differing_fields:
+          items:
+            type: string
+          type: array
+          title: Differing Fields
+      type: object
+      required:
+      - image_score
+      - combined_score
+      title: SceneComparison
+      description: 'How the uploaded image''s scene answers line up with a match''s.
+
+
+        Two independent readings, deliberately not merged into one number here:
+
+        `scene_score` is semantic (cosine between the two descriptions) and
+
+        `agreement` is literal (how many structured fields are equal).'
+    SceneRecord:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        created_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Created At
+        people_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: People Count
+        scene:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene
+        construction_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Construction State
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        equipment:
+          items:
+            type: string
+          type: array
+          title: Equipment
+        materials:
+          items:
+            type: string
+          type: array
+          title: Materials
+        activity_level:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Activity Level
+        ppe_observed:
+          items:
+            type: string
+          type: array
+          title: Ppe Observed
+        scene_text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Text
+        scene_vector_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Vector Id
+        scene_indexed:
+          type: boolean
+          title: Scene Indexed
+          default: false
+        vision_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Vision Model
+        total_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total Tokens
+        cost_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost Usd
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+      additionalProperties: true
+      type: object
+      required:
+      - image_id
+      title: SceneRecord
+      description: 'One row of the scene CSV -- the readable side of a vector.
+
+
+        Extra keys are allowed through so a column added to the CSV shows up in
+
+        the API without a schema change.'
+    SceneRecordsResponse:
+      properties:
+        records:
+          items:
+            $ref: '#/components/schemas/SceneRecord'
+          type: array
+          title: Records
+        total:
+          type: integer
+          title: Total
+          description: Rows held, before the limit/offset window
+        totals:
+          additionalProperties: true
+          type: object
+          title: Totals
+          description: Token and cost totals across every row
+      type: object
+      required:
+      - records
+      - total
+      title: SceneRecordsResponse
+    SceneReport:
+      properties:
+        status:
+          type: string
+          title: Status
+          description: success, disabled or error
+        people_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: People Count
+          description: People visible in the image
+        scene:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene
+          description: Primary scene, e.g. Building Construction
+        construction_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Construction State
+          description: Stage of work, e.g. Excavation
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+          description: One or two sentences on what is happening
+        equipment:
+          items:
+            type: string
+          type: array
+          title: Equipment
+          description: Major visible equipment
+        materials:
+          items:
+            type: string
+          type: array
+          title: Materials
+          description: Major visible materials
+        activity_level:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Activity Level
+          description: active_work, idle, no_workers or indeterminate
+        ppe_observed:
+          items:
+            type: string
+          type: array
+          title: Ppe Observed
+          description: 'Protective equipment being worn: helmet, hi_vis_vest, gloves,
+            boots, mask. Empty when nobody is wearing any.'
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+          description: Vision model that answered
+        indexed:
+          type: boolean
+          title: Indexed
+          description: Whether the description was embedded and stored
+          default: false
+        scene_vector_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Vector Id
+          description: Id of the scene vector
+        scene_text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene Text
+          description: The sentence that was embedded as the scene vector
+        recorded:
+          type: boolean
+          title: Recorded
+          description: Whether the answers were written to the scene CSV
+          default: false
+        fields:
+          additionalProperties: true
+          type: object
+          title: Fields
+          description: 'The full image-fields questionnaire: subject, materials, signage,
+            brands, people, capture conditions and tamper signals. See docs/image_fields.md.
+            The nine fields above are aliases into this.'
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+      type: object
+      required:
+      - status
+      title: SceneReport
+      description: 'What the vision probe read off the image while it was being embedded.
+
+
+        Never fatal: `status` is "error" when the probe failed, and the image is
+
+        still embedded, stored and indexed.'
+    SearchResponse:
+      properties:
+        query_image_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query Image Id
+        results:
+          items:
+            $ref: '#/components/schemas/SearchResultItem'
+          type: array
+          title: Results
+        total_results:
+          type: integer
+          title: Total Results
+      type: object
+      required:
+      - results
+      - total_results
+      title: SearchResponse
+    SearchResultItem:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        score:
+          type: number
+          title: Score
+          description: Similarity score (0-1)
+        metadata:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Metadata
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        scene:
+          anyOf:
+          - $ref: '#/components/schemas/SceneReport'
+          - type: 'null'
+          description: The image's recorded scene answers, joined by image_id
+      type: object
+      required:
+      - image_id
+      - score
+      title: SearchResultItem
+    StatsResponse:
+      properties:
+        total_embeddings:
+          type: integer
+          title: Total Embeddings
+        index:
+          type: string
+          title: Index
+        dimension:
+          type: integer
+          title: Dimension
+        total_scene_embeddings:
+          type: integer
+          title: Total Scene Embeddings
+          description: Scene-description vectors, held in their own namespace
+          default: 0
+        total_scene_records:
+          type: integer
+          title: Total Scene Records
+          description: Rows in the scene CSV; should track the scene vectors
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          description: Tokens spent on everything ingested so far
+          default: 0
+        total_cost_usd:
+          type: number
+          title: Total Cost Usd
+          description: Dollars spent on everything ingested so far
+          default: 0.0
+        avg_tokens_per_image:
+          type: number
+          title: Avg Tokens Per Image
+          default: 0.0
+        avg_cost_per_image_usd:
+          type: number
+          title: Avg Cost Per Image Usd
+          default: 0.0
+      type: object
+      required:
+      - total_embeddings
+      - index
+      - dimension
+      title: StatsResponse
+    UploadedImageRef:
+      properties:
+        image_id:
+          type: string
+          title: Image Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: Link to the uploaded image, if it was stored
+        stored:
+          type: boolean
+          title: Stored
+          description: Whether the uploaded file was persisted
+        indexed:
+          type: boolean
+          title: Indexed
+          description: Whether it was also added to the searchable index
+      type: object
+      required:
+      - image_id
+      - stored
+      - indexed
+      title: UploadedImageRef
+      description: The image that was just submitted to /match.
+    UrlRecord:
+      properties:
+        url_sha256:
+          type: string
+          title: Url Sha256
+          description: 'Key of the row: SHA-256 of the URL'
+        source_url:
+          type: string
+          title: Source Url
+        image_id:
+          type: string
+          title: Image Id
+          description: Join key to the vectors and the scene CSV; blank if the fetch
+            failed
+          default: ''
+        ingested_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ingested At
+          description: UTC, as 'YYYY-MM-DD HH:MM:SS' -- a MySQL DATETIME literal
+        status:
+          type: string
+          title: Status
+          description: success or error
+          default: ''
+        message:
+          type: string
+          title: Message
+          default: ''
+        mime_type:
+          type: string
+          title: Mime Type
+          default: ''
+        content_sha256:
+          type: string
+          title: Content Sha256
+          default: ''
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          default: 0
+        vector_indexed:
+          type: boolean
+          title: Vector Indexed
+          default: false
+        scene_indexed:
+          type: boolean
+          title: Scene Indexed
+          default: false
+        dimensions:
+          type: integer
+          title: Dimensions
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        cost_usd:
+          type: number
+          title: Cost Usd
+          default: 0.0
+        metadata_json:
+          type: string
+          title: Metadata Json
+          default: ''
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: Link to a local copy, if STORE_IMAGE_FILES kept one; the image
+            itself is at source_url
+      additionalProperties: true
+      type: object
+      required:
+      - url_sha256
+      - source_url
+      title: UrlRecord
+      description: 'One row of the URL CSV -- a link that was submitted, and what
+        it became.
+
+
+        Extra keys are allowed through so a column added to the CSV shows up in
+
+        the API without a schema change.'
+    UrlRecordsResponse:
+      properties:
+        records:
+          items:
+            $ref: '#/components/schemas/UrlRecord'
+          type: array
+          title: Records
+        total:
+          type: integer
+          title: Total
+          description: Rows held, before the limit/offset window
+        totals:
+          additionalProperties: true
+          type: object
+          title: Totals
+          description: Counts, tokens and cost across every row
+        csv_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Csv Path
+          description: Where the file is written on the server
+      type: object
+      required:
+      - records
+      - total
+      title: UrlRecordsResponse
+    UsageReport:
+      properties:
+        vision_input_tokens:
+          type: integer
+          title: Vision Input Tokens
+          default: 0
+        vision_output_tokens:
+          type: integer
+          title: Vision Output Tokens
+          default: 0
+        vision_thought_tokens:
+          type: integer
+          title: Vision Thought Tokens
+          description: Billed at the output rate; separated so it can be seen
+          default: 0
+        image_embed_tokens:
+          type: integer
+          title: Image Embed Tokens
+          default: 0
+        scene_embed_tokens:
+          type: integer
+          title: Scene Embed Tokens
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        cost_usd:
+          type: number
+          title: Cost Usd
+          default: 0.0
+        estimated:
+          type: boolean
+          title: Estimated
+          default: true
+      type: object
+      title: UsageReport
+      description: 'Tokens and dollars for one image, or for a whole batch.
+
+
+        `estimated` is true whenever any part came from a count rather than a
+
+        billed figure: `embedContent` reports no usage, so the embedding tokens
+
+        are always counted here, never measured.'
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    VisitLinksResponse:
+      properties:
+        total:
+          type: integer
+          title: Total
+          description: Links in the window, before the limit
+        selected:
+          type: integer
+          title: Selected
+          description: 'How many would be ingested: min(total, limit)'
+        limit:
+          type: integer
+          title: Limit
+          default: 0
+        date_from:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date From
+        date_to:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date To
+        post_user:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Post User
+        scene:
+          type: boolean
+          title: Scene
+          description: Whether the estimate includes the vision probe
+          default: true
+        expected_cost_usd:
+          type: number
+          title: Expected Cost Usd
+          description: '`selected` images at the measured mean'
+          default: 0.0
+        worst_case_cost_usd:
+          type: number
+          title: Worst Case Cost Usd
+          description: '`selected` images with every answer truncating and retrying'
+          default: 0.0
+        cost_per_image_usd:
+          type: number
+          title: Cost Per Image Usd
+          default: 0.0
+      type: object
+      required:
+      - total
+      - selected
+      title: VisitLinksResponse
+      description: 'How many selfie links match a window, and what ingesting them
+        would cost.
+
+
+        The count the Ingest screen shows before anything is spent. `limit` is the
+
+        caller''s own cap echoed back, and `selected` is the smaller of the two --
+
+        the number the estimate is actually multiplied by.'
