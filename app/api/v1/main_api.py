@@ -186,6 +186,7 @@ async def ingest(
     # Empty string rather than None, so the field carries a `default` in the
     # schema. Swagger UI invents a value for any box that has no default -- the
     # literal "string" -- and then submits it, because the box is not empty.
+
     urls: str = Form(
         default="",
         description="Image URLs to download and index. One, or many: a JSON array, "
@@ -238,6 +239,16 @@ async def ingest(
     a dead link is still logged, which is the point of logging URLs at all.
     """
     settings = get_settings()
+    print("Incoming request payload:")
+    print(f"  urls        = {urls!r}")
+    print(f"  image_ids   = {image_ids!r}")
+    print(f"  metadata    = {metadata!r}")
+    print(f"  scene       = {scene!r}")
+    print(f"  store_files = {store_files!r}")
+    logger.info(
+        "ingest request | urls=%r image_ids=%r metadata=%r scene=%r store_files=%r",
+        urls, image_ids, metadata, scene, store_files,
+    )
     base_metadata = _parse_json_object(metadata, "metadata")
     keep_files = settings.store_image_files if store_files is None else store_files
 
