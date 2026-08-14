@@ -21,8 +21,8 @@ const RIGHT_KINDS = new Set(["num", "score", "rank"]);
 
 function cellStyle(kind, pinned) {
   const style = {
-    height: "34px",
-    padding: "0 12px",
+    height: "40px",
+    padding: "0 14px",
     borderBottom: "1px solid var(--vv-border)",
     color: "var(--vv-text)",
     verticalAlign: "middle",
@@ -59,14 +59,15 @@ function headStyle(kind, pinned, active) {
     top: 0,
     zIndex: pinned ? 3 : 2,
     background: "var(--vv-sunken)",
-    borderBottom: "1px solid var(--vv-border-strong)",
-    padding: "5px 12px",
-    height: "44px",
+    borderBottom: "1px solid var(--vv-border)",
+    padding: "6px 14px",
+    height: "46px",
     textAlign: RIGHT_KINDS.has(kind) ? "right" : kind === "bool" ? "center" : "left",
     fontSize: "11px",
     fontWeight: 600,
-    letterSpacing: ".01em",
-    color: active ? "var(--vv-accent)" : "var(--vv-text)",
+    letterSpacing: ".03em",
+    textTransform: "uppercase",
+    color: active ? "var(--vv-accent)" : "var(--vv-muted)",
     cursor: "pointer",
     userSelect: "none",
     whiteSpace: "nowrap",
@@ -122,7 +123,7 @@ export default function DataTable({
   return (
     <div
       className="vv-scroll"
-      style={{ overflow: "auto", maxHeight, borderRadius: "0 0 10px 10px" }}
+      style={{ overflow: "auto", maxHeight, borderRadius: "0 0 16px 16px" }}
     >
       <table
         style={{

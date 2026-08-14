@@ -118,7 +118,30 @@ export const THEMES = [
   },
 ];
 
-export const DEFAULT_THEME = THEMES[0].id;
+// Shyam Steel orange theme — matches the buildyn-crm design system
+THEMES.unshift({
+  id: "shyam",
+  name: "Shyam",
+  title: "Shyam Steel — orange accent",
+  v: {
+    bg: "#f8fafc",
+    surface: "#ffffff",
+    sunken: "#f1f5f9",
+    hover: "#f8fafc",
+    border: "#e2e8f0",
+    borderStrong: "#cbd5e1",
+    text: "#0f172a",
+    muted: "#64748b",
+    faint: "#94a3b8",
+    accent: "#ea580c",
+    accentHover: "#c2410c",
+    accentFg: "#ffffff",
+    accentSubtle: "#fff7ed",
+    accentBorder: "#fed7aa",
+  },
+});
+
+export const DEFAULT_THEME = "shyam";
 
 export function themeById(id) {
   return THEMES.find((theme) => theme.id === id) || THEMES[0];

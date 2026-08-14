@@ -10,17 +10,17 @@ import { MONO } from "../theme.js";
 
 export const LABEL_STYLE = {
   fontSize: "11px",
-  fontWeight: 500,
+  fontWeight: 600,
   textTransform: "uppercase",
   letterSpacing: ".06em",
   color: "var(--vv-faint)",
 };
 
 export const INPUT_STYLE = {
-  height: "32px",
-  padding: "0 10px",
-  borderRadius: "6px",
-  border: "1px solid var(--vv-border-strong)",
+  height: "36px",
+  padding: "0 12px",
+  borderRadius: "10px",
+  border: "1px solid var(--vv-border)",
   background: "var(--vv-surface)",
   color: "var(--vv-text)",
   fontFamily: MONO,
@@ -29,9 +29,9 @@ export const INPUT_STYLE = {
 };
 
 export const AREA_STYLE = {
-  padding: "8px 10px",
-  borderRadius: "6px",
-  border: "1px solid var(--vv-border-strong)",
+  padding: "10px 12px",
+  borderRadius: "10px",
+  border: "1px solid var(--vv-border)",
   background: "var(--vv-surface)",
   color: "var(--vv-text)",
   fontFamily: MONO,
@@ -47,8 +47,8 @@ export function Section({ title, aside, children, style, bodyStyle, bodyless }) 
       style={{
         background: "var(--vv-surface)",
         border: "1px solid var(--vv-border)",
-        borderRadius: "10px",
-        boxShadow: "var(--vv-shadow-sm)",
+        borderRadius: "16px",
+        boxShadow: "0 1px 3px rgba(15,23,42,0.06), 0 1px 2px rgba(15,23,42,0.04)",
         minWidth: 0,
         ...style,
       }}
@@ -60,14 +60,14 @@ export function Section({ title, aside, children, style, bodyStyle, bodyless }) 
             alignItems: "center",
             justifyContent: "space-between",
             gap: "12px",
-            padding: "12px 16px",
+            padding: "14px 18px",
             borderBottom: "1px solid var(--vv-border)",
-            minHeight: "44px",
+            minHeight: "48px",
             flexWrap: "wrap",
           }}
         >
           {typeof title === "string" ? (
-            <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>{title}</h2>
+            <h2 style={{ fontSize: "14px", fontWeight: 600, margin: 0, color: "var(--vv-text)" }}>{title}</h2>
           ) : (
             title
           )}
@@ -79,10 +79,10 @@ export function Section({ title, aside, children, style, bodyStyle, bodyless }) 
       ) : (
         <div
           style={{
-            padding: "16px",
+            padding: "18px",
             display: "flex",
             flexDirection: "column",
-            gap: "12px",
+            gap: "14px",
             ...bodyStyle,
           }}
         >
@@ -120,15 +120,36 @@ export function Toggle({ label, note, checked, onChange, disabled }) {
         opacity: disabled ? 0.55 : 1,
       }}
     >
-      <input
-        type="checkbox"
-        checked={!!checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-        style={{ marginTop: "3px" }}
-      />
+      <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, width: "36px", height: "20px", marginTop: "2px" }}>
+        <input
+          type="checkbox"
+          checked={!!checked}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+          style={{ position: "absolute", opacity: 0, width: 0, height: 0 }}
+        />
+        <span style={{
+          display: "block",
+          width: "100%",
+          height: "100%",
+          borderRadius: "999px",
+          background: checked ? "#f59e0b" : "var(--vv-border-strong)",
+          transition: "background 150ms",
+        }} />
+        <span style={{
+          position: "absolute",
+          top: "2px",
+          left: checked ? "18px" : "2px",
+          width: "16px",
+          height: "16px",
+          borderRadius: "999px",
+          background: "#fff",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.22)",
+          transition: "left 150ms",
+        }} />
+      </span>
       <span style={{ display: "flex", flexDirection: "column", gap: "1px" }}>
-        <span>{label}</span>
+        <span style={{ fontSize: "13px" }}>{label}</span>
         {note && <span style={{ fontSize: "11px", color: "var(--vv-faint)" }}>{note}</span>}
       </span>
     </label>
@@ -138,18 +159,18 @@ export function Toggle({ label, note, checked, onChange, disabled }) {
 function segStyle(active) {
   return {
     flex: 1,
-    height: "28px",
+    height: "30px",
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: "6px",
+    borderRadius: "8px",
     cursor: "pointer",
     fontSize: "12px",
-    fontWeight: 500,
+    fontWeight: 600,
+    border: "none",
     background: active ? "var(--vv-surface)" : "transparent",
-    border: `1px solid ${active ? "var(--vv-border-strong)" : "transparent"}`,
-    color: active ? "var(--vv-text)" : "var(--vv-muted)",
-    boxShadow: active ? "var(--vv-shadow-sm)" : "none",
+    color: active ? "var(--vv-accent)" : "var(--vv-muted)",
+    boxShadow: active ? "0 1px 2px rgba(15,23,42,0.08)" : "none",
   };
 }
 
@@ -162,7 +183,7 @@ export function Segmented({ options, value, onChange }) {
         padding: "3px",
         background: "var(--vv-sunken)",
         border: "1px solid var(--vv-border)",
-        borderRadius: "8px",
+        borderRadius: "10px",
       }}
     >
       {options.map((option) => (
@@ -250,18 +271,23 @@ export function PrimaryButton({ children, onClick, busy, disabled, title }) {
       title={title}
       style={{
         width: "100%",
-        height: "34px",
+        height: "38px",
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: "999px",
-        border: "1px solid var(--vv-accent)",
-        background: "var(--vv-accent)",
-        color: "var(--vv-accent-fg)",
+        gap: "6px",
+        borderRadius: "10px",
+        border: "none",
+        background: busy || disabled
+          ? "var(--vv-border-strong)"
+          : "linear-gradient(135deg, #ea580c, #f97316)",
+        color: "#fff",
         fontSize: "13px",
-        fontWeight: 500,
+        fontWeight: 600,
         cursor: busy ? "progress" : disabled ? "not-allowed" : "pointer",
-        opacity: busy || disabled ? 0.7 : 1,
+        boxShadow: busy || disabled ? "none" : "0 1px 3px rgba(234,88,12,0.35)",
+        transition: "opacity 120ms",
+        opacity: busy || disabled ? 0.65 : 1,
       }}
     >
       {children}
@@ -279,16 +305,16 @@ export function GhostButton({ children, onClick, active, title, style }) {
         display: "inline-flex",
         alignItems: "center",
         gap: "6px",
-        height: "28px",
-        padding: "0 10px",
-        borderRadius: "6px",
+        height: "32px",
+        padding: "0 12px",
+        borderRadius: "8px",
         cursor: "pointer",
         fontSize: "12px",
         fontWeight: 500,
         whiteSpace: "nowrap",
         background: active ? "var(--vv-accent-subtle)" : "var(--vv-surface)",
-        border: `1px solid ${active ? "var(--vv-accent-border)" : "var(--vv-border-strong)"}`,
-        color: active ? "var(--vv-accent)" : "var(--vv-text)",
+        border: `1px solid ${active ? "var(--vv-accent-border)" : "var(--vv-border)"}`,
+        color: active ? "var(--vv-accent)" : "var(--vv-muted)",
         ...style,
       }}
     >
@@ -307,16 +333,17 @@ export function DownloadButton({ href, children }) {
         display: "inline-flex",
         alignItems: "center",
         gap: "6px",
-        height: "28px",
-        padding: "0 12px",
-        borderRadius: "6px",
-        border: "1px solid var(--vv-accent)",
-        background: "var(--vv-accent)",
-        color: "var(--vv-accent-fg)",
+        height: "32px",
+        padding: "0 14px",
+        borderRadius: "8px",
+        border: "none",
+        background: "linear-gradient(135deg, #ea580c, #f97316)",
+        color: "#fff",
         fontSize: "12px",
-        fontWeight: 500,
+        fontWeight: 600,
         whiteSpace: "nowrap",
         textDecoration: "none",
+        boxShadow: "0 1px 3px rgba(234,88,12,0.3)",
       }}
     >
       <svg
@@ -347,9 +374,9 @@ export function Chip({ label, children }) {
         display: "inline-flex",
         alignItems: "center",
         gap: "4px",
-        height: "22px",
-        padding: "0 8px",
-        borderRadius: "4px",
+        height: "24px",
+        padding: "0 10px",
+        borderRadius: "999px",
         background: "var(--vv-sunken)",
         border: "1px solid var(--vv-border)",
         color: "var(--vv-muted)",
@@ -395,10 +422,11 @@ export function Stat({ label, value, note, tone }) {
   return (
     <div
       style={{
-        padding: note ? "14px 16px" : "12px 16px",
+        padding: note ? "16px 18px" : "14px 18px",
         border: "1px solid var(--vv-border)",
-        borderRadius: "10px",
+        borderRadius: "16px",
         background: "var(--vv-surface)",
+        boxShadow: "0 1px 3px rgba(15,23,42,0.05)",
         display: "flex",
         flexDirection: "column",
         gap: note ? "3px" : "2px",
@@ -842,8 +870,8 @@ export function Notice({ tone = "bad", children }) {
   return (
     <div
       style={{
-        padding: "10px 12px",
-        borderRadius: "8px",
+        padding: "12px 14px",
+        borderRadius: "12px",
         border: `1px solid var(${tokens[2]})`,
         background: `var(${tokens[1]})`,
         color: `var(${tokens[0]})`,
@@ -876,8 +904,8 @@ export function PageHeading({ title, children }) {
     <div style={{ display: "flex", alignItems: "baseline", gap: "12px", flexWrap: "wrap" }}>
       <h1
         style={{
-          fontSize: "19px",
-          fontWeight: 600,
+          fontSize: "20px",
+          fontWeight: 700,
           lineHeight: 1.25,
           margin: 0,
           letterSpacing: "-.01em",
@@ -898,11 +926,11 @@ export function SearchInput({ value, onChange, placeholder, width = "170px" }) {
       onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder}
       style={{
-        height: "28px",
+        height: "32px",
         width,
-        padding: "0 10px",
-        borderRadius: "6px",
-        border: "1px solid var(--vv-border-strong)",
+        padding: "0 12px",
+        borderRadius: "8px",
+        border: "1px solid var(--vv-border)",
         background: "var(--vv-surface)",
         color: "var(--vv-text)",
         fontSize: "12px",

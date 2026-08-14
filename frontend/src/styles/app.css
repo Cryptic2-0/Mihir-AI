@@ -1,3 +1,5 @@
+@import "tailwindcss";
+
 /* The base layer. Every colour in the app comes from a --vv-* variable, and
    every one of those is set by src/theme.js on the shell element -- so this
    file names tokens and never a hex, and reskinning is one edit in one place.
