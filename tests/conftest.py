@@ -3,6 +3,17 @@
 The suite never touches the real Gemini API or Pinecone: the embedding
 provider and the vector store are replaced with in-process fakes, and images
 are written to a per-test temporary directory.
+
+The two record logs are the exception. They are MySQL tables now, and a fake
+would test the fake -- what is worth testing is that a `DECIMAL(9,6)` gives back
+the score that went in, that an over-long URL is cut to the column width rather
+than rejected, and that re-submitting a link updates its row instead of
+colliding on the primary key. None of that exists without a server, so the
+record tests run against a real one and skip when there is none.
+
+Point them at a database with TEST_RECORD_DB_HOST (falling back to
+RECORD_DB_HOST), and see `_test_settings` below for the guard rail on which
+database they are willing to write to.
 """
 import hashlib
 import io
@@ -17,10 +28,16 @@ os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key-not-real")
 os.environ.setdefault("PINECONE_API_KEY", "test-pinecone-key-not-real")
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
 
+from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
 from app.core.image_store import LocalImageStore  # noqa: E402
+from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL  # noqa: E402
+from app.core.match_record import MYSQL_TABLE as MATCH_TABLE  # noqa: E402
 from app.core.match_record import MatchRecordStore  # noqa: E402
+from app.core.record_db import RecordDatabase, RecordDatabaseError  # noqa: E402
 from app.core.scene_record import SceneRecordStore  # noqa: E402
+from app.core.url_record import CREATE_TABLE_SQL as URL_DDL  # noqa: E402
+from app.core.url_record import MYSQL_TABLE as URL_TABLE  # noqa: E402
 from app.core.url_record import UrlRecordStore  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
 from app.core.vision_client import SceneAnalysis  # noqa: E402
@@ -28,6 +45,90 @@ from app.main import create_app  # noqa: E402
 from app.services.embedding_service import EmbeddingService, get_embedding_service  # noqa: E402
 
 EMBED_DIM = 8
+
+# --- the record database -----------------------------------------------------
+#
+# Its own database, never the configured one. Every record test starts from an
+# empty table, which means DELETE, and a suite that can be pointed at production
+# by an unset environment variable will eventually be pointed at production.
+# The name must end in `_test` and that is not negotiable in code.
+TEST_DB_SUFFIX = "_test"
+
+
+def _test_settings():
+    """Settings for the throwaway record database, or None if none is configured.
+
+    Falls back to RECORD_DB_* so a developer with one MySQL does not have to
+    configure it twice, but never to RECORD_DB_NAME -- the database is always
+    the `_test` one, whatever the application is pointed at.
+    """
+    host = os.environ.get("TEST_RECORD_DB_HOST") or os.environ.get("RECORD_DB_HOST")
+    if not host:
+        return None
+    name = os.environ.get("TEST_RECORD_DB_NAME", "uzi_image_analysis_test")
+    if not name.endswith(TEST_DB_SUFFIX):
+        raise RuntimeError(
+            f"TEST_RECORD_DB_NAME must end in {TEST_DB_SUFFIX!r}; got {name!r}. "
+            "The record tests empty every table they touch."
+        )
+    return get_settings().model_copy(
+        update={
+            "record_db_host": host,
+            "record_db_port": int(
+                os.environ.get("TEST_RECORD_DB_PORT")
+                or os.environ.get("RECORD_DB_PORT")
+                or 3306
+            ),
+            "record_db_user": os.environ.get("TEST_RECORD_DB_USER")
+            or os.environ.get("RECORD_DB_USER"),
+            "record_db_password": os.environ.get("TEST_RECORD_DB_PASSWORD")
+            or os.environ.get("RECORD_DB_PASSWORD"),
+            "record_db_name": name,
+            "record_db_pool_size": 2,
+        }
+    )
+
+
+@pytest.fixture(scope="session")
+def record_db():
+    """A RecordDatabase on the test database, or None if there is no server.
+
+    None rather than a skip, because most of the suite does not care: the logs
+    are a feature that can be switched off, and `service` below switches them
+    off rather than dragging every fraud and scene test down with them.
+    """
+    settings = _test_settings()
+    database = None
+    if settings is not None:
+        try:
+            database = RecordDatabase(settings)
+            database.ensure_table(URL_TABLE, URL_DDL)
+            database.ensure_table(MATCH_TABLE, MATCH_DDL)
+        except RecordDatabaseError:
+            database = None
+    # Always a yield, never a return: a generator fixture that returns yields
+    # nothing at all, and pytest reports that as an error rather than as None.
+    yield database
+    if database is not None:
+        database.close()
+
+
+@pytest.fixture
+def record_tables(record_db):
+    """An empty pair of tables, or a skip.
+
+    Emptied before rather than after, so a run that died mid-test leaves
+    evidence behind and the next run still starts clean.
+    """
+    if record_db is None:
+        pytest.skip(
+            "No record database. Set TEST_RECORD_DB_HOST (and RECORD_DB_USER/"
+            "RECORD_DB_PASSWORD), and create the database with the optional "
+            "block at the end of scripts/mysql_init.sql."
+        )
+    record_db.execute(f"DELETE FROM {URL_TABLE}")
+    record_db.execute(f"DELETE FROM {MATCH_TABLE}")
+    return record_db
 
 
 def make_image(width: int = 64, height: int = 64, fmt: str = "PNG", colour=(70, 130, 180)) -> bytes:
@@ -258,28 +359,40 @@ def scene_records(tmp_path):
 
 
 @pytest.fixture
-def url_records(tmp_path):
-    """The URL log, written into the test's own directory.
-
-    A real store, for the same reason as the scene one: what is worth testing
-    is the file it produces -- the dialect MySQL has to read back -- and that
-    only exists if something actually writes it.
-    """
-    return UrlRecordStore(str(tmp_path / "urls.csv"))
+def url_records(record_tables):
+    """The URL log, on an empty `image_urls`. Skips when there is no server."""
+    return UrlRecordStore(record_tables)
 
 
 @pytest.fixture
-def match_records(tmp_path):
-    """The match log, written into the test's own directory.
-
-    Real, for the same reason as the other two: the file it produces is the
-    thing MySQL has to read back, and that only exists if something writes it.
-    """
-    return MatchRecordStore(str(tmp_path / "matches.csv"))
+def match_records(record_tables):
+    """The match log, on an empty `image_matches`. Skips when there is no server."""
+    return MatchRecordStore(record_tables)
 
 
 @pytest.fixture
-def service(fake_gemini, fake_store, image_store, fake_vision, fake_scene_store, scene_records, url_records, match_records):
+def service(monkeypatch, fake_gemini, fake_store, image_store, fake_vision, fake_scene_store, scene_records, record_db):
+    """The service, wired to fakes -- and to the record tables when there are any.
+
+    Without a record database the two logs are switched *off* rather than
+    faked. That is a configuration the application genuinely supports (blank
+    RECORD_DB_HOST), every reader already returns an empty answer for it, and it
+    keeps the fraud, scene and match tests running on a machine with no MySQL.
+    Tests that assert on a log take `url_records`/`match_records` instead, and
+    those skip.
+    """
+    settings = get_settings()
+    if record_db is None:
+        monkeypatch.setattr(settings, "url_log_enabled", False)
+        monkeypatch.setattr(settings, "match_log_enabled", False)
+        url_store: Any = UrlRecordStore(_UnusableRecordDb())
+        match_store: Any = MatchRecordStore(_UnusableRecordDb())
+    else:
+        record_db.execute(f"DELETE FROM {URL_TABLE}")
+        record_db.execute(f"DELETE FROM {MATCH_TABLE}")
+        url_store = UrlRecordStore(record_db)
+        match_store = MatchRecordStore(record_db)
+
     return EmbeddingService(
         gemini_client=fake_gemini,
         vector_store=fake_store,
@@ -287,9 +400,26 @@ def service(fake_gemini, fake_store, image_store, fake_vision, fake_scene_store,
         vision_client=fake_vision,
         scene_store=fake_scene_store,
         record_store=scene_records,
-        url_store=url_records,
-        match_store=match_records,
+        url_store=url_store,
+        match_store=match_store,
     )
+
+
+class _UnusableRecordDb:
+    """Stands in for the record database when there is none.
+
+    Every method raises, which is the point: with the logs switched off nothing
+    should reach it, and a silent no-op would let a reader that forgot to check
+    the flag pass here and fail in production.
+    """
+
+    def __getattr__(self, name):
+        def refuse(*_args, **_kwargs):
+            raise RecordDatabaseError(
+                f"The record log is disabled in this test, but {name}() was called on it."
+            )
+
+        return refuse
 
 
 @pytest.fixture

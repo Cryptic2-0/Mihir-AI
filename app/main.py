@@ -97,10 +97,24 @@ async def lifespan(app: FastAPI):
         if settings.store_image_files
         else f"not stored by the main API; uploads go to {settings.image_storage_path}",
     )
-    if settings.url_csv_enabled:
-        logger.info("URL log: %s", settings.url_csv_path)
-    if settings.match_csv_enabled:
-        logger.info("Match log: %s", settings.match_csv_path)
+    if settings.record_db_host:
+        logger.info(
+            "Record database: %s@%s:%s/%s (URL log %s, match log %s)",
+            settings.record_db_user,
+            settings.record_db_host,
+            settings.record_db_port,
+            settings.record_db_name,
+            "on" if settings.url_log_enabled else "off",
+            "on" if settings.match_log_enabled else "off",
+        )
+    else:
+        # Worth a warning rather than a note: the service still ingests and
+        # still matches, but it keeps no record of having done either, and that
+        # is almost never what was intended.
+        logger.warning(
+            "Record database: RECORD_DB_HOST is not set, so the URL and match logs "
+            "are disabled. Create the schema with scripts/mysql_init.sql."
+        )
 
     if settings.seed_sample_image:
         # Imported here so the module graph stays importable without credentials.
@@ -135,15 +149,17 @@ def create_app() -> FastAPI:
             "Both take image **URLs** — one or many; uploads are not accepted here.\n\n"
             "**API 1** `POST /api/v1/main/ingest` — download each URL, embed the image, "
             "read its scene, embed that description too, and store both vectors. The bytes "
-            "are not kept: the URL is the copy, logged to `urls.csv` and ready for MySQL's "
-            "`LOAD DATA` (`GET /api/v1/main/urls`, `/urls/export.csv`, `/urls/schema.sql`).\n\n"
+            "are not kept: the URL is the copy, logged as a row in the `image_urls` table "
+            "(`GET /api/v1/main/urls`).\n\n"
             "**API 2** `POST /api/v1/main/match` — download, embed and compare without adding "
             "anything to the corpus; returns the match, or states that nothing is highly "
             "similar and lists the nearest candidates instead. Every candidate arrives with "
             "the whole ingest that put it there — source URL, when, at what cost — read off "
-            "the vector itself. The check is logged to `matches.csv`, one row per candidate, "
+            "the vector itself. The check is logged to `image_matches`, one row per candidate, "
             "joined to the ingest side by `candidate_image_id` "
-            "(`GET /api/v1/main/matches`, `/matches/export.csv`, `/matches/schema.sql`).\n\n"
+            "(`GET /api/v1/main/matches`).\n\n"
+            "Both logs live in the `uzi_image_analysis` MySQL database; "
+            "`scripts/mysql_init.sql` creates it.\n\n"
             "The finer-grained routes below are the earlier surface, kept while callers "
             "migrate; those still accept a file upload for callers that only have bytes."
         ),

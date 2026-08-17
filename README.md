@@ -30,7 +30,7 @@ bytes. So a returned `url` is one of two things:
 
 - **The source URL**, for anything the main API ingested. The bytes are not
   copied here: the link the image came from is the copy, and it is recorded on
-  the vector as `source_url` and as a row in `urls.csv`. This is the default
+  the vector as `source_url` and as a row in `image_urls`. This is the default
   (`STORE_IMAGE_FILES=false`) — the disk stays flat however many images are
   ingested.
 - **`GET /api/v1/images/{image_id}/file`**, for bytes that *are* on this server:
@@ -79,8 +79,8 @@ bytes themselves stay at the URL they came from.**
 | --- | --- | --- | --- |
 | Pinecone, default namespace | `image_id` | 3072-float image vector **+ the whole ingest record** as metadata | "what else looks like this", and answering a hit without a second lookup |
 | Pinecone, `scene` namespace, id `{image_id}::scene` | `image_id` | 3072-float vector of the description | "what else *is* this" |
-| `image_data/urls.csv` | the **URL** | The link, the outcome, size, tokens and cost | joining to the source system, chasing dead links, loading into MySQL |
-| `image_data/matches.csv` | `match_row_id` | One row per candidate of every match check | proving what was compared, and what was answered |
+| MySQL `uzi_image_analysis.image_urls` | the **URL** | The link, the outcome, size, tokens and cost | joining to the source system, chasing dead links |
+| MySQL `uzi_image_analysis.image_matches` | `match_row_id` | One row per candidate of every match check | proving what was compared, and what was answered |
 | `image_data/scenes.csv` | `image_id` | The eight scene answers verbatim, plus tokens and cost | reading, exporting, auditing, field-level comparison |
 
 ### The vector is a complete record, not a pointer
@@ -89,21 +89,20 @@ The image vector's metadata carries everything the ingest knew: `source_url`,
 `ingested_at`, `mime_type`, `content_sha256`, `size_bytes`, `dimensions`, the
 eight scene answers, `scene_text`, `scene_vector_id`, `scene_indexed`, the five
 token counts and `cost_usd`. So **a match hit is answerable from Pinecone
-alone** — delete every CSV, or point a different deployment at the same index,
-and `ingest` and `scene` still come back on every candidate.
+alone** — drop the record database, or point a different deployment at the same
+index, and `ingest` and `scene` still come back on every candidate.
 
-The CSVs are not a dependency of that; they are the same data by the other
-route. They are what you open in a spreadsheet, export, and `LOAD DATA` into
-MySQL. Where both have a value the CSV wins (its `summary` is untruncated);
-where only one does, whichever has it answers.
+The logs are not a dependency of that; they are the same data by the other
+route. They are what you join, filter and aggregate in SQL. Where both have a
+value the log wins (its `summary` is untruncated); where only one does,
+whichever has it answers.
 
-`urls.csv` is keyed by the URL, not the image: two links to the same picture are
-two rows sharing one `image_id`, and a link that would not download has a row
-with no `image_id` at all — which is the row worth having.
+`image_urls` is keyed by the URL, not the image: two links to the same picture
+are two rows sharing one `image_id`, and a link that would not download has a
+row with no `image_id` at all — which is the row worth having.
 
-`matches.csv` is the other direction: a match writes nothing to Pinecone, so
-without it a check leaves no trace. See
-[the match log](#the-match-log-and-loading-it-into-mysql).
+`image_matches` is the other direction: a match writes nothing to Pinecone, so
+without it a check leaves no trace. See [the match log](#the-match-log).
 
 ## Setup
 
@@ -143,10 +142,13 @@ and neither will stop the app booting if it fails.
 | `SCENE_INDEX_TEXT` | `true` | Index the description too. **A second `embedContent` call per image** — see below |
 | `SCENE_CSV_ENABLED` | `true` | Write the readable row per image |
 | `SCENE_CSV_PATH` | `./image_data/scenes.csv` | Where that row goes |
-| `URL_CSV_ENABLED` | `true` | Log every URL sent to `/main/ingest`, successes and dead links alike |
-| `URL_CSV_PATH` | `./image_data/urls.csv` | Where the log goes; `urls_schema.sql` is written beside it |
-| `MATCH_CSV_ENABLED` | `true` | Log every `/main/match` check — one row per candidate, misses included |
-| `MATCH_CSV_PATH` | `./image_data/matches.csv` | Where that log goes; `matches_schema.sql` is written beside it |
+| `RECORD_DB_HOST` | `""` | The MySQL holding both logs. **Blank disables them** — the API still ingests and matches, it just keeps no record |
+| `RECORD_DB_PORT` | `3306` | |
+| `RECORD_DB_USER` / `RECORD_DB_PASSWORD` | `""` | The account `scripts/mysql_init.sql` creates |
+| `RECORD_DB_NAME` | `uzi_image_analysis` | Not the visit database — see `DB_*` below |
+| `RECORD_DB_POOL_SIZE` | `5` | Connections kept open. An ingest writes one row per URL at `BATCH_CONCURRENCY` in flight |
+| `URL_LOG_ENABLED` | `true` | Log every URL sent to `/main/ingest`, successes and dead links alike (`URL_CSV_ENABLED` still read) |
+| `MATCH_LOG_ENABLED` | `true` | Log every `/main/match` check — one row per candidate, misses included (`MATCH_CSV_ENABLED` still read) |
 | `IMAGE_FETCH_ALLOWED_HOSTS` | `""` | Comma-separated host suffixes the server will fetch from. **Set this in production** |
 | `IMAGE_FETCH_BLOCK_PRIVATE` | `true` | Refuse URLs resolving to loopback, RFC1918, link-local or metadata addresses |
 | `IMAGE_FETCH_TIMEOUT_SECONDS` | `30` | Per-download timeout |
@@ -202,35 +204,43 @@ nothing and grows without bound — `url` on each result is that same link. Set
 `STORE_IMAGE_FILES=true` to keep a local copy as well, and `url` becomes the
 local file route instead.
 
-### The URL log, and loading it into MySQL
+### The URL log
 
-Every URL sent to `/main/ingest` becomes a row in `image_data/urls.csv`, keyed by
-the URL, with `image_id` as the join back to the vectors and to `scenes.csv`.
-Dead links get a row too, with the reason in `message`.
+Every URL sent to `/main/ingest` becomes a row in `image_urls`, keyed by the
+URL, with `image_id` as the join back to the vectors and to `scenes.csv`. Dead
+links get a row too, with the reason in `message`.
 
 | Route | Returns |
 | --- | --- |
 | `GET /api/v1/main/urls` | The log as JSON, with `?status=error`, `?image_id=`, `limit`/`offset` |
-| `GET /api/v1/main/urls/export.csv` | The file on disk, verbatim |
-| `GET /api/v1/main/urls/schema.sql` | The `CREATE TABLE` and `LOAD DATA` that import it |
 
-The CSV is written to be read by MySQL, which is the reason for every formatting
-decision in `core/url_record.py`: every field quoted with quotes doubled and
-backslash escapes disabled (`ENCLOSED BY '"' ESCAPED BY ''`), rows terminated by
-a bare `\n` with CR/LF stripped out of values, `ingested_at` as a
-`YYYY-MM-DD HH:MM:SS` `DATETIME` literal rather than an ISO string, booleans as
-`1`/`0`, and no numeric cell ever left blank — `LOAD DATA` turns `''` into 0
-*and* a warning.
+Every filter and the window are pushed into SQL, so a page of fifty is a query
+for fifty rows rather than a read of the whole table.
 
-`urls_schema.sql` is written next to the CSV the first time the log is created,
-so the import is a copy-paste:
+Re-submitting a link updates its row (`INSERT ... ON DUPLICATE KEY UPDATE`)
+rather than adding a second one: the key is `SHA-256(url)`, because MySQL cannot
+index 2,048 characters of utf8mb4 as a primary key.
+
+### Setting the record database up
+
+`scripts/mysql_init.sql` creates the database, the account, both tables and — at
+the end — the optional `_test` database the record tests want. Run it as an
+admin on the target server, substituting the password rather than committing it:
 
 ```bash
-mysql --local-infile=1 -u root -p mydb < image_data/urls_schema.sql
+sed 's/__DB_PASSWORD__/'"$UZI_DB_PASSWORD"'/' scripts/mysql_init.sql \
+  | mysql --local-infile=1 -h <host> -P <port> -u root -p
 ```
 
-`LOAD DATA` uses `REPLACE`, so re-importing an appended file updates rows rather
-than colliding on the primary key.
+The file also carries the commented-out `LOAD DATA` that backfills the CSVs this
+log used to be — `image_data/urls.csv` and `image_data/matches.csv` — for an
+install that has history worth keeping. `REPLACE`, so re-running it updates rows
+rather than colliding on the primary key.
+
+The application will also create either table itself if it is missing
+(`RecordDatabase.ensure_table`), so a fresh install starts working before anyone
+runs the migration. The migration is still the authority: it is the one that
+sets the character set and creates the account.
 
 ### Match
 
@@ -269,23 +279,21 @@ local file to still exist:
 
 The response also carries a `match_id` — the key of this check in the match log.
 
-### The match log, and loading it into MySQL
+### The match log
 
-A match is a read, so Pinecone records nothing about it. `image_data/matches.csv`
-is the record: **one row per candidate considered**, sharing a `match_id`,
-ordered by `candidate_rank` (0 first), with `is_primary` marking the one that was
-reported as the match. A check that found nothing writes a row too — an empty
-corpus or an over-tight filter is an answer, and the one most worth being able to
-prove later.
+A match is a read, so Pinecone records nothing about it. `image_matches` is the
+record: **one row per candidate considered**, sharing a `match_id`, ordered by
+`candidate_rank` (0 first), with `is_primary` marking the one that was reported
+as the match. A check that found nothing writes a row too — an empty corpus or
+an over-tight filter is an answer, and the one most worth being able to prove
+later.
 
 | Route | Returns |
 | --- | --- |
 | `GET /api/v1/main/matches` | The log as JSON, with `?match_id=`, `?candidate_image_id=`, `?verdict=no_match`, `?primary_only=true`, `limit`/`offset` |
-| `GET /api/v1/main/matches/export.csv` | The file on disk, verbatim |
-| `GET /api/v1/main/matches/schema.sql` | The `CREATE TABLE` and `LOAD DATA` that import it |
 
-Same dialect and the same reasons as the URL log. The two tables join on
-`image_id`, which is the point of both:
+Newest check first, ranks ascending within it; every filter is pushed into SQL.
+The two tables join on `image_id`, which is the point of both:
 
 ```sql
 SELECT m.checked_at, m.query_url, m.image_score, u.source_url AS matched_source
@@ -293,10 +301,6 @@ FROM image_matches m
 JOIN image_urls u ON u.image_id = m.candidate_image_id
 WHERE m.is_primary = 1 AND m.image_score >= 0.90
 ORDER BY m.checked_at DESC;
-```
-
-```bash
-mysql --local-infile=1 -u root -p mydb < image_data/matches_schema.sql
 ```
 
 Deleting an image leaves its match history alone: a check that ran, ran, and the

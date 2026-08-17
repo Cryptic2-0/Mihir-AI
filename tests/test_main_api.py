@@ -308,7 +308,7 @@ def test_two_urls_holding_the_same_picture_are_two_rows_one_image(client, fake_f
     assert len(url_records.for_image(ids.pop())) == 2
 
 
-def test_the_url_log_is_readable_over_http(client, fake_fetch):
+def test_the_url_log_is_readable_over_http(client, fake_fetch, record_tables):
     fake_fetch.served[SAMPLE_URL] = make_image(colour=(24, 24, 24))
     client.post(INGEST, data={"urls": f"{SAMPLE_URL}, {DEAD_URL}"})
 
@@ -326,21 +326,26 @@ def test_the_url_log_is_readable_over_http(client, fake_fetch):
     assert [row["source_url"] for row in only_failures["records"]] == [DEAD_URL]
 
 
-def test_the_url_log_downloads_as_csv_and_ships_its_own_schema(client, fake_fetch):
-    fake_fetch.served[SAMPLE_URL] = make_image(colour=(25, 25, 25))
-    client.post(INGEST, data={"urls": SAMPLE_URL})
+def test_the_url_log_names_the_table_it_read(client, fake_fetch, record_tables):
+    """The log is a table now, and the response says which one.
 
-    export = client.get(f"{URLS}/export.csv")
-    assert export.status_code == 200
-    assert export.headers["content-type"].startswith("text/csv")
-    lines = export.text.strip().split("\n")
-    assert lines[0].startswith('"url_sha256","source_url","image_id"')
-    assert SAMPLE_URL in lines[1]
+    `csv_path` used to point at a file on the server; there is no file, and a
+    reader who wants the rows wants the table name to join against.
+    """
+    body = client.get(URLS).json()
+    assert body["table"] == "image_urls"
 
-    schema = client.get(f"{URLS}/schema.sql")
-    assert schema.status_code == 200
-    assert "CREATE TABLE IF NOT EXISTS image_urls" in schema.text
-    assert "LOAD DATA" in schema.text
+
+def test_the_url_log_paginates_in_sql(client, fake_fetch, record_tables):
+    """`total` counts the table; `records` is only the window asked for."""
+    for index in range(4):
+        url = f"{SAMPLE_URL}?v={index}"
+        fake_fetch.served[url] = make_image(colour=(25, 25, 25 + index))
+        client.post(INGEST, data={"urls": url})
+
+    body = client.get(f"{URLS}?limit=2&offset=1").json()
+    assert body["total"] == 4
+    assert len(body["records"]) == 2
 
 
 def test_deleting_an_image_drops_the_urls_that_pointed_at_it(client, fake_fetch, url_records):
@@ -615,7 +620,7 @@ def test_a_demoted_candidate_is_logged_without_being_called_the_match(client, fa
     assert rows[0]["threshold"] == pytest.approx(1.0)
 
 
-def test_the_match_log_is_readable_over_http(client, fake_fetch):
+def test_the_match_log_is_readable_over_http(client, fake_fetch, record_tables):
     image = make_image(colour=(45, 55, 65))
     fake_fetch.served[SAMPLE_URL] = image
     client.post(INGEST, data={"urls": SAMPLE_URL})
@@ -642,7 +647,7 @@ def test_the_match_log_is_readable_over_http(client, fake_fetch):
     assert misses["total"] == 1
 
 
-def test_the_match_log_finds_every_check_an_image_was_a_candidate_in(client, fake_fetch):
+def test_the_match_log_finds_every_check_an_image_was_a_candidate_in(client, fake_fetch, record_tables):
     image = make_image(colour=(33, 33, 99))
     fake_fetch.served[SAMPLE_URL] = image
     stored_id = client.post(INGEST, data={"urls": SAMPLE_URL}).json()["results"][0]["image_id"]
@@ -656,21 +661,12 @@ def test_the_match_log_finds_every_check_an_image_was_a_candidate_in(client, fak
     assert {row["verdict"] for row in body["records"]} == {"match"}
 
 
-def test_the_match_log_downloads_as_csv_and_ships_its_own_schema(client, fake_fetch):
+def test_the_match_log_names_the_table_it_read(client, fake_fetch, record_tables):
     fake_fetch.served[SAMPLE_URL] = make_image(colour=(66, 66, 66))
     client.post(MATCH, data={"url": SAMPLE_URL})
 
-    export = client.get(f"{MATCHES}/export.csv")
-    assert export.status_code == 200
-    assert export.headers["content-type"].startswith("text/csv")
-    lines = export.text.strip().split("\n")
-    assert lines[0].startswith('"match_row_id","match_id","checked_at"')
-    assert SAMPLE_URL in lines[1]
-
-    schema = client.get(f"{MATCHES}/schema.sql")
-    assert schema.status_code == 200
-    assert "CREATE TABLE IF NOT EXISTS image_matches" in schema.text
-    assert "candidate_image_id = image_urls.image_id" in schema.text
+    body = client.get(MATCHES).json()
+    assert body["table"] == "image_matches"
 
 
 def test_deleting_an_image_keeps_the_checks_it_was_a_candidate_in(client, fake_fetch, match_records):

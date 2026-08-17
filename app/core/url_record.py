@@ -1,42 +1,39 @@
-"""The log of every image URL the main API was given, one CSV row per URL.
+"""The log of every image URL the main API was given, one row per URL.
 
 The main API takes links now, not uploads, so the URL *is* the input -- and a
 link is the one thing neither Pinecone nor `scenes.csv` is keyed by. This is
 that missing side: which URLs were submitted, what each one became, and whether
 it made it into the index.
 
-Written to be loadable straight into MySQL, which is the reason for every
-formatting decision in here that would otherwise look fussy:
-
-  * every field is quoted, and a quote inside a field is doubled -- the shape
-    `FIELDS ENCLOSED BY '"' ESCAPED BY ''` reads back losslessly, and disabling
-    backslash escapes means a URL containing `\\` survives intact;
-  * rows end in `\n` alone, and CR/LF/TAB are stripped out of values, so
-    `LINES TERMINATED BY '\n'` cannot split a row down the middle;
-  * `ingested_at` is `YYYY-MM-DD HH:MM:SS`, which is what a `DATETIME` column
-    accepts -- an ISO 8601 string with its `T` and `+00:00` is rejected;
-  * booleans are `1`/`0` for `TINYINT(1)`, and no cell is ever empty where a
-    number belongs, because `LOAD DATA` turns `''` into 0 *and a warning*.
-
-`CREATE TABLE` and the matching `LOAD DATA` statement are written next to the
-CSV as `<name>_schema.sql` the first time the file is created, so the import is
-a copy-paste rather than a column-counting exercise.
+This was a CSV until now, written in the dialect MySQL's `LOAD DATA` reads, with
+a generated `urls_schema.sql` beside it. The file was always a staging post on
+the way to a table; the table is `image_urls` in `uzi_image_analysis` and this
+module writes it directly. `scripts/mysql_init.sql` creates it, and carries the
+`LOAD DATA` that backfills the rows the CSV era left behind.
 
 The key is the URL, not the image: two links to the same picture are two rows
 that share one `image_id`, and a link that failed to download has a row with no
-`image_id` at all. `image_id` is the join back to the vectors and to
-`scenes.csv`.
+`image_id` at all. `image_id` is the join back to the vectors, to `scenes.csv`
+and to `image_matches.candidate_image_id`.
 
-Like the scene CSV this is an append log with last-write-wins on read, so
-re-submitting a URL costs one line rather than a rewrite of the whole file.
+Last-write-wins on the URL, as it was when this was an append log: re-submitting
+a link updates its row rather than adding a second one. That is an
+`INSERT ... ON DUPLICATE KEY UPDATE` here and it was "the last row for a key
+wins on read" there -- the same rule, now enforced by the primary key instead of
+by the reader.
+
+The per-column typing below survives from the CSV era and still earns its place:
+a `DECIMAL(16,8)` will take a float and a `DATETIME` will not take an ISO 8601
+string with a `T` in it, so the coercion has to happen somewhere and here is
+where it is tested.
 """
-import csv
 import hashlib
 import logging
-import os
-import threading
-from pathlib import Path
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
+
+from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +68,11 @@ MYSQL_TABLE = "image_urls"
 
 # One row per URL, and `image_id` indexed but not unique: the same picture may
 # legitimately arrive from two different links.
+#
+# Kept in step with scripts/mysql_init.sql by hand. That file is the authority
+# and is meant to be run by an admin before the service starts; this copy is the
+# safety net for a fresh install and for the test database, applied through
+# RecordDatabase.ensure_table.
 CREATE_TABLE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
   url_sha256      CHAR(64)        NOT NULL,
@@ -94,37 +96,20 @@ CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
   KEY idx_ingested_at (ingested_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"""
 
+# Every column, then every column except the key updated in place. The key is
+# the URL's hash and cannot change without being a different row.
+_INSERT_SQL = (
+    f"INSERT INTO {MYSQL_TABLE} ({', '.join(URL_COLUMNS)}) "
+    f"VALUES ({', '.join(['%s'] * len(URL_COLUMNS))}) "
+    "ON DUPLICATE KEY UPDATE "
+    + ", ".join(f"{column} = VALUES({column})" for column in URL_COLUMNS[1:])
+)
 
-def load_data_sql(csv_path: str, local: bool = True) -> str:
-    """The `LOAD DATA` statement that imports this file as written.
-
-    `REPLACE` rather than `IGNORE`, because the CSV is an append log: a URL
-    submitted twice appears twice, oldest first, and replacing means the last
-    row wins on import exactly as it does on read here.
-    """
-    columns = ",\n  ".join(URL_COLUMNS)
-    # Doubling backslashes: MySQL parses escapes inside the quoted path.
-    literal = str(csv_path).replace("\\", "\\\\").replace("'", "''")
-    return (
-        f"LOAD DATA {'LOCAL ' if local else ''}INFILE '{literal}'\n"
-        f"REPLACE INTO TABLE {MYSQL_TABLE}\n"
-        "CHARACTER SET utf8mb4\n"
-        "FIELDS TERMINATED BY ',' ENCLOSED BY '\"' ESCAPED BY ''\n"
-        "LINES TERMINATED BY '\\n'\n"
-        "IGNORE 1 LINES\n"
-        f"(\n  {columns}\n);"
-    )
-
-
-def schema_sql(csv_path: str) -> str:
-    """The whole import: table definition, then the load."""
-    return (
-        f"-- Schema for {Path(csv_path).name}, written by app/core/url_record.py.\n"
-        "-- LOCAL INFILE needs local_infile=1 on the server and --local-infile=1\n"
-        "-- on the client; drop the word LOCAL to read the file from the server.\n\n"
-        f"{CREATE_TABLE_SQL}\n\n"
-        f"{load_data_sql(csv_path)}\n"
-    )
+# Oldest first, as the append log read. `ingested_at` alone is second-precision
+# and ties constantly inside one batch, so the key breaks the tie -- arbitrary,
+# but stable, which is what pagination needs and what a tie-free ORDER BY does
+# not otherwise give.
+_ORDER_BY = "ORDER BY ingested_at IS NULL, ingested_at ASC, url_sha256 ASC"
 
 
 def url_key(url: str) -> str:
@@ -138,11 +123,12 @@ def url_key(url: str) -> str:
 
 
 def _flatten(text: str) -> str:
-    """Remove what would break a line-per-row CSV.
+    """Collapse the control characters that have no business in a logged value.
 
-    Newlines and tabs become spaces and other C0 controls are dropped, so no
-    value can terminate a row or a field early no matter what a URL, an error
-    message or a metadata blob contains.
+    Inherited from the CSV, where a newline in a URL would split a row in two.
+    A parameterised INSERT has no such hole, but the rule is kept because the
+    values are read back by people and by `SELECT` in a terminal, and a message
+    containing a bare CR still ruins both.
     """
     cleaned = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
     return "".join(character for character in cleaned if character >= " " or character == " ")
@@ -178,21 +164,42 @@ def _as_bool(value: Any) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes")
 
 
-def to_row(record: Dict[str, Any]) -> Dict[str, str]:
-    """Render one record as the cells that go on disk.
+def _as_timestamp(value: Any) -> Optional[str]:
+    """`YYYY-MM-DD HH:MM:SS`, or None.
 
-    Typed per column rather than stringified wholesale: this is where "MySQL
-    will take it without a warning" is actually enforced.
+    A `DATETIME` column will not take an ISO 8601 string with a `T` and an
+    offset, and the driver hands one back as a `datetime`. Both directions land
+    on the same string so a row written and read back compares equal.
     """
-    row: Dict[str, str] = {}
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d 00:00:00")
+    text = _text(value)
+    if not text:
+        return None
+    return text.replace("T", " ")[:19]
+
+
+def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Render one record as the values that go into the table.
+
+    Typed per column rather than passed through: this is where "MySQL will take
+    it without a warning" is actually enforced.
+    """
+    row: Dict[str, Any] = {}
     for column in URL_COLUMNS:
         value = record.get(column)
         if column in INT_COLUMNS:
-            row[column] = str(_as_int(value))
+            row[column] = _as_int(value)
         elif column in FLOAT_COLUMNS:
-            row[column] = f"{_as_float(value):.8f}"
+            row[column] = _as_float(value)
         elif column in BOOL_COLUMNS:
-            row[column] = "1" if _as_bool(value) else "0"
+            row[column] = 1 if _as_bool(value) else 0
+        elif column == "ingested_at":
+            row[column] = _as_timestamp(value)
         elif column == "source_url":
             row[column] = _text(value, MAX_URL_LENGTH)
         elif column == "message":
@@ -203,240 +210,191 @@ def to_row(record: Dict[str, Any]) -> Dict[str, str]:
 
 
 def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Turn a raw CSV row back into typed values for the API to hand out."""
-    out: Dict[str, Any] = {column: row.get(column) or "" for column in URL_COLUMNS}
-    for column in INT_COLUMNS:
-        out[column] = _as_int(out.get(column))
-    for column in FLOAT_COLUMNS:
-        out[column] = _as_float(out.get(column))
-    for column in BOOL_COLUMNS:
-        out[column] = _as_bool(out.get(column))
-    out["ingested_at"] = out.get("ingested_at") or None
+    """Turn a row off the wire back into typed values for the API to hand out.
+
+    The driver returns `DECIMAL` as `Decimal` and `DATETIME` as `datetime`;
+    neither survives `json.dumps`, and the response models expect a float and a
+    string. Converted here rather than at the edge so every reader gets the same
+    shapes.
+    """
+    out: Dict[str, Any] = {}
+    for column in URL_COLUMNS:
+        value = row.get(column)
+        if column in INT_COLUMNS:
+            out[column] = _as_int(value)
+        elif column in FLOAT_COLUMNS:
+            out[column] = float(value) if isinstance(value, Decimal) else _as_float(value)
+        elif column in BOOL_COLUMNS:
+            out[column] = _as_bool(value)
+        elif column == "ingested_at":
+            out[column] = _as_timestamp(value)
+        else:
+            # NULL and the empty string are the same absence to every reader
+            # above this, and a None where a str is declared is a 500 from the
+            # response model.
+            out[column] = value or ""
     return out
 
 
 class UrlRecordStore:
-    """CSV-backed log of submitted image URLs, keyed by `url_sha256`.
+    """The `image_urls` table, keyed by `url_sha256`.
 
-    Every public method takes the lock: ingestion runs a batch concurrently, so
-    two threads can be appending at once and an interleaved write would split a
-    row across two lines.
+    No lock and no cache. Ingestion runs a batch concurrently and every method
+    here is one statement against a pooled connection, so the database does the
+    serialising -- which is the reason for moving off the CSV, where two threads
+    appending at once could split a row down the middle.
     """
 
-    def __init__(self, path: str):
-        self.path = Path(path)
-        self._lock = threading.Lock()
-        # url_sha256 -> raw row. Loaded once, then kept in step with the file.
-        self._rows: Optional[Dict[str, Dict[str, Any]]] = None
+    def __init__(self, db=None):
+        self._db = db
 
     @property
-    def schema_path(self) -> Path:
-        return self.path.with_name(f"{self.path.stem}_schema.sql")
+    def db(self):
+        """The record database, resolved on first use.
 
-    # --- loading ------------------------------------------------------------
-
-    def _ensure_loaded(self) -> Dict[str, Dict[str, Any]]:
-        if self._rows is not None:
-            return self._rows
-        rows: Dict[str, Dict[str, Any]] = {}
-        if self.path.exists():
-            try:
-                with self.path.open("r", encoding="utf-8", newline="") as handle:
-                    for row in csv.DictReader(handle):
-                        key = (row.get("url_sha256") or "").strip()
-                        if key:
-                            # Last row for a URL wins: that is what makes the
-                            # append log behave like an upsert.
-                            rows[key] = row
-            except OSError as exc:
-                logger.warning("Could not read the URL CSV at %s: %s", self.path, exc)
-        self._rows = rows
-        return rows
-
-    def _header(self) -> Optional[List[str]]:
-        """The column names currently in the file, or None if there is no file."""
-        if not self.path.exists():
-            return None
-        try:
-            with self.path.open("r", encoding="utf-8", newline="") as handle:
-                return next(csv.reader(handle), None)
-        except OSError:
-            return None
-
-    def _writer(self, handle):
-        """A writer that produces the dialect the generated SQL declares."""
-        return csv.DictWriter(
-            handle,
-            fieldnames=URL_COLUMNS,
-            quoting=csv.QUOTE_ALL,
-            doublequote=True,
-            escapechar=None,
-            lineterminator="\n",
-        )
+        Lazy so that constructing a store -- which the service does eagerly --
+        does not open a connection, and so an install with no database only
+        fails at the point something actually tries to log.
+        """
+        if self._db is None:
+            self._db = get_record_db()
+        self._db.ensure_table(MYSQL_TABLE, CREATE_TABLE_SQL)
+        return self._db
 
     # --- writing ------------------------------------------------------------
 
-    def put(self, record: Dict[str, Any]) -> Dict[str, str]:
-        """Append one URL's outcome. Overwrites an earlier row for the same URL."""
+    def put(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Write one URL's outcome. Replaces an earlier row for the same URL."""
         url = _text(record.get("source_url"), MAX_URL_LENGTH)
         if not url:
             raise ValueError("A URL record needs a source_url")
         row = to_row({**record, "source_url": url, "url_sha256": url_key(url)})
-        key = row["url_sha256"]
-
-        with self._lock:
-            rows = self._ensure_loaded()
-            header = self._header()
-            if header is not None and header != URL_COLUMNS:
-                # The columns changed between releases. Rewrite rather than
-                # append, or DictReader would map values to the wrong names
-                # from the next read onwards.
-                logger.info("Rewriting %s: the URL CSV columns have changed", self.path)
-                rows[key] = row
-                self._rewrite(rows)
-                return row
-
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            if header is None:
-                self._write_schema()
-            with self.path.open("a", encoding="utf-8", newline="") as handle:
-                writer = self._writer(handle)
-                if header is None:
-                    writer.writeheader()
-                writer.writerow(row)
-            rows[key] = row
-            return row
-
-    def _write_schema(self) -> None:
-        """Drop the CREATE TABLE / LOAD DATA file next to the CSV.
-
-        Best effort and never fatal: a missing .sql file costs the reader a
-        trip to this module's docstring, while a failed ingest costs an image.
-        """
-        try:
-            self.schema_path.write_text(
-                schema_sql(str(self.path.resolve())), encoding="utf-8"
-            )
-        except OSError as exc:
-            logger.warning("Could not write the URL CSV schema to %s: %s", self.schema_path, exc)
-
-    def _rewrite(self, rows: Dict[str, Dict[str, Any]]) -> None:
-        """Replace the file with exactly `rows`. Caller holds the lock.
-
-        Written to a sibling temp file and renamed, so an interrupted rewrite
-        leaves the previous file intact rather than a half-written one.
-        """
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with temp.open("w", encoding="utf-8", newline="") as handle:
-            writer = self._writer(handle)
-            writer.writeheader()
-            for row in rows.values():
-                writer.writerow({column: row.get(column, "") for column in URL_COLUMNS})
-        os.replace(temp, self.path)
-        self._rows = rows
-        self._write_schema()
+        self.db.execute(_INSERT_SQL, [row[column] for column in URL_COLUMNS])
+        return row
 
     def delete(self, url: str) -> bool:
-        with self._lock:
-            rows = self._ensure_loaded()
-            key = url_key(url)
-            if key not in rows:
-                return False
-            rows.pop(key)
-            self._rewrite(rows)
-            return True
+        deleted = self.db.execute(
+            f"DELETE FROM {MYSQL_TABLE} WHERE url_sha256 = %s", (url_key(url),)
+        )
+        return bool(deleted)
 
     def delete_by_image_id(self, image_id: str) -> int:
         """Drop every URL that resolved to one image, so the log cannot outlive it."""
         if not image_id:
             return 0
-        with self._lock:
-            rows = self._ensure_loaded()
-            doomed = [
-                key for key, row in rows.items() if (row.get("image_id") or "").strip() == image_id
-            ]
-            if not doomed:
-                return 0
-            for key in doomed:
-                rows.pop(key)
-            self._rewrite(rows)
-            return len(doomed)
+        return int(
+            self.db.execute(f"DELETE FROM {MYSQL_TABLE} WHERE image_id = %s", (image_id,))
+        )
 
     def clear(self) -> int:
-        with self._lock:
-            removed = len(self._ensure_loaded())
-            self._rows = {}
-            try:
-                self.path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("Could not remove the URL CSV at %s: %s", self.path, exc)
-            return removed
+        """Empty the table, and report how many rows went.
+
+        DELETE rather than TRUNCATE, because the count is the return value and
+        TRUNCATE does not report one. The table is tens of thousands of rows,
+        not tens of millions, so the difference does not signify.
+        """
+        removed = self.count()
+        self.db.execute(f"DELETE FROM {MYSQL_TABLE}")
+        return removed
 
     # --- reading ------------------------------------------------------------
 
     def get(self, url: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            row = self._ensure_loaded().get(url_key(url))
+        row = self.db.select_one(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE url_sha256 = %s", (url_key(url),)
+        )
         return normalise(row) if row is not None else None
 
     def for_image(self, image_id: str) -> List[Dict[str, Any]]:
         """Every URL that resolved to one image -- the join, read the other way."""
-        with self._lock:
-            rows = [
-                row
-                for row in self._ensure_loaded().values()
-                if (row.get("image_id") or "").strip() == image_id
-            ]
+        if not image_id:
+            return []
+        rows = self.db.select(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE image_id = %s {_ORDER_BY}", (image_id,)
+        )
         return [normalise(row) for row in rows]
 
     def for_images(self, image_ids: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
-        wanted = set(image_ids)
+        """The same join for many images at once, in one query rather than N."""
+        wanted = [image_id for image_id in {*image_ids} if image_id]
+        if not wanted:
+            return {}
+        placeholders = ", ".join(["%s"] * len(wanted))
+        rows = self.db.select(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE image_id IN ({placeholders}) {_ORDER_BY}",
+            wanted,
+        )
         found: Dict[str, List[Dict[str, Any]]] = {}
-        with self._lock:
-            rows = list(self._ensure_loaded().values())
         for row in rows:
-            image_id = (row.get("image_id") or "").strip()
-            if image_id in wanted:
-                found.setdefault(image_id, []).append(normalise(row))
+            found.setdefault(row["image_id"], []).append(normalise(row))
         return found
 
-    def all(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
-        with self._lock:
-            rows = list(self._ensure_loaded().values())
-        window = rows[offset : offset + limit] if limit is not None else rows[offset:]
-        return [normalise(row) for row in window]
+    @staticmethod
+    def _where(status: Optional[str] = None, image_id: Optional[str] = None):
+        """The filter shared by `all` and `count`, so the two cannot disagree.
 
-    def count(self) -> int:
-        with self._lock:
-            return len(self._ensure_loaded())
+        Both are pushed into SQL rather than applied to a full read. The CSV
+        held every row in memory and filtering it in Python cost nothing; a
+        table does not, and "read a million rows to show fifty" is the one
+        mistake this migration exists to avoid making.
+        """
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = %s")
+            params.append(str(status).strip().lower())
+        if image_id:
+            clauses.append("image_id = %s")
+            params.append(image_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def all(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        status: Optional[str] = None,
+        image_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        where, params = self._where(status, image_id)
+        sql = f"SELECT * FROM {MYSQL_TABLE} {where} {_ORDER_BY}"
+        if limit is not None:
+            # MySQL has no OFFSET without LIMIT, so an offset asked for on its
+            # own gets the documented "all the rest" ceiling.
+            sql += " LIMIT %s OFFSET %s"
+            params += [int(limit), int(offset)]
+        elif offset:
+            sql += " LIMIT 18446744073709551615 OFFSET %s"
+            params.append(int(offset))
+        return [normalise(row) for row in self.db.select(sql, params)]
+
+    def count(self, status: Optional[str] = None, image_id: Optional[str] = None) -> int:
+        where, params = self._where(status, image_id)
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM {MYSQL_TABLE} {where}", params, 0))
 
     def totals(self) -> Dict[str, Any]:
-        """How many links were submitted, and how many of them landed."""
-        rows = self.all()
-        indexed = sum(1 for row in rows if row.get("vector_indexed"))
-        failed = sum(1 for row in rows if row.get("status") == "error")
+        """How many links were submitted, and how many of them landed.
+
+        One aggregate rather than a read-and-sum: this is the number on the
+        Ingest screen and it is asked for on every page load.
+        """
+        row = self.db.select_one(
+            f"""SELECT COUNT(*)                                  AS urls,
+                       COALESCE(SUM(vector_indexed), 0)          AS indexed,
+                       COALESCE(SUM(status = 'error'), 0)        AS failed,
+                       COUNT(DISTINCT NULLIF(image_id, ''))      AS images,
+                       COALESCE(SUM(total_tokens), 0)            AS total_tokens,
+                       COALESCE(SUM(cost_usd), 0)                AS total_cost_usd
+                FROM {MYSQL_TABLE}"""
+        ) or {}
         return {
-            "urls": len(rows),
-            "indexed": indexed,
-            "failed": failed,
-            "images": len({row.get("image_id") for row in rows if row.get("image_id")}),
-            "total_tokens": sum(row.get("total_tokens") or 0 for row in rows),
-            "total_cost_usd": round(sum(row.get("cost_usd") or 0.0 for row in rows), 8),
+            "urls": _as_int(row.get("urls")),
+            "indexed": _as_int(row.get("indexed")),
+            "failed": _as_int(row.get("failed")),
+            "images": _as_int(row.get("images")),
+            "total_tokens": _as_int(row.get("total_tokens")),
+            "total_cost_usd": round(_as_float(row.get("total_cost_usd")), 8),
         }
-
-    def to_csv(self) -> str:
-        """The whole log as CSV text, for download. Same dialect as the file."""
-        import io
-
-        buffer = io.StringIO()
-        writer = self._writer(buffer)
-        writer.writeheader()
-        with self._lock:
-            rows = list(self._ensure_loaded().values())
-        for row in rows:
-            writer.writerow({column: row.get(column, "") for column in URL_COLUMNS})
-        return buffer.getvalue()
 
 
 _url_records: Optional[UrlRecordStore] = None
@@ -445,9 +403,7 @@ _url_records: Optional[UrlRecordStore] = None
 def get_url_record_store() -> UrlRecordStore:
     global _url_records
     if _url_records is None:
-        from app.config import get_settings
-
-        _url_records = UrlRecordStore(get_settings().url_csv_path)
+        _url_records = UrlRecordStore()
     return _url_records
 
 

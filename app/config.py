@@ -1,6 +1,7 @@
 """Application configuration using Pydantic Settings."""
 from typing import Optional
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 
@@ -83,25 +84,57 @@ class Settings(BaseSettings):
     scene_csv_enabled: bool = True
     scene_csv_path: str = "./image_data/scenes.csv"
 
+    # --- The record database ------------------------------------------------
+    # Where the URL log and the match log live. This is `uzi_image_analysis`,
+    # a database this service OWNS and writes -- distinct in every way from the
+    # visit database below, which is a read of one column of somebody else's
+    # table. Two hosts, two accounts, two sets of privileges; they are only
+    # related in that a row here may describe a link that came from there.
+    #
+    # Both logs were CSV files until now, written in a dialect MySQL's LOAD
+    # DATA could read. That indirection is gone: the tables ARE the log.
+    # scripts/mysql_init.sql creates the database, the account and the two
+    # tables, and carries the LOAD DATA that backfills the old CSVs.
+    #
+    # Blank record_db_host disables both logs, so an install with no database
+    # still starts and still ingests -- it simply keeps no record of it.
+    record_db_host: Optional[str] = None
+    record_db_port: int = 3306
+    record_db_user: Optional[str] = None
+    record_db_password: Optional[str] = None
+    record_db_name: str = "uzi_image_analysis"
+    record_db_connect_timeout: int = 20
+    record_db_read_timeout: int = 120
+    # Connections kept open and handed round. An ingest run writes one row per
+    # URL at batch_concurrency in flight, and a fresh TCP handshake plus auth
+    # per row is most of the cost of the write. Idle connections are pinged and
+    # silently reconnected, so the server's wait_timeout cannot hand a caller a
+    # dead socket.
+    record_db_pool_size: int = 5
+
     # --- The URL log --------------------------------------------------------
     # The main API takes links, not uploads, so the URL is the input -- and it
     # is the one thing neither Pinecone nor scenes.csv is keyed by. Every URL
-    # submitted to /main/ingest gets a row here, successes and dead links
-    # alike, written in the dialect MySQL's LOAD DATA reads. The CREATE TABLE
-    # and LOAD DATA statements are generated next to the CSV as
-    # urls_schema.sql. See app/core/url_record.py.
-    url_csv_enabled: bool = True
-    url_csv_path: str = "./image_data/urls.csv"
+    # submitted to /main/ingest gets a row in `image_urls`, successes and dead
+    # links alike. See app/core/url_record.py.
+    #
+    # URL_CSV_ENABLED is still read as an alias: the setting outlived the CSV.
+    url_log_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("URL_LOG_ENABLED", "URL_CSV_ENABLED"),
+    )
 
     # --- The match log ------------------------------------------------------
     # A match is a read, but "who checked what, and what came back" is the
     # audit question this service exists to answer, and Pinecone records
     # nothing about a query. Every /main/match call therefore writes one row
-    # per candidate it considered -- ranked, scored and joined to the ingested
-    # image by candidate_image_id -- in the same MySQL-loadable dialect as the
-    # URL log. See app/core/match_record.py.
-    match_csv_enabled: bool = True
-    match_csv_path: str = "./image_data/matches.csv"
+    # per candidate it considered to `image_matches` -- ranked, scored and
+    # joined to the ingest side by candidate_image_id. See
+    # app/core/match_record.py.
+    match_log_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("MATCH_LOG_ENABLED", "MATCH_CSV_ENABLED"),
+    )
 
     # --- Matching -----------------------------------------------------------
     # /match compares the uploaded image against the corpus twice: by image

@@ -170,14 +170,14 @@ class EmbeddingService:
 
     @property
     def urls(self):
-        """The CSV log of submitted image URLs, keyed by the URL itself."""
+        """The `image_urls` table -- submitted links, keyed by the URL itself."""
         if self._urls is None:
             self._urls = get_url_record_store()
         return self._urls
 
     @property
     def matches(self):
-        """The CSV log of match checks, one row per candidate considered."""
+        """The `image_matches` table -- one row per candidate considered."""
         if self._matches is None:
             self._matches = get_match_record_store()
         return self._matches
@@ -469,10 +469,10 @@ class EmbeddingService:
         the one outcome that never reaches `ingest_image` at all.
 
         Best effort, and deliberately last: the vectors are the working index,
-        and a disk that will not take a CSV row is not a reason to fail an
+        and a database that will not take a row is not a reason to fail an
         ingest that has already succeeded everywhere else.
         """
-        if not self.settings.url_csv_enabled or not source_url:
+        if not self.settings.url_log_enabled or not source_url:
             return
         scene = result.scene if result is not None else None
         usage = result.usage if result is not None else None
@@ -497,19 +497,36 @@ class EmbeddingService:
         except Exception as exc:
             logger.warning("Could not write the URL record for %s: %s", source_url, exc)
 
-    async def url_records(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
-        if not self.settings.url_csv_enabled:
+    async def url_records(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        status: Optional[str] = None,
+        image_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """One page of the URL log, filtered in SQL.
+
+        The filter and the window both go to the database. They used to be
+        applied in Python to a full read of the CSV, which was free when the
+        whole log was already in memory and is not free now -- "read a million
+        rows to show fifty" is the mistake the table exists to avoid.
+        """
+        if not self.settings.url_log_enabled:
             return []
-        return await run_in_threadpool(self.urls.all, limit, offset)
+        try:
+            return await run_in_threadpool(self.urls.all, limit, offset, status, image_id)
+        except Exception as exc:
+            logger.warning("Could not read the URL records: %s", exc)
+            return []
 
     async def url_record(self, source_url: str) -> Optional[Dict[str, Any]]:
-        if not self.settings.url_csv_enabled:
+        if not self.settings.url_log_enabled:
             return None
         return await run_in_threadpool(self.urls.get, source_url)
 
     async def urls_for_image(self, image_id: str) -> List[Dict[str, Any]]:
         """Every link that resolved to one image, joined by image_id."""
-        if not self.settings.url_csv_enabled:
+        if not self.settings.url_log_enabled:
             return []
         try:
             return await run_in_threadpool(self.urls.for_image, image_id)
@@ -517,11 +534,11 @@ class EmbeddingService:
             logger.warning("Could not read the URL records for image_id=%s: %s", image_id, exc)
             return []
 
-    async def url_count(self) -> int:
-        if not self.settings.url_csv_enabled:
+    async def url_count(self, status: Optional[str] = None, image_id: Optional[str] = None) -> int:
+        if not self.settings.url_log_enabled:
             return 0
         try:
-            return await run_in_threadpool(self.urls.count)
+            return await run_in_threadpool(self.urls.count, status, image_id)
         except Exception as exc:
             logger.warning("Could not count the URL records: %s", exc)
             return 0
@@ -531,26 +548,13 @@ class EmbeddingService:
             "urls": 0, "indexed": 0, "failed": 0, "images": 0,
             "total_tokens": 0, "total_cost_usd": 0.0,
         }
-        if not self.settings.url_csv_enabled:
+        if not self.settings.url_log_enabled:
             return empty
         try:
             return await run_in_threadpool(self.urls.totals)
         except Exception as exc:
             logger.warning("Could not total the URL records: %s", exc)
             return empty
-
-    async def url_csv(self) -> str:
-        if not self.settings.url_csv_enabled:
-            return ""
-        return await run_in_threadpool(self.urls.to_csv)
-
-    async def url_schema_sql(self) -> str:
-        """The CREATE TABLE and LOAD DATA that import the URL CSV into MySQL."""
-        from app.core.url_record import schema_sql
-
-        if not self.settings.url_csv_enabled:
-            return ""
-        return schema_sql(str(self.urls.path.resolve()))
 
     # --- the match log ------------------------------------------------------
 
@@ -567,10 +571,10 @@ class EmbeddingService:
 
         Returns the `match_id`, or None when logging is off or the write failed.
         Best effort throughout: the answer has already been computed by the time
-        this runs, and a disk that will not take a row is not a reason to
+        this runs, and a database that will not take a row is not a reason to
         withhold it.
         """
-        if not self.settings.match_csv_enabled:
+        if not self.settings.match_log_enabled:
             return None
         from app.core.match_record import match_id_for, row_key
 
@@ -629,20 +633,35 @@ class EmbeddingService:
             return None
         return match_id
 
-    async def match_records(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
-        if not self.settings.match_csv_enabled:
+    async def match_records(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        match_id: Optional[str] = None,
+        candidate_image_id: Optional[str] = None,
+        verdict: Optional[str] = None,
+        primary_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """One page of the match log, filtered in SQL -- see `url_records`."""
+        if not self.settings.match_log_enabled:
             return []
-        return await run_in_threadpool(self.matches.all, limit, offset)
+        try:
+            return await run_in_threadpool(
+                self.matches.all, limit, offset, match_id, candidate_image_id, verdict, primary_only
+            )
+        except Exception as exc:
+            logger.warning("Could not read the match records: %s", exc)
+            return []
 
     async def match_record_group(self, match_id: str) -> List[Dict[str, Any]]:
         """Every row of one check, in rank order."""
-        if not self.settings.match_csv_enabled:
+        if not self.settings.match_log_enabled:
             return []
         return await run_in_threadpool(self.matches.for_match, match_id)
 
     async def matches_for_image(self, image_id: str) -> List[Dict[str, Any]]:
         """Every check this ingested image was ever a candidate in."""
-        if not self.settings.match_csv_enabled:
+        if not self.settings.match_log_enabled:
             return []
         try:
             return await run_in_threadpool(self.matches.for_candidate, image_id)
@@ -650,11 +669,19 @@ class EmbeddingService:
             logger.warning("Could not read the match records for image_id=%s: %s", image_id, exc)
             return []
 
-    async def match_count(self) -> int:
-        if not self.settings.match_csv_enabled:
+    async def match_count(
+        self,
+        match_id: Optional[str] = None,
+        candidate_image_id: Optional[str] = None,
+        verdict: Optional[str] = None,
+        primary_only: bool = False,
+    ) -> int:
+        if not self.settings.match_log_enabled:
             return 0
         try:
-            return await run_in_threadpool(self.matches.count)
+            return await run_in_threadpool(
+                self.matches.count, match_id, candidate_image_id, verdict, primary_only
+            )
         except Exception as exc:
             logger.warning("Could not count the match records: %s", exc)
             return 0
@@ -664,26 +691,13 @@ class EmbeddingService:
             "rows": 0, "checks": 0, "matched": 0, "unmatched": 0,
             "candidates_considered": 0, "total_tokens": 0, "total_cost_usd": 0.0,
         }
-        if not self.settings.match_csv_enabled:
+        if not self.settings.match_log_enabled:
             return empty
         try:
             return await run_in_threadpool(self.matches.totals)
         except Exception as exc:
             logger.warning("Could not total the match records: %s", exc)
             return empty
-
-    async def match_csv(self) -> str:
-        if not self.settings.match_csv_enabled:
-            return ""
-        return await run_in_threadpool(self.matches.to_csv)
-
-    async def match_schema_sql(self) -> str:
-        """The CREATE TABLE and LOAD DATA that import the match CSV into MySQL."""
-        from app.core.match_record import schema_sql
-
-        if not self.settings.match_csv_enabled:
-            return ""
-        return schema_sql(str(self.matches.path.resolve()))
 
     # --- matching / search --------------------------------------------------
 
@@ -987,7 +1001,7 @@ class EmbeddingService:
 
     async def _delete_urls(self, image_id: str) -> None:
         """Drop the URL rows that pointed at this image, so the log cannot lie."""
-        if not self.settings.url_csv_enabled:
+        if not self.settings.url_log_enabled:
             return
         try:
             await run_in_threadpool(self.urls.delete_by_image_id, image_id)
@@ -1049,7 +1063,7 @@ class EmbeddingService:
         }
 
     async def _clear_matches(self) -> int:
-        if not self.settings.match_csv_enabled:
+        if not self.settings.match_log_enabled:
             return 0
         try:
             return await run_in_threadpool(self.matches.clear)
@@ -1067,7 +1081,7 @@ class EmbeddingService:
             return 0
 
     async def _clear_urls(self) -> int:
-        if not self.settings.url_csv_enabled:
+        if not self.settings.url_log_enabled:
             return 0
         try:
             return await run_in_threadpool(self.urls.clear)

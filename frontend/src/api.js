@@ -103,10 +103,6 @@ export function getUrls(base, params, signal) {
   return send(v1(base, `/main/urls${query(params)}`), { method: "GET", signal });
 }
 
-export function urlsCsvUrl(base) {
-  return v1(base, "/main/urls/export.csv");
-}
-
 // --- Match --------------------------------------------------------------------
 
 export function runMatch(base, fields) {
@@ -115,10 +111,6 @@ export function runMatch(base, fields) {
 
 export function getMatches(base, params, signal) {
   return send(v1(base, `/main/matches${query(params)}`), { method: "GET", signal });
-}
-
-export function matchesCsvUrl(base) {
-  return v1(base, "/main/matches/export.csv");
 }
 
 // --- Corpus -------------------------------------------------------------------

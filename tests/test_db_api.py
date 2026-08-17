@@ -165,7 +165,7 @@ def test_a_dry_run_cannot_also_reset_the_index(client, visit_db):
 # --- the run itself -----------------------------------------------------------
 
 
-def test_the_run_ingests_the_window_and_logs_every_link(client, visit_db, all_links_served):
+def test_the_run_ingests_the_window_and_logs_every_link(client, visit_db, all_links_served, record_tables):
     response = client.post(DB_INGEST, data={"limit": 6, "max_cost": "0"})
     assert response.status_code == 200, response.text
     body = response.json()
@@ -274,7 +274,7 @@ def test_a_match_adds_nothing_by_default(client, fake_fetch, fake_store):
     assert fake_store.count() == before
 
 
-def test_index_query_adds_the_query_after_the_search(client, fake_fetch, fake_store):
+def test_index_query_adds_the_query_after_the_search(client, fake_fetch, fake_store, record_tables):
     fake_fetch.served[url(1)] = make_image(colour=(4, 5, 6))
     body = client.post(MATCH, data={"url": url(1), "index_query": "true"}).json()
 

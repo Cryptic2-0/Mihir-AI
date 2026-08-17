@@ -6,14 +6,17 @@ Everything the service does is reachable through two calls:
   or many), downloads each one, embeds it, reads its scene with the vision
   probe, embeds that description too, and stores both vectors in Pinecone.
   The image bytes are *not* kept: the URL is the copy, recorded on the vector
-  and as a row in `urls.csv`, in the dialect MySQL's `LOAD DATA` reads. Set
-  STORE_IMAGE_FILES to keep a local copy as well.
+  and as a row in `image_urls`. Set STORE_IMAGE_FILES to keep a local copy as
+  well.
 * **POST /api/v1/main/match** -- ask what the database already holds that looks
   like the image at this URL. Same input. Nothing is added to the corpus: the
   image is downloaded, embedded, compared and dropped. The *check* is recorded
-  though -- one row per candidate in `matches.csv`, joined to the ingest side by
-  `candidate_image_id`, because "what did we compare this against, and what did
-  we answer" is the question this service exists to be asked later.
+  though -- one row per candidate in `image_matches`, joined to the ingest side
+  by `candidate_image_id`, because "what did we compare this against, and what
+  did we answer" is the question this service exists to be asked later.
+
+Both tables live in `uzi_image_analysis`, the database this service owns; see
+app/core/record_db.py and scripts/mysql_init.sql.
 
 **Uploads are not accepted here.** The calling system already holds S3 links to
 the visit selfies, and passing a link rather than 3 MB of multipart body means
@@ -28,7 +31,6 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
-from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.links import image_url, viewable_url
@@ -38,7 +40,9 @@ from app.core.costing import IMAGE_EMBED_TOKENS, Usage
 from app.core.image_fetch import ImageFetchError, fetch_image, parse_urls
 from app.core.image_fields import FIELDS
 from app.core.image_store import InvalidImageIdError, content_id, validate_image_id
+from app.core.match_record import MYSQL_TABLE as MATCH_TABLE
 from app.core.uploads import UploadValidationError, validate_image
+from app.core.url_record import MYSQL_TABLE as URL_TABLE
 from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
     CorpusReport,
@@ -583,18 +587,18 @@ async def list_urls(
 ):
     """Every URL that has been submitted to ingest, and what became of it.
 
-    Read from the CSV rather than from Pinecone: "which links have I sent, and
-    which of them failed" is a question about the log, and answering it locally
-    costs nothing and no query units.
-    """
-    rows = await service.url_records()
-    if url_status:
-        rows = [row for row in rows if (row.get("status") or "").lower() == url_status.lower()]
-    if image_id:
-        rows = [row for row in rows if (row.get("image_id") or "") == image_id]
+    Read from `image_urls` rather than from Pinecone: "which links have I sent,
+    and which of them failed" is a question about the log, and answering it
+    costs no query units.
 
-    total = len(rows)
-    window = rows[offset : offset + limit]
+    The status and image_id filters and the window are all pushed into SQL. They
+    were applied here, in Python, over a full read of the CSV; that was free
+    while the log lived in memory and is not free against a table.
+    """
+    window = await service.url_records(
+        limit=limit, offset=offset, status=url_status, image_id=image_id
+    )
+    total = await service.url_count(status=url_status, image_id=image_id)
 
     # Checked once per image rather than once per row -- several links can share
     # an image_id, and each check is a hop into the thread pool -- and not at
@@ -624,38 +628,7 @@ async def list_urls(
         records=records,
         total=total,
         totals=await service.url_totals(),
-        csv_path=str(get_settings().url_csv_path),
-    )
-
-
-@router.get("/urls/export.csv", response_class=PlainTextResponse, tags=["Main API 1 - Ingest"])
-async def export_urls(service: EmbeddingService = Depends(get_embedding_service)):
-    """Download the URL log as CSV -- the file on disk, served verbatim.
-
-    Written to be read by MySQL: every field quoted, quotes doubled, rows
-    terminated by a bare newline, one header row. `GET /main/urls/schema.sql`
-    returns the `CREATE TABLE` and `LOAD DATA` that import it.
-    """
-    body = await service.url_csv()
-    return PlainTextResponse(
-        content=body,
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="urls.csv"'},
-    )
-
-
-@router.get("/urls/schema.sql", response_class=PlainTextResponse, tags=["Main API 1 - Ingest"])
-async def urls_schema(service: EmbeddingService = Depends(get_embedding_service)):
-    """The MySQL table definition and the `LOAD DATA` that fills it.
-
-    The same text is written next to the CSV as `urls_schema.sql` the first
-    time the log is created, so the import does not depend on this endpoint
-    being reachable.
-    """
-    return PlainTextResponse(
-        content=await service.url_schema_sql(),
-        media_type="application/sql",
-        headers={"Content-Disposition": 'attachment; filename="urls_schema.sql"'},
+        table=URL_TABLE,
     )
 
 
@@ -678,56 +651,33 @@ async def list_matches(
 ):
     """Every match check that has run, one row per candidate considered.
 
-    A match writes nothing to Pinecone -- it is a read -- so this file is the
-    only record that the check happened. `match_id` groups the candidates of one
-    check; `candidate_rank` orders them, 0 first; `is_primary` marks the one
+    A match writes nothing to Pinecone -- it is a read -- so `image_matches` is
+    the only record that the check happened. `match_id` groups the candidates of
+    one check; `candidate_rank` orders them, 0 first; `is_primary` marks the one
     that was reported as the match.
-    """
-    rows = await service.match_records()
-    if match_id:
-        rows = [row for row in rows if row.get("match_id") == match_id]
-    if candidate_image_id:
-        rows = [row for row in rows if row.get("candidate_image_id") == candidate_image_id]
-    if verdict:
-        rows = [row for row in rows if (row.get("verdict") or "").lower() == verdict.lower()]
-    if primary_only:
-        rows = [row for row in rows if row.get("is_primary")]
 
-    total = len(rows)
+    Newest check first, ranks ascending within it. Every filter and the window
+    are pushed into SQL.
+    """
+    rows = await service.match_records(
+        limit=limit,
+        offset=offset,
+        match_id=match_id,
+        candidate_image_id=candidate_image_id,
+        verdict=verdict,
+        primary_only=primary_only,
+    )
+    total = await service.match_count(
+        match_id=match_id,
+        candidate_image_id=candidate_image_id,
+        verdict=verdict,
+        primary_only=primary_only,
+    )
     return MatchRecordsResponse(
-        records=[MatchRecord(**row) for row in rows[offset : offset + limit]],
+        records=[MatchRecord(**row) for row in rows],
         total=total,
         totals=await service.match_totals(),
-        csv_path=str(get_settings().match_csv_path),
-    )
-
-
-@router.get("/matches/export.csv", response_class=PlainTextResponse, tags=["Main API 2 - Match"])
-async def export_matches(service: EmbeddingService = Depends(get_embedding_service)):
-    """Download the match log as CSV -- the file on disk, served verbatim.
-
-    Same dialect as the URL log, for the same reason: every field quoted, quotes
-    doubled, rows terminated by a bare newline, one header row.
-    `GET /main/matches/schema.sql` returns the statements that import it.
-    """
-    return PlainTextResponse(
-        content=await service.match_csv(),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="matches.csv"'},
-    )
-
-
-@router.get("/matches/schema.sql", response_class=PlainTextResponse, tags=["Main API 2 - Match"])
-async def matches_schema(service: EmbeddingService = Depends(get_embedding_service)):
-    """The MySQL table definition and the `LOAD DATA` that fills it.
-
-    The generated file notes the join back to the ingest side:
-    `image_matches.candidate_image_id = image_urls.image_id`.
-    """
-    return PlainTextResponse(
-        content=await service.match_schema_sql(),
-        media_type="application/sql",
-        headers={"Content-Disposition": 'attachment; filename="matches_schema.sql"'},
+        table=MATCH_TABLE,
     )
 
 

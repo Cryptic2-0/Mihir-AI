@@ -499,9 +499,9 @@ class SceneRecordsResponse(BaseModel):
 
 
 class UrlRecord(BaseModel):
-    """One row of the URL CSV -- a link that was submitted, and what it became.
+    """One row of `image_urls` -- a link that was submitted, and what it became.
 
-    Extra keys are allowed through so a column added to the CSV shows up in
+    Extra keys are allowed through so a column added to the table shows up in
     the API without a schema change.
     """
 
@@ -539,16 +539,16 @@ class UrlRecordsResponse(BaseModel):
     totals: Dict[str, Any] = Field(
         default_factory=dict, description="Counts, tokens and cost across every row"
     )
-    csv_path: Optional[str] = Field(
-        default=None, description="Where the file is written on the server"
+    table: Optional[str] = Field(
+        default=None, description="The MySQL table these rows were read from"
     )
 
 
 class MatchRecord(BaseModel):
-    """One row of the match CSV -- one candidate, in one check.
+    """One row of `image_matches` -- one candidate, in one check.
 
     The rows of a single check share `match_id` and differ by `candidate_rank`,
-    0 first. Extra keys are allowed through so a column added to the CSV shows
+    0 first. Extra keys are allowed through so a column added to the table shows
     up in the API without a schema change.
     """
 
@@ -600,6 +600,6 @@ class MatchRecordsResponse(BaseModel):
         default_factory=dict,
         description="Checks run, how many found their image, and what the checking cost",
     )
-    csv_path: Optional[str] = Field(
-        default=None, description="Where the file is written on the server"
+    table: Optional[str] = Field(
+        default=None, description="The MySQL table these rows were read from"
     )

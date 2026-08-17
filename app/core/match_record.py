@@ -1,13 +1,13 @@
-"""The log of every match check, one CSV row per candidate considered.
+"""The log of every match check, one row per candidate considered.
 
 `/main/match` writes nothing to Pinecone -- it is a read against the corpus --
-so without this file a check leaves no trace at all. That is the wrong shape for
+so without this table a check leaves no trace at all. That is the wrong shape for
 the job: "was this selfie already submitted, and what did we compare it against"
 is precisely the question an auditor asks, and it is asked *after* the answer was
 given.
 
-One row per candidate rather than one per request, because the useful form in
-SQL is a join:
+One row per candidate rather than one per request, because the useful form is a
+join:
 
     SELECT m.query_url, m.image_score, u.source_url
     FROM image_matches m JOIN image_urls u ON u.image_id = m.candidate_image_id
@@ -19,29 +19,22 @@ the window function). A check that found nothing still writes a single row, rank
 0 and no candidate, so "we looked and the corpus held nothing" is recorded rather
 than inferred from an absence.
 
-The MySQL formatting rules are the same as the URL log's, and for the same
-reasons -- see app/core/url_record.py for why each one is there:
-
-  * every field quoted, quotes doubled, `ESCAPED BY ''`;
-  * rows end in `\n` alone, CR/LF/TAB stripped from values;
-  * `checked_at` as `YYYY-MM-DD HH:MM:SS`, a `DATETIME` literal;
-  * booleans `1`/`0`, and never a blank cell where a number belongs.
-
-`CREATE TABLE` and `LOAD DATA` are written next to the CSV as
-`<name>_schema.sql` the first time the file is created.
+This was a CSV until now, for the same reasons and with the same rules as the URL
+log -- see app/core/url_record.py, and `scripts/mysql_init.sql` for the table and
+for the `LOAD DATA` that backfills the CSV era.
 
 Unlike the URL log this is append-only in spirit: a check that happened cannot
 un-happen, so deleting an image leaves its match history in place. Only a full
 database wipe clears it.
 """
-import csv
 import hashlib
 import logging
-import os
-import threading
 import uuid
-from pathlib import Path
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
+
+from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +91,9 @@ MYSQL_TABLE = "image_matches"
 # `match_id` indexed but not unique -- that is the point, it groups the rows of
 # one check. `candidate_image_id` indexed because joining back to the ingested
 # image is the main reason to query this table at all.
+#
+# Kept in step with scripts/mysql_init.sql by hand; that file is the authority
+# and this copy is the safety net, applied through RecordDatabase.ensure_table.
 CREATE_TABLE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
   match_row_id                 CHAR(64)       NOT NULL,
@@ -137,37 +133,21 @@ CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
   KEY idx_verdict (verdict)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"""
 
+_INSERT_SQL = (
+    f"INSERT INTO {MYSQL_TABLE} ({', '.join(MATCH_COLUMNS)}) "
+    f"VALUES ({', '.join(['%s'] * len(MATCH_COLUMNS))}) "
+    "ON DUPLICATE KEY UPDATE "
+    + ", ".join(f"{column} = VALUES({column})" for column in MATCH_COLUMNS[1:])
+)
 
-def load_data_sql(csv_path: str, local: bool = True) -> str:
-    """The `LOAD DATA` statement that imports this file as written.
-
-    `REPLACE` for the same reason as the URL log: the CSV is an append log, so
-    the last row for a key wins on import exactly as it does on read here.
-    """
-    columns = ",\n  ".join(MATCH_COLUMNS)
-    # Doubling backslashes: MySQL parses escapes inside the quoted path.
-    literal = str(csv_path).replace("\\", "\\\\").replace("'", "''")
-    return (
-        f"LOAD DATA {'LOCAL ' if local else ''}INFILE '{literal}'\n"
-        f"REPLACE INTO TABLE {MYSQL_TABLE}\n"
-        "CHARACTER SET utf8mb4\n"
-        "FIELDS TERMINATED BY ',' ENCLOSED BY '\"' ESCAPED BY ''\n"
-        "LINES TERMINATED BY '\\n'\n"
-        "IGNORE 1 LINES\n"
-        f"(\n  {columns}\n);"
-    )
-
-
-def schema_sql(csv_path: str) -> str:
-    """The whole import: table definition, then the load."""
-    return (
-        f"-- Schema for {Path(csv_path).name}, written by app/core/match_record.py.\n"
-        "-- LOCAL INFILE needs local_infile=1 on the server and --local-infile=1\n"
-        "-- on the client; drop the word LOCAL to read the file from the server.\n"
-        f"-- Join to the ingest side on {MYSQL_TABLE}.candidate_image_id = image_urls.image_id.\n\n"
-        f"{CREATE_TABLE_SQL}\n\n"
-        f"{load_data_sql(csv_path)}\n"
-    )
+# Newest check first, then rank within it. Rank ascending inside a descending
+# outer sort is deliberate: a check reads top-down, winner first, but the list
+# of checks reads most-recent-first. `match_row_id` breaks the tie between two
+# checks that landed in the same second.
+_ORDER_BY = (
+    "ORDER BY checked_at IS NULL, checked_at DESC, match_id ASC, "
+    "candidate_rank ASC, match_row_id ASC"
+)
 
 
 def match_id_for(query_image_id: str, checked_at: str, query_url: str = "", nonce: Optional[str] = None) -> str:
@@ -195,7 +175,7 @@ def row_key(match_id: str, rank: Any) -> str:
 
 
 def _flatten(text: str) -> str:
-    """Remove what would break a line-per-row CSV."""
+    """Collapse the control characters that have no business in a logged value."""
     cleaned = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
     return "".join(character for character in cleaned if character >= " " or character == " ")
 
@@ -220,6 +200,8 @@ def _as_int(value: Any) -> int:
 
 
 def _as_float(value: Any) -> float:
+    if isinstance(value, Decimal):
+        return float(value)
     try:
         return float(str(value).strip())
     except (TypeError, ValueError):
@@ -232,6 +214,20 @@ def _as_bool(value: Any) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes")
 
 
+def _as_timestamp(value: Any) -> Optional[str]:
+    """`YYYY-MM-DD HH:MM:SS`, or None -- see url_record._as_timestamp."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d 00:00:00")
+    text = _text(value)
+    if not text:
+        return None
+    return text.replace("T", " ")[:19]
+
+
 def split_list(value: Any) -> List[str]:
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
@@ -240,25 +236,29 @@ def split_list(value: Any) -> List[str]:
     return [part.strip() for part in str(value).split(";") if part.strip()]
 
 
-def to_row(record: Dict[str, Any]) -> Dict[str, str]:
-    """Render one record as the cells that go on disk.
+def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Render one record as the values that go into the table.
 
     Typed per column, which is where "MySQL will take it without a warning" is
-    actually enforced. A null score is written as 0 rather than left blank: a
-    candidate with no scene vector has no scene score, and `LOAD DATA` turns an
-    empty numeric cell into 0 *plus* a warning either way.
+    actually enforced. A null score is written as 0 rather than left NULL: a
+    candidate with no scene vector has no scene score, the column is NOT NULL
+    with a default of 0, and 0 is the honest reading of "nothing to compare".
     """
-    row: Dict[str, str] = {}
+    row: Dict[str, Any] = {}
     for column in MATCH_COLUMNS:
         value = record.get(column)
         if column in INT_COLUMNS:
-            row[column] = str(_as_int(value))
+            row[column] = _as_int(value)
         elif column in SCORE_COLUMNS:
-            row[column] = f"{_as_float(value):.6f}"
+            # Rounded to the column's own scale, so a float that MySQL would
+            # round on insert is already the value that comes back out.
+            row[column] = round(_as_float(value), 6)
         elif column in FLOAT_COLUMNS:
-            row[column] = f"{_as_float(value):.8f}"
+            row[column] = round(_as_float(value), 8)
         elif column in BOOL_COLUMNS:
-            row[column] = "1" if _as_bool(value) else "0"
+            row[column] = 1 if _as_bool(value) else 0
+        elif column == "checked_at":
+            row[column] = _as_timestamp(value)
         elif column in ("query_url", "candidate_url"):
             row[column] = _text(value, MAX_URL_LENGTH)
         elif column == "message":
@@ -269,226 +269,184 @@ def to_row(record: Dict[str, Any]) -> Dict[str, str]:
 
 
 def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Turn a raw CSV row back into typed values for the API to hand out."""
-    out: Dict[str, Any] = {column: row.get(column) or "" for column in MATCH_COLUMNS}
-    for column in INT_COLUMNS:
-        out[column] = _as_int(out.get(column))
-    for column in SCORE_COLUMNS + FLOAT_COLUMNS:
-        out[column] = _as_float(out.get(column))
-    for column in BOOL_COLUMNS:
-        out[column] = _as_bool(out.get(column))
-    for column in ("matched_fields", "differing_fields"):
-        out[column] = split_list(out.get(column))
-    out["checked_at"] = out.get("checked_at") or None
+    """Turn a row off the wire back into typed values for the API to hand out."""
+    out: Dict[str, Any] = {}
+    for column in MATCH_COLUMNS:
+        value = row.get(column)
+        if column in INT_COLUMNS:
+            out[column] = _as_int(value)
+        elif column in SCORE_COLUMNS + FLOAT_COLUMNS:
+            out[column] = _as_float(value)
+        elif column in BOOL_COLUMNS:
+            out[column] = _as_bool(value)
+        elif column in ("matched_fields", "differing_fields"):
+            out[column] = split_list(value)
+        elif column == "checked_at":
+            out[column] = _as_timestamp(value)
+        else:
+            out[column] = value or ""
     return out
 
 
 class MatchRecordStore:
-    """CSV-backed log of match checks, keyed by `match_row_id`.
+    """The `image_matches` table, keyed by `match_row_id`.
 
-    Every public method takes the lock: several requests can be writing at
-    once, and an interleaved write would split a row across two lines.
+    No lock and no cache: every method is one statement against a pooled
+    connection, and several requests writing at once is what the database is
+    for. The CSV needed a lock precisely because it did not have one.
     """
 
-    def __init__(self, path: str):
-        self.path = Path(path)
-        self._lock = threading.Lock()
-        # match_row_id -> raw row. Loaded once, then kept in step with the file.
-        self._rows: Optional[Dict[str, Dict[str, Any]]] = None
+    def __init__(self, db=None):
+        self._db = db
 
     @property
-    def schema_path(self) -> Path:
-        return self.path.with_name(f"{self.path.stem}_schema.sql")
-
-    # --- loading ------------------------------------------------------------
-
-    def _ensure_loaded(self) -> Dict[str, Dict[str, Any]]:
-        if self._rows is not None:
-            return self._rows
-        rows: Dict[str, Dict[str, Any]] = {}
-        if self.path.exists():
-            try:
-                with self.path.open("r", encoding="utf-8", newline="") as handle:
-                    for row in csv.DictReader(handle):
-                        key = (row.get("match_row_id") or "").strip()
-                        if key:
-                            rows[key] = row
-            except OSError as exc:
-                logger.warning("Could not read the match CSV at %s: %s", self.path, exc)
-        self._rows = rows
-        return rows
-
-    def _header(self) -> Optional[List[str]]:
-        """The column names currently in the file, or None if there is no file."""
-        if not self.path.exists():
-            return None
-        try:
-            with self.path.open("r", encoding="utf-8", newline="") as handle:
-                return next(csv.reader(handle), None)
-        except OSError:
-            return None
-
-    def _writer(self, handle):
-        """A writer that produces the dialect the generated SQL declares."""
-        return csv.DictWriter(
-            handle,
-            fieldnames=MATCH_COLUMNS,
-            quoting=csv.QUOTE_ALL,
-            doublequote=True,
-            escapechar=None,
-            lineterminator="\n",
-        )
+    def db(self):
+        """The record database, resolved on first use -- see UrlRecordStore.db."""
+        if self._db is None:
+            self._db = get_record_db()
+        self._db.ensure_table(MYSQL_TABLE, CREATE_TABLE_SQL)
+        return self._db
 
     # --- writing ------------------------------------------------------------
 
-    def put_many(self, records: Iterable[Dict[str, Any]]) -> List[Dict[str, str]]:
-        """Append every row of one check in a single pass over the file.
+    def put_many(self, records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Write every row of one check in one statement.
 
-        One open/append for the whole check rather than one per candidate: a
-        match with 20 alternatives is one request, and it should cost one write.
+        A match with 20 alternatives is one request and it should cost one round
+        trip, not twenty -- which is the same reason the CSV opened the file once
+        per check rather than once per candidate.
         """
         prepared = [to_row(record) for record in records]
         prepared = [row for row in prepared if row.get("match_row_id")]
         if not prepared:
             return []
+        self.db.execute_many(
+            _INSERT_SQL,
+            [[row[column] for column in MATCH_COLUMNS] for row in prepared],
+        )
+        return prepared
 
-        with self._lock:
-            rows = self._ensure_loaded()
-            header = self._header()
-            if header is not None and header != MATCH_COLUMNS:
-                # The columns changed between releases. Rewrite rather than
-                # append, or DictReader would map values to the wrong names
-                # from the next read onwards.
-                logger.info("Rewriting %s: the match CSV columns have changed", self.path)
-                for row in prepared:
-                    rows[row["match_row_id"]] = row
-                self._rewrite(rows)
-                return prepared
-
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            if header is None:
-                self._write_schema()
-            with self.path.open("a", encoding="utf-8", newline="") as handle:
-                writer = self._writer(handle)
-                if header is None:
-                    writer.writeheader()
-                for row in prepared:
-                    writer.writerow(row)
-            for row in prepared:
-                rows[row["match_row_id"]] = row
-            return prepared
-
-    def put(self, record: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    def put(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         written = self.put_many([record])
         return written[0] if written else None
 
-    def _write_schema(self) -> None:
-        """Drop the CREATE TABLE / LOAD DATA file next to the CSV.
-
-        Best effort and never fatal: a missing .sql file costs the reader a trip
-        to this module's docstring, while a failed write costs a record.
-        """
-        try:
-            self.schema_path.write_text(schema_sql(str(self.path.resolve())), encoding="utf-8")
-        except OSError as exc:
-            logger.warning("Could not write the match CSV schema to %s: %s", self.schema_path, exc)
-
-    def _rewrite(self, rows: Dict[str, Dict[str, Any]]) -> None:
-        """Replace the file with exactly `rows`. Caller holds the lock."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with temp.open("w", encoding="utf-8", newline="") as handle:
-            writer = self._writer(handle)
-            writer.writeheader()
-            for row in rows.values():
-                writer.writerow({column: row.get(column, "") for column in MATCH_COLUMNS})
-        os.replace(temp, self.path)
-        self._rows = rows
-        self._write_schema()
-
     def clear(self) -> int:
-        with self._lock:
-            removed = len(self._ensure_loaded())
-            self._rows = {}
-            try:
-                self.path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("Could not remove the match CSV at %s: %s", self.path, exc)
-            return removed
+        removed = self.count()
+        self.db.execute(f"DELETE FROM {MYSQL_TABLE}")
+        return removed
 
     # --- reading ------------------------------------------------------------
 
     def get(self, match_row_id: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            row = self._ensure_loaded().get(match_row_id)
+        row = self.db.select_one(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE match_row_id = %s", (match_row_id,)
+        )
         return normalise(row) if row is not None else None
 
     def for_match(self, match_id: str) -> List[Dict[str, Any]]:
         """Every row of one check, in rank order."""
-        with self._lock:
-            rows = [
-                row
-                for row in self._ensure_loaded().values()
-                if (row.get("match_id") or "").strip() == match_id
-            ]
-        return sorted((normalise(row) for row in rows), key=lambda row: row["candidate_rank"])
+        if not match_id:
+            return []
+        rows = self.db.select(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE match_id = %s ORDER BY candidate_rank ASC",
+            (match_id,),
+        )
+        return [normalise(row) for row in rows]
 
     def for_candidate(self, image_id: str) -> List[Dict[str, Any]]:
         """Every check an ingested image was ever a candidate in."""
         if not image_id:
             return []
-        with self._lock:
-            rows = [
-                row
-                for row in self._ensure_loaded().values()
-                if (row.get("candidate_image_id") or "").strip() == image_id
-            ]
+        rows = self.db.select(
+            f"SELECT * FROM {MYSQL_TABLE} WHERE candidate_image_id = %s {_ORDER_BY}",
+            (image_id,),
+        )
         return [normalise(row) for row in rows]
 
-    def all(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
-        with self._lock:
-            rows = list(self._ensure_loaded().values())
-        window = rows[offset : offset + limit] if limit is not None else rows[offset:]
-        return [normalise(row) for row in window]
+    @staticmethod
+    def _where(
+        match_id: Optional[str] = None,
+        candidate_image_id: Optional[str] = None,
+        verdict: Optional[str] = None,
+        primary_only: bool = False,
+    ):
+        """The filter shared by `all` and `count`, so the two cannot disagree."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if match_id:
+            clauses.append("match_id = %s")
+            params.append(match_id)
+        if candidate_image_id:
+            clauses.append("candidate_image_id = %s")
+            params.append(candidate_image_id)
+        if verdict:
+            clauses.append("verdict = %s")
+            params.append(str(verdict).strip().lower())
+        if primary_only:
+            clauses.append("is_primary = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
 
-    def count(self) -> int:
-        with self._lock:
-            return len(self._ensure_loaded())
+    def all(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        match_id: Optional[str] = None,
+        candidate_image_id: Optional[str] = None,
+        verdict: Optional[str] = None,
+        primary_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        where, params = self._where(match_id, candidate_image_id, verdict, primary_only)
+        sql = f"SELECT * FROM {MYSQL_TABLE} {where} {_ORDER_BY}"
+        if limit is not None:
+            sql += " LIMIT %s OFFSET %s"
+            params += [int(limit), int(offset)]
+        elif offset:
+            sql += " LIMIT 18446744073709551615 OFFSET %s"
+            params.append(int(offset))
+        return [normalise(row) for row in self.db.select(sql, params)]
+
+    def count(
+        self,
+        match_id: Optional[str] = None,
+        candidate_image_id: Optional[str] = None,
+        verdict: Optional[str] = None,
+        primary_only: bool = False,
+    ) -> int:
+        where, params = self._where(match_id, candidate_image_id, verdict, primary_only)
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM {MYSQL_TABLE} {where}", params, 0))
 
     def totals(self) -> Dict[str, Any]:
-        """How many checks ran, and how many of them found their image."""
-        rows = self.all()
-        checks = {row.get("match_id") for row in rows if row.get("match_id")}
-        matched = {
-            row.get("match_id") for row in rows if row.get("match_id") and row.get("is_primary")
-        }
-        # Usage is stamped on every row of a check, so summing all rows would
-        # multiply it by the number of candidates. Count each check once.
-        seen: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            seen.setdefault(row.get("match_id") or row.get("match_row_id"), row)
+        """How many checks ran, and how many of them found their image.
+
+        Usage is stamped on every row of a check, so summing all rows would
+        multiply it by the number of candidates. The token and cost figures
+        therefore come off one row per `match_id` -- the rank 0 row, which every
+        check has -- while the counts come off all of them.
+        """
+        row = self.db.select_one(
+            f"""SELECT COUNT(*)                                           AS rows_total,
+                       COUNT(DISTINCT match_id)                           AS checks,
+                       COUNT(DISTINCT CASE WHEN is_primary = 1
+                                           THEN match_id END)             AS matched,
+                       COALESCE(SUM(candidate_image_id <> ''), 0)         AS candidates_considered,
+                       COALESCE(SUM(CASE WHEN candidate_rank = 0
+                                         THEN total_tokens ELSE 0 END), 0) AS total_tokens,
+                       COALESCE(SUM(CASE WHEN candidate_rank = 0
+                                         THEN cost_usd ELSE 0 END), 0)     AS total_cost_usd
+                FROM {MYSQL_TABLE}"""
+        ) or {}
+        checks = _as_int(row.get("checks"))
+        matched = _as_int(row.get("matched"))
         return {
-            "rows": len(rows),
-            "checks": len(checks),
-            "matched": len(matched),
-            "unmatched": len(checks) - len(matched),
-            "candidates_considered": sum(1 for row in rows if row.get("candidate_image_id")),
-            "total_tokens": sum(row.get("total_tokens") or 0 for row in seen.values()),
-            "total_cost_usd": round(sum(row.get("cost_usd") or 0.0 for row in seen.values()), 8),
+            "rows": _as_int(row.get("rows_total")),
+            "checks": checks,
+            "matched": matched,
+            "unmatched": checks - matched,
+            "candidates_considered": _as_int(row.get("candidates_considered")),
+            "total_tokens": _as_int(row.get("total_tokens")),
+            "total_cost_usd": round(_as_float(row.get("total_cost_usd")), 8),
         }
-
-    def to_csv(self) -> str:
-        """The whole log as CSV text, for download. Same dialect as the file."""
-        import io
-
-        buffer = io.StringIO()
-        writer = self._writer(buffer)
-        writer.writeheader()
-        with self._lock:
-            rows = list(self._ensure_loaded().values())
-        for row in rows:
-            writer.writerow({column: row.get(column, "") for column in MATCH_COLUMNS})
-        return buffer.getvalue()
 
 
 _match_records: Optional[MatchRecordStore] = None
@@ -497,9 +455,7 @@ _match_records: Optional[MatchRecordStore] = None
 def get_match_record_store() -> MatchRecordStore:
     global _match_records
     if _match_records is None:
-        from app.config import get_settings
-
-        _match_records = MatchRecordStore(get_settings().match_csv_path)
+        _match_records = MatchRecordStore()
     return _match_records
 
 

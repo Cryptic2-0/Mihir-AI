@@ -21,6 +21,10 @@ frontend/dist/
 test data/
 image_data/
 
+# The exported design project, worked from but not source: it is a binary that
+# diffs as one blob and would sit in history forever. See design/README.md.
+*.zip
+
 # Per-machine agent settings (settings.json is shared, .local is not)
 .claude/settings.local.json
 
