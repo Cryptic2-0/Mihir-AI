@@ -1,0 +1,790 @@
+/**
+ * The small pieces every screen is built out of.
+ *
+ * ─── The palette ─────────────────────────────────────────────────────────────
+ * Everything is drawn from the tokens in index.css, so there is one neutral scale
+ * and exactly two colours that mean something:
+ *
+ *   primary      the action to take, and the one thing on a screen worth finding
+ *   destructive  a genuine fault
+ *
+ * Nothing else gets a hue. A verdict is told apart by fill or weight, not by a new
+ * colour — the traffic-light badges this file used to carry put green, amber and red
+ * on the same table row, which made all three read as warnings and none of them
+ * mean anything. `bg-primary` follows whichever of the six palettes is selected,
+ * because ThemeContext writes `--primary` itself.
+ *
+ * ─── The shapes ──────────────────────────────────────────────────────────────
+ * These are the Buildyn CRM admin panel's, so a reviewer moving between Dealers and
+ * Match is looking at one product rather than two. Three rules carry most of it:
+ *
+ *   a card       white, 12px, lifted by a shadow off the grey page — not by a border
+ *   a control    8px, 32px tall; the one action a panel exists for is 40px
+ *   a rule       `border-divider` inside a card, `border-border` around a control
+ *
+ * The panel is roomier than these screens used to be — 24px inside a card, 20px
+ * between its rows — and the room is the point: the tables are dense enough that
+ * the chrome around them has to not be.
+ */
+import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
+
+// ─── Form controls ───────────────────────────────────────────────────────────
+// One height, one radius, one focus ring. `field` is the single-line control and
+// `area` the multi-line one; both are mono because everything typed into this app is
+// a URL, an id or a JSON object.
+const focusRing =
+  "outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40";
+
+// Split from the width on purpose. Tailwind resolves two utilities for the same
+// property by their order in the stylesheet, not by their order in the attribute, so
+// a caller cannot reliably override `w-full` by appending `w-[74px]` — it has to be
+// composed from a base that never set the width at all.
+// `bg-card`, not `bg-background`: the page ground is grey now, and a field drawn in
+// it would be a grey box inside a white card.
+const FIELD_BASE =
+  `h-8 px-2.5 rounded-md border border-input bg-card text-foreground ` +
+  `font-mono text-xs disabled:opacity-50 ${focusRing}`;
+
+export const fieldClass = `w-full ${FIELD_BASE}`;
+
+export const areaClass =
+  `w-full px-2.5 py-2 rounded-md border border-input bg-card text-foreground ` +
+  `font-mono text-[11px] leading-relaxed resize-y ${focusRing}`;
+
+/** Section label — the design's one label style. */
+export function Eyebrow({ children, className = "" }) {
+  return (
+    <p
+      className={`m-0 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground ${className}`}
+    >
+      {children}
+    </p>
+  );
+}
+
+export function Field({ label, hint, children, className = "" }) {
+  return (
+    <label className={`flex flex-col gap-1.5 min-w-0 flex-1 ${className}`}>
+      <Eyebrow>{label}</Eyebrow>
+      {children}
+      {hint && (
+        <span className="text-[11px] text-muted-foreground leading-relaxed">{hint}</span>
+      )}
+    </label>
+  );
+}
+
+export function Toggle({ label, note, checked, onChange, disabled }) {
+  return (
+    <label
+      className={`flex gap-2.5 items-start ${
+        disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer"
+      }`}
+    >
+      <input
+        type="checkbox"
+        checked={!!checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5"
+      />
+      <span className="flex flex-col gap-px">
+        <span className="text-xs">{label}</span>
+        {note && <span className="text-[11px] text-muted-foreground">{note}</span>}
+      </span>
+    </label>
+  );
+}
+
+/** A choice of a handful of values, on one row. The shadcn tab shape: a sunken
+ *  track, and the selected one lifted out of it by fill rather than by colour. */
+export function Segmented({ options, value, onChange, className = "" }) {
+  return (
+    <div className={`inline-flex gap-0.5 p-0.5 rounded-md bg-muted ${className}`}>
+      {options.map((option) => {
+        const on = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            onClick={() => onChange(option.value)}
+            className={`flex-1 h-7 px-3 inline-flex items-center justify-center rounded-sm text-xs font-medium whitespace-nowrap transition-colors ${
+              on ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function SearchInput({ value, onChange, placeholder, className = "w-44" }) {
+  return (
+    <input
+      type="search"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder}
+      className={`h-8 px-2.5 rounded-md border border-input bg-card text-foreground text-xs ${focusRing} ${className}`}
+    />
+  );
+}
+
+/**
+ * One number, set by dragging or by typing it.
+ *
+ * The box is what makes the control honest: a threshold argued over in the fourth
+ * decimal cannot be reached by dragging a 200px track, and a reviewer who has a
+ * figure in mind should be able to enter it rather than hunt for it. The slider is
+ * for the coarse move; the box is the value.
+ */
+export function Slider({ value, onChange, min = 0, max = 1, step = 0.01, disabled }) {
+  // Held only while the box is being typed in: a half-finished "0." is not a
+  // number, and clamping it on every keystroke would fight the typist.
+  const [typing, setTyping] = useState(null);
+
+  function clamped(raw) {
+    // An emptied box keeps the value it had. `Number("")` is 0, and for a
+    // threshold that is the one wrong answer: a bar of 0 admits everything.
+    if (String(raw).trim() === "") return value;
+    const number = Number(raw);
+    if (!Number.isFinite(number)) return value;
+    return Math.min(max, Math.max(min, number));
+  }
+
+  return (
+    <div className={`flex items-center gap-2.5 ${disabled ? "opacity-50" : ""}`}>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => {
+          setTyping(null);
+          onChange(Number(event.target.value));
+        }}
+        className="flex-1 min-w-0 accent-primary cursor-pointer"
+      />
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={typing ?? value}
+        disabled={disabled}
+        onChange={(event) => {
+          const raw = event.target.value;
+          setTyping(raw);
+          const number = Number(raw);
+          if (raw !== "" && Number.isFinite(number) && number >= min && number <= max) {
+            onChange(number);
+          }
+        }}
+        onBlur={(event) => {
+          onChange(clamped(event.target.value));
+          setTyping(null);
+        }}
+        className={`${FIELD_BASE} w-[74px] text-right tabular-nums`}
+      />
+    </div>
+  );
+}
+
+// ─── Buttons ─────────────────────────────────────────────────────────────────
+export function Spinner({ className = "w-3.5 h-3.5" }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      className={`animate-spin ${className}`}
+      aria-hidden="true"
+    >
+      <path d="M12 4a8 8 0 108 8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+const BTN_KINDS = {
+  primary: "bg-primary text-primary-foreground hover:bg-primary/90 border-transparent font-semibold",
+  secondary: "bg-card text-foreground border-border hover:bg-muted",
+  destructive: "bg-destructive text-white hover:bg-destructive/90 border-transparent font-semibold",
+};
+
+// Height, padding and type size come from `BTN_SIZES` rather than from the base, for
+// the same reason the field does: an appended `h-5` is not guaranteed to beat an `h-8`
+// already in the base, so the size is chosen rather than overridden.
+const BTN_BASE =
+  "inline-flex items-center justify-center gap-1.5 rounded-md border " +
+  "font-medium whitespace-nowrap transition-colors outline-none cursor-pointer " +
+  "focus-visible:ring-[3px] focus-visible:ring-ring/40 " +
+  "disabled:opacity-50 disabled:cursor-not-allowed";
+
+// `lg` is 40px because that is the height the panel gives the one action a card
+// exists for. `md` is the toolbar height, and matches the fields it sits beside.
+const BTN_SIZES = {
+  sm: "h-6 px-2.5 text-[11px]",
+  md: "h-8 px-3 text-xs",
+  lg: "h-10 px-4 text-sm",
+};
+
+export function Btn({
+  kind = "secondary",
+  size = "md",
+  busy,
+  disabled,
+  onClick,
+  title,
+  children,
+  className = "",
+  type = "button",
+}) {
+  return (
+    <button
+      type={type}
+      onClick={onClick}
+      disabled={disabled || busy}
+      title={title}
+      className={`${BTN_BASE} ${BTN_SIZES[size]} ${BTN_KINDS[kind]} ${className}`}
+    >
+      {busy && <Spinner />}
+      {children}
+    </button>
+  );
+}
+
+/** The one action a panel exists for: full width, at the bottom of it. */
+export function PrimaryButton({ children, onClick, busy, disabled, title }) {
+  return (
+    <Btn
+      kind="primary"
+      size="lg"
+      onClick={onClick}
+      busy={busy}
+      disabled={disabled}
+      title={title}
+      className="w-full"
+    >
+      {children}
+    </Btn>
+  );
+}
+
+/** A secondary action, optionally holding a state open — `active` is filled in the
+ *  primary rather than tinted, because it is the one thing that has been switched on. */
+export function GhostButton({ children, onClick, active, title, size = "md", className = "" }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      aria-pressed={active === undefined ? undefined : !!active}
+      className={`${BTN_BASE} ${BTN_SIZES[size]} ${
+        active
+          ? "bg-primary/10 text-primary border-primary/40"
+          : "bg-card text-foreground border-border hover:bg-muted"
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+// ─── Containers ──────────────────────────────────────────────────────────────
+/**
+ * A card, with an optional header row.
+ *
+ * `bodyless` hands the inside over to the caller — the three tables and the
+ * candidate rail draw their own full-bleed regions and cannot sit in a padded box.
+ */
+export function Section({
+  title,
+  aside,
+  children,
+  className = "",
+  /** Replaces the body's layout rather than being appended to it. An appended
+   *  `grid` fought the default `flex flex-col`, and which one won came down to
+   *  Tailwind's stylesheet order — the same trap as the button sizes above. */
+  bodyLayout = "flex flex-col gap-5",
+  bodyless,
+}) {
+  return (
+    <section
+      // The shadow is what lifts it off the grey page; the border is a hairline in
+      // the divider grey, which on the light ground is the ground's own colour and so
+      // reads as nothing. It is there for dark mode, where no shadow can be seen and
+      // the edge has to be drawn.
+      className={`bg-card text-card-foreground border border-divider rounded-lg shadow-sm min-w-0 ${className}`}
+    >
+      {(title || aside) && (
+        <div className="flex items-center justify-between gap-3 flex-wrap px-6 py-[18px] border-b border-divider">
+          {typeof title === "string" ? (
+            <h2 className="m-0 text-sm font-semibold text-foreground/85">{title}</h2>
+          ) : (
+            title
+          )}
+          {aside}
+        </div>
+      )}
+      {bodyless ? children : <div className={`p-6 ${bodyLayout}`}>{children}</div>}
+    </section>
+  );
+}
+
+/** The screen's name, its one-line description, and whatever the shell wants on the
+ *  right of the same row — which is the API pill. The panel gives this 24px and bold,
+ *  a step above anything inside a card. */
+export function PageHeading({ title, aside, children }) {
+  return (
+    <div className="flex items-center justify-between gap-4 flex-wrap">
+      <div className="flex items-baseline gap-3 flex-wrap min-w-0">
+        <h1 className="m-0 text-2xl font-bold tracking-tight leading-tight">{title}</h1>
+        <span className="text-xs text-muted-foreground">{children}</span>
+      </div>
+      {aside}
+    </div>
+  );
+}
+
+/** The route being called, next to the panel that calls it. */
+export function Endpoint({ children }) {
+  return <code className="font-mono text-[11px] text-muted-foreground">{children}</code>;
+}
+
+// ─── Badges and chips ────────────────────────────────────────────────────────
+const CHIP =
+  "inline-flex items-center gap-1 px-2 py-[3px] rounded-sm text-[10px] font-medium tracking-[0.04em]";
+
+/**
+ * A stored verdict, as a badge.
+ *
+ * `match` is the only solid one — it is the single fact worth finding on a list, and
+ * a filled pill finds it faster than a green one did. `no_match` is outlined because
+ * it is the ordinary outcome. Only a genuine fault still takes a colour.
+ */
+const SOLID = "bg-foreground text-card";
+const OUTLINE = "border border-border bg-card text-muted-foreground";
+const NEUTRAL = "bg-muted text-muted-foreground";
+const FAULT = "border border-destructive/30 bg-destructive/10 text-destructive";
+
+const BADGE_TONES = {
+  error: FAULT,
+  failed: FAULT,
+  match: SOLID,
+  success: SOLID,
+  // The ingest log's own vocabulary, drawn on the same three steps: a row that
+  // landed in the index is the fact worth finding, a row that was already there is
+  // ordinary, and a row that did not land is the only fault.
+  indexed: SOLID,
+  no_match: OUTLINE,
+  duplicate: NEUTRAL,
+  skipped: NEUTRAL,
+  partial: NEUTRAL,
+  disabled: NEUTRAL,
+};
+
+/** `word` decides the tone; the second argument decides the case. A stored verdict is
+ *  set in caps because it is a token, but a badge that spells out a sentence — "above
+ *  the 0.90 threshold" — is a sentence, and caps make it shout. */
+export function badgeClass(word, caps = true) {
+  const tone = BADGE_TONES[String(word).toLowerCase()] || NEUTRAL;
+  return `${CHIP} whitespace-nowrap font-semibold ${caps ? "uppercase" : ""} ${tone}`;
+}
+
+export function Badge({ word, children }) {
+  return (
+    <span className={badgeClass(word, children === undefined)}>
+      {children ?? String(word).replace(/_/g, " ")}
+    </span>
+  );
+}
+
+/** A pill of `label: value`, for the metadata under a headline number. */
+export function Chip({ label, children }) {
+  return (
+    <span className={`${CHIP} bg-muted text-muted-foreground`}>
+      <span>{label}</span>
+      <span className="font-mono text-foreground">{children}</span>
+    </span>
+  );
+}
+
+// ─── Numbers ─────────────────────────────────────────────────────────────────
+/**
+ * One measured number and what it is.
+ *
+ * `danger` is the only tone that takes a colour, and it takes it because a non-zero
+ * failure count is the one number on these rows that is a fault rather than a fact.
+ */
+const STAT_SIZES = { md: "text-xl", lg: "text-[28px]" };
+
+export function Stat({ label, value, note, tone = "default", size = "md" }) {
+  const danger = tone === "danger";
+  return (
+    <div
+      // A tile is a card, so it is drawn like one — the same white, radius and lift as
+      // every other. What used to set it apart was a border; on a grey page it is the
+      // shadow that does.
+      className={`bg-card border rounded-lg shadow-sm px-6 py-5 min-w-0 flex flex-col gap-1 ${
+        danger ? "border-destructive/30" : "border-divider"
+      }`}
+    >
+      <Eyebrow className={danger ? "text-destructive" : ""}>{label}</Eyebrow>
+      <span
+        className={`font-mono tabular-nums font-bold leading-tight tracking-tight ${
+          STAT_SIZES[size] || STAT_SIZES.md
+        } ${danger ? "text-destructive" : tone === "muted" ? "text-muted-foreground" : ""}`}
+      >
+        {value}
+      </span>
+      {note && <span className="text-[11px] text-muted-foreground">{note}</span>}
+    </div>
+  );
+}
+
+/** The row of tiles. `size` is set here rather than on each tile because it is a
+ *  property of the row — the eight-tile corpus report reads at one size, the
+ *  five-tile run counters at another, and no row mixes the two. */
+export function StatRow({ children, min = "150px", size = "md" }) {
+  return (
+    <div
+      className="grid gap-5"
+      style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${min}, 1fr))` }}
+    >
+      {Children.map(children, (child) =>
+        isValidElement(child) && size !== "md" ? cloneElement(child, { size }) : child
+      )}
+    </div>
+  );
+}
+
+/** One share of a whole: a label, a percentage and a bar. */
+export function MixBar({ label, share, value, mono }) {
+  const pct = `${Math.round((share || 0) * 100)}%`;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={`text-xs text-muted-foreground ${mono ? "font-mono" : ""}`}>{label}</span>
+        <span className="font-mono tabular-nums text-xs font-medium text-foreground">
+          {value ?? pct}
+        </span>
+      </div>
+      <div className="h-2 rounded-full bg-muted overflow-hidden">
+        <div className="h-full rounded-full bg-primary" style={{ width: pct }} />
+      </div>
+    </div>
+  );
+}
+
+export function Progress({ value }) {
+  return (
+    <div className="h-1 bg-muted overflow-hidden">
+      <div
+        className="h-full bg-primary transition-[width] duration-150 ease-linear"
+        style={{ width: `${value}%` }}
+      />
+    </div>
+  );
+}
+
+// ─── Banners ─────────────────────────────────────────────────────────────────
+/**
+ * A bordered box and nothing else.
+ *
+ * `ok` and `warn` are deliberately neutral: they report something that happened or
+ * something to note — both need to be read, neither needs to be alarming — and the
+ * one box that IS alarming stays red so it cannot be confused with them.
+ *
+ * `flag` is the fourth, and the panel is specific about it: the possible-duplicate
+ * banner is tinted in the accent rather than in red. A duplicate is not a fault — it
+ * is the answer the screen was asked for — so it takes the colour that means "this is
+ * the thing you came to find" and not the one that means "something broke".
+ */
+export function Notice({ tone = "bad", children }) {
+  if (!children) return null;
+  const tones = {
+    ok: "border-divider bg-muted text-muted-foreground",
+    warn: "border-divider bg-muted text-foreground",
+    flag: "border-primary/30 bg-primary/8 text-primary",
+    bad: "border-destructive/30 bg-destructive/5 text-destructive",
+  };
+  return (
+    <div
+      className={`border rounded-lg px-4 py-3 text-xs leading-relaxed ${tones[tone] || tones.bad}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+// ─── Images ──────────────────────────────────────────────────────────────────
+/** A turn of `degrees` folded back into 0–360, so 450 and -270 are both 90. */
+export function turn(degrees) {
+  return (((Number(degrees) || 0) % 360) + 360) % 360;
+}
+
+/**
+ * The largest `natural` that still fits inside `frame` once turned by `degrees`.
+ *
+ * `object-contain` only knows about the upright box, so a turned image would spill
+ * out of the frame and be clipped. The rotated bounding box of a w×h image is
+ * (w·|cos| + h·|sin|) wide and (w·|sin| + h·|cos|) tall; the smaller of the two
+ * ratios is the scale that keeps the whole photograph on screen.
+ */
+function fitTurned(natural, frame, degrees) {
+  const radians = (degrees * Math.PI) / 180;
+  const sin = Math.abs(Math.sin(radians));
+  const cos = Math.abs(Math.cos(radians));
+  const scale = Math.min(
+    frame.width / (natural.width * cos + natural.height * sin),
+    frame.height / (natural.width * sin + natural.height * cos)
+  );
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+  return { width: natural.width * scale, height: natural.height * scale };
+}
+
+export function ImageFrame({
+  src,
+  alt,
+  tag,
+  ratio = "3/4",
+  maxHeight = "300px",
+  className = "rounded-lg",
+  rotation = 0,
+}) {
+  const frameRef = useRef(null);
+  const [frame, setFrame] = useState(null);
+  const [natural, setNatural] = useState(null);
+
+  useEffect(() => {
+    const node = frameRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const box = entry.contentRect;
+      if (box.width > 0 && box.height > 0) setFrame({ width: box.width, height: box.height });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // A new image has its own proportions; the old ones would size it wrongly.
+  useEffect(() => setNatural(null), [src]);
+
+  const degrees = turn(rotation);
+  const fitted = degrees && frame && natural ? fitTurned(natural, frame, degrees) : null;
+
+  return (
+    <div
+      ref={frameRef}
+      className={`relative flex items-center justify-center overflow-hidden border border-border bg-subtle text-muted-foreground ${className}`}
+      style={{ aspectRatio: ratio, maxHeight }}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt={alt || ""}
+          onLoad={(event) =>
+            setNatural({
+              width: event.target.naturalWidth || 1,
+              height: event.target.naturalHeight || 1,
+            })
+          }
+          // The whole frame, never a crop: two selfies compared side by side have
+          // to be the same size on the same ground, or the comparison is between
+          // two framings rather than two photographs.
+          className={fitted ? "block" : "block w-full h-full object-contain"}
+          style={
+            fitted
+              ? {
+                  width: `${fitted.width}px`,
+                  height: `${fitted.height}px`,
+                  transform: `rotate(${degrees}deg)`,
+                }
+              : undefined
+          }
+        />
+      ) : (
+        <svg viewBox="0 0 90 120" width="100%" height="100%" role="img" aria-label={alt || "No image"}>
+          <rect width="90" height="120" fill="currentColor" opacity="0.06" />
+          <circle cx="45" cy="44" r="16" fill="currentColor" opacity="0.22" />
+          <path d="M13 108c0-19 14-30 32-30s32 11 32 30z" fill="currentColor" opacity="0.22" />
+        </svg>
+      )}
+      {tag && (
+        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-sm bg-black/55 text-white text-[10px] font-medium tracking-wide">
+          {tag}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* Two jobs, two controls -- which is how every photo tool splits this, and the
+   reason a single 360° knob was the wrong instrument for either.
+
+   *Orienting* a sideways photograph is a quarter turn: four possible answers, so it
+   is two buttons, not a continuous range. *Straightening* one is a couple of degrees
+   either way, so it is a bounded track read against tick marks. Both Lightroom and
+   Apple Photos bound the straighten range to ±45°, and Google Photos to the same in
+   1° steps; none of the three offers a knob. */
+const FINE_RANGE = 45;
+// Release the thumb this close to level and it goes level -- Apple's magnetic snap.
+// Without it the track can only ever land near zero, never on it.
+const SNAP_DEGREES = 1.5;
+
+/* Feather's rotate-cw / rotate-ccw (MIT). Drawn rather than typed: ↺ and ↻ are
+   font-dependent, and in the app's stack they render thin and off-baseline. */
+const ROTATE_LEFT_PATH = "M3.51 15a9 9 0 1 0 2.13-9.36L1 10";
+const ROTATE_RIGHT_PATH = "M20.49 15a9 9 0 1 1-2.12-9.36L23 10";
+
+const ICON_BTN =
+  "inline-flex items-center justify-center rounded-sm border-none bg-transparent " +
+  "text-muted-foreground enabled:cursor-pointer enabled:hover:bg-card " +
+  "enabled:hover:text-foreground disabled:cursor-default";
+
+function RotateIcon({ left }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points={left ? "1 4 1 10 7 10" : "23 4 23 10 17 10"} />
+      <path d={left ? ROTATE_LEFT_PATH : ROTATE_RIGHT_PATH} />
+    </svg>
+  );
+}
+
+function QuarterButton({ left, onClick, disabled }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={left ? "Quarter turn left" : "Quarter turn right"}
+      aria-label={left ? "Rotate 90 degrees left" : "Rotate 90 degrees right"}
+      className={`${ICON_BTN} w-6 h-6 shrink-0 p-0`}
+    >
+      <RotateIcon left={left} />
+    </button>
+  );
+}
+
+/**
+ * Turn one image without touching what is stored.
+ *
+ * A selfie taken sideways is still the same photograph, and the corpus keeps the
+ * bytes it was given -- so this is a viewing control only. Nothing here is sent
+ * anywhere and nothing re-runs the match.
+ *
+ * `value` is the whole rotation in degrees; the quarter turns and the fine track are
+ * two ways into the same number, decomposed on the way in and recombined on the way
+ * out.
+ */
+export function RotateControl({ value = 0, onChange, disabled }) {
+  // Held only while the readout is being typed in, for the same reason as Slider's
+  // box: a half-finished "-1" is not yet an angle.
+  const [typing, setTyping] = useState(null);
+
+  const degrees = turn(value);
+  const quarters = Math.round(degrees / 90); // 0-4; 4 folds back to upright
+  // What is left after the nearest quarter turn: the tilt, in (-45, 45].
+  const fine = Number((degrees - quarters * 90).toFixed(1));
+  const rotated = Math.abs(degrees) > 0.05;
+
+  function setFine(next) {
+    onChange(turn(quarters * 90 + (Math.abs(next) <= SNAP_DEGREES ? 0 : next)));
+  }
+
+  function commitTyped(raw) {
+    // The degree sign the box prints is stripped back off, so what it shows can be
+    // edited in place. Tested on the stripped text, not the raw: "abc" strips to "",
+    // and `Number("")` is 0 -- which would read as "set upright".
+    const digits = String(raw).replace(/[^\d.+-]/g, "");
+    const number = Number(digits);
+    setTyping(null);
+    if (digits !== "" && Number.isFinite(number)) onChange(turn(number));
+  }
+
+  return (
+    <div
+      // Wraps rather than overflows. Its parts have a hard floor of about 240px — two
+      // quarter-turn buttons, a track, a typeable readout and a reset — and a panel
+      // narrower than that used to push the control out of its own card.
+      className={`flex flex-wrap items-center gap-2 min-h-8 px-2 py-1 rounded-md border border-border bg-subtle ${
+        disabled ? "opacity-50" : ""
+      }`}
+    >
+      <QuarterButton left onClick={() => onChange(turn(degrees - 90))} disabled={disabled} />
+      <QuarterButton onClick={() => onChange(turn(degrees + 90))} disabled={disabled} />
+
+      <div className="w-px h-4 bg-border" />
+
+      {/* The straighten track. Ticks every 5°, and a taller one at level. */}
+      <div className="relative flex-1 min-w-[48px] h-6">
+        <div aria-hidden="true" className="fine-ticks absolute left-0 right-0 top-2 h-2" />
+        <div
+          aria-hidden="true"
+          className="absolute left-1/2 top-[3px] -ml-px w-px h-[18px] bg-muted-foreground/55"
+        />
+        <input
+          type="range"
+          className="fine-range"
+          min={-FINE_RANGE}
+          max={FINE_RANGE}
+          step={0.5}
+          value={fine}
+          disabled={disabled}
+          onChange={(event) => setFine(Number(event.target.value))}
+          title={`Straighten · ±${FINE_RANGE}°`}
+          aria-label="Straighten"
+          aria-valuetext={`${fine} degrees off the nearest quarter turn`}
+        />
+      </div>
+
+      {/* Typeable, like Lightroom's: an angle argued over cannot always be dragged
+          to, and the whole rotation is the number worth showing. */}
+      <input
+        type="text"
+        inputMode="decimal"
+        value={typing ?? `${Number(degrees.toFixed(1))}°`}
+        disabled={disabled}
+        onChange={(event) => setTyping(event.target.value)}
+        onBlur={(event) => commitTyped(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") setTyping(null);
+        }}
+        title="The whole rotation. Type one to set it."
+        aria-label="Rotation in degrees"
+        className={`w-[52px] shrink-0 h-[22px] px-1 rounded-sm border border-transparent bg-transparent
+          text-right font-mono tabular-nums text-[11px]
+          enabled:hover:border-border enabled:hover:bg-card
+          focus:border-border focus:bg-card outline-none
+          ${rotated ? "text-primary" : "text-muted-foreground"}`}
+      />
+
+      <button
+        type="button"
+        onClick={() => onChange(0)}
+        disabled={disabled}
+        title="Back to upright"
+        // Held rather than unmounted, so nothing shifts when it appears.
+        className={`${ICON_BTN} h-[22px] px-1.5 text-[11px] ${rotated ? "visible" : "invisible"}`}
+      >
+        reset
+      </button>
+    </div>
+  );
+}

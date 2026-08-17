@@ -3,76 +3,56 @@
  *
  * It carries three rules that are easy to get wrong somewhere else:
  *
- * 1. **A null is an em dash, never a blank cell.** A field the stored record
- *    has no value for was skipped, not disagreed with, and a blank reads as
- *    the second. `fmt` does this; the styling here only greys it.
- * 2. **The query row is pinned and never sorted.** It is the thing every other
- *    row is being compared against, so it stays at the top whatever column the
- *    reviewer sorts by.
- * 3. **A difference is marked on the cell, not coloured in.** An inset rule in
- *    the accent, because red already means "duplicate" everywhere else in this
- *    app and a red cell that only meant "different" would say the wrong thing.
+ * 1. **A null is an em dash, never a blank cell.** A field the stored record has no
+ *    value for was skipped, not disagreed with, and a blank reads as the second.
+ *    `fmt` does this; the styling here only greys it.
+ * 2. **The query row is pinned and never sorted.** It is the thing every other row is
+ *    being compared against, so it stays at the top whatever column the reviewer
+ *    sorts by.
+ * 3. **A difference is marked on the cell, not coloured in.** An inset rule in the
+ *    primary — the app has one accent and this is it, so a differing field is found
+ *    the same way every other "look here" is found.
  */
-import { badgeStyle } from "./Bits.jsx";
+import { badgeClass } from "./ui.jsx";
 import { fmt, same } from "../lib/format.js";
-import { MONO } from "../theme.js";
 
 const RIGHT_KINDS = new Set(["num", "score", "rank"]);
 
-function cellStyle(kind, pinned) {
-  const style = {
-    height: "34px",
-    padding: "0 12px",
-    borderBottom: "1px solid var(--vv-border)",
-    color: "var(--vv-text)",
-    verticalAlign: "middle",
-    maxWidth: "320px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-  };
-  if (RIGHT_KINDS.has(kind)) {
-    style.textAlign = "right";
-    style.fontFamily = MONO;
-    style.fontVariantNumeric = "tabular-nums";
-  }
-  if (kind === "id" || kind === "date") {
-    style.fontFamily = MONO;
-    style.color = "var(--vv-muted)";
-  }
-  if (kind === "bool") {
-    style.textAlign = "center";
-    style.color = "var(--vv-muted)";
-  }
-  if (pinned) {
-    style.position = "sticky";
-    style.left = 0;
-    style.zIndex = 1;
-    style.background = "var(--vv-surface)";
-    style.borderRight = "1px solid var(--vv-border)";
-  }
-  return style;
+// 44px rows under a 54px header, which is the panel's table. The rules between them
+// are `border-divider`, not `border-border`: at 55 columns the darker grey turns the
+// table into a drawn grid, and what a reviewer is scanning is the numbers.
+const CELL_BASE =
+  "h-11 px-4 border-b border-divider align-middle max-w-80 overflow-hidden text-ellipsis";
+
+function align(kind) {
+  if (RIGHT_KINDS.has(kind)) return "text-right";
+  if (kind === "bool") return "text-center";
+  return "text-left";
 }
 
-function headStyle(kind, pinned, active) {
-  return {
-    position: "sticky",
-    top: 0,
-    zIndex: pinned ? 3 : 2,
-    background: "var(--vv-sunken)",
-    borderBottom: "1px solid var(--vv-border-strong)",
-    padding: "5px 12px",
-    height: "44px",
-    textAlign: RIGHT_KINDS.has(kind) ? "right" : kind === "bool" ? "center" : "left",
-    fontSize: "11px",
-    fontWeight: 600,
-    letterSpacing: ".01em",
-    color: active ? "var(--vv-accent)" : "var(--vv-text)",
-    cursor: "pointer",
-    userSelect: "none",
-    whiteSpace: "nowrap",
-    verticalAlign: "bottom",
-    ...(pinned ? { left: 0, borderRight: "1px solid var(--vv-border)" } : {}),
-  };
+function cellClass(kind, pinned, rowFill) {
+  const parts = [CELL_BASE, align(kind)];
+  if (RIGHT_KINDS.has(kind)) parts.push("font-mono tabular-nums");
+  if (kind === "id" || kind === "date") parts.push("font-mono text-muted-foreground");
+  if (kind === "bool") parts.push("text-muted-foreground");
+  // The pinned column scrolls under nothing, so it needs an opaque fill of its own --
+  // otherwise the cells it passes show through it. It takes the ROW's fill, chosen
+  // once by the caller: two `bg-*` utilities on one cell are resolved by their order
+  // in the stylesheet rather than in the attribute, so `bg-card` here and
+  // `bg-primary/10` appended by the caller is a coin toss over which one paints.
+  if (pinned) parts.push(`sticky left-0 z-[1] border-r border-divider ${rowFill || "bg-card"}`);
+  return parts;
+}
+
+function headClass(kind, pinned, active) {
+  const parts = [
+    "sticky top-0 h-[54px] px-4 py-2.5 bg-subtle border-b border-divider align-bottom",
+    "text-[11px] font-medium whitespace-nowrap cursor-pointer select-none",
+    align(kind),
+    pinned ? "z-[3] left-0 border-r border-divider" : "z-[2]",
+    active ? "text-foreground" : "text-muted-foreground",
+  ];
+  return parts.join(" ");
 }
 
 /** Sort a copy of `rows`. Nulls sink, whichever direction is asked for. */
@@ -120,19 +100,8 @@ export default function DataTable({
   const all = queryRow ? [queryRow, ...body] : body;
 
   return (
-    <div
-      className="vv-scroll"
-      style={{ overflow: "auto", maxHeight, borderRadius: "0 0 10px 10px" }}
-    >
-      <table
-        style={{
-          width: "100%",
-          borderCollapse: "separate",
-          borderSpacing: 0,
-          fontSize: "12px",
-          whiteSpace: "nowrap",
-        }}
-      >
+    <div className="scroll-thin overflow-auto rounded-b-lg" style={{ maxHeight }}>
+      <table className="w-full border-separate border-spacing-0 text-[13px] whitespace-nowrap">
         <thead>
           <tr>
             {columns.map((column, index) => {
@@ -144,36 +113,25 @@ export default function DataTable({
                   key={name}
                   title={name}
                   onClick={onSort ? () => onSort(name) : undefined}
-                  style={headStyle(kind, index === 0, active)}
+                  className={headClass(kind, index === 0, active)}
                 >
                   <span
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "1px",
-                      alignItems: RIGHT_KINDS.has(kind)
-                        ? "flex-end"
+                    className={`flex flex-col gap-px ${
+                      RIGHT_KINDS.has(kind)
+                        ? "items-end"
                         : kind === "bool"
-                          ? "center"
-                          : "flex-start",
-                    }}
+                          ? "items-center"
+                          : "items-start"
+                    }`}
                   >
                     <span>
                       {label || name}
                       {arrow}
                     </span>
-                    {/* The stored field name under the human label, so the
-                        column a reviewer is reading and the field an engineer
-                        would grep for are the same thing on screen. */}
-                    <span
-                      style={{
-                        fontFamily: MONO,
-                        fontSize: "9.5px",
-                        fontWeight: 400,
-                        color: "var(--vv-faint)",
-                        letterSpacing: 0,
-                      }}
-                    >
+                    {/* The stored field name under the human label, so the column a
+                        reviewer is reading and the field an engineer would grep for
+                        are the same thing on screen. */}
+                    <span className="font-mono text-[9.5px] font-normal tracking-normal text-muted-foreground/70">
                       {name}
                     </span>
                   </span>
@@ -187,12 +145,7 @@ export default function DataTable({
             <tr>
               <td
                 colSpan={columns.length}
-                style={{
-                  padding: "28px 16px",
-                  textAlign: "center",
-                  color: "var(--vv-faint)",
-                  borderBottom: "1px solid var(--vv-border)",
-                }}
+                className="px-4 py-7 text-center text-muted-foreground border-b border-divider"
               >
                 {emptyMessage}
               </td>
@@ -204,41 +157,43 @@ export default function DataTable({
             return (
               <tr
                 key={rowKey ? rowKey(row, rowIndex) : rowIndex}
-                className={clickable ? "vv-row-selectable" : undefined}
                 onClick={clickable ? () => onSelectRow(row) : undefined}
+                className={clickable ? "cursor-pointer hover:[&>td]:bg-subtle" : undefined}
               >
                 {columns.map((column, columnIndex) => {
                   const [name, kind] = column;
                   const raw = row[name];
-                  const isBadge = kind === "badge" && raw !== null && raw !== undefined && raw !== "";
-                  const style = cellStyle(kind, columnIndex === 0);
-
-                  if (clickable) style.cursor = "pointer";
-                  if (isQuery) {
-                    style.background = "var(--vv-sunken)";
-                    style.fontWeight = 500;
-                    style.borderBottom = "2px solid var(--vv-border-strong)";
-                  } else if (row.__selected) {
-                    style.background = "var(--vv-accent-subtle)";
-                  }
-                  if (
+                  const isBadge =
+                    kind === "badge" && raw !== null && raw !== undefined && raw !== "";
+                  // Decided once for the whole row, so the pinned column and the cells
+                  // scrolling behind it always agree.
+                  const rowFill = isQuery ? "bg-subtle" : row.__selected ? "bg-primary/10" : "";
+                  const classes = cellClass(kind, columnIndex === 0, rowFill);
+                  const differs =
                     diffAgainst &&
                     !isQuery &&
                     diffAgainst[name] !== undefined &&
-                    !same(raw, diffAgainst[name])
-                  ) {
-                    style.boxShadow = "inset 2px 0 0 var(--vv-accent)";
-                    style.color = "var(--vv-text)";
-                    style.fontWeight = 500;
+                    !same(raw, diffAgainst[name]);
+
+                  if (columnIndex !== 0 && rowFill) classes.push(rowFill);
+                  if (isQuery) {
+                    classes.push("font-medium border-b-2 border-b-muted-foreground/30");
+                  }
+                  if (differs) {
+                    classes.push("shadow-[inset_2px_0_0_var(--primary)] font-medium text-foreground");
                   }
                   if ((raw === null || raw === undefined || raw === "") && !isBadge) {
-                    style.color = "var(--vv-faint)";
+                    classes.push("text-muted-foreground");
                   }
 
                   return (
-                    <td key={name} style={style} title={isBadge ? String(raw) : fmt(raw, kind)}>
+                    <td
+                      key={name}
+                      className={classes.join(" ")}
+                      title={isBadge ? String(raw) : fmt(raw, kind)}
+                    >
                       {isBadge ? (
-                        <span style={badgeStyle(raw)}>{String(raw).replace(/_/g, " ")}</span>
+                        <span className={badgeClass(raw)}>{String(raw).replace(/_/g, " ")}</span>
                       ) : (
                         <span>{fmt(raw, kind)}</span>
                       )}

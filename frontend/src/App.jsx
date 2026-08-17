@@ -1,10 +1,24 @@
 /**
- * The shell: header, four screens, footer.
+ * The shell: the CRM admin panel's rail, four screens, a footer.
  *
- * The API base lives here rather than in a module constant because it is
- * editable in the header — a reviewer pointing this at a staging box should
- * not have to rebuild anything. Every page takes it as a prop, and the pill
- * next to the box says whether anything answered.
+ * The rail is `md:sticky` and in flow, so it reserves its own 16rem column and the
+ * content is a flex sibling rather than something offset by a margin — the same
+ * mechanism the panel uses. Below `md` the rail flips to `fixed` and becomes a
+ * drawer, which is why the content column carries a `md:hidden` bar with the toggle.
+ *
+ * `min-w-0` on the content column is load-bearing, not tidiness. The column is a
+ * ROW-flex item now, so its automatic minimum size resolves to its min-content — and
+ * History's twelve-column table has a min-content of ~1,900px. Without it that table
+ * widens the whole page instead of scrolling inside its own box, and the rail gets
+ * squeezed off screen. It is the one line that has to be right.
+ *
+ * The heading is drawn here rather than by each screen, which is the panel's shape:
+ * one title row per page, with the section's status on the right of it. A screen that
+ * drew its own would put the pill in four places and let the four drift apart.
+ *
+ * The API base lives here rather than in a module constant because it is editable in
+ * the rail — a reviewer pointing this at a staging box should not have to rebuild
+ * anything. Every page takes it as a prop.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -12,17 +26,47 @@ import CorpusPage from "./pages/CorpusPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IngestPage from "./pages/IngestPage.jsx";
 import MatchPage from "./pages/MatchPage.jsx";
+import Sidebar, { Icon } from "./components/Sidebar.jsx";
+import { PageHeading } from "./components/ui.jsx";
 import { DEFAULT_BASE, getStats } from "./api.js";
-import { DEFAULT_THEME, MONO, THEMES, themeById, themeVars } from "./theme.js";
-
-const SCREENS = [
-  { id: "ingest", label: "Ingest" },
-  { id: "match", label: "Match" },
-  { id: "history", label: "History" },
-  { id: "corpus", label: "Corpus" },
-];
 
 const STORAGE_KEY = "vv.prefs";
+
+/** Each screen's name and its one line. Held together so the four read as one set. */
+const SCREENS = {
+  match: ["Match", "The closest images the corpus already holds, nearest first."],
+  history: [
+    "Match history",
+    "Every check that has run. A match writes nothing to the index, so this log is the only record it happened.",
+  ],
+  ingest: ["Ingest", "Embed images and write them to the corpus."],
+  corpus: ["Corpus", "What the index holds, and what putting it there cost."],
+};
+
+/**
+ * Whether the fraud API is answering, as the panel's status pill.
+ *
+ * Green here is not a third brand colour — it is the panel's own live indicator, and
+ * it means one thing only: something is on the other end of the address in the rail.
+ * A palette switch does not touch it, because "the server answered" is not a matter
+ * of taste. Offline takes the destructive red for the same reason: it is a fault.
+ */
+function StatusPill({ live, offline, label }) {
+  const tone = offline
+    ? "bg-destructive/10 text-destructive"
+    : live
+      ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
+      : "bg-muted text-muted-foreground";
+  const dot = offline ? "bg-destructive" : live ? "bg-emerald-500" : "bg-muted-foreground";
+  return (
+    <span
+      className={`inline-flex items-center gap-2 h-7 px-2.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${tone}`}
+    >
+      <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />
+      {live ? "Fraud API live" : `Fraud API ${label}`}
+    </span>
+  );
+}
 
 function loadPrefs() {
   try {
@@ -34,28 +78,31 @@ function loadPrefs() {
 
 export default function App() {
   const saved = useRef(loadPrefs()).current;
-  const [theme, setTheme] = useState(saved.theme || DEFAULT_THEME);
   const [screen, setScreen] = useState("match");
   const [baseUrl, setBaseUrl] = useState(saved.baseUrl || DEFAULT_BASE);
   const [connection, setConnection] = useState("checking");
+  const [navOpen, setNavOpen] = useState(false);
 
-  // A match run on one screen has to show up in the history on another, and a
-  // fresh ingest has to move the corpus counters. Bumping this is how a screen
-  // says "the server state changed" without any of them importing each other.
+  // A match run on one screen has to show up in the history on another, and a fresh
+  // ingest has to move the corpus counters. Bumping this is how a screen says "the
+  // server state changed" without any of them importing each other.
   const [revision, setRevision] = useState(0);
   const changed = useCallback(() => setRevision((n) => n + 1), []);
 
-  // Carried between screens: clicking a row in the history reopens that check
-  // on the Match screen, which means handing it a URL to start from.
+  // Carried between screens: clicking a row in the history reopens that check on the
+  // Match screen, which means handing it a URL to start from.
   const [handoff, setHandoff] = useState(null);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme, baseUrl }));
-  }, [theme, baseUrl]);
+    // Spread what was loaded rather than replacing it. This key is shared, and
+    // stringifying `{ baseUrl }` alone would silently drop anything else stored under
+    // it the next time a keystroke fired this.
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, baseUrl }));
+  }, [baseUrl, saved]);
 
   useEffect(() => {
-    // Debounced, because this fires on every keystroke in the base-URL box and
-    // each one would otherwise be a request to a host that is still half-typed.
+    // Debounced, because this fires on every keystroke in the base-URL box and each
+    // one would otherwise be a request to a host that is still half-typed.
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setConnection("checking");
@@ -70,241 +117,96 @@ export default function App() {
   }, [baseUrl, revision]);
 
   const live = connection === "live";
-  const connectionLabel =
-    connection === "checking" ? "checking…" : live ? "live" : "no API";
+  const offline = connection === "offline";
+  const connectionLabel = connection === "checking" ? "checking…" : live ? "live" : "no API";
+
+  const closeNav = useCallback(() => setNavOpen(false), []);
+
+  const navigate = useCallback((next) => {
+    setScreen(next);
+    setNavOpen(false);
+  }, []);
 
   const openMatch = useCallback((url) => {
+    // The timestamp is load-bearing: MatchPage's effect keys on object identity, so a
+    // plain URL string would fail to re-open the same row twice.
     setHandoff({ url, at: Date.now() });
     setScreen("match");
   }, []);
 
   const shared = { baseUrl, live, onChanged: changed, revision };
+  const [title, blurb] = SCREENS[screen];
 
   return (
-    <div style={themeVars(theme)}>
-      <div
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          flexDirection: "column",
-          background: "var(--vv-bg)",
-          color: "var(--vv-text)",
-          fontSize: "13px",
-        }}
-      >
-        <header
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "12px 16px",
-            flexWrap: "wrap",
-            minHeight: "52px",
-            padding: "8px 20px",
-            borderBottom: "1px solid var(--vv-border)",
-            background: "var(--vv-surface)",
-            position: "sticky",
-            top: 0,
-            zIndex: 20,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              fontWeight: 600,
-              letterSpacing: "-.01em",
-              whiteSpace: "nowrap",
-              flex: "none",
-            }}
+    <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground">
+      <Sidebar
+        screen={screen}
+        onNavigate={navigate}
+        open={navOpen}
+        onClose={closeNav}
+        baseUrl={baseUrl}
+        onBaseUrl={setBaseUrl}
+        connectionLabel={connectionLabel}
+        offline={offline}
+        live={live}
+      />
+
+      {/* min-w-0 — see the note at the top of this file. */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Only below md, where the rail is off-canvas. Above it the rail holds
+            everything this bar would, so there is no desktop top bar at all. */}
+        <div className="md:hidden sticky top-0 z-20 flex items-center gap-3 h-13 px-4 bg-card border-b border-border">
+          <button
+            type="button"
+            onClick={() => setNavOpen(true)}
+            aria-label="Open navigation"
+            aria-expanded={navOpen}
+            className="w-8 h-8 -ml-1.5 grid place-items-center rounded-md p-0 cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
           >
+            <Icon name="menu" className="w-5 h-5" />
+          </button>
+          <span className="flex items-center gap-2 font-bold tracking-tight whitespace-nowrap min-w-0">
             <span
+              className="grid place-items-center rounded-md px-2 py-1 text-[11px] font-bold text-primary-foreground shrink-0"
               style={{
-                width: "22px",
-                height: "22px",
-                borderRadius: "4px",
-                background: "var(--vv-accent)",
-                color: "var(--vv-accent-fg)",
-                display: "grid",
-                placeItems: "center",
-                fontSize: "11px",
-                fontWeight: 600,
+                background: "linear-gradient(135deg, var(--primary) 0%, var(--ring) 100%)",
               }}
             >
-              VV
+              AG
             </span>
-            Visit Verification
-          </div>
-
-          <nav
-            className="vv-scroll"
-            style={{ display: "flex", gap: "2px", marginLeft: "8px", minWidth: 0, overflowX: "auto" }}
+            <span className="text-sm truncate">Visit Verification</span>
+          </span>
+          <span
+            className={`ml-auto shrink-0 inline-flex items-center h-[22px] px-2 rounded-sm text-[10px] font-medium tracking-wide whitespace-nowrap ${
+              offline ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"
+            }`}
           >
-            {SCREENS.map((entry) => {
-              const on = entry.id === screen;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  onClick={() => setScreen(entry.id)}
-                  style={{
-                    height: "32px",
-                    padding: "0 12px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    borderRadius: "999px",
-                    border: `1px solid ${on ? "var(--vv-accent-border)" : "transparent"}`,
-                    background: on ? "var(--vv-accent-subtle)" : "transparent",
-                    color: on ? "var(--vv-accent)" : "var(--vv-muted)",
-                    fontSize: "13px",
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {entry.label}
-                </button>
-              );
-            })}
-          </nav>
+            {connectionLabel}
+          </span>
+        </div>
 
-          <span style={{ flex: 1 }} />
-
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: "0 1 auto" }}>
-            <span
-              style={{
-                fontSize: "11px",
-                color: "var(--vv-faint)",
-                textTransform: "uppercase",
-                letterSpacing: ".06em",
-                flex: "none",
-              }}
-            >
-              API
-            </span>
-            <input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              spellCheck="false"
-              placeholder="http://localhost:8000"
-              style={{
-                height: "26px",
-                flex: "0 1 190px",
-                minWidth: "110px",
-                padding: "0 8px",
-                borderRadius: "6px",
-                border: "1px solid var(--vv-border-strong)",
-                background: "var(--vv-surface)",
-                color: "var(--vv-text)",
-                fontFamily: MONO,
-                fontSize: "11px",
-              }}
-            />
-            <span
-              title={live ? "The API answered /api/v1/stats" : "Nothing answered at this address"}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "5px",
-                height: "22px",
-                padding: "0 9px",
-                borderRadius: "999px",
-                fontSize: "11px",
-                fontWeight: 500,
-                whiteSpace: "nowrap",
-                background: live ? "var(--vv-ok-bg)" : "var(--vv-sunken)",
-                border: `1px solid ${live ? "var(--vv-ok-border)" : "var(--vv-border)"}`,
-                color: live ? "var(--vv-ok)" : "var(--vv-faint)",
-              }}
-            >
-              {connectionLabel}
-            </span>
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              paddingLeft: "12px",
-              borderLeft: "1px solid var(--vv-border)",
-              flex: "none",
-            }}
+        {/* 32/36, which is the panel's page inset, and a 28px rhythm between the
+            heading and whatever the screen puts under it. */}
+        <main className="flex-1 min-w-0 w-full py-8 px-5 sm:px-9 flex flex-col gap-7">
+          <PageHeading
+            title={title}
+            aside={<StatusPill live={live} offline={offline} label={connectionLabel} />}
           >
-            {THEMES.map((entry) => {
-              const on = entry.id === theme;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  title={entry.title}
-                  aria-label={entry.title}
-                  onClick={() => setTheme(entry.id)}
-                  style={{
-                    width: "26px",
-                    height: "26px",
-                    display: "grid",
-                    placeItems: "center",
-                    borderRadius: "999px",
-                    cursor: "pointer",
-                    padding: 0,
-                    background: on ? "var(--vv-sunken)" : "transparent",
-                    border: `1px solid ${on ? "var(--vv-border-strong)" : "transparent"}`,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: "13px",
-                      height: "13px",
-                      borderRadius: "999px",
-                      display: "block",
-                      background: entry.v.accent,
-                      boxShadow: `inset 0 0 0 3px ${entry.v.bg}, 0 0 0 1px ${entry.v.borderStrong}`,
-                    }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-        </header>
+            {blurb}
+          </PageHeading>
 
-        <main
-          style={{
-            flex: 1,
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "16px",
-            maxWidth: "1680px",
-            width: "100%",
-            margin: "0 auto",
-          }}
-        >
           {screen === "ingest" && <IngestPage {...shared} />}
           {screen === "match" && <MatchPage {...shared} handoff={handoff} />}
           {screen === "history" && <HistoryPage {...shared} onOpenMatch={openMatch} />}
           {screen === "corpus" && <CorpusPage {...shared} />}
         </main>
 
-        <footer
-          style={{
-            padding: "14px 20px",
-            borderTop: "1px solid var(--vv-border)",
-            background: "var(--vv-surface)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "16px",
-            flexWrap: "wrap",
-          }}
-        >
-          <span style={{ fontSize: "11px", color: "var(--vv-faint)" }}>
-            Similarity is reported, not judged. This screen shows what the corpus holds that looks
-            closest; the call on what that means is yours.
+        <footer className="flex items-center justify-between flex-wrap gap-4 px-5 sm:px-9 py-4 bg-card border-t border-border">
+          <span className="text-[11px] text-muted-foreground max-w-[90ch] text-pretty">
+            Similarity is reported, not judged. This screen shows what the corpus holds that
+            looks closest; the call on what that means is yours.
           </span>
-          <span style={{ fontSize: "11px", color: "var(--vv-faint)", fontFamily: MONO }}>
-            {themeById(theme).name} · {connectionLabel}
-          </span>
+          <span className="text-[11px] text-muted-foreground font-mono">{connectionLabel}</span>
         </footer>
       </div>
     </div>

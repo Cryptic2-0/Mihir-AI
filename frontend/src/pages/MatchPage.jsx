@@ -1,46 +1,38 @@
 /**
  * Match: the closest images the corpus already holds, nearest first.
  *
- * The screen reports a similarity; it does not return a verdict. `/main/match`
- * will say whether the top candidate cleared the threshold, and that is shown
- * as a badge — but the headline number is the score, the table lists every
- * candidate, and what any of it means is the reviewer's call.
+ * The screen reports a similarity; it does not return a verdict. `/main/match` will
+ * say whether the top candidate cleared the threshold, and that is shown as a badge —
+ * but the headline number is the score, the table lists every candidate, and what any
+ * of it means is the reviewer's call.
  *
  * The metafield table is the argument. Every one of the 55 fields
- * `app/core/image_fields.py` reads is available as a column; the first row is
- * the query, pinned; and a value that differs from the query's is marked, not
- * recoloured, because red already means "duplicate" everywhere else here.
+ * `app/core/image_fields.py` reads is available as a column; the first row is the
+ * query, pinned; and a value that differs from the query's is marked, not recoloured.
  */
 import { useEffect, useMemo, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
-  AREA_STYLE,
+  Badge,
   Chip,
-  DownloadButton,
   Endpoint,
+  Eyebrow,
   Field,
   GhostButton,
   ImageFrame,
   Notice,
-  PageHeading,
   PrimaryButton,
   RotateControl,
   Section,
   Segmented,
   Slider,
   Toggle,
-  badgeStyle,
-} from "../components/Bits.jsx";
-import { matchesCsvUrl, runMatch } from "../api.js";
-import {
-  ALL_COLUMNS,
-  DEFAULT_COLUMNS,
-  GROUPS,
-  IDENTITY_COLUMNS,
-} from "../lib/fields.js";
+  areaClass,
+} from "../components/ui.jsx";
+import { runMatch } from "../api.js";
+import { ALL_COLUMNS, DEFAULT_COLUMNS, GROUPS, IDENTITY_COLUMNS } from "../lib/fields.js";
 import { count, dayOnly, same, shortUrl, usd } from "../lib/format.js";
-import { MONO } from "../theme.js";
 
 const ALT_CHOICES = [3, 5, 10, 20].map((n) => ({ value: n, label: String(n) }));
 
@@ -98,8 +90,8 @@ function queryRowFrom(result) {
 export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [url, setUrl] = useState("");
   const [alternatives, setAlternatives] = useState(5);
-  // MATCH_PRIMARY_THRESHOLD's own default. Sent on every run, so the bar the
-  // server decided on and the bar this screen shows are never two numbers.
+  // MATCH_PRIMARY_THRESHOLD's own default. Sent on every run, so the bar the server
+  // decided on and the bar this screen shows are never two numbers.
   const [threshold, setThreshold] = useState(0.9);
   const [filterMeta, setFilterMeta] = useState("{}");
   const [compareScene, setCompareScene] = useState(true);
@@ -110,8 +102,8 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [result, setResult] = useState(null);
   const [selected, setSelected] = useState(0);
 
-  // How far each side-by-side panel is turned. A viewing control: the corpus
-  // keeps the bytes it was given, and nothing here re-runs the match.
+  // How far each side-by-side panel is turned. A viewing control: the corpus keeps
+  // the bytes it was given, and nothing here re-runs the match.
   const [queryRotation, setQueryRotation] = useState(0);
   const [candidateRotation, setCandidateRotation] = useState(0);
 
@@ -151,8 +143,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
         (column) =>
           IDENTITY_COLUMNS.includes(column[0]) ||
           candidates.some(
-            (row) =>
-              queryRow[column[0]] !== undefined && !same(row[column[0]], queryRow[column[0]])
+            (row) => queryRow[column[0]] !== undefined && !same(row[column[0]], queryRow[column[0]])
           )
       );
     }
@@ -191,13 +182,12 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const best = candidates[0] || null;
   const bestScore = result?.best_score ?? best?.image_score ?? null;
 
-  // Read live against the field rather than against `result.threshold`, so
-  // moving the slider re-answers the question without paying for a second
-  // check. `staleBar` is what keeps that honest: the run itself was decided at
-  // whatever bar was sent, and the badge below still reports that one.
+  // Read live against the field rather than against `result.threshold`, so moving the
+  // slider re-answers the question without paying for a second check. `staleBar` is
+  // what keeps that honest: the run itself was decided at whatever bar was sent, and
+  // the badge below still reports that one.
   const duplicate = bestScore !== null && bestScore >= threshold;
-  const staleBar =
-    result?.threshold !== undefined && Math.abs(result.threshold - threshold) > 1e-9;
+  const staleBar = result?.threshold !== undefined && Math.abs(result.threshold - threshold) > 1e-9;
 
   const closeness =
     bestScore === null
@@ -211,19 +201,13 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             : "not particularly like";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      <PageHeading title="Match">
-        The closest images the corpus already holds, nearest first.
-      </PageHeading>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(300px, 340px) minmax(0, 1fr)",
-          gap: "16px",
-          alignItems: "start",
-        }}
-      >
+    <div className="flex flex-col gap-6">
+      {/* The panel splits this screen at 1280 and gives the query column 340–380. `xl:`
+          is that breakpoint, and it is a breakpoint rather than an `auto-fit` track
+          because a breakpoint measures the VIEWPORT and the rail takes 16rem of it. At
+          lg (1024) the content box would be 728px, and a 340px query column leaves 388
+          for a 55-column table — too narrow to be worth splitting. */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(340px,380px)_minmax(0,1fr)] gap-6 items-start">
         <Section title="Query" aside={<Endpoint>POST /main/match</Endpoint>}>
           <ImageFrame
             src={url.trim() || null}
@@ -240,12 +224,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               rows={3}
               spellCheck="false"
               placeholder="https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/…"
-              style={AREA_STYLE}
+              className={areaClass}
             />
           </Field>
 
           <Field label="How many closest to show">
-            <Segmented options={ALT_CHOICES} value={alternatives} onChange={setAlternatives} />
+            <Segmented
+              options={ALT_CHOICES}
+              value={alternatives}
+              onChange={setAlternatives}
+              className="w-full"
+            />
           </Field>
 
           <Field
@@ -254,6 +243,14 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           >
             <Slider value={threshold} onChange={setThreshold} min={0} max={1} step={0.01} />
           </Field>
+
+          {/* Everything above this line is what a check needs; everything below it is
+              what a check can be given. The panel draws the split as a labelled rule
+              rather than as a second card, because the two halves are one form. */}
+          <span className="flex items-center gap-3 mt-1">
+            <Eyebrow className="text-muted-foreground/70">Advanced</Eyebrow>
+            <span className="flex-1 h-px bg-divider" />
+          </span>
 
           <Field
             label="filter_metadata — optional JSON"
@@ -264,7 +261,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               onChange={(event) => setFilterMeta(event.target.value)}
               rows={2}
               spellCheck="false"
-              style={AREA_STYLE}
+              className={areaClass}
             />
           </Field>
 
@@ -289,7 +286,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           >
             {running ? "Searching…" : "Find closest matches"}
           </PrimaryButton>
-          <span style={{ fontSize: "11px", color: "var(--vv-faint)", textAlign: "center" }}>
+          <span className="text-[11px] text-muted-foreground text-center">
             {compareScene
               ? "~$0.0005 · one generateContent + one embedContent"
               : "~$0.0002 · one embedContent"}
@@ -297,10 +294,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           {error && <Notice>{error}</Notice>}
         </Section>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+        <div className="flex flex-col gap-6 min-w-0">
           {duplicate && (
-            <Notice tone="warn">
-              <strong>Possible duplicate.</strong>{" "}
+            <Notice tone="flag">
+              <strong className="font-semibold">Possible duplicate.</strong>{" "}
               {best?.candidate_image_id} scored {bestScore.toFixed(4)}, at or above the{" "}
               {threshold.toFixed(2)} threshold — it was ingested{" "}
               {dayOnly(best?.candidate_ingested_at)}.
@@ -309,55 +306,27 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             </Notice>
           )}
 
-          <Section
-            bodyless
-            style={{
-              padding: "16px",
-              display: "flex",
-              alignItems: "center",
-              gap: "20px",
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: 500,
-                  textTransform: "uppercase",
-                  letterSpacing: ".06em",
-                  color: "var(--vv-faint)",
-                }}
-              >
-                Closest similarity
-              </span>
-              <span
-                style={{
-                  fontFamily: MONO,
-                  fontVariantNumeric: "tabular-nums",
-                  fontSize: "34px",
-                  fontWeight: 600,
-                  lineHeight: 1.05,
-                  letterSpacing: "-.02em",
-                }}
-              >
+          <Section bodyless className="p-7 flex items-center gap-8 flex-wrap">
+            <div className="flex flex-col gap-0.5">
+              <Eyebrow>Closest similarity</Eyebrow>
+              <span className="font-mono tabular-nums text-[32px] font-bold leading-none tracking-tight">
                 {bestScore === null ? "—" : bestScore.toFixed(4)}
               </span>
             </div>
-            <div style={{ width: "1px", alignSelf: "stretch", background: "var(--vv-border)" }} />
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: "220px", flex: 1 }}>
-              <p style={{ margin: 0, color: "var(--vv-muted)", lineHeight: 1.55, maxWidth: "70ch" }}>
+            <div className="w-px self-stretch bg-divider max-sm:hidden" />
+            <div className="flex flex-col gap-2 flex-1 basis-[220px] min-w-0">
+              <p className="m-0 text-xs text-muted-foreground leading-relaxed max-w-[70ch] text-pretty">
                 {result
                   ? `The closest image in the corpus is ${closeness} this one — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)}. ${Math.max(candidates.length - 1, 0)} further candidate(s) are listed below, best first.`
                   : "Give a link and press the button. Nothing is added to the corpus unless you ask for it."}
               </p>
-              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              <div className="flex gap-1.5 flex-wrap">
                 {result?.primary_match_found !== undefined && (
-                  <span style={badgeStyle(result.primary_match_found ? "match" : "no_match")}>
+                  <Badge word={result.primary_match_found ? "match" : "no_match"}>
                     {result.primary_match_found
                       ? `above the ${result.threshold?.toFixed(2)} threshold`
                       : `below the ${result.threshold?.toFixed(2)} threshold`}
-                  </span>
+                  </Badge>
                 )}
                 <Chip label="match_id">{result?.match_id || "—"}</Chip>
                 <Chip label="ranked_by">{result?.ranked_by || "—"}</Chip>
@@ -370,11 +339,13 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           <Section
             title="Side by side"
             aside={
-              <span style={{ fontSize: "11px", color: "var(--vv-faint)" }}>
+              <span className="text-[11px] text-muted-foreground">
                 same size, same ground, no crop — turning is a viewing control
               </span>
             }
-            bodyStyle={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}
+            // Stacks below sm. The pair never used to stack at all, which left each
+            // panel ~132px on a phone — narrower than RotateControl can draw itself.
+            bodyLayout="grid grid-cols-1 sm:grid-cols-2 gap-6"
           >
             {[
               {
@@ -396,27 +367,12 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                 onRotate: setCandidateRotation,
               },
             ].map((panel, index) => (
-              <div key={index} style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }}>
+              <div key={index} className="flex flex-col gap-2 min-w-0">
                 <ImageFrame src={panel.src} alt={panel.tag} tag={panel.tag} rotation={panel.rotation} />
-                <RotateControl
-                  value={panel.rotation}
-                  onChange={panel.onRotate}
-                  disabled={!panel.src}
-                />
-                <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-                  <span style={{ fontFamily: MONO, fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {panel.id || "—"}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: "11px",
-                      color: "var(--vv-faint)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {panel.meta}
-                  </span>
+                <RotateControl value={panel.rotation} onChange={panel.onRotate} disabled={!panel.src} />
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="font-mono text-[11px] truncate">{panel.id || "—"}</span>
+                  <span className="text-[11px] text-muted-foreground truncate">{panel.meta}</span>
                 </div>
               </div>
             ))}
@@ -425,22 +381,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           <Section
             bodyless
             title={
-              <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
-                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>Closest matches</h2>
-                <span style={{ fontSize: "12px", color: "var(--vv-muted)" }}>
+              <div className="flex items-baseline gap-2.5 flex-wrap">
+                <h2 className="m-0 text-sm font-semibold text-foreground/85">Closest matches</h2>
+                <span className="text-xs text-muted-foreground">
                   pick one to compare against the query
                 </span>
               </div>
             }
           >
-            <div
-              className="vv-scroll"
-              style={{ padding: "16px", display: "flex", gap: "12px", overflowX: "auto" }}
-            >
+            <div className="scroll-thin flex gap-4 p-6 overflow-x-auto">
               {candidates.length === 0 && (
-                <span style={{ color: "var(--vv-faint)", fontSize: "12px" }}>
-                  No candidates yet.
-                </span>
+                <span className="text-xs text-muted-foreground">No candidates yet.</span>
               )}
               {candidates.map((candidate, index) => {
                 const on = index === selected;
@@ -450,109 +401,45 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                     type="button"
                     onClick={() => setSelected(index)}
                     title={candidate.source_url || ""}
-                    style={{
-                      flex: "0 0 132px",
-                      width: "132px",
-                      minWidth: 0,
-                      overflow: "hidden",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                      textAlign: "left",
-                      padding: "8px",
-                      borderRadius: "10px",
-                      cursor: "pointer",
-                      background: on ? "var(--vv-accent-subtle)" : "var(--vv-surface)",
-                      border: `1px solid ${on ? "var(--vv-accent)" : "var(--vv-border)"}`,
-                      boxShadow: on ? "var(--vv-shadow-md)" : "none",
-                      color: "var(--vv-text)",
-                    }}
+                    className={`shrink-0 w-[152px] min-w-0 overflow-hidden flex flex-col gap-1.5 text-left p-2 rounded-lg border cursor-pointer transition-colors ${
+                      on
+                        ? "bg-primary/10 border-primary"
+                        : "bg-card border-border hover:border-muted-foreground/40"
+                    }`}
                   >
-                    <div style={{ position: "relative" }}>
-                      <ImageFrame src={candidate.__url} alt="" radius="6px" maxHeight="none" />
+                    <div className="relative">
+                      <ImageFrame src={candidate.__url} alt="" className="rounded-sm" maxHeight="none" />
+                      {/* Rank 1 is the only one filled: it is the fact the rail exists
+                          to surface, and a fill finds it without a second colour. */}
                       <span
-                        style={{
-                          position: "absolute",
-                          top: "6px",
-                          left: "6px",
-                          padding: "2px 7px",
-                          borderRadius: "999px",
-                          background: index === 0 ? "var(--vv-accent)" : "var(--vv-scrim)",
-                          color: "#fff",
-                          fontSize: "9.5px",
-                          fontWeight: 600,
-                          letterSpacing: ".06em",
-                        }}
+                        className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9.5px] font-semibold tracking-wide ${
+                          index === 0
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-black/55 text-white"
+                        }`}
                       >
                         {index === 0 ? "CLOSEST" : `#${index + 1}`}
                       </span>
                     </div>
-                    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "6px" }}>
-                      <span
-                        style={{
-                          fontFamily: MONO,
-                          fontVariantNumeric: "tabular-nums",
-                          fontSize: "16px",
-                          fontWeight: 600,
-                          letterSpacing: "-.01em",
-                        }}
-                      >
+                    <div className="flex items-baseline justify-between gap-1.5">
+                      <span className="font-mono tabular-nums text-base font-bold tracking-tight">
                         {candidate.image_score?.toFixed(3)}
                       </span>
-                      <span
-                        style={{
-                          fontSize: "10px",
-                          color: "var(--vv-faint)",
-                          textTransform: "uppercase",
-                          letterSpacing: ".05em",
-                        }}
-                      >
+                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
                         similar
                       </span>
                     </div>
-                    <div
-                      style={{
-                        height: "4px",
-                        borderRadius: "999px",
-                        background: "var(--vv-sunken)",
-                        overflow: "hidden",
-                      }}
-                    >
+                    <div className="h-1 rounded-full bg-muted overflow-hidden">
                       <div
-                        style={{
-                          height: "100%",
-                          width: `${((candidate.image_score || 0) * 100).toFixed(1)}%`,
-                          background: "var(--vv-accent)",
-                          borderRadius: "999px",
-                        }}
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${((candidate.image_score || 0) * 100).toFixed(1)}%` }}
                       />
                     </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "1px", minWidth: 0, overflow: "hidden" }}>
-                      <span
-                        style={{
-                          display: "block",
-                          maxWidth: "100%",
-                          fontFamily: MONO,
-                          fontSize: "10px",
-                          color: "var(--vv-muted)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                    <div className="flex flex-col gap-px min-w-0 overflow-hidden">
+                      <span className="block max-w-full font-mono text-[10px] text-muted-foreground truncate">
                         {candidate.candidate_image_id}
                       </span>
-                      <span
-                        style={{
-                          display: "block",
-                          maxWidth: "100%",
-                          fontSize: "10px",
-                          color: "var(--vv-faint)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
+                      <span className="block max-w-full text-[10px] text-muted-foreground truncate">
                         {dayOnly(candidate.candidate_ingested_at)}
                       </span>
                     </div>
@@ -561,80 +448,44 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               })}
             </div>
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "12px",
-                padding: "10px 16px",
-                borderTop: "1px solid var(--vv-border)",
-                borderBottom: "1px solid var(--vv-border)",
-                background: "var(--vv-sunken)",
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-                <span
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: ".06em",
-                    color: "var(--vv-muted)",
-                  }}
-                >
-                  Metafields
-                </span>
-                <label style={{ display: "flex", alignItems: "center", gap: "7px", cursor: "pointer", fontSize: "12px", color: "var(--vv-muted)" }}>
-                  <input type="checkbox" checked={diffOnly} onChange={(event) => setDiffOnly(event.target.checked)} />
+            <div className="flex items-center justify-between gap-3 flex-wrap px-6 py-3.5 bg-subtle border-y border-divider">
+              <div className="flex items-center gap-3.5 flex-wrap">
+                <Eyebrow>Metafields</Eyebrow>
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={diffOnly}
+                    onChange={(event) => setDiffOnly(event.target.checked)}
+                  />
                   Only fields that differ from the query
                 </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "7px", cursor: "pointer", fontSize: "12px", color: "var(--vv-muted)" }}>
-                  <input type="checkbox" checked={markDiff} onChange={(event) => setMarkDiff(event.target.checked)} />
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={markDiff}
+                    onChange={(event) => setMarkDiff(event.target.checked)}
+                  />
                   Mark differences
                 </label>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "11px", color: "var(--vv-faint)", fontFamily: MONO }}>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-mono text-[11px] text-muted-foreground">
                   {columns.length} of {ALL_COLUMNS.length} fields
                 </span>
                 <GhostButton active={pickerOpen} onClick={() => setPickerOpen((open) => !open)}>
                   Choose fields
                 </GhostButton>
-                <DownloadButton href={matchesCsvUrl(baseUrl)}>CSV</DownloadButton>
               </div>
             </div>
 
             {pickerOpen && (
-              <div
-                className="vv-scroll"
-                style={{
-                  padding: "16px",
-                  borderBottom: "1px solid var(--vv-border)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "14px",
-                  maxHeight: "320px",
-                  overflow: "auto",
-                }}
-              >
+              <div className="scroll-thin flex flex-col gap-3.5 p-6 max-h-80 overflow-auto border-b border-divider">
                 {GROUPS.map(([id, label, groupColumns]) => (
-                  <div key={id} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          letterSpacing: ".06em",
-                          color: "var(--vv-muted)",
-                        }}
-                      >
-                        {label}
-                      </span>
+                  <div key={id} className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-2">
+                      <Eyebrow>{label}</Eyebrow>
                       <GhostButton
-                        style={{ height: "20px", padding: "0 7px", borderRadius: "999px", fontSize: "11px" }}
+                        size="sm"
                         onClick={() =>
                           setVisibleColumns((current) =>
                             Array.from(new Set(current.concat(groupColumns.map((c) => c[0]))))
@@ -644,7 +495,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                         all
                       </GhostButton>
                       <GhostButton
-                        style={{ height: "20px", padding: "0 7px", borderRadius: "999px", fontSize: "11px" }}
+                        size="sm"
                         onClick={() =>
                           setVisibleColumns((current) =>
                             current.filter((name) => !groupColumns.some((c) => c[0] === name))
@@ -654,7 +505,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                         none
                       </GhostButton>
                     </div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                    <div className="flex flex-wrap gap-1.5">
                       {groupColumns.map(([name, , columnLabel]) => {
                         const on = visibleColumns.includes(name);
                         return (
@@ -662,21 +513,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                             key={name}
                             type="button"
                             title={name}
+                            aria-pressed={on}
                             onClick={() =>
                               setVisibleColumns((current) =>
                                 on ? current.filter((c) => c !== name) : current.concat([name])
                               )
                             }
-                            style={{
-                              height: "26px",
-                              padding: "0 10px",
-                              borderRadius: "999px",
-                              cursor: "pointer",
-                              fontSize: "11.5px",
-                              background: on ? "var(--vv-accent-subtle)" : "var(--vv-surface)",
-                              border: `1px solid ${on ? "var(--vv-accent-border)" : "var(--vv-border)"}`,
-                              color: on ? "var(--vv-accent)" : "var(--vv-muted)",
-                            }}
+                            className={`h-6 px-2.5 rounded-md border text-[11px] cursor-pointer transition-colors ${
+                              on
+                                ? "bg-primary/10 border-primary/40 text-primary"
+                                : "bg-card border-border text-muted-foreground hover:bg-muted"
+                            }`}
                           >
                             {columnLabel || name}
                           </button>
@@ -700,15 +547,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               emptyMessage="Run a match to fill this in."
             />
 
-            <div
-              style={{
-                padding: "10px 16px",
-                borderTop: "1px solid var(--vv-border)",
-                fontSize: "11px",
-                color: "var(--vv-faint)",
-                lineHeight: 1.55,
-              }}
-            >
+            <div className="px-6 py-3.5 border-t border-divider text-[11px] text-muted-foreground leading-relaxed">
               The first row is the query. A null is drawn as an em dash, never as a blank cell — a
               field the stored record has no value for is skipped rather than counted against the
               match.

@@ -2,28 +2,24 @@
  * Ingest: put images into the corpus, and read back what it cost.
  *
  * Two modes over one panel of options. "Ingest all" reads
- * `dealerhistory.selfieimage_s3` through the API's own visit-database route;
- * "Ingest single" posts one link. Both land in the same URL log, which is what
- * the table underneath shows.
+ * `dealerhistory.selfieimage_s3` through the API's own visit-database route; "Ingest
+ * single" posts one link. Both land in the same URL log, which is what the table
+ * underneath shows.
  *
  * The estimate above the button is not this screen's arithmetic. It comes from
- * `GET /main/db/links`, which prices the window with the same code the ceiling
- * then enforces — so the number shown before the button and the number spent
- * after it cannot drift apart.
+ * `GET /main/db/links`, which prices the window with the same code the ceiling then
+ * enforces — so the number shown before the button and the number spent after it
+ * cannot drift apart.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
-  AREA_STYLE,
   Chip,
-  DownloadButton,
   Endpoint,
+  Eyebrow,
   Field,
-  INPUT_STYLE,
-  LABEL_STYLE,
   Notice,
-  PageHeading,
   PrimaryButton,
   Progress,
   SearchInput,
@@ -32,8 +28,10 @@ import {
   Stat,
   StatRow,
   Toggle,
-} from "../components/Bits.jsx";
-import { getDbLinks, getUrls, runDbIngest, runIngest, urlsCsvUrl } from "../api.js";
+  areaClass,
+  fieldClass,
+} from "../components/ui.jsx";
+import { getDbLinks, getUrls, runDbIngest, runIngest } from "../api.js";
 import { URL_COLUMNS } from "../lib/fields.js";
 import { count, usd } from "../lib/format.js";
 
@@ -64,8 +62,8 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
   const [singleId, setSingleId] = useState("");
   const [singleMeta, setSingleMeta] = useState('{"post_user": "", "dealer_id": ""}');
 
-  // The options, shared by both modes. `reset` is only offered on the batch
-  // path — emptying the index to add one image is never what anyone meant.
+  // The options, shared by both modes. `reset` is only offered on the batch path —
+  // emptying the index to add one image is never what anyone meant.
   const [withScene, setWithScene] = useState(true);
   const [storeFiles, setStoreFiles] = useState(false);
   const [dryRun, setDryRun] = useState(false);
@@ -139,11 +137,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
 
   const batchSize = mode === "all" ? (window_ ? window_.selected : Number(limit) || 0) : 1;
   const perImage = window_?.cost_per_image_usd;
-  const estimate = window_
-    ? window_.expected_cost_usd
-    : perImage
-      ? perImage * batchSize
-      : null;
+  const estimate = window_ ? window_.expected_cost_usd : perImage ? perImage * batchSize : null;
 
   function startTicking() {
     setProgress(4);
@@ -168,12 +162,12 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
     setOutcome(null);
 
     if (reset && mode === "all" && !dryRun) {
-      // Deliberately a browser confirm and deliberately typed, not clicked.
-      // This empties both Pinecone namespaces and cannot be undone; a checkbox
-      // that was ticked three fields ago is not consent.
+      // Deliberately a browser confirm and deliberately typed, not clicked. This
+      // empties both Pinecone namespaces and cannot be undone; a checkbox that was
+      // ticked three fields ago is not consent.
       const typed = window.prompt(
-        "This permanently deletes every vector in both namespaces. The CSV logs are " +
-          "not touched. Type DELETE to proceed."
+        "This permanently deletes every vector in both namespaces. The URL and match " +
+          "logs are not touched. Type DELETE to proceed."
       );
       if (typed !== "DELETE") {
         setError("Reset cancelled — nothing was deleted and nothing was ingested.");
@@ -243,38 +237,30 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
     mode === "all" && window_ && Number(maxCost) > 0 && window_.worst_case_cost_usd > Number(maxCost);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      <PageHeading title="Ingest">Embed images and write them to the corpus.</PageHeading>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(320px, 380px) minmax(0, 1fr)",
-          gap: "16px",
-          alignItems: "start",
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+    <div className="flex flex-col gap-6">
+      {/* `xl:` not `lg:` — see the note on the same grid in MatchPage. */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(340px,380px)_minmax(0,1fr)] gap-6 items-start">
+        <div className="flex flex-col gap-4">
           <Section
             title="Source"
             aside={<Endpoint>{mode === "all" ? "POST /main/db/ingest" : "POST /main/ingest"}</Endpoint>}
           >
-            <Segmented options={MODES} value={mode} onChange={setMode} />
+            <Segmented options={MODES} value={mode} onChange={setMode} className="w-full" />
 
             {mode === "all" ? (
               <>
-                <p style={{ margin: 0, fontSize: "12px", color: "var(--vv-muted)", lineHeight: 1.55 }}>
-                  Reads <code style={{ fontFamily: "inherit" }}>dealerhistory.selfieimage_s3</code>{" "}
-                  from the visits DB, newest first, and posts the links in batches.
+                <p className="m-0 text-xs text-muted-foreground leading-relaxed">
+                  Reads <code className="font-mono">dealerhistory.selfieimage_s3</code> from the
+                  visits DB, newest first, and posts the links in batches.
                 </p>
 
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div className="flex gap-2">
                   <Field label="From date">
                     <input
                       type="date"
                       value={dateFrom}
                       onChange={(event) => setDateFrom(event.target.value)}
-                      style={INPUT_STYLE}
+                      className={fieldClass}
                     />
                   </Field>
                   <Field label="To date">
@@ -282,7 +268,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                       type="date"
                       value={dateTo}
                       onChange={(event) => setDateTo(event.target.value)}
-                      style={INPUT_STYLE}
+                      className={fieldClass}
                     />
                   </Field>
                 </div>
@@ -293,18 +279,18 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                     onChange={(event) => setPostUser(event.target.value)}
                     placeholder="all users"
                     spellCheck="false"
-                    style={INPUT_STYLE}
+                    className={fieldClass}
                   />
                 </Field>
 
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div className="flex gap-2">
                   <Field label="limit">
                     <input
                       type="number"
                       min="1"
                       value={limit}
                       onChange={(event) => setLimit(Number(event.target.value))}
-                      style={INPUT_STYLE}
+                      className={`${fieldClass} tabular-nums`}
                     />
                   </Field>
                   <Field label="max-cost $">
@@ -314,7 +300,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                       min="0"
                       value={maxCost}
                       onChange={(event) => setMaxCost(Number(event.target.value))}
-                      style={INPUT_STYLE}
+                      className={`${fieldClass} tabular-nums`}
                     />
                   </Field>
                   <Field label="concurrency">
@@ -324,34 +310,14 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                       max="64"
                       value={concurrency}
                       onChange={(event) => setConcurrency(Number(event.target.value))}
-                      style={INPUT_STYLE}
+                      className={`${fieldClass} tabular-nums`}
                     />
                   </Field>
                 </div>
 
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "8px",
-                    padding: "10px 12px",
-                    background: "var(--vv-sunken)",
-                    border: "1px solid var(--vv-border)",
-                    borderRadius: "8px",
-                  }}
-                >
-                  <span style={{ fontSize: "12px", color: "var(--vv-muted)" }}>
-                    Links matching this window
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
-                      fontVariantNumeric: "tabular-nums",
-                      fontSize: "13px",
-                      fontWeight: 600,
-                    }}
-                  >
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-md border border-border bg-subtle">
+                  <span className="text-xs text-muted-foreground">Links matching this window</span>
+                  <span className="font-mono tabular-nums text-[13px] font-semibold">
                     {window_ ? count(window_.total) : "—"}
                   </span>
                 </div>
@@ -360,17 +326,14 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
               </>
             ) : (
               <>
-                <Field
-                  label="Image URL"
-                  hint="One link. The bytes are not kept — the URL is the copy."
-                >
+                <Field label="Image URL" hint="One link. The bytes are not kept — the URL is the copy.">
                   <textarea
                     value={singleUrl}
                     onChange={(event) => setSingleUrl(event.target.value)}
                     rows={3}
                     spellCheck="false"
                     placeholder="https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/…"
-                    style={AREA_STYLE}
+                    className={areaClass}
                   />
                 </Field>
                 <Field label="image_id — optional">
@@ -379,7 +342,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                     onChange={(event) => setSingleId(event.target.value)}
                     placeholder="hash of its own bytes"
                     spellCheck="false"
-                    style={INPUT_STYLE}
+                    className={fieldClass}
                   />
                 </Field>
                 <Field label="metadata — JSON object">
@@ -388,7 +351,7 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
                     onChange={(event) => setSingleMeta(event.target.value)}
                     rows={3}
                     spellCheck="false"
-                    style={AREA_STYLE}
+                    className={areaClass}
                   />
                 </Field>
               </>
@@ -427,22 +390,14 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
             />
           </Section>
 
-          <Section bodyless style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={LABEL_STYLE}>Estimated cost</span>
-              <span
-                style={{
-                  fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
-                  fontVariantNumeric: "tabular-nums",
-                  fontSize: "19px",
-                  fontWeight: 600,
-                  letterSpacing: "-.02em",
-                }}
-              >
+          <Section bodyless className="p-6 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between">
+              <Eyebrow>Estimated cost</Eyebrow>
+              <span className="font-mono tabular-nums text-xl font-bold tracking-tight">
                 {dryRun ? "$0.0000" : estimate === null ? "—" : usd(estimate)}
               </span>
             </div>
-            <span style={{ fontSize: "11px", color: "var(--vv-faint)", lineHeight: 1.5 }}>
+            <span className="text-[11px] text-muted-foreground leading-relaxed">
               {perImage
                 ? `${count(batchSize)} image${batchSize === 1 ? "" : "s"} × ${usd(perImage, 6)} measured` +
                   (withScene ? " · vision output is ~67% of it" : " · vector only, no vision call")
@@ -460,20 +415,26 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
             </PrimaryButton>
             {error && <Notice>{error}</Notice>}
             {outcome?.message && (
-              <Notice tone={outcome.dry_run ? "warn" : outcome.total_failed ? "warn" : "ok"}>
+              <Notice tone={outcome.dry_run || outcome.total_failed ? "warn" : "ok"}>
                 {outcome.message}
               </Notice>
             )}
           </Section>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
-          {/* Counted by the server over the whole log, not by this screen over
-              the 1,000 rows it happens to be holding. */}
-          <StatRow>
+        <div className="flex flex-col gap-6 min-w-0">
+          {/* Counted by the server over the whole log, not by this screen over the
+              1,000 rows it happens to be holding. */}
+          {/* 150px, not the panel's 170: this row sits in the narrower of the two
+              columns, and at 170 the fifth tile is orphaned onto its own line. */}
+          <StatRow min="150px">
             <Stat label="Processed" value={count(totals?.urls ?? rows.length)} />
-            <Stat label="Indexed" value={count(totals?.indexed ?? 0)} tone="--vv-ok" />
-            <Stat label="Failed" value={count(totals?.failed ?? 0)} tone="--vv-bad" />
+            <Stat label="Indexed" value={count(totals?.indexed ?? 0)} />
+            <Stat
+              label="Failed"
+              value={count(totals?.failed ?? 0)}
+              tone={totals?.failed ? "danger" : "muted"}
+            />
             <Stat label="Tokens" value={count(totals?.total_tokens ?? 0)} />
             <Stat label="Spend" value={usd(totals?.total_cost_usd ?? 0)} />
           </StatRow>
@@ -481,15 +442,19 @@ export default function IngestPage({ baseUrl, live, onChanged, revision }) {
           <Section
             bodyless
             title={
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>This run</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="m-0 text-sm font-semibold text-foreground/85">This run</h2>
                 <Chip label="rows">{count(visible.length)}</Chip>
               </div>
             }
             aside={
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <SearchInput value={filter} onChange={setFilter} placeholder="Filter rows…" />
-                <DownloadButton href={urlsCsvUrl(baseUrl)}>Download URL log</DownloadButton>
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                <SearchInput
+                  value={filter}
+                  onChange={setFilter}
+                  placeholder="Filter rows…"
+                  className="w-44 min-w-0 max-w-full"
+                />
               </div>
             }
           >

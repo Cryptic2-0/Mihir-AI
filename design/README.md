@@ -11,9 +11,16 @@ a real visit. Four screens do that work:
 | **History** | `GET /main/matches` | Read back every check that has run |
 | **Corpus** | `GET /main/corpus` | See what the index holds and where the money went |
 
-This directory is the system as a standalone, framework-free reference. The
-shipped implementation is [frontend/](../frontend/) — React over the same token
-names, so markup ports either direction without a rename.
+This directory is the system as a standalone, framework-free reference.
+
+> **The shipped frontend no longer runs these tokens.** As of 2026-08-14,
+> [frontend/](../frontend/) is Tailwind v4 over the CRM console's shadcn scale —
+> one neutral grey, `primary` and `destructive`, and the console's six palettes
+> switchable from the header. What is below still documents the reasoning (the
+> four rules hold, and are what the React port was built against), but the
+> `--vv-*` names, the five themes and the `data-theme` attribute live in this
+> directory only. Porting `tokens.css` and `system.css` to the same scale has not
+> been done.
 
 ```
 design/

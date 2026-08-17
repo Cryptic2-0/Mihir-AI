@@ -1,7 +1,8 @@
 # Visit Verification — frontend
 
-React + Vite UI over the two main APIs. Ported from the Claude Design source
-`Visit Verification.dc.html`.
+React + Vite + Tailwind v4 UI over the two main APIs. It runs the same
+shadcn-style design system as the CRM console (`buildyn-crm-panel`), down to the
+six palettes, so the two products read as one product.
 
 ```bash
 npm install
@@ -40,10 +41,10 @@ without fetching anything. *Reset the index first* asks you to type `DELETE`.
 the closest score, the rail is every candidate, and the table underneath is the
 argument: all 55 metafields from `app/core/image_fields.py` are available as
 columns, the query is the pinned first row, and a value differing from the
-query's is marked with an accent rule — never recoloured, because red already
-means "duplicate" everywhere else in this app.
+query's is marked with an inset rule in the primary — never recoloured, because
+the app has one accent and red is reserved for a genuine fault.
 
-**History** folds `matches.csv` from one row per candidate to one row per
+**History** folds `image_matches` from one row per candidate to one row per
 check. A match writes nothing to Pinecone, so that log is the only record it
 happened. Click a row to reopen the check on the Match screen.
 
@@ -53,26 +54,39 @@ number is the API's; nothing is computed here.
 ## Layout
 
 ```
-index.html                    Vite entry; loads IBM Plex Sans/Mono
-src/main.jsx                  Mounts <App>, imports app.css
-src/App.jsx                   Shell — header, theme switch, API box, screen switch
-src/theme.js                  The five themes. The only file with a hex in it.
-src/api.js                    Every call, and FastAPI `detail` errors surfaced verbatim
-src/lib/fields.js             Which columns exist, in which group, under which label
-src/lib/format.js             One stored value → one cell of text. Nulls are em dashes.
-src/components/Bits.jsx       Section, Field, Stat, Toggle, badges, image frames
-src/components/DataTable.jsx  The table all three screens share
-src/pages/IngestPage.jsx      Screen 1
-src/pages/MatchPage.jsx       Screen 2
-src/pages/HistoryPage.jsx     Screen 3
-src/pages/CorpusPage.jsx      Screen 4
-src/styles/app.css            Base layer + the three fixed verdict colours
+index.html                     Vite entry; loads IBM Plex Mono, restores dark mode pre-paint
+src/main.jsx                   Mounts <App> inside <ThemeProvider>, imports index.css
+src/index.css                  The tokens, the @theme mapping, and the three custom utilities
+src/App.jsx                    Shell — header, palette switch, API box, screen switch
+src/context/ThemeContext.jsx   The six palettes, and light or dark. The only file with a hex in it.
+src/api.js                     Every call, and FastAPI `detail` errors surfaced verbatim
+src/lib/fields.js              Which columns exist, in which group, under which label
+src/lib/format.js              One stored value → one cell of text. Nulls are em dashes.
+src/components/ui.jsx          Section, Field, Stat, Toggle, badges, image frames
+src/components/DataTable.jsx   The table all three screens share
+src/pages/IngestPage.jsx       Screen 1
+src/pages/MatchPage.jsx        Screen 2
+src/pages/HistoryPage.jsx      Screen 3
+src/pages/CorpusPage.jsx       Screen 4
 ```
 
-## Themes
+## The palette
 
-Five are shipped and switchable from the header: **Mill**, **Foundry**,
-**Ledger**, **Survey**, **Signal**. The choice has not been made. Nothing
-outside `theme.js` and the verdict block in `app.css` names a colour, so
-picking one is deleting four objects from an array, and reskinning to Shyam
-Steel brand colours later is an edit to one file.
+One neutral grey scale carries the whole interface, and exactly two colours mean
+something: `primary` is the action to take and the one thing on a screen worth
+finding, `destructive` is a genuine fault. Nothing else gets a hue — a verdict is
+told apart by fill or weight. Four tinted badges competing on one table row made
+every one of them look like a warning, and none of them were.
+
+Six palettes are switchable from the header, the same six the CRM console ships:
+**Shyam Orange**, **Royal Blue**, **Emerald**, **Royal Violet**, **Rose Pink**,
+**Slate Dark**. A palette sets `--primary` and its ring and nothing else, so the
+switch repaints one colour and leaves the greys alone. Light and dark are a
+separate toggle beside them.
+
+`ThemeContext` writes those tokens as inline custom properties on `<html>`,
+which beats both the `:root` and the `.dark` rule in `index.css`. That is on
+purpose: one writer decides `--primary` from the palette and the mode together,
+rather than two systems arguing about specificity. Button text is picked by WCAG
+relative luminance rather than assumed to be white — all twelve fills clear
+4.5:1.
