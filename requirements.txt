@@ -9,6 +9,11 @@ pillow==12.3.0
 python-dotenv==1.2.2
 pytest==9.1.1
 pytest-asyncio==1.4.0
-# Reads the selfie links out of the visit database. Pure Python, so it needs no
-# compiler on Windows -- mysqlclient, which this replaced, is a C extension.
+# The record database: image_urls, image_matches and image_scenes in
+# uzi_image_analysis. [binary] ships libpq, so there is nothing to install
+# alongside it on Windows.
+psycopg[binary]==3.3.4
+# Reads the selfie links out of the visit database, which is somebody else's
+# MySQL and stays where it is. Pure Python, so it needs no compiler on Windows
+# -- mysqlclient, which this replaced, is a C extension.
 PyMySQL==1.2.0

@@ -96,3 +96,40 @@ def test_ids_with_shared_prefix_do_not_collide(tmp_path):
 
     assert store.path_for("img").name == "img.png"
     assert store.path_for("img-1").name == "img-1.png"
+
+
+def test_the_same_id_saved_concurrently_does_not_lose_a_copy(tmp_path):
+    """Regression: an id is a content hash, so one photograph submitted twice in
+    a batch is two threads writing one path at once.
+
+    Opened in place that is a torn file on POSIX and a hard sharing violation on
+    Windows -- `[WinError 32] the process cannot access the file because it is
+    being used by another process` -- and the save that lost simply did not
+    happen, while the caller was told it had.
+    """
+    import concurrent.futures
+
+    store = LocalImageStore(root=str(tmp_path))
+    data = make_image(colour=(60, 60, 60))
+
+    def save(_index):
+        return store.save("img-shared", data, "image/png")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        names = list(pool.map(save, range(24)))
+
+    assert names == ["img-shared.png"] * 24
+    assert store.path_for("img-shared").read_bytes() == data
+    # No half-written temporaries left behind, and nothing servable but the image.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["img-shared.png"]
+
+
+def test_a_format_change_replaces_the_old_file(tmp_path):
+    """The stale-extension sweep runs after the rename, so it must not eat the
+    file it just wrote."""
+    store = LocalImageStore(root=str(tmp_path))
+    store.save("img-fmt", make_image(colour=(1, 1, 1), fmt="PNG"), "image/png")
+    store.save("img-fmt", make_image(colour=(2, 2, 2), fmt="JPEG"), "image/jpeg")
+
+    assert store.path_for("img-fmt").name == "img-fmt.jpg"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["img-fmt.jpg"]

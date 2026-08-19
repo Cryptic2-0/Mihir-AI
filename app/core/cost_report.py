@@ -158,9 +158,8 @@ def render_report(report: CostReport) -> str:
     lines.append("")
     lines.append(
         "Written by `scripts/ingest_from_db.py`, in full, at the end of every run. "
-        "It describes **the last run only** -- the running history is "
-        f"`{settings.scene_csv_path}` and the `image_urls` table in "
-        f"`{settings.record_db_name}`."
+        "It describes **the last run only** -- the running history is the "
+        f"`image_scenes` and `image_urls` tables in `{settings.record_db_name}`."
     )
     lines.append("")
 

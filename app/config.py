@@ -78,31 +78,49 @@ class Settings(BaseSettings):
     # ceiling it halves how many images can be ingested in a day. Off keeps the
     # description as metadata on the image vector and skips the extra call.
     scene_index_text: bool = True
-    # The readable copy of the same answers, one row per image, joined to the
-    # vectors by image_id. The vector is what ranking runs on; this is what a
-    # person opens, exports and audits. See app/core/scene_record.py.
-    scene_csv_enabled: bool = True
-    scene_csv_path: str = "./image_data/scenes.csv"
+    # The readable copy of the same answers, one row per image in the
+    # `image_scenes` table, joined to the vectors by image_id. The vector is
+    # what ranking runs on; this is what a person queries, exports and audits.
+    # See app/core/scene_record.py.
+    #
+    # SCENE_CSV_ENABLED is still read as an alias: the setting outlived the CSV,
+    # which is now an export (`GET /api/v1/scenes.csv`) rather than the store.
+    scene_log_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("SCENE_LOG_ENABLED", "SCENE_CSV_ENABLED"),
+    )
 
     # --- The record database ------------------------------------------------
-    # Where the URL log and the match log live. This is `uzi_image_analysis`,
-    # a database this service OWNS and writes -- distinct in every way from the
-    # visit database below, which is a read of one column of somebody else's
-    # table. Two hosts, two accounts, two sets of privileges; they are only
-    # related in that a row here may describe a link that came from there.
+    # Where the URL log, the match log and the scene log live. This is
+    # `uzi_image_analysis` on PostgreSQL, a database this service OWNS and
+    # writes -- distinct in every way from the visit database below, which is a
+    # read of one column of somebody else's MySQL table. Two servers, two
+    # accounts, two sets of privileges; they are only related in that a row here
+    # may describe a link that came from there.
     #
-    # Both logs were CSV files until now, written in a dialect MySQL's LOAD
-    # DATA could read. That indirection is gone: the tables ARE the log.
-    # scripts/mysql_init.sql creates the database, the account and the two
-    # tables, and carries the LOAD DATA that backfills the old CSVs.
+    # All three logs were CSV files until now, written in a dialect a bulk
+    # loader could read. That indirection is gone: the tables ARE the logs.
+    # scripts/postgres_init.sql creates the database, the role and the three
+    # tables, and carries the \copy that backfills the old CSVs.
     #
-    # Blank record_db_host disables both logs, so an install with no database
-    # still starts and still ingests -- it simply keeps no record of it.
+    # Blank record_db_host disables all three logs, so an install with no
+    # database still starts and still ingests -- it simply keeps no record of it.
     record_db_host: Optional[str] = None
-    record_db_port: int = 3306
+    record_db_port: int = 5432
     record_db_user: Optional[str] = None
     record_db_password: Optional[str] = None
     record_db_name: str = "uzi_image_analysis"
+
+    # Where the logs go when there is no PostgreSQL to send them to: one local
+    # SQLite file, the same three tables, written through the same statements.
+    # See app/core/record_db_local.py.
+    #
+    # RECORD_DB_HOST wins whenever it is set -- this is the fallback, not a
+    # choice. `uzi_image_analysis` is hosted nowhere yet, and a check that runs,
+    # answers and is then forgotten is worse than a file: the whole point of the
+    # match log is that the answer can be produced again afterwards. Blank this
+    # AND leave the host unset to genuinely keep no record.
+    record_db_path: Optional[str] = "image_data/records.sqlite3"
     record_db_connect_timeout: int = 20
     record_db_read_timeout: int = 120
     # Connections kept open and handed round. An ingest run writes one row per
@@ -135,6 +153,21 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("MATCH_LOG_ENABLED", "MATCH_CSV_ENABLED"),
     )
+
+    # --- Checking a batch against itself ------------------------------------
+    # `POST /main/db/check` compares every image in a run against the corpus AND
+    # against the other images in the same run. The second half is the point: a
+    # check indexes nothing, so one photograph submitted for two visits inside
+    # one window is invisible to the corpus search -- both submissions come back
+    # clean. See `_batch_siblings` in app/api/v1/main_api.py.
+    #
+    # That pass is O(n^2) cosine in pure Python, ~270us a pair: a rounding error
+    # next to the model calls at the default limit of 100 (~1.4s), and still a
+    # small fraction at 1,000 (~2min against ~30min of Gemini). This is the
+    # ceiling past which it is skipped rather than silently costing an hour --
+    # the run then says so, because "we did not look" must never read as "we
+    # looked and found nothing". 0 means never skip.
+    batch_compare_max: int = 2000
 
     # --- Matching -----------------------------------------------------------
     # /match compares the uploaded image against the corpus twice: by image

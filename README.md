@@ -8,8 +8,8 @@ Two APIs over Google Gemini multimodal embeddings and a **Pinecone** vector data
 | **Main API 2** | `POST /api/v1/main/match` | Download the image at a **URL** and return what the database holds that looks like it |
 
 Those two take links and nothing else — see [The main API](#the-main-api--urls-in).
-Both keep a MySQL-readable record: every URL ingested, and every match check that
-has run.
+Both keep a PostgreSQL record: every URL ingested, and every match check that has
+run.
 
 The finer-grained routes below are the earlier surface, kept while callers
 migrate. They still accept a file upload, for a caller that holds bytes rather
@@ -55,9 +55,11 @@ app/
   api/v1/endpoints/scenes.py    Browse and export the recorded scene answers
   core/gemini_client.py         Async httpx client, retries, error sanitising
   core/vision_client.py         Scene probe (generateContent): the questionnaire
-  core/scene_record.py          The CSV record store -- readable copy of the answers
-  core/url_record.py            The URL log: one MySQL-loadable CSV row per link
+  core/scene_record.py          The scene log: one row per image, the answers verbatim
+  core/url_record.py            The URL log: one row per link submitted
   core/match_record.py          The match log: one row per candidate, per check
+  core/record_db.py             The PostgreSQL connection all three logs write through
+  core/record_db_local.py       The same three tables in a local SQLite file
   core/image_fetch.py           Downloads a URL, with SSRF guards on every hop
   core/scene_match.py           Field agreement and the combined score
   core/costing.py               Tokens and dollars per image
@@ -79,9 +81,9 @@ bytes themselves stay at the URL they came from.**
 | --- | --- | --- | --- |
 | Pinecone, default namespace | `image_id` | 3072-float image vector **+ the whole ingest record** as metadata | "what else looks like this", and answering a hit without a second lookup |
 | Pinecone, `scene` namespace, id `{image_id}::scene` | `image_id` | 3072-float vector of the description | "what else *is* this" |
-| MySQL `uzi_image_analysis.image_urls` | the **URL** | The link, the outcome, size, tokens and cost | joining to the source system, chasing dead links |
-| MySQL `uzi_image_analysis.image_matches` | `match_row_id` | One row per candidate of every match check | proving what was compared, and what was answered |
-| `image_data/scenes.csv` | `image_id` | The eight scene answers verbatim, plus tokens and cost | reading, exporting, auditing, field-level comparison |
+| PostgreSQL `uzi_image_analysis.image_urls` | the **URL** | The link, the outcome, size, tokens and cost | joining to the source system, chasing dead links |
+| PostgreSQL `uzi_image_analysis.image_matches` | `match_row_id` | One row per candidate of every match check | proving what was compared, and what was answered |
+| PostgreSQL `uzi_image_analysis.image_scenes` | `image_id` | Every scene answer verbatim, plus tokens and cost | reading, exporting, auditing, field-level comparison |
 
 ### The vector is a complete record, not a pointer
 
@@ -140,11 +142,11 @@ and neither will stop the app booting if it fails.
 | `GEMINI_VISION_MODEL` | `gemini-2.5-flash` | Availability is per key — see below |
 | `SCENE_THINKING` | `0` | Thought tokens bill at the output rate. A number is Gemini 2.5's `thinkingBudget`, a word is Gemini 3.x's `thinkingLevel`, blank sends neither |
 | `SCENE_INDEX_TEXT` | `true` | Index the description too. **A second `embedContent` call per image** — see below |
-| `SCENE_CSV_ENABLED` | `true` | Write the readable row per image |
-| `SCENE_CSV_PATH` | `./image_data/scenes.csv` | Where that row goes |
-| `RECORD_DB_HOST` | `""` | The MySQL holding both logs. **Blank disables them** — the API still ingests and matches, it just keeps no record |
-| `RECORD_DB_PORT` | `3306` | |
-| `RECORD_DB_USER` / `RECORD_DB_PASSWORD` | `""` | The account `scripts/mysql_init.sql` creates |
+| `SCENE_LOG_ENABLED` | `true` | Write the readable row per image to `image_scenes` (`SCENE_CSV_ENABLED` still read) |
+| `RECORD_DB_HOST` | `""` | The PostgreSQL holding all three logs. **Blank falls back to `RECORD_DB_PATH`**; the host wins whenever it is set |
+| `RECORD_DB_PATH` | `./image_data/records.sqlite3` | The local SQLite fallback — the same three tables, same statements. Blank this *and* the host to keep no record at all |
+| `RECORD_DB_PORT` | `5432` | |
+| `RECORD_DB_USER` / `RECORD_DB_PASSWORD` | `""` | The role `scripts/postgres_init.sql` creates |
 | `RECORD_DB_NAME` | `uzi_image_analysis` | Not the visit database — see `DB_*` below |
 | `RECORD_DB_POOL_SIZE` | `5` | Connections kept open. An ingest writes one row per URL at `BATCH_CONCURRENCY` in flight |
 | `URL_LOG_ENABLED` | `true` | Log every URL sent to `/main/ingest`, successes and dead links alike (`URL_CSV_ENABLED` still read) |
@@ -175,7 +177,7 @@ and neither will stop the app booting if it fails.
 nothing else**. There is no file field on either: the calling system already
 holds S3 links to the visit selfies, and passing the link means the URL itself
 becomes part of the record — which is the one thing neither Pinecone nor
-`scenes.csv` is keyed by, and the first thing an auditor asks for. Callers that
+`image_scenes` is keyed by, and the first thing an auditor asks for. Callers that
 only have bytes use the older `POST /api/v1/images` and `POST /api/v1/match`,
 which still accept an upload.
 
@@ -207,7 +209,7 @@ local file route instead.
 ### The URL log
 
 Every URL sent to `/main/ingest` becomes a row in `image_urls`, keyed by the
-URL, with `image_id` as the join back to the vectors and to `scenes.csv`. Dead
+URL, with `image_id` as the join back to the vectors and to `image_scenes`. Dead
 links get a row too, with the reason in `message`.
 
 | Route | Returns |
@@ -217,30 +219,65 @@ links get a row too, with the reason in `message`.
 Every filter and the window are pushed into SQL, so a page of fifty is a query
 for fifty rows rather than a read of the whole table.
 
-Re-submitting a link updates its row (`INSERT ... ON DUPLICATE KEY UPDATE`)
-rather than adding a second one: the key is `SHA-256(url)`, because MySQL cannot
-index 2,048 characters of utf8mb4 as a primary key.
+Re-submitting a link updates its row (`INSERT ... ON CONFLICT ... DO UPDATE`)
+rather than adding a second one: the key is `SHA-256(url)`, because 2,048
+characters is past what a B-tree index will take as a key.
 
 ### Setting the record database up
 
-`scripts/mysql_init.sql` creates the database, the account, both tables and — at
-the end — the optional `_test` database the record tests want. Run it as an
-admin on the target server, substituting the password rather than committing it:
+`scripts/postgres_init.sql` creates the database, the role, all three tables and
+the `_test` database the record tests want. Run it as a superuser on the target
+server, substituting the password rather than committing it:
 
 ```bash
-sed 's/__DB_PASSWORD__/'"$UZI_DB_PASSWORD"'/' scripts/mysql_init.sql \
-  | mysql --local-infile=1 -h <host> -P <port> -u root -p
+sed 's/__DB_PASSWORD__/'"$UZI_DB_PASSWORD"'/' scripts/postgres_init.sql \
+  | psql -h <host> -p <port> -U postgres -v ON_ERROR_STOP=1
 ```
 
-The file also carries the commented-out `LOAD DATA` that backfills the CSVs this
-log used to be — `image_data/urls.csv` and `image_data/matches.csv` — for an
-install that has history worth keeping. `REPLACE`, so re-running it updates rows
-rather than colliding on the primary key.
+The file also carries the commented-out `\copy` that backfills the CSVs these
+logs used to be — `image_data/urls.csv`, `image_data/matches.csv` and
+`image_data/scenes.csv` — for an install that has history worth keeping. Each
+lands in a scratch table first and is folded in with an `ON CONFLICT`, because
+`\copy` has no upsert of its own.
 
-The application will also create either table itself if it is missing
+The application will also create any of the three tables itself if it is missing
 (`RecordDatabase.ensure_table`), so a fresh install starts working before anyone
-runs the migration. The migration is still the authority: it is the one that
-sets the character set and creates the account.
+runs the migration. The migration is still the authority: it creates the
+databases and the role, and `tests/test_record_db.py` fails if it and the record
+modules ever disagree about a column.
+
+### Before there is a server: the local file
+
+`uzi_image_analysis` may not be hosted anywhere yet, and a blank `RECORD_DB_HOST`
+used to mean *no log at all* — every check ran, answered, and was forgotten, with
+`match_id` coming back null. That is the one outcome the match log exists to
+prevent, so the fallback is a local SQLite file at `RECORD_DB_PATH`
+(`./image_data/records.sqlite3` by default).
+
+It is the same three tables, created from the same `CREATE_TABLE_SQL`, written
+by the same `UrlRecordStore`, `MatchRecordStore` and `SceneRecordStore` through
+the same statements. The stores keep speaking PostgreSQL and
+`app/core/record_db_local.py` translates on the way through — and there is almost
+nothing left to translate. SQLite has taken `ON CONFLICT ... DO UPDATE SET x =
+EXCLUDED.x` since 3.24, resolves `VARCHAR(2048)`, `SMALLINT`, `BIGINT`,
+`DECIMAL(16,8)` and `TIMESTAMP` to the affinity each column wants, and reads
+`CREATE INDEX IF NOT EXISTS` verbatim. Two rewrites are left: `%s` → `?`, and
+`LIMIT ALL` → `LIMIT -1`. One schema, two backends, no second dialect to keep in
+step.
+
+| | |
+| --- | --- |
+| **Which backend** | `RECORD_DB_HOST` set → PostgreSQL. Blank → the file. Both blank → no log |
+| **Moving to PostgreSQL** | Fill in the host. Nothing else changes; `get_record_db()` picks it up |
+| **Concurrency** | WAL, plus `busy_timeout`, so an ingest run at `BATCH_CONCURRENCY` is safe |
+| **Threads** | One connection per thread — a SQLite connection belongs to the thread that opened it, and every caller arrives via `run_in_threadpool` |
+
+`tests/test_record_db_local.py` drives all three stores against a real file and
+does **not** skip, so on a machine with no server the logs are still covered end
+to end.
+
+It is a local file, not a shared one: two processes on two machines do not see
+each other's log. That is the reason to move to PostgreSQL, and the only one.
 
 ### Match
 
@@ -260,7 +297,7 @@ local file to still exist:
   "url": "https://ssilcrmimage.s3.../SELFI_4110-1782879050-9501.png",
   "score": 0.9634,
   "ingest": {
-    "ingested_at": "2026-08-05 08:45:58",     // MySQL DATETIME literal
+    "ingested_at": "2026-08-05 08:45:58",     // SQL TIMESTAMP literal
     "source_url": "https://ssilcrmimage.s3.../SELFI_4110-1782879050-9501.png",
     "mime_type": "image/png",
     "content_sha256": "8ada64da1eb4e08d93a0813d255b6ae9",
@@ -278,6 +315,124 @@ local file to still exist:
 ```
 
 The response also carries a `match_id` — the key of this check in the match log.
+
+#### A link already checked is not checked again
+
+The URL is looked up in the match log **before anything is downloaded** — one
+indexed lookup on `query_url_sha256`. A usable hit comes straight back with
+`from_record: true` and `checked_at`, having spent nothing: no fetch, no image
+embed, no vision call, and no second row in the log.
+
+*Usable* is the whole of it. The recorded check is reused only when it ran at the
+same `threshold`, under the same `filter_metadata`, having considered at least as
+many `alternatives` — **and, if it found nothing, only while the corpus is still
+the size it was.**
+
+That last condition is the one that matters. A check that found nothing found
+nothing *in the corpus as it then stood*; serving that answer again after more
+images have been indexed would report a picture as clean because it was clean
+last week, which is precisely the fraud this service exists to catch. A recorded
+**match** is exempt and is always reused — the image it matched is still indexed,
+and the score between two fixed vectors does not move.
+
+```bash
+# forces a fresh check
+curl -X POST http://localhost:8000/api/v1/main/match \
+  -F url=https://…/SELFI_4110.png -F reuse_recorded=false
+```
+
+`index_query=true` overrides reuse outright: indexing is a write, and no recorded
+answer performed it.
+
+### Checking a whole window: `POST /api/v1/main/db/check`
+
+The batch form of the match, and the mirror of `POST /main/db/ingest`. It takes
+the **same window** over `dealerhistory.selfieimage_s3` — `date_from`, `date_to`,
+`post_user`, `limit`, `max_cost`, `concurrency` — reads the newest links, and runs
+the single-image check over each one. It is the same code path as `/main/match`
+per link, so the threshold, the scene re-rank and the log row cannot drift from
+the single-image answer.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/main/db/check \
+  -F date_from=2026-08-10 -F date_to=2026-08-17 \
+  -F limit=100 -F max_cost=0.25 -F threshold=0.90 \
+  -F index=true -F store_files=true
+```
+
+**Checked first, then saved — and the two saves are on different schedules.**
+
+| What | When it is written | Switch |
+| --- | --- | --- |
+| The image file, under `IMAGE_STORAGE_PATH` | The moment the link downloads | `store_files`, defaults to `STORE_IMAGE_FILES` |
+| The Pinecone vectors, and the URL-log row | After **that image's own search** | `index`, defaults to on |
+| The match log row | After the run has also been compared against itself | `MATCH_LOG_ENABLED` |
+
+The file is first because nothing about the disk changes what a search returns,
+so the picture should not wait on a model call that might not answer — an image
+whose check then failed still has a copy, and the row says so. The vectors are
+second, and *after* the search rather than before it, because an image indexed
+first comes back as its own nearest neighbour at 1.0 and pushes every real
+candidate one place down the list. The log is last because a row written before
+the batch pass would record a verdict that was then overturned.
+
+Indexing is what makes the check **cumulative**: an image nothing was ever
+compared against leaves the corpus empty, so every later window comes back clean
+too. It costs a second reading of each image — `GET /main/db/links?index=true`
+prices it that way, and the `max_cost` ceiling enforces the same arithmetic. Pass
+`index=false` for a pure read that adds nothing; `store_files` is independent of
+it, so a pure read can still keep the evidence it looked at.
+
+`total_indexed`, `total_stored` and `total_index_failed` on the response are the
+counts, and `indexed` / `stored_locally` on each row are the per-image answers.
+
+**Two comparisons, not one.** Each image is checked against the corpus, and then
+the run is checked against itself. The second is the point: a check indexes
+nothing, so *no image in the window is in the corpus while the window is being
+checked* — one photograph submitted for two visits in the same week would come
+back clean twice over. `matched_in` on each row says which comparison found it:
+
+| `matched_in` | Means |
+| --- | --- |
+| `corpus` | Already indexed, from some earlier run |
+| `batch` | Another link in **this** run, submitted earlier. The newer submission is flagged, against the oldest link it matches; the original is never flagged for having been reused later |
+
+Both go through the same threshold and the same log row, ranked as one list — a
+sibling at 0.97 outranks a corpus hit at 0.93 and vice versa. The pass runs after
+every image is embedded, over the list as the database returned it, so the
+verdicts do not depend on `concurrency`. It reuses the embeddings already computed
+for the corpus search, so it costs no extra model call — only O(n²) cosine in
+Python at ~270µs a pair: ~1.4s at the default `limit=100`, against model calls
+that take minutes for the same window. `BATCH_COMPARE_MAX` (2000) is the ceiling
+past which it is skipped, and `batch_compared: false` then says so — *"we did not
+look"* must never read as *"we looked and found nothing"*.
+
+**A repeated URL is ignored, not re-checked.** The same link twice in one window,
+or a link already in `image_urls`, comes back as `status: "skipped"` and costs
+nothing — no fetch, no embedding, no vision call — because the same URL is the
+same picture and it is already in the corpus. The URL log is asked once for the
+whole list before anything is dispatched. Pass `skip_seen=false` to check a known
+link anyway.
+
+| Field | Means |
+| --- | --- |
+| `total_checked` | Links actually read and compared |
+| `total_flagged` | Of those, how many were already submitted at or above `threshold` |
+| `total_in_corpus` | Flagged against an image the corpus already holds |
+| `total_batch_duplicates` | Flagged against another link in the same run |
+| `total_clear` | How many matched nothing |
+| `batch_compared` | Whether the run was compared against itself at all |
+| `duplicates_ignored` | Links skipped as repeats; nothing was spent on them |
+| `skipped` / `stopped_early` | What the `max_cost` ceiling would not admit |
+| `match_ids` | Every check this run wrote to the match log |
+
+`match_ids` is the run's handle on the log: `GET /main/matches?match_id=` returns
+every candidate a single one of them considered. That is what scopes the Fraud
+results screen to one run rather than to the whole log.
+
+The estimate comes from the ingest pricing (`GET /main/db/links`), which is the
+closest honest number — the same vision probe and image embed, plus a
+scene-comparison embed, minus the upsert. `usage` on the response is measured.
 
 ### The match log
 
@@ -307,9 +462,8 @@ Deleting an image leaves its match history alone: a check that ran, ran, and the
 row records what the corpus held at the time. Only `DELETE /api/v1/images?confirm=DELETE`
 clears the log, and it reports `deleted_match_records` when it does.
 
-One column name to note: `candidate_rank`, not `rank` — MySQL 8.0 reserved
-`rank` for the window function, and an unquoted column of that name fails to
-create.
+One column name to note: `candidate_rank`, not `rank` — `rank` is reserved for
+the window function, and an unquoted column of that name fails to create.
 
 ## API 1 — ingest
 
@@ -426,10 +580,10 @@ The probe is never load-bearing. If it fails — the free tier rate-limits
 `generateContent` hard enough that 9 rapid calls tripped a 429 — the image is
 still embedded, stored and indexed, and `scene.status` reports `error`.
 
-### The scene record (CSV)
+### The scene record (`image_scenes`)
 
-The same eight answers are also appended to `image_data/scenes.csv`, one row per
-image, keyed by the same `image_id` the vectors use. Not a duplicate for its own
+The same answers are also written to `image_scenes`, one row per image, keyed by
+the same `image_id` the vectors use. Not a duplicate for its own
 sake — the vector answers *which* images and cannot be read; the row is the
 answer itself:
 

@@ -50,6 +50,10 @@ function candidateRow(candidate, index) {
     agreement: comparison.agreement ?? null,
     combined_score: comparison.combined_score ?? candidate.score ?? null,
     source_url: ingest.source_url ?? candidate.url ?? null,
+    // Whether this candidate is the query's own link, already in the corpus.
+    // From the server, which compared source URLs after the search — see
+    // `same_url` on MatchedImageRef.
+    same_url: candidate.same_url ?? false,
     mime_type: ingest.mime_type ?? null,
     size_bytes: ingest.size_bytes ?? null,
     dimensions: ingest.dimensions ?? null,
@@ -76,6 +80,9 @@ function queryRowFrom(result) {
     agreement: null,
     combined_score: null,
     source_url: result.query?.source_url ?? null,
+    // Null, not false: "is this candidate the query's own link" is not a question
+    // the query row answers, and false would read as an answer.
+    same_url: null,
     mime_type: null,
     size_bytes: null,
     dimensions: null,
@@ -96,6 +103,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [filterMeta, setFilterMeta] = useState("{}");
   const [compareScene, setCompareScene] = useState(true);
   const [indexQuery, setIndexQuery] = useState(false);
+  // On: the same link is the same picture, and the log already holds the ranked
+  // candidates. The server decides whether the recorded answer still applies —
+  // see `reuse_recorded` — so this is a request, not an assertion.
+  const [reuseRecorded, setReuseRecorded] = useState(true);
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
@@ -167,6 +178,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
         filter_metadata: filterMeta || "{}",
         compare_scene: compareScene,
         index_query: indexQuery,
+        reuse_recorded: reuseRecorded,
       });
       setResult(body);
       setSelected(0);
@@ -186,7 +198,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   // slider re-answers the question without paying for a second check. `staleBar` is
   // what keeps that honest: the run itself was decided at whatever bar was sent, and
   // the badge below still reports that one.
-  const duplicate = bestScore !== null && bestScore >= threshold;
+  // The image finding itself. The server compares the candidate's source URL
+  // against the query's after the search has run and reports it; it is read from
+  // there rather than recomputed here, because the browser only ever sees the
+  // *viewable* link, which is this server's file route whenever a local copy was
+  // kept and so would not compare equal.
+  const selfMatch = !!result?.self_match;
+  // A self-match is not a duplicate, so it must not raise the duplicate warning —
+  // that banner is the one a reviewer acts on. The closest OTHER image is what
+  // answers the question, and on a self-match that is rank 1, not rank 0.
+  const otherBest = selfMatch ? (candidates[1]?.image_score ?? null) : bestScore;
+  const duplicate = !selfMatch && bestScore !== null && bestScore >= threshold;
   const staleBar = result?.threshold !== undefined && Math.abs(result.threshold - threshold) > 1e-9;
 
   const closeness =
@@ -277,6 +299,13 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             checked={indexQuery}
             onChange={setIndexQuery}
           />
+          <Toggle
+            label="Reuse an answer already on file"
+            note="reuse_recorded · if this exact link has been checked at this same bar, show that answer instead of paying to derive it again. A recorded result is only reused while it is still true: a “not found” is re-checked as soon as the corpus has grown, because clean last week is not clean now."
+            checked={reuseRecorded}
+            onChange={setReuseRecorded}
+            disabled={indexQuery}
+          />
 
           <PrimaryButton
             onClick={run}
@@ -287,14 +316,57 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             {running ? "Searching…" : "Find closest matches"}
           </PrimaryButton>
           <span className="text-[11px] text-muted-foreground text-center">
-            {compareScene
-              ? "~$0.0005 · one generateContent + one embedContent"
-              : "~$0.0002 · one embedContent"}
+            {indexQuery
+              ? "Indexing is a write, so this always runs"
+              : reuseRecorded
+                ? "Free if this link is already on file"
+                : compareScene
+                  ? "~$0.0005 · one generateContent + one embedContent"
+                  : "~$0.0002 · one embedContent"}
           </span>
           {error && <Notice>{error}</Notice>}
         </Section>
 
         <div className="flex flex-col gap-6 min-w-0">
+          {/* Stated before the verdict, not after it: a reviewer reading a
+              similarity score has to know whether it was measured just now or
+              read off a row from some earlier day. The server only serves a
+              recorded answer while it is still true — a "not found" is
+              re-checked the moment the corpus grows — but "still true" and
+              "just measured" are different claims and only one of them is
+              being made here. */}
+          {result?.from_record && (
+            <Notice tone="warn">
+              <strong className="font-semibold">This answer was already on file.</strong> This
+              exact link was checked on {dayOnly(result.checked_at)} at the{" "}
+              {result.threshold?.toFixed(2)} bar, so nothing was downloaded, embedded or
+              billed — the candidates below are that check's, read back from the match log.
+              The corpus has not grown since, or the check found its match; either way the
+              answer still stands. Untick <em>Reuse an answer already on file</em> to check
+              it again.
+            </Notice>
+          )}
+
+          {/* Said plainly and before anything else, because the number beside it
+              is 1.0000 and every instinct reads that as a duplicate. It is not:
+              this link is already in the corpus and the search found the image
+              itself. The figure that answers the question is the next one down. */}
+          {selfMatch && (
+            <Notice tone="warn">
+              <strong className="font-semibold">This link is already in the corpus.</strong>{" "}
+              The 1.0000 above is this image matching <em>itself</em> — {best?.candidate_image_id}{" "}
+              was ingested from this same URL on {dayOnly(best?.candidate_ingested_at)}, so it is
+              not a duplicate of anything.{" "}
+              {otherBest !== null
+                ? `The closest other image scored ${otherBest.toFixed(4)}${
+                    otherBest >= threshold
+                      ? ` — still at or above the ${threshold.toFixed(2)} bar, so look at that one.`
+                      : `, below the ${threshold.toFixed(2)} bar.`
+                  }`
+                : "Nothing else was returned to compare against."}
+            </Notice>
+          )}
+
           {duplicate && (
             <Notice tone="flag">
               <strong className="font-semibold">Possible duplicate.</strong>{" "}
@@ -316,9 +388,11 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             <div className="w-px self-stretch bg-divider max-sm:hidden" />
             <div className="flex flex-col gap-2 flex-1 basis-[220px] min-w-0">
               <p className="m-0 text-xs text-muted-foreground leading-relaxed max-w-[70ch] text-pretty">
-                {result
-                  ? `The closest image in the corpus is ${closeness} this one — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)}. ${Math.max(candidates.length - 1, 0)} further candidate(s) are listed below, best first.`
-                  : "Give a link and press the button. Nothing is added to the corpus unless you ask for it."}
+                {!result
+                  ? "Give a link and press the button. Nothing is added to the corpus unless you ask for it."
+                  : selfMatch
+                    ? `The closest hit is this link's own copy in the corpus — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)} — so it says nothing about duplication. ${Math.max(candidates.length - 1, 0)} other candidate(s) are listed below, best first.`
+                    : `The closest image in the corpus is ${closeness} this one — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)}. ${Math.max(candidates.length - 1, 0)} further candidate(s) are listed below, best first.`}
               </p>
               <div className="flex gap-1.5 flex-wrap">
                 {result?.primary_match_found !== undefined && (
@@ -328,6 +402,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                       : `below the ${result.threshold?.toFixed(2)} threshold`}
                   </Badge>
                 )}
+                {selfMatch && <Chip label="rank 0">same link</Chip>}
                 <Chip label="match_id">{result?.match_id || "—"}</Chip>
                 <Chip label="ranked_by">{result?.ranked_by || "—"}</Chip>
                 <Chip label="candidates">{count(result?.total_candidates ?? 0)}</Chip>

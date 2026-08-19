@@ -270,3 +270,35 @@ def test_many_images_are_joined_in_one_query(store):
 def test_for_images_of_nothing_asks_nothing(store):
     assert store.for_images([]) == {}
     assert store.for_image("") == []
+
+
+def test_known_reports_which_links_have_been_seen(store):
+    """What the check run asks before it spends anything on a link."""
+    store.put(row())
+    store.put(row(source_url="https://example.com/other.png", image_id="img-other"))
+
+    asked = [URL, "https://example.com/other.png", "https://example.com/never-seen.png"]
+    assert store.known(asked) == {URL, "https://example.com/other.png"}
+
+
+def test_known_of_nothing_asks_nothing(store):
+    assert store.known([]) == set()
+    assert store.known(["", None]) == set()
+
+
+def test_the_same_url_with_a_different_query_string_is_a_different_link(store):
+    """Keyed by the URL, so a re-signed S3 link is genuinely a new link.
+
+    Worth pinning down rather than leaving implied: it is the one case where
+    "already seen" answers no for two links to the same object, and a caller
+    skipping work on the strength of this needs to know which way it falls.
+    """
+    store.put(row())
+    assert store.known([URL, f"{URL}?v=2"]) == {URL}
+
+
+def test_a_link_that_failed_is_still_a_link_that_was_seen(store):
+    """An error row counts. The fetch was attempted and the outcome recorded, so
+    re-submitting the same dead link is the repeat this is meant to catch."""
+    store.put(row(source_url="https://example.com/dead.png", status="error", image_id=""))
+    assert store.known(["https://example.com/dead.png"]) == {"https://example.com/dead.png"}

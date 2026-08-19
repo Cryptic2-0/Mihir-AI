@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from starlette.concurrency import run_in_threadpool
 
@@ -32,12 +32,13 @@ def scene_vector_id(image_id: str) -> str:
     return f"{image_id}{SCENE_ID_SUFFIX}"
 
 
-def mysql_timestamp() -> str:
-    """Now, as MySQL's `DATETIME` literal.
+def sql_timestamp() -> str:
+    """Now, as a `TIMESTAMP` literal.
 
-    One spelling everywhere -- vector metadata, the URL log, the match log --
-    so a row loaded into MySQL and the same value read back off a vector are
-    the same string. ISO 8601's `T` and `+00:00` are rejected by `DATETIME`.
+    One spelling everywhere -- vector metadata, the URL log, the match log, the
+    scene log -- so a row written to the database and the same value read back
+    off a vector are the same string. ISO 8601's `T` and `+00:00` are rejected
+    by `TIMESTAMP`.
     """
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -163,7 +164,7 @@ class EmbeddingService:
 
     @property
     def records(self):
-        """The CSV record store -- the readable copy of the scene answers."""
+        """The `image_scenes` table -- the readable copy of the scene answers."""
         if self._records is None:
             self._records = get_scene_record_store()
         return self._records
@@ -237,7 +238,7 @@ class EmbeddingService:
             meta["content_sha256"] = content_id(image_bytes, prefix="sha")[4:]
             meta["size_bytes"] = len(image_bytes)
             meta["dimensions"] = len(embedding)
-            meta["ingested_at"] = mysql_timestamp()
+            meta["ingested_at"] = sql_timestamp()
             if scene is not None:
                 # On the image vector too, so /images/{id} and every search hit
                 # carry the scene without a second lookup.
@@ -262,6 +263,11 @@ class EmbeddingService:
                 status="success",
                 dimensions=len(embedding),
                 scene=report,
+                # Read off the metadata rather than off `store_file`, so a caller
+                # that saved the copy itself and passed the name in is reported
+                # as having a copy -- which it has.
+                stored=bool(meta.get("filename")),
+                filename=meta.get("filename"),
                 usage=usage_report(usage, self.settings),
             )
         except Exception as exc:
@@ -420,14 +426,14 @@ class EmbeddingService:
         and a disk that will not take a CSV row is not a reason to fail an
         ingest that has already succeeded everywhere else.
         """
-        if not self.settings.scene_csv_enabled or scene is None:
+        if not self.settings.scene_log_enabled or scene is None:
             return
         row = {
             # The questionnaire first, so the eight names below -- which are
             # aliases into it -- win on the keys the two share.
             **scene.to_row(),
             "image_id": image_id,
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "created_at": sql_timestamp(),
             "people_count": scene.people_count,
             "scene": scene.scene,
             "construction_state": scene.construction_state,
@@ -479,7 +485,7 @@ class EmbeddingService:
         row = {
             "source_url": source_url,
             "image_id": result.image_id if result is not None and result.status == "success" else "",
-            "ingested_at": mysql_timestamp(),
+            "ingested_at": sql_timestamp(),
             "status": result.status if result is not None else "error",
             "message": message or (result.message if result is not None else None),
             "mime_type": mime_type,
@@ -523,6 +529,36 @@ class EmbeddingService:
         if not self.settings.url_log_enabled:
             return None
         return await run_in_threadpool(self.urls.get, source_url)
+
+    async def known_urls(self, urls: List[str]) -> Set[str]:
+        """Which of these links the log has already seen, in one query.
+
+        An empty set when the log is off or unreadable, which is the safe
+        direction: a caller using this to skip work will do the work rather than
+        skip something it could not confirm.
+        """
+        if not self.settings.url_log_enabled or not urls:
+            return set()
+        try:
+            return await run_in_threadpool(self.urls.known, urls)
+        except Exception as exc:
+            logger.warning("Could not check which URLs are already logged: %s", exc)
+            return set()
+
+    async def recorded_match(self, url: str) -> List[Dict[str, Any]]:
+        """The most recent check of this link, or an empty list.
+
+        Empty when the log is off or unreadable, which is the safe direction: a
+        caller using this to avoid a model call will make the call rather than
+        serve an answer it could not confirm.
+        """
+        if not self.settings.match_log_enabled or not url:
+            return []
+        try:
+            return await run_in_threadpool(self.matches.latest_for_query_url, url)
+        except Exception as exc:
+            logger.warning("Could not look up an earlier check of %s: %s", url, exc)
+            return []
 
     async def urls_for_image(self, image_id: str) -> List[Dict[str, Any]]:
         """Every link that resolved to one image, joined by image_id."""
@@ -578,7 +614,7 @@ class EmbeddingService:
             return None
         from app.core.match_record import match_id_for, row_key
 
-        checked_at = mysql_timestamp()
+        checked_at = sql_timestamp()
         match_id = match_id_for(query_image_id, checked_at, query_url)
         shared = {
             "match_id": match_id,
@@ -709,6 +745,20 @@ class EmbeddingService:
         *other* id are left in and score 1.0; a perfect hit is the answer, not
         noise.
         """
+        _, hits = await self.search_with_embedding(
+            image_bytes, mime_type, top_k, filter_metadata, exclude_ids
+        )
+        return hits
+
+    async def search_with_embedding(self, image_bytes: bytes, mime_type: str, top_k: int = 5, filter_metadata: Optional[Dict[str, Any]] = None, exclude_ids: Optional[List[str]] = None) -> Tuple[List[float], List[SearchResultItem]]:
+        """`find_similar`, and the query's own embedding alongside the hits.
+
+        The vector is already computed here, and a caller that needs to compare
+        the query against something the index does not hold would otherwise have
+        to pay `embedContent` a second time for the same bytes. The batch check
+        needs exactly that: every image in a run has to be compared against the
+        others in the same run, and none of them is indexed.
+        """
         exclude = set(exclude_ids or [])
         # Over-fetch so the exclusions cannot empty out the result set.
         fetch_k = top_k + len(exclude)
@@ -717,7 +767,7 @@ class EmbeddingService:
         )
         hits = await self._search(query_embedding, fetch_k, filter_metadata)
         kept = [hit for hit in hits if hit.image_id not in exclude]
-        return kept[:top_k]
+        return query_embedding, kept[:top_k]
 
     async def search_by_image(self, image_bytes: bytes, mime_type: str = "image/jpeg", top_k: int = 5, filter_metadata: Optional[Dict[str, Any]] = None) -> List[SearchResultItem]:
         return await self.find_similar(image_bytes, mime_type, top_k, filter_metadata)
@@ -782,7 +832,7 @@ class EmbeddingService:
         if not items:
             return items
         found: Dict[str, Dict[str, Any]] = {}
-        if self.settings.scene_csv_enabled:
+        if self.settings.scene_log_enabled:
             try:
                 found = await run_in_threadpool(
                     self.records.get_many, [item.image_id for item in items]
@@ -948,23 +998,58 @@ class EmbeddingService:
 
     async def scene_record(self, image_id: str) -> Optional[Dict[str, Any]]:
         """The CSV row for one image, or None."""
-        if not self.settings.scene_csv_enabled:
+        if not self.settings.scene_log_enabled:
             return None
         return await run_in_threadpool(self.records.get, image_id)
 
-    async def scene_records(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
-        if not self.settings.scene_csv_enabled:
+    async def scene_records(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        scene: Optional[str] = None,
+        construction_state: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.settings.scene_log_enabled:
             return []
-        return await run_in_threadpool(self.records.all, limit, offset)
+        return await run_in_threadpool(
+            self.records.all, limit, offset, scene, construction_state
+        )
 
-    async def scene_record_count(self) -> int:
-        if not self.settings.scene_csv_enabled:
+    async def scene_record_count(
+        self, scene: Optional[str] = None, construction_state: Optional[str] = None
+    ) -> int:
+        if not self.settings.scene_log_enabled:
             return 0
         try:
-            return await run_in_threadpool(self.records.count)
+            return await run_in_threadpool(self.records.count, scene, construction_state)
         except Exception as exc:
             logger.warning("Could not count the scene records: %s", exc)
             return 0
+
+    async def scene_subject_mix(self) -> List[Dict[str, Any]]:
+        """The `primary_subject` histogram, counted in the database."""
+        if not self.settings.scene_log_enabled:
+            return []
+        try:
+            return await run_in_threadpool(self.records.subject_mix)
+        except Exception as exc:
+            logger.warning("Could not read the subject mix: %s", exc)
+            return []
+
+    async def scene_usage_totals(self) -> Dict[str, int]:
+        """The five billable token lines, summed in the database."""
+        empty = {
+            "vision_input_tokens": 0, "vision_output_tokens": 0,
+            "vision_thought_tokens": 0, "image_embed_tokens": 0,
+            "scene_embed_tokens": 0, "images": 0,
+        }
+        if not self.settings.scene_log_enabled:
+            return empty
+        try:
+            return await run_in_threadpool(self.records.usage_totals)
+        except Exception as exc:
+            logger.warning("Could not total the scene usage: %s", exc)
+            return empty
 
     async def scene_totals(self) -> Dict[str, Any]:
         """Tokens and dollars across everything ingested so far."""
@@ -972,7 +1057,7 @@ class EmbeddingService:
             "images": 0, "total_tokens": 0, "total_cost_usd": 0.0,
             "avg_tokens_per_image": 0.0, "avg_cost_per_image_usd": 0.0,
         }
-        if not self.settings.scene_csv_enabled:
+        if not self.settings.scene_log_enabled:
             return empty
         try:
             return await run_in_threadpool(self.records.totals)
@@ -981,7 +1066,7 @@ class EmbeddingService:
             return empty
 
     async def scene_csv(self) -> str:
-        if not self.settings.scene_csv_enabled:
+        if not self.settings.scene_log_enabled:
             return ""
         return await run_in_threadpool(self.records.to_csv)
 
@@ -1010,7 +1095,7 @@ class EmbeddingService:
 
     async def _delete_record(self, image_id: str) -> None:
         """Drop the CSV row alongside the vectors, so the two cannot drift."""
-        if not self.settings.scene_csv_enabled:
+        if not self.settings.scene_log_enabled:
             return
         try:
             await run_in_threadpool(self.records.delete, image_id)
@@ -1072,7 +1157,7 @@ class EmbeddingService:
             return 0
 
     async def _clear_records(self) -> int:
-        if not self.settings.scene_csv_enabled:
+        if not self.settings.scene_log_enabled:
             return 0
         try:
             return await run_in_threadpool(self.records.clear)
@@ -1098,8 +1183,40 @@ class EmbeddingService:
     async def file_path(self, image_id: str):
         return await run_in_threadpool(self.images.path_for, image_id)
 
+    async def save_file(self, image_id: str, image_bytes: bytes, mime_type: str) -> Optional[str]:
+        """Keep a local copy of some bytes. The filename, or None if it failed.
+
+        `ingest_image` already writes a copy when it is asked to, so this is for
+        the caller that wants the copy on a different schedule from the vector:
+        the batch check saves as soon as the download succeeds, because the disk
+        write has nothing to do with the search ordering and an image that was
+        fetched should survive a model call that then fell over.
+
+        A failed write is a warning, not an error, for the same reason the logs
+        are: the copy is a convenience and the source URL is the real one.
+        """
+        try:
+            return await run_in_threadpool(self.images.save, image_id, image_bytes, mime_type)
+        except Exception as exc:
+            logger.warning("Could not keep a local copy of %s: %s", image_id, exc)
+            return None
+
     async def count(self) -> int:
         return await run_in_threadpool(self.store.count)
+
+    async def corpus_size(self) -> Optional[int]:
+        """`count`, but None instead of raising when the index will not say.
+
+        Used to decide whether a recorded answer is still current. None is the
+        honest "could not confirm", and every caller treats it as a reason to do
+        the work rather than to serve something unverified -- so an index that is
+        rate-limited or unreachable costs freshness, never correctness.
+        """
+        try:
+            return await run_in_threadpool(self.store.count)
+        except Exception as exc:
+            logger.warning("Could not read the corpus size: %s", exc)
+            return None
 
     async def scene_count(self) -> int:
         """Scene vectors held. 0 rather than an error if the namespace is absent."""

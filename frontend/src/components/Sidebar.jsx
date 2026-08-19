@@ -3,10 +3,10 @@
  * sections.
  *
  * That framing is the whole point of the rail and it is worth being explicit about.
- * These four screens are not a product with a menu of its own — they are a section of
- * an admin panel that already has nine others, and a reviewer arrives here from
- * Dealers or Dealer Applications rather than from a bookmark. So the panel's own
- * sections are drawn above ours, in the panel's order, under the panel's brand.
+ * These screens are not a product with a menu of its own — they are a section of an
+ * admin panel that already has nine others, and a reviewer arrives here from Dealers
+ * or Dealer Applications rather than from a bookmark. So the panel's own sections are
+ * drawn above ours, in the panel's order, under the panel's brand.
  *
  * They are drawn as text, not as buttons, because this build serves only the Visit
  * Verification section — there is no Dealers screen here to navigate to. A dead
@@ -114,12 +114,28 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
       </>
     ),
 
-    // ── This section's four screens ───────────────────────────────────────────
+    // ── This section's screens ────────────────────────────────────────────────
     ingest: (
       <>
         <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" />
         <polyline points="8 17 12 21 16 17" />
         <line x1="12" y1="12" x2="12" y2="21" />
+      </>
+    ),
+    /* Ingest's cloud, with a tick instead of the arrow into the corpus: the same
+       window of links, checked rather than added. */
+    check: (
+      <>
+        <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" />
+        <polyline points="8.5 17 11.5 20 16 14.5" />
+      </>
+    ),
+    /* A shield, because the finding is the point — not the magnifying glass, which
+       is Match's and means "look for one". */
+    fraud: (
+      <>
+        <path d="M12 2.75 4.75 5.5v6.1c0 4.3 3 8.2 7.25 9.65 4.25-1.45 7.25-5.35 7.25-9.65V5.5z" />
+        <path d="M9 12l2.2 2.2L15.5 10" />
       </>
     ),
     match: (
@@ -191,16 +207,24 @@ export const CRM_SECTIONS = [
 ];
 
 /**
- * The four screens this build actually serves, in the order the panel lists them.
+ * The screens this build actually serves, in the order the panel lists them.
  *
  * The order is what a reviewer is doing, not what the API is doing: Match and its log
  * are the daily work, Ingest and the corpus report are how the thing being searched
  * gets there. Match leads because it is the screen the app opens on.
+ *
+ * Ingest check and Fraud results are one pair and are listed as one: the first takes
+ * a window of visit links and asks the corpus about each, the second reads the
+ * answers back. They sit directly under Ingest because they take Ingest's own input —
+ * the same window, the same single link — and a reviewer looking for "check these
+ * without adding them" looks next to the screen that adds them.
  */
 export const NAV = [
   { id: "match", label: "Match", icon: "match" },
   { id: "history", label: "Match history", icon: "history" },
   { id: "ingest", label: "Ingest", icon: "ingest" },
+  { id: "check", label: "Ingest check", icon: "check" },
+  { id: "fraud", label: "Fraud results", icon: "fraud" },
   { id: "corpus", label: "Corpus", icon: "corpus" },
 ];
 

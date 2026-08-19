@@ -1,30 +1,34 @@
-"""The database this service owns and writes: `uzi_image_analysis`.
+"""The database this service owns and writes: `uzi_image_analysis`, on PostgreSQL.
 
-Two logs live here -- `image_urls` (every link submitted to ingest) and
-`image_matches` (every candidate a check considered). Both were CSV files
-written in a dialect MySQL's `LOAD DATA` could read; the file was always a
-staging post on the way to a table, and this module is the table arriving.
+Three logs live here -- `image_urls` (every link submitted to ingest),
+`image_matches` (every candidate a check considered) and `image_scenes` (what
+the vision model said about each image). All three were CSV files once, written
+in a dialect a bulk loader could read; the file was always a staging post on the
+way to a table, and this module is the table arriving.
 
 **Not the visit database.** `app/core/visit_db.py` reads one column of
-`dealerhistory`, a table this service does not own, with an account that holds
-`SELECT` and nothing else. This one is ours: we created it, we write it, and
-the account is scoped to it alone. They are configured separately (`RECORD_DB_*`
-against `DB_*`) because conflating them is how a read-only credential ends up
-being asked to write, or a writable one ends up pointed at production.
+`dealerhistory`, a MySQL table this service does not own, with an account that
+holds `SELECT` and nothing else. That one stays on MySQL because it is not ours
+to move. This one is ours: we created it, we write it, and the account is scoped
+to it alone. They are configured separately (`RECORD_DB_*` against `DB_*`)
+because conflating them is how a read-only credential ends up being asked to
+write, or a writable one ends up pointed at production.
 
-**Blank host disables it.** An install with no database still starts, still
-ingests and still matches -- it simply keeps no record of having done so. That
-is the same bargain the CSV made when the disk was read-only, and it is why
+**Blank host falls back to a local file.** `RECORD_DB_PATH` is a SQLite database
+holding the same three tables, written through the same statements -- see
+app/core/record_db_local.py, and `get_record_db()` for which one a caller gets.
+Blanking both is what genuinely disables the logs: the service still starts,
+still ingests and still matches, it simply keeps no record of having done so.
+That is the same bargain the CSV made when the disk was read-only, and it is why
 every caller treats a write failure as a warning rather than an error.
 
 **Pooled, because of the shape of an ingest.** A run writes one row per URL
-with `batch_concurrency` in flight, and against a remote MySQL the TCP handshake
+with `batch_concurrency` in flight, and against a remote server the TCP handshake
 plus authentication is most of the cost of the write. Connections are therefore
-kept and handed round. Every borrow pings first with `reconnect=True`, so a
-connection the server dropped on `wait_timeout` is rebuilt rather than handed
-out dead -- which is the failure a naive pool has, and it only shows up after
-the pool has been idle for hours, which is to say in production and not in
-tests.
+kept and handed round. Every borrow probes first, so a connection the server
+dropped is rebuilt rather than handed out dead -- which is the failure a naive
+pool has, and it only shows up after the pool has been idle for hours, which is
+to say in production and not in tests.
 """
 import logging
 import queue
@@ -42,6 +46,7 @@ __all__ = [
     "get_record_db",
     "reset_record_db",
     "record_db_enabled",
+    "split_statements",
 ]
 
 
@@ -49,12 +54,45 @@ class RecordDatabaseError(RuntimeError):
     """The record database could not be reached, or refused a statement."""
 
 
+def split_statements(sql: str) -> List[str]:
+    """One DDL string as the statements it holds.
+
+    PostgreSQL declares a table's secondary indexes as their own `CREATE INDEX`
+    statements rather than inside the table, so every `CREATE_TABLE_SQL` in this
+    package is a table followed by its indexes. The driver's extended query
+    protocol takes one statement per `execute`, so they are separated here.
+
+    Split at depth zero: a semicolon cannot appear inside `DECIMAL(9,6)` but it
+    can inside a quoted default, and counting parentheses and quotes is cheaper
+    than being wrong about it.
+    """
+    statements: List[str] = []
+    current = ""
+    depth = 0
+    quoted = False
+    for character in sql:
+        if character == "'":
+            quoted = not quoted
+        elif not quoted:
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+            elif character == ";" and depth == 0:
+                statements.append(current)
+                current = ""
+                continue
+        current += character
+    statements.append(current)
+    return [statement.strip() for statement in statements if statement.strip()]
+
+
 class RecordDatabase:
     """A small pooled connection to `uzi_image_analysis`.
 
-    Deliberately not an ORM and not a migration framework. Two tables with
-    fixed columns, written by two modules, read by a handful of queries -- the
-    schema lives in `scripts/mysql_init.sql` and in the `CREATE_TABLE_SQL` of
+    Deliberately not an ORM and not a migration framework. Three tables with
+    fixed columns, written by three modules, read by a handful of queries -- the
+    schema lives in `scripts/postgres_init.sql` and in the `CREATE_TABLE_SQL` of
     each record module, and this class is the thing that runs SQL against it.
     """
 
@@ -64,17 +102,19 @@ class RecordDatabase:
             raise RecordDatabaseError(
                 "RECORD_DB_HOST is not set, so there is no record database. "
                 "Set RECORD_DB_HOST/RECORD_DB_USER/RECORD_DB_PASSWORD in .env, "
-                "and create the schema with scripts/mysql_init.sql."
+                "and create the schema with scripts/postgres_init.sql."
             )
         self.database = self.settings.record_db_name
         size = max(1, int(self.settings.record_db_pool_size))
         # LIFO: the connection used most recently is the one least likely to
         # have been closed by the server underneath us, so reusing it first
-        # keeps the ping-and-reconnect path cold.
+        # keeps the probe-and-reconnect path cold.
         self._pool: "queue.LifoQueue" = queue.LifoQueue(maxsize=size)
         self._size = size
-        self._opened = 0
-        self._lock = threading.Lock()
+        # One permit per connection a caller may hold. Taken in `_borrow`, given
+        # back by `_release` AND by `_discard` -- see `_borrow` for why a
+        # semaphore and not a counter.
+        self._slots = threading.Semaphore(size)
         # Its own lock, and not `self._lock`: ensure_table runs a statement
         # while holding it, and running a statement borrows a connection, which
         # takes `self._lock`. One non-reentrant lock for both would deadlock on
@@ -91,29 +131,30 @@ class RecordDatabase:
         """A new connection. Imported here so the driver is only a dependency
         of the code paths that actually talk to a database."""
         try:
-            import pymysql
-            from pymysql.cursors import DictCursor
+            import psycopg
+            from psycopg.rows import dict_row
         except ImportError as exc:  # pragma: no cover - environment problem
             raise RecordDatabaseError(
-                "PyMySQL is not installed; `pip install -r requirements.txt`"
+                "psycopg is not installed; `pip install -r requirements.txt`"
             ) from exc
 
         settings = self.settings
         try:
-            return pymysql.connect(
+            return psycopg.connect(
                 host=settings.record_db_host,
                 port=int(settings.record_db_port),
                 user=settings.record_db_user,
                 password=settings.record_db_password,
-                database=self.database,
+                dbname=self.database,
                 connect_timeout=int(settings.record_db_connect_timeout),
-                read_timeout=int(settings.record_db_read_timeout),
-                write_timeout=int(settings.record_db_read_timeout),
-                charset="utf8mb4",
-                cursorclass=DictCursor,
+                # libpq has no read timeout, so the equivalent is asked of the
+                # server: a statement that runs longer than this is cancelled
+                # there rather than leaving the client blocked on a socket.
+                options=f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}",
+                row_factory=dict_row,
                 # Every statement stands alone. The one place that needs more
                 # than that -- writing all the rows of one check -- takes the
-                # `transaction()` helper below, which turns this off for the
+                # `transaction()` helper below, which opens a real one for the
                 # duration.
                 autocommit=True,
             )
@@ -130,67 +171,98 @@ class RecordDatabase:
         A connection that raised is closed rather than returned: after a failed
         statement its state is unknown, and the cost of one extra handshake is
         nothing against the cost of handing the next caller a session sitting in
-        an aborted transaction.
+        an aborted transaction -- which on PostgreSQL answers every subsequent
+        statement with "current transaction is aborted" until it is rolled back.
+
+        `finally`, and `BaseException` rather than `Exception`: a Ctrl-C or a
+        cancelled task in the middle of `yield` must still hand the slot back.
+        Letting one escape without releasing leaks a permit, and enough leaked
+        permits is a pool that never lends again.
         """
         connection = self._borrow()
+        returned = False
         try:
             yield connection
-        except Exception:
+        except BaseException:
+            returned = True
             self._discard(connection)
             raise
-        else:
-            self._release(connection)
+        finally:
+            if not returned:
+                self._release(connection)
 
     def _borrow(self):
-        try:
-            connection = self._pool.get_nowait()
-        except queue.Empty:
-            with self._lock:
-                if self._opened < self._size:
-                    self._opened += 1
-                    room = True
-                else:
-                    room = False
-            if room:
-                try:
-                    return self._connect()
-                except Exception:
-                    with self._lock:
-                        self._opened -= 1
-                    raise
-            # The pool is at its ceiling, so wait for one to come back rather
-            # than opening an unbounded number under load.
-            connection = self._pool.get()
+        """A live connection, and the slot that entitles the caller to hold it.
 
+        The slot is a semaphore permit, not a counter, and that is the whole
+        design. A permit is taken here and given back by `_release` *or*
+        `_discard`, so a connection that died frees capacity for whoever is
+        waiting -- with a plain counter the waiter is parked on the queue, which
+        only `_release` ever feeds, and a batch of simultaneous failures parks it
+        forever. The wait is bounded for the same reason: better to tell a caller
+        the pool is exhausted than to hold a threadpool worker for the life of
+        the process.
+        """
+        timeout = max(1, int(self.settings.record_db_connect_timeout))
+        if not self._slots.acquire(timeout=timeout):
+            raise RecordDatabaseError(
+                f"No record database connection came free within {timeout}s "
+                f"(pool size {self._size}). Every connection is in use, or a "
+                "caller is holding one without giving it back."
+            )
         try:
-            # Cheap round trip that rebuilds the session if the server has
-            # closed it. Without this a pool that has been idle past
-            # wait_timeout hands out sockets that fail on first use.
-            connection.ping(reconnect=True)
-        except Exception:
             try:
-                connection.close()
-            except Exception:  # pragma: no cover - closing a dead socket
-                pass
-            return self._connect()
-        return connection
+                connection = self._pool.get_nowait()
+            except queue.Empty:
+                # No idle connection, but the permit says there is room for one.
+                return self._connect()
+
+            try:
+                # Cheap round trip that proves the session is still there.
+                # Without it a pool that has been idle past the server's idle
+                # timeout hands out sockets that fail on first use.
+                if connection.closed:
+                    raise RecordDatabaseError("connection closed")
+                connection.execute("SELECT 1")
+            except Exception:
+                try:
+                    connection.close()
+                except Exception:  # pragma: no cover - closing a dead socket
+                    pass
+                return self._connect()
+            return connection
+        except BaseException:
+            # Left empty-handed, so the permit is not ours to keep. Without this
+            # a server that is down burns one permit per attempt and the pool is
+            # dead even after the server comes back.
+            self._slots.release()
+            raise
 
     def _release(self, connection) -> None:
         try:
             self._pool.put_nowait(connection)
-        except queue.Full:  # pragma: no cover - only if _opened drifted
-            self._discard(connection)
+        except queue.Full:  # pragma: no cover - only if the pool over-filled
+            try:
+                connection.close()
+            except Exception:  # pragma: no cover - closing a dead socket
+                pass
+        finally:
+            self._slots.release()
 
     def _discard(self, connection) -> None:
         try:
             connection.close()
         except Exception:  # pragma: no cover - closing a dead socket
             pass
-        with self._lock:
-            self._opened = max(0, self._opened - 1)
+        self._slots.release()
 
     def close(self) -> None:
-        """Close every pooled connection. Used on shutdown and by tests."""
+        """Close every idle connection. Used on shutdown and by tests.
+
+        The permits are left alone: an idle connection in the queue holds none,
+        and one still checked out belongs to the caller holding it, who will
+        give it back through `_release`.
+        """
         while True:
             try:
                 connection = self._pool.get_nowait()
@@ -200,8 +272,6 @@ class RecordDatabase:
                 connection.close()
             except Exception:  # pragma: no cover - closing a dead socket
                 pass
-        with self._lock:
-            self._opened = 0
 
     # --- statements ----------------------------------------------------------
 
@@ -209,7 +279,11 @@ class RecordDatabase:
         with self.connection() as connection:
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(sql, tuple(params))
+                    # None rather than an empty tuple: with no parameters the
+                    # driver sends the text unparsed, so a literal `%` in a
+                    # statement that binds nothing is not mistaken for a
+                    # placeholder.
+                    cursor.execute(sql, tuple(params) or None)
                     return list(cursor.fetchall())
             except Exception as exc:
                 raise RecordDatabaseError(f"Query failed: {exc}") from exc
@@ -230,7 +304,8 @@ class RecordDatabase:
         with self.connection() as connection:
             try:
                 with connection.cursor() as cursor:
-                    return cursor.execute(sql, tuple(params))
+                    cursor.execute(sql, tuple(params) or None)
+                    return max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Statement failed: {exc}") from exc
 
@@ -241,7 +316,8 @@ class RecordDatabase:
         with self.connection() as connection:
             try:
                 with connection.cursor() as cursor:
-                    return cursor.executemany(sql, [tuple(row) for row in rows])
+                    cursor.executemany(sql, [tuple(row) for row in rows])
+                    return max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Bulk statement failed: {exc}") from exc
 
@@ -249,41 +325,44 @@ class RecordDatabase:
     def transaction(self):
         """All of it or none of it, for callers that write more than one row.
 
-        Yields a cursor. `begin()` suspends autocommit for the duration and the
-        commit or rollback ends it, so the connection goes back into the pool in
-        the state the next borrower expects.
+        Yields a cursor. The driver's own transaction block issues the BEGIN and
+        ends it with a commit or a rollback even though the connection is in
+        autocommit, so the connection goes back into the pool in the state the
+        next borrower expects.
+
+        Driver errors are re-raised as `RecordDatabaseError` like every other
+        method here. `get_record_db` promises callers that both backends raise
+        the same class, and a caller that wrote `except RecordDatabaseError`
+        against the SQLite backend would otherwise meet a bare
+        `psycopg.errors.*` on PostgreSQL and turn a warn-and-continue into a 500.
         """
-        with self.connection() as connection:
-            connection.begin()
-            try:
-                with connection.cursor() as cursor:
-                    yield cursor
-            except Exception:
-                try:
-                    connection.rollback()
-                except Exception:  # pragma: no cover - rollback on a dead socket
-                    pass
-                raise
-            else:
-                connection.commit()
+        try:
+            with self.connection() as connection:
+                with connection.transaction():
+                    with connection.cursor() as cursor:
+                        yield cursor
+        except RecordDatabaseError:
+            raise
+        except Exception as exc:
+            raise RecordDatabaseError(f"Transaction failed: {exc}") from exc
 
     # --- schema --------------------------------------------------------------
 
     def ensure_table(self, table: str, create_sql: str) -> None:
-        """Create a table if it is not there. Once per process, per table.
+        """Create a table and its indexes if they are not there. Once per process.
 
-        `scripts/mysql_init.sql` is the authority and is meant to be run by an
+        `scripts/postgres_init.sql` is the authority and is meant to be run by an
         admin before the service starts. This is the safety net for a fresh
         install, a test database and the case where somebody dropped a table --
-        `CREATE TABLE IF NOT EXISTS` against an existing table is a no-op, so
-        running both is not a conflict.
+        every statement is `IF NOT EXISTS`, so running both is not a conflict.
         """
         if table in self._ensured:
             return
         with self._schema_lock:
             if table in self._ensured:
                 return
-            self.execute(create_sql)
+            for statement in split_statements(create_sql):
+                self.execute(statement)
             self._ensured.add(table)
 
     def forget_schema(self) -> None:
@@ -297,16 +376,36 @@ _record_db_lock = threading.Lock()
 
 
 def record_db_enabled(settings=None) -> bool:
-    """Whether a record database is configured at all."""
-    return bool((settings or get_settings()).record_db_host)
+    """Whether a record database is configured at all -- server or local file."""
+    resolved = settings or get_settings()
+    return bool(resolved.record_db_host or (resolved.record_db_path or "").strip())
 
 
-def get_record_db() -> RecordDatabase:
+def get_record_db():
+    """The record database: PostgreSQL when a host is configured, else the local file.
+
+    The host wins whenever it is set, so pointing `RECORD_DB_HOST` at the real
+    `uzi_image_analysis` moves the logs there with no other change. The local
+    SQLite file is the fallback for an install that has not been given a server
+    -- see app/core/record_db_local.py -- and blanking both is how an install
+    genuinely keeps no record.
+
+    Returns either class. Nothing above this cares which: they answer the same
+    methods and raise the same `RecordDatabaseError`.
+    """
     global _record_db
     if _record_db is None:
         with _record_db_lock:
             if _record_db is None:
-                _record_db = RecordDatabase()
+                settings = get_settings()
+                if settings.record_db_host:
+                    _record_db = RecordDatabase(settings)
+                else:
+                    # Imported here, not at the top: this module is the one the
+                    # local backend imports its error class from.
+                    from app.core.record_db_local import LocalRecordDatabase
+
+                    _record_db = LocalRecordDatabase(settings)
     return _record_db
 
 

@@ -386,6 +386,32 @@ const BADGE_TONES = {
   skipped: NEUTRAL,
   partial: NEUTRAL,
   disabled: NEUTRAL,
+  // The check run's vocabulary, on the same three steps. `flagged` is the one
+  // solid fill on these two screens: a selfie the corpus already holds is the
+  // single fact the whole section exists to surface, and it is found by weight
+  // rather than by a red. `near` is the band under the bar — worth a second look,
+  // not a finding — and `clear` is the ordinary outcome, so it is outlined.
+  // None of the three is a fault: a duplicate is the answer, not a breakage.
+  flagged: SOLID,
+  near: NEUTRAL,
+  clear: OUTLINE,
+  checked: OUTLINE,
+  // Where a duplicate was found. Both are solid, because both are the finding —
+  // `batch` is if anything the sharper one: the same photograph submitted twice
+  // inside a single window is not a stale corpus hit, it is a reuse nobody had
+  // to go back a day to make.
+  corpus: SOLID,
+  batch: SOLID,
+  // ...and where one was NOT found, despite the score. `self` is the query's own
+  // link, already indexed, found again at 1.0000. Outlined, not solid: it looks
+  // like the strongest possible finding and is not a finding at all, so it must
+  // not carry the weight the other two earn.
+  self: OUTLINE,
+  // "We had nothing to compare it against" — an empty corpus or a filter that
+  // matched nothing. Muted, because it is not a finding about the image at all,
+  // and it must not be mistaken for `clear`, which asserts that something WAS
+  // looked at and did not match.
+  none: NEUTRAL,
 };
 
 /** `word` decides the tone; the second argument decides the case. A stored verdict is

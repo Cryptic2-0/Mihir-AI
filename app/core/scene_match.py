@@ -137,12 +137,12 @@ def combined_score(image_score: float, comparison: SceneComparison, scene_weight
 def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Rebuild the scene record from a vector's metadata alone.
 
-    Ingestion writes the whole record twice on purpose -- to the CSV, and onto
-    the vector -- so that a search hit is answerable from Pinecone by itself:
-    delete the CSV, point a second deployment at the same index, or query the
-    index from something that is not this service, and the answers still come
-    back. The CSV remains the thing you open in a spreadsheet and load into
-    MySQL; this is the same data arriving by the other route.
+    Ingestion writes the whole record twice on purpose -- to `image_scenes`, and
+    onto the vector -- so that a search hit is answerable from Pinecone by
+    itself: drop the table, point a second deployment at the same index, or
+    query the index from something that is not this service, and the answers
+    still come back. The table remains the thing you query and export; this is
+    the same data arriving by the other route.
 
     Returns None only when the metadata carries no scene at all -- a vector
     written before the probe existed, or one whose probe failed.
@@ -158,7 +158,7 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
     # on the way in because Pinecone stores scalars; they are split back here
     # so a record rebuilt from metadata reads the same as one from the CSV.
     questionnaire = {
-        name: split_list(metadata[name]) if name in FIELD_LISTS else metadata[name]
+        name: split_list(metadata[name], comma_ok=True) if name in FIELD_LISTS else metadata[name]
         for name in MODEL_FIELDS
         if name in metadata
     }
@@ -168,9 +168,9 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
         "scene": metadata.get("scene"),
         "construction_state": metadata.get("construction_state"),
         "activity_level": metadata.get("activity_level"),
-        "ppe_observed": split_list(metadata.get("ppe_observed")),
-        "equipment": split_list(metadata.get("equipment")),
-        "materials": split_list(metadata.get("materials")),
+        "ppe_observed": split_list(metadata.get("ppe_observed"), comma_ok=True),
+        "equipment": split_list(metadata.get("equipment"), comma_ok=True),
+        "materials": split_list(metadata.get("materials"), comma_ok=True),
         "summary": metadata.get("summary"),
         # Written by ingestion from the same release onwards. Older vectors
         # simply have None here, which is what they had before.

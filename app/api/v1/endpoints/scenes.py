@@ -28,23 +28,22 @@ async def list_scenes(
 ):
     """List the recorded scene answers.
 
-    Filtering happens over the local rows rather than in Pinecone: this is the
-    "what is in my corpus" question, and answering it from the CSV costs
-    nothing and needs no query units.
-    """
-    rows = await service.scene_records()
-    if scene:
-        rows = [row for row in rows if (row.get("scene") or "").lower() == scene.lower()]
-    if construction_state:
-        rows = [
-            row for row in rows
-            if (row.get("construction_state") or "").lower() == construction_state.lower()
-        ]
+    Filtering happens against `image_scenes` rather than Pinecone: this is the
+    "what is in my corpus" question, and answering it locally costs nothing and
+    needs no query units.
 
-    total = len(rows)
-    window = rows[offset : offset + limit]
+    Both filters and the window go into the SQL, so a page of fifty is a query
+    for fifty rows. It used to read every row and slice in Python, which was
+    free when this was a CSV held in memory and is a full table scan now.
+    """
+    rows = await service.scene_records(
+        limit=limit, offset=offset, scene=scene, construction_state=construction_state
+    )
+    total = await service.scene_record_count(
+        scene=scene, construction_state=construction_state
+    )
     records = [
-        SceneRecord(**{**row, "url": image_url(request, row["image_id"])}) for row in window
+        SceneRecord(**{**row, "url": image_url(request, row["image_id"])}) for row in rows
     ]
     return SceneRecordsResponse(
         records=records, total=total, totals=await service.scene_totals()

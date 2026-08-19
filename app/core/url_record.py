@@ -5,11 +5,11 @@ link is the one thing neither Pinecone nor `scenes.csv` is keyed by. This is
 that missing side: which URLs were submitted, what each one became, and whether
 it made it into the index.
 
-This was a CSV until now, written in the dialect MySQL's `LOAD DATA` reads, with
-a generated `urls_schema.sql` beside it. The file was always a staging post on
-the way to a table; the table is `image_urls` in `uzi_image_analysis` and this
-module writes it directly. `scripts/mysql_init.sql` creates it, and carries the
-`LOAD DATA` that backfills the rows the CSV era left behind.
+This was a CSV until now, written in a dialect a bulk loader could read, with a
+generated `urls_schema.sql` beside it. The file was always a staging post on the
+way to a table; the table is `image_urls` in `uzi_image_analysis` on PostgreSQL
+and this module writes it directly. `scripts/postgres_init.sql` creates it, and
+carries the ``\\copy`` that backfills the rows the CSV era left behind.
 
 The key is the URL, not the image: two links to the same picture are two rows
 that share one `image_id`, and a link that failed to download has a row with no
@@ -18,12 +18,12 @@ and to `image_matches.candidate_image_id`.
 
 Last-write-wins on the URL, as it was when this was an append log: re-submitting
 a link updates its row rather than adding a second one. That is an
-`INSERT ... ON DUPLICATE KEY UPDATE` here and it was "the last row for a key
+`INSERT ... ON CONFLICT ... DO UPDATE` here and it was "the last row for a key
 wins on read" there -- the same rule, now enforced by the primary key instead of
 by the reader.
 
 The per-column typing below survives from the CSV era and still earns its place:
-a `DECIMAL(16,8)` will take a float and a `DATETIME` will not take an ISO 8601
+a `DECIMAL(16,8)` will take a float and a `TIMESTAMP` will not take an ISO 8601
 string with a `T` in it, so the coercion has to happen somewhere and here is
 where it is tested.
 """
@@ -31,7 +31,7 @@ import hashlib
 import logging
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from app.core.record_db import get_record_db
 
@@ -64,45 +64,51 @@ FLOAT_COLUMNS = ("cost_usd",)
 MAX_URL_LENGTH = 2048
 MAX_MESSAGE_LENGTH = 1000
 
-MYSQL_TABLE = "image_urls"
+TABLE = "image_urls"
 
 # One row per URL, and `image_id` indexed but not unique: the same picture may
 # legitimately arrive from two different links.
 #
-# Kept in step with scripts/mysql_init.sql by hand. That file is the authority
-# and is meant to be run by an admin before the service starts; this copy is the
-# safety net for a fresh install and for the test database, applied through
-# RecordDatabase.ensure_table.
+# The indexes are their own statements, which is how PostgreSQL declares them --
+# `RecordDatabase.ensure_table` splits on the semicolons and runs each in turn.
+# Index names are schema-global rather than scoped to their table, so each one
+# carries the table's name; both `image_urls` and `image_matches` would
+# otherwise want an `idx_ingested_at`.
+#
+# Kept in step with scripts/postgres_init.sql by hand. That file is the
+# authority and is meant to be run by an admin before the service starts; this
+# copy is the safety net for a fresh install and for the test database, applied
+# through RecordDatabase.ensure_table.
 CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
+CREATE TABLE IF NOT EXISTS {TABLE} (
   url_sha256      CHAR(64)        NOT NULL,
   source_url      VARCHAR({MAX_URL_LENGTH})   NOT NULL,
   image_id        VARCHAR(128)    NOT NULL DEFAULT '',
-  ingested_at     DATETIME        NULL,
+  ingested_at     TIMESTAMP       NULL,
   status          VARCHAR(16)     NOT NULL DEFAULT '',
   message         VARCHAR({MAX_MESSAGE_LENGTH + 24})   NOT NULL DEFAULT '',
   mime_type       VARCHAR(64)     NOT NULL DEFAULT '',
   content_sha256  VARCHAR(64)     NOT NULL DEFAULT '',
-  size_bytes      INT UNSIGNED    NOT NULL DEFAULT 0,
-  vector_indexed  TINYINT(1)      NOT NULL DEFAULT 0,
-  scene_indexed   TINYINT(1)      NOT NULL DEFAULT 0,
-  dimensions      INT UNSIGNED    NOT NULL DEFAULT 0,
-  total_tokens    INT UNSIGNED    NOT NULL DEFAULT 0,
+  size_bytes      BIGINT          NOT NULL DEFAULT 0,
+  vector_indexed  SMALLINT        NOT NULL DEFAULT 0,
+  scene_indexed   SMALLINT        NOT NULL DEFAULT 0,
+  dimensions      BIGINT          NOT NULL DEFAULT 0,
+  total_tokens    BIGINT          NOT NULL DEFAULT 0,
   cost_usd        DECIMAL(16,8)   NOT NULL DEFAULT 0,
   metadata_json   TEXT            NULL,
-  PRIMARY KEY (url_sha256),
-  KEY idx_image_id (image_id),
-  KEY idx_status (status),
-  KEY idx_ingested_at (ingested_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"""
+  PRIMARY KEY (url_sha256)
+);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_status ON {TABLE} (status);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_ingested_at ON {TABLE} (ingested_at);"""
 
 # Every column, then every column except the key updated in place. The key is
 # the URL's hash and cannot change without being a different row.
 _INSERT_SQL = (
-    f"INSERT INTO {MYSQL_TABLE} ({', '.join(URL_COLUMNS)}) "
+    f"INSERT INTO {TABLE} ({', '.join(URL_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(URL_COLUMNS))}) "
-    "ON DUPLICATE KEY UPDATE "
-    + ", ".join(f"{column} = VALUES({column})" for column in URL_COLUMNS[1:])
+    f"ON CONFLICT ({URL_COLUMNS[0]}) DO UPDATE SET "
+    + ", ".join(f"{column} = EXCLUDED.{column}" for column in URL_COLUMNS[1:])
 )
 
 # Oldest first, as the append log read. `ingested_at` alone is second-precision
@@ -115,9 +121,9 @@ _ORDER_BY = "ORDER BY ingested_at IS NULL, ingested_at ASC, url_sha256 ASC"
 def url_key(url: str) -> str:
     """Stable key for one URL.
 
-    A hash rather than the URL itself: MySQL cannot index 2,048 characters of
-    utf8mb4 as a primary key, and a fixed 64-char key can be joined and
-    de-duplicated without worrying about length limits anywhere.
+    A hash rather than the URL itself: a 2,048-character primary key is a
+    B-tree entry over the index page limit, and a fixed 64-char key can be
+    joined and de-duplicated without worrying about length limits anywhere.
     """
     return hashlib.sha256((url or "").strip().encode("utf-8")).hexdigest()
 
@@ -167,7 +173,7 @@ def _as_bool(value: Any) -> bool:
 def _as_timestamp(value: Any) -> Optional[str]:
     """`YYYY-MM-DD HH:MM:SS`, or None.
 
-    A `DATETIME` column will not take an ISO 8601 string with a `T` and an
+    A `TIMESTAMP` column will not take an ISO 8601 string with a `T` and an
     offset, and the driver hands one back as a `datetime`. Both directions land
     on the same string so a row written and read back compares equal.
     """
@@ -186,8 +192,8 @@ def _as_timestamp(value: Any) -> Optional[str]:
 def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
     """Render one record as the values that go into the table.
 
-    Typed per column rather than passed through: this is where "MySQL will take
-    it without a warning" is actually enforced.
+    Typed per column rather than passed through: this is where "the server will
+    take it without complaint" is actually enforced.
     """
     row: Dict[str, Any] = {}
     for column in URL_COLUMNS:
@@ -258,7 +264,7 @@ class UrlRecordStore:
         """
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(MYSQL_TABLE, CREATE_TABLE_SQL)
+        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- writing ------------------------------------------------------------
@@ -274,7 +280,7 @@ class UrlRecordStore:
 
     def delete(self, url: str) -> bool:
         deleted = self.db.execute(
-            f"DELETE FROM {MYSQL_TABLE} WHERE url_sha256 = %s", (url_key(url),)
+            f"DELETE FROM {TABLE} WHERE url_sha256 = %s", (url_key(url),)
         )
         return bool(deleted)
 
@@ -283,7 +289,7 @@ class UrlRecordStore:
         if not image_id:
             return 0
         return int(
-            self.db.execute(f"DELETE FROM {MYSQL_TABLE} WHERE image_id = %s", (image_id,))
+            self.db.execute(f"DELETE FROM {TABLE} WHERE image_id = %s", (image_id,))
         )
 
     def clear(self) -> int:
@@ -294,14 +300,14 @@ class UrlRecordStore:
         not tens of millions, so the difference does not signify.
         """
         removed = self.count()
-        self.db.execute(f"DELETE FROM {MYSQL_TABLE}")
+        self.db.execute(f"DELETE FROM {TABLE}")
         return removed
 
     # --- reading ------------------------------------------------------------
 
     def get(self, url: str) -> Optional[Dict[str, Any]]:
         row = self.db.select_one(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE url_sha256 = %s", (url_key(url),)
+            f"SELECT * FROM {TABLE} WHERE url_sha256 = %s", (url_key(url),)
         )
         return normalise(row) if row is not None else None
 
@@ -310,7 +316,7 @@ class UrlRecordStore:
         if not image_id:
             return []
         rows = self.db.select(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE image_id = %s {_ORDER_BY}", (image_id,)
+            f"SELECT * FROM {TABLE} WHERE image_id = %s {_ORDER_BY}", (image_id,)
         )
         return [normalise(row) for row in rows]
 
@@ -321,13 +327,35 @@ class UrlRecordStore:
             return {}
         placeholders = ", ".join(["%s"] * len(wanted))
         rows = self.db.select(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE image_id IN ({placeholders}) {_ORDER_BY}",
+            f"SELECT * FROM {TABLE} WHERE image_id IN ({placeholders}) {_ORDER_BY}",
             wanted,
         )
         found: Dict[str, List[Dict[str, Any]]] = {}
         for row in rows:
             found.setdefault(row["image_id"], []).append(normalise(row))
         return found
+
+    def known(self, urls: Iterable[str]) -> Set[str]:
+        """Which of these URLs the log has already seen, in one query rather than N.
+
+        Only the URLs come back, not the rows: the caller is deciding whether to
+        spend a model call on a link, and "have I had this one before" is a
+        set-membership question. Keyed on `url_sha256` like every other lookup
+        here, so the same URL submitted with a different signature on the query
+        string is a different link -- which is correct, because it is a
+        different URL and the log is keyed by URL.
+        """
+        wanted = {_text(url, MAX_URL_LENGTH) for url in urls if url}
+        wanted.discard("")
+        if not wanted:
+            return set()
+        by_key = {url_key(url): url for url in wanted}
+        placeholders = ", ".join(["%s"] * len(by_key))
+        rows = self.db.select(
+            f"SELECT url_sha256 FROM {TABLE} WHERE url_sha256 IN ({placeholders})",
+            list(by_key),
+        )
+        return {by_key[row["url_sha256"]] for row in rows if row.get("url_sha256") in by_key}
 
     @staticmethod
     def _where(status: Optional[str] = None, image_id: Optional[str] = None):
@@ -357,20 +385,21 @@ class UrlRecordStore:
         image_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         where, params = self._where(status, image_id)
-        sql = f"SELECT * FROM {MYSQL_TABLE} {where} {_ORDER_BY}"
+        sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
-            # MySQL has no OFFSET without LIMIT, so an offset asked for on its
-            # own gets the documented "all the rest" ceiling.
             sql += " LIMIT %s OFFSET %s"
             params += [int(limit), int(offset)]
         elif offset:
-            sql += " LIMIT 18446744073709551615 OFFSET %s"
+            # `LIMIT ALL` rather than omitting the clause: an offset with no
+            # limit means "all the rest", and spelling it keeps this branch and
+            # the one above the same shape.
+            sql += " LIMIT ALL OFFSET %s"
             params.append(int(offset))
         return [normalise(row) for row in self.db.select(sql, params)]
 
     def count(self, status: Optional[str] = None, image_id: Optional[str] = None) -> int:
         where, params = self._where(status, image_id)
-        return int(self.db.scalar(f"SELECT COUNT(*) FROM {MYSQL_TABLE} {where}", params, 0))
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def totals(self) -> Dict[str, Any]:
         """How many links were submitted, and how many of them landed.
@@ -379,13 +408,13 @@ class UrlRecordStore:
         Ingest screen and it is asked for on every page load.
         """
         row = self.db.select_one(
-            f"""SELECT COUNT(*)                                  AS urls,
-                       COALESCE(SUM(vector_indexed), 0)          AS indexed,
-                       COALESCE(SUM(status = 'error'), 0)        AS failed,
-                       COUNT(DISTINCT NULLIF(image_id, ''))      AS images,
-                       COALESCE(SUM(total_tokens), 0)            AS total_tokens,
-                       COALESCE(SUM(cost_usd), 0)                AS total_cost_usd
-                FROM {MYSQL_TABLE}"""
+            f"""SELECT COUNT(*)                             AS urls,
+                       COALESCE(SUM(vector_indexed), 0)     AS indexed,
+                       COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS failed,
+                       COUNT(DISTINCT NULLIF(image_id, '')) AS images,
+                       COALESCE(SUM(total_tokens), 0)       AS total_tokens,
+                       COALESCE(SUM(cost_usd), 0)           AS total_cost_usd
+                FROM {TABLE}"""
         ) or {}
         return {
             "urls": _as_int(row.get("urls")),

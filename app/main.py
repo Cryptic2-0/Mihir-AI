@@ -99,21 +99,34 @@ async def lifespan(app: FastAPI):
     )
     if settings.record_db_host:
         logger.info(
-            "Record database: %s@%s:%s/%s (URL log %s, match log %s)",
+            "Record database: %s@%s:%s/%s (URL log %s, match log %s, scene log %s)",
             settings.record_db_user,
             settings.record_db_host,
             settings.record_db_port,
             settings.record_db_name,
             "on" if settings.url_log_enabled else "off",
             "on" if settings.match_log_enabled else "off",
+            "on" if settings.scene_log_enabled else "off",
+        )
+    elif (settings.record_db_path or "").strip():
+        # The local fallback. A note rather than a warning: the logs are being
+        # kept, just not where they will eventually live.
+        logger.info(
+            "Record database: local SQLite at %s (URL log %s, match log %s, scene log %s). "
+            "Set RECORD_DB_HOST to move all three logs to PostgreSQL.",
+            settings.record_db_path,
+            "on" if settings.url_log_enabled else "off",
+            "on" if settings.match_log_enabled else "off",
+            "on" if settings.scene_log_enabled else "off",
         )
     else:
         # Worth a warning rather than a note: the service still ingests and
         # still matches, but it keeps no record of having done either, and that
         # is almost never what was intended.
         logger.warning(
-            "Record database: RECORD_DB_HOST is not set, so the URL and match logs "
-            "are disabled. Create the schema with scripts/mysql_init.sql."
+            "Record database: neither RECORD_DB_HOST nor RECORD_DB_PATH is set, so "
+            "the URL, match and scene logs are disabled. Create the schema with "
+            "scripts/postgres_init.sql, or set RECORD_DB_PATH for a local file."
         )
 
     if settings.seed_sample_image:
@@ -158,8 +171,9 @@ def create_app() -> FastAPI:
             "the vector itself. The check is logged to `image_matches`, one row per candidate, "
             "joined to the ingest side by `candidate_image_id` "
             "(`GET /api/v1/main/matches`).\n\n"
-            "Both logs live in the `uzi_image_analysis` MySQL database; "
-            "`scripts/mysql_init.sql` creates it.\n\n"
+            "Both logs, and the scene log beside them, live in the "
+            "`uzi_image_analysis` PostgreSQL database; `scripts/postgres_init.sql` "
+            "creates it.\n\n"
             "The finer-grained routes below are the earlier surface, kept while callers "
             "migrate; those still accept a file upload for callers that only have bytes."
         ),

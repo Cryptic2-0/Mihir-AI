@@ -84,7 +84,14 @@ export function getStats(base, signal) {
 
 // --- Ingest -------------------------------------------------------------------
 
-/** How many links match a window, and what ingesting them would cost. */
+/**
+ * How many links match a window, and what running it would cost.
+ *
+ * Pass `index: true` to price a check that also writes each image into the corpus
+ * — two readings per image rather than one. Priced by the server so the number
+ * shown before the button and the ceiling enforced after it are the same
+ * arithmetic.
+ */
 export function getDbLinks(base, params, signal) {
   return send(v1(base, `/main/db/links${query(params)}`), { method: "GET", signal });
 }
@@ -107,6 +114,18 @@ export function getUrls(base, params, signal) {
 
 export function runMatch(base, fields) {
   return send(v1(base, "/main/match"), { method: "POST", body: form(fields) });
+}
+
+/**
+ * Check a window of visit links against the corpus. Nothing is indexed.
+ *
+ * The batch form of `runMatch`, and the Ingest check screen's one call. Takes the
+ * same window fields as `runDbIngest` — deliberately, because the screen takes
+ * the same input as Ingest — and answers with one row per link plus the
+ * `match_ids` the Fraud results screen scopes itself to.
+ */
+export function runDbCheck(base, fields) {
+  return send(v1(base, "/main/db/check"), { method: "POST", body: form(fields) });
 }
 
 export function getMatches(base, params, signal) {

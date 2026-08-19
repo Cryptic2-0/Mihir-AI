@@ -1,5 +1,5 @@
 /**
- * The shell: the CRM admin panel's rail, four screens, a footer.
+ * The shell: the CRM admin panel's rail, six screens, a footer.
  *
  * The rail is `md:sticky` and in flow, so it reserves its own 16rem column and the
  * content is a flex sibling rather than something offset by a margin — the same
@@ -23,7 +23,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import CorpusPage from "./pages/CorpusPage.jsx";
+import FraudResultsPage from "./pages/FraudResultsPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
+import IngestCheckPage from "./pages/IngestCheckPage.jsx";
 import IngestPage from "./pages/IngestPage.jsx";
 import MatchPage from "./pages/MatchPage.jsx";
 import Sidebar, { Icon } from "./components/Sidebar.jsx";
@@ -32,7 +34,7 @@ import { DEFAULT_BASE, getStats } from "./api.js";
 
 const STORAGE_KEY = "vv.prefs";
 
-/** Each screen's name and its one line. Held together so the four read as one set. */
+/** Each screen's name and its one line. Held together so the six read as one set. */
 const SCREENS = {
   match: ["Match", "The closest images the corpus already holds, nearest first."],
   history: [
@@ -40,6 +42,14 @@ const SCREENS = {
     "Every check that has run. A match writes nothing to the index, so this log is the only record it happened.",
   ],
   ingest: ["Ingest", "Embed images and write them to the corpus."],
+  check: [
+    "Ingest check",
+    "Take what Ingest takes — a window of visit links, or one link — and ask the corpus what it already holds for it. Nothing is indexed, and a repeated URL is not re-checked.",
+  ],
+  fraud: [
+    "Fraud results",
+    "What those checks found: the selfies already in the corpus, the ones near the bar, and the ones nothing looks like.",
+  ],
   corpus: ["Corpus", "What the index holds, and what putting it there cost."],
 };
 
@@ -92,6 +102,12 @@ export default function App() {
   // Carried between screens: clicking a row in the history reopens that check on the
   // Match screen, which means handing it a URL to start from.
   const [handoff, setHandoff] = useState(null);
+
+  // The last check run, as its own screen reported it. Fraud results scopes itself to
+  // this rather than to the whole log, because "the results for that run" is the
+  // question the pair exists to answer — and the run's own `match_ids` are the only
+  // thing that can narrow the log to it.
+  const [checkRun, setCheckRun] = useState(null);
 
   useEffect(() => {
     // Spread what was loaded rather than replacing it. This key is shared, and
@@ -196,6 +212,12 @@ export default function App() {
           </PageHeading>
 
           {screen === "ingest" && <IngestPage {...shared} />}
+          {screen === "check" && (
+            <IngestCheckPage {...shared} onCheckRun={setCheckRun} onOpenMatch={openMatch} />
+          )}
+          {screen === "fraud" && (
+            <FraudResultsPage {...shared} checkRun={checkRun} onOpenMatch={openMatch} />
+          )}
           {screen === "match" && <MatchPage {...shared} handoff={handoff} />}
           {screen === "history" && <HistoryPage {...shared} onOpenMatch={openMatch} />}
           {screen === "corpus" && <CorpusPage {...shared} />}

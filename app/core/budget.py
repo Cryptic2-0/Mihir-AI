@@ -83,10 +83,24 @@ class Budget:
     completion before another coroutine can see a half-applied total.
     """
 
-    def __init__(self, max_cost: float, settings, with_scene: bool = True):
+    def __init__(self, max_cost: float, settings, with_scene: bool = True, readings: int = 1):
+        """`readings` is how many times one image is read by the model.
+
+        One for an ingest, or for a check that only searches. **Two** for a check
+        that also indexes what it checked: the query is embedded as a
+        RETRIEVAL_QUERY and the stored copy as a RETRIEVAL_DOCUMENT, which are
+        different vectors, so the image genuinely is read twice and Google bills
+        both. A ceiling that assumed one would admit twice the images it can
+        afford and overrun by the whole second half.
+
+        It multiplies the expectation and the reservation together, so the
+        estimate a screen shows and the ceiling the run enforces stay the same
+        arithmetic -- which is this module's entire reason to exist.
+        """
         self.max_cost = max_cost
         self.settings = settings
         self.with_scene = with_scene
+        self.readings = max(1, int(readings))
         self.spent_usage = Usage(estimated=False)
         self.reserved = 0.0
         self.images = 0
@@ -103,14 +117,15 @@ class Budget:
 
     @property
     def worst_case_image(self) -> float:
-        """One image at its most expensive.
+        """One image at its most expensive, times `readings`.
 
-        Two vision calls, not one: a questionnaire that runs to the output cap
-        comes back as truncated JSON and is retried once at a higher
+        Two vision calls per reading, not one: a questionnaire that runs to the
+        output cap comes back as truncated JSON and is retried once at a higher
         temperature, and Google bills the discarded first answer in full.
         """
         if not self.with_scene:
-            return Usage(image_embed_tokens=IMAGE_EMBED_TOKENS).cost_usd(self.settings)
+            per = Usage(image_embed_tokens=IMAGE_EMBED_TOKENS).cost_usd(self.settings)
+            return per * self.readings
         rungs = 1 + len(
             [t for t in (self.settings.scene_retry_temperatures or "").split(",") if t.strip()]
         )
@@ -120,12 +135,12 @@ class Budget:
             image_embed_tokens=IMAGE_EMBED_TOKENS,
             scene_embed_tokens=EST_SCENE_EMBED_TOKENS,
         )
-        return worst.cost_usd(self.settings)
+        return worst.cost_usd(self.settings) * self.readings
 
     @property
     def expected_image(self) -> float:
-        """One image at what it usually costs."""
-        return expected_image_cost(self.settings, self.with_scene)
+        """One image at what it usually costs, times `readings`."""
+        return expected_image_cost(self.settings, self.with_scene) * self.readings
 
     def affordable(self, count: int) -> int:
         """How many of `count` images the ceiling admits at worst case."""

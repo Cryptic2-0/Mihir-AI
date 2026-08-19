@@ -133,6 +133,12 @@ export const GROUPS = [
     "Ingest record",
     [
       ["source_url", "id", "Source URL"],
+      // True when this candidate came from the very link being checked — it is
+      // already in the corpus, and a 1.0000 against it is the image finding
+      // itself rather than a duplicate. Decided on the URL, never on the image
+      // id: ids are content hashes, so a *different* link holding the same
+      // photograph shares the id and is a genuine duplicate.
+      ["same_url", "bool", "Same link"],
       ["mime_type", "id", "MIME type"],
       ["size_bytes", "num", "Size"],
       ["dimensions", "num", "Dimensions"],
@@ -193,6 +199,65 @@ export const URL_COLUMNS = [
   ["total_tokens", "num", "Tokens"],
   ["cost_usd", "num", "Cost"],
   ["message", "text", "Message"],
+];
+
+/**
+ * The check-run table: one row per link, as `VisitCheckResult` returns it.
+ *
+ * `status` and `verdict` are two different facts and both are columns: a link can
+ * be skipped (never checked), error (never downloaded), or checked — and only a
+ * checked link has a verdict. Folding the two into one cell would make "ignored
+ * as a repeat" and "found nothing" the same word.
+ */
+export const CHECK_COLUMNS = [
+  ["source_url", "id", "Link"],
+  ["status", "badge", "Status"],
+  ["verdict", "badge", "Verdict"],
+  // Where the match was found, and it is not a detail: "corpus" means the
+  // picture was indexed on some earlier day, "batch" means it was submitted
+  // twice inside this one window — which the corpus search cannot see at all,
+  // because a check indexes nothing.
+  ["matched_in", "badge", "Found in"],
+  ["best_score", "score", "Closest"],
+  ["threshold", "score", "Bar"],
+  ["closest_image_id", "id", "Closest image"],
+  ["closest_url", "id", "Closest URL"],
+  ["closest_ingested_at", "date", "Ingested"],
+  ["scene_score", "score", "Scene"],
+  ["agreement", "score", "Agreement"],
+  ["total_candidates", "num", "Candidates"],
+  // The two saves, and they are two columns because they happen at two
+  // different moments: the file when the download succeeds, the vector only
+  // after the image's own search. A row can be saved and not indexed.
+  ["indexed", "bool", "Indexed"],
+  ["stored_locally", "bool", "Saved"],
+  ["query_image_id", "id", "Query image"],
+  ["message", "text", "Message"],
+];
+
+/**
+ * The fraud-results table: one row per check, read back out of the match log.
+ *
+ * Close to HISTORY_COLUMNS and deliberately not the same. History answers "what
+ * has run"; this answers "what did we find", so the band leads, the scores sit
+ * next to it, and the ids come last — a reviewer scanning this column-first is
+ * looking for the flagged rows, not for a match_id.
+ */
+export const FRAUD_COLUMNS = [
+  ["band", "badge", "Finding"],
+  ["matched_in", "badge", "Found in"],
+  ["best_score", "score", "Closest"],
+  ["threshold", "score", "Bar"],
+  ["query_url", "id", "Checked link"],
+  ["candidate_url", "id", "Matched against"],
+  ["candidate_ingested_at", "date", "Ingested"],
+  ["checked_at", "date", "Checked"],
+  ["total_candidates", "num", "Candidates"],
+  ["ranked_by", "id", "Ranked by"],
+  ["query_image_id", "id", "Query image"],
+  ["candidate_image_id", "id", "Closest image"],
+  ["match_id", "id", "Match"],
+  ["cost_usd", "num", "Cost"],
 ];
 
 /** The history table: one row per check, folded from MATCH_COLUMNS. */

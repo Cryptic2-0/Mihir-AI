@@ -69,7 +69,7 @@ export default function CorpusPage({ baseUrl, live, revision }) {
           // that never ran, or a CSV that could not be opened. That is a fault, and it
           // is the one number on this row that takes a colour.
           tone={gap === 0 ? "default" : "danger"}
-          note={gap === 0 ? "rows in scenes.csv" : `${Math.abs(gap)} out of step with the vectors`}
+          note={gap === 0 ? "rows in image_scenes" : `${Math.abs(gap)} out of step with the vectors`}
         />
         <Stat
           label="Total tokens"

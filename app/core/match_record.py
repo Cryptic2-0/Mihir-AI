@@ -14,14 +14,14 @@ join:
     WHERE m.is_primary = 1 AND m.image_score >= 0.90;
 
 `match_id` groups the rows of one request; `candidate_rank` is the position
-within it, 0 first (spelled out rather than `rank`, which MySQL 8.0 reserved for
-the window function). A check that found nothing still writes a single row, rank
+within it, 0 first (spelled out rather than `rank`, which is reserved for the
+window function). A check that found nothing still writes a single row, rank
 0 and no candidate, so "we looked and the corpus held nothing" is recorded rather
 than inferred from an absence.
 
 This was a CSV until now, for the same reasons and with the same rules as the URL
-log -- see app/core/url_record.py, and `scripts/mysql_init.sql` for the table and
-for the `LOAD DATA` that backfills the CSV era.
+log -- see app/core/url_record.py, and `scripts/postgres_init.sql` for the table
+and for the backfill that carries the CSV era across.
 
 Unlike the URL log this is append-only in spirit: a check that happened cannot
 un-happen, so deleting an image leaves its match history in place. Only a full
@@ -34,7 +34,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
 
-from app.core.record_db import get_record_db
+from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.url_record import url_key
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,12 @@ MATCH_COLUMNS = [
     "checked_at",
     "query_image_id",
     "query_url",
+    # The indexable form of `query_url`. A 2,048-character key is over the index
+    # page limit, and "have I checked this exact link before" has to be one indexed
+    # lookup rather than a scan -- it is asked before every single-image match,
+    # to decide whether the call is worth making at all. Derived in `to_row`, so
+    # it cannot drift from the URL beside it. Same hash as `image_urls`.
+    "query_url_sha256",
     "query_scene",
     "query_construction_state",
     "candidate_rank",
@@ -82,29 +89,49 @@ FLOAT_COLUMNS = ("cost_usd",)
 MAX_URL_LENGTH = 2048
 MAX_MESSAGE_LENGTH = 1000
 
+# How close a candidate has to be before its URL is worth comparing at all.
+#
+# An image finding itself in the corpus scores exactly 1.0 -- it is the same
+# vector against itself -- so "is this hit actually my own link" is only a
+# meaningful question at the top of the range. Below this the answer is no
+# whatever the URLs say, and asking anyway would let a stray equal URL on a 0.75
+# candidate assert an identity the score flatly contradicts. 0.99 rather than 1.0
+# because cosine on a re-embedded image is not bit-exact.
+#
+# Lives here, in the module that defines what the log holds, because both the API
+# and every reader of the log need the same answer to "what counts as the image
+# finding itself".
+SELF_MATCH_MIN_SCORE = 0.99
+
 # Semicolon, not comma: a field name never contains one, and splitting a
 # re-read cell on "," would be ambiguous the moment one did.
 LIST_SEPARATOR = "; "
 
-MYSQL_TABLE = "image_matches"
+TABLE = "image_matches"
 
 # `match_id` indexed but not unique -- that is the point, it groups the rows of
 # one check. `candidate_image_id` indexed because joining back to the ingested
 # image is the main reason to query this table at all.
 #
-# Kept in step with scripts/mysql_init.sql by hand; that file is the authority
-# and this copy is the safety net, applied through RecordDatabase.ensure_table.
+# The indexes are their own statements, and each carries the table's name
+# because an index name is schema-global in PostgreSQL -- see the same note in
+# app/core/url_record.py.
+#
+# Kept in step with scripts/postgres_init.sql by hand; that file is the
+# authority and this copy is the safety net, applied through
+# RecordDatabase.ensure_table.
 CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
+CREATE TABLE IF NOT EXISTS {TABLE} (
   match_row_id                 CHAR(64)       NOT NULL,
   match_id                     CHAR(64)       NOT NULL DEFAULT '',
-  checked_at                   DATETIME       NULL,
+  checked_at                   TIMESTAMP      NULL,
   query_image_id               VARCHAR(128)   NOT NULL DEFAULT '',
   query_url                    VARCHAR({MAX_URL_LENGTH})  NOT NULL DEFAULT '',
+  query_url_sha256             CHAR(64)       NOT NULL DEFAULT '',
   query_scene                  VARCHAR(128)   NOT NULL DEFAULT '',
   query_construction_state     VARCHAR(128)   NOT NULL DEFAULT '',
-  candidate_rank               INT UNSIGNED   NOT NULL DEFAULT 0,
-  is_primary                   TINYINT(1)     NOT NULL DEFAULT 0,
+  candidate_rank               BIGINT         NOT NULL DEFAULT 0,
+  is_primary                   SMALLINT       NOT NULL DEFAULT 0,
   candidate_image_id           VARCHAR(128)   NOT NULL DEFAULT '',
   candidate_url                VARCHAR({MAX_URL_LENGTH})  NOT NULL DEFAULT '',
   candidate_scene              VARCHAR(128)   NOT NULL DEFAULT '',
@@ -115,29 +142,30 @@ CREATE TABLE IF NOT EXISTS {MYSQL_TABLE} (
   agreement                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
   combined_score               DECIMAL(9,6)   NOT NULL DEFAULT 0,
   threshold                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  primary_match_found          TINYINT(1)     NOT NULL DEFAULT 0,
+  primary_match_found          SMALLINT       NOT NULL DEFAULT 0,
   verdict                      VARCHAR(16)    NOT NULL DEFAULT '',
   ranked_by                    VARCHAR(16)    NOT NULL DEFAULT '',
   matched_fields               VARCHAR(512)   NOT NULL DEFAULT '',
   differing_fields             VARCHAR(512)   NOT NULL DEFAULT '',
-  total_candidates             INT UNSIGNED   NOT NULL DEFAULT 0,
-  total_tokens                 INT UNSIGNED   NOT NULL DEFAULT 0,
+  total_candidates             BIGINT         NOT NULL DEFAULT 0,
+  total_tokens                 BIGINT         NOT NULL DEFAULT 0,
   cost_usd                     DECIMAL(16,8)  NOT NULL DEFAULT 0,
   message                      VARCHAR({MAX_MESSAGE_LENGTH + 24})  NOT NULL DEFAULT '',
   metadata_json                TEXT           NULL,
-  PRIMARY KEY (match_row_id),
-  KEY idx_match_id (match_id),
-  KEY idx_candidate (candidate_image_id),
-  KEY idx_query_image (query_image_id),
-  KEY idx_checked_at (checked_at),
-  KEY idx_verdict (verdict)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"""
+  PRIMARY KEY (match_row_id)
+);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_match_id ON {TABLE} (match_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_candidate ON {TABLE} (candidate_image_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_image ON {TABLE} (query_image_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_url ON {TABLE} (query_url_sha256);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);"""
 
 _INSERT_SQL = (
-    f"INSERT INTO {MYSQL_TABLE} ({', '.join(MATCH_COLUMNS)}) "
+    f"INSERT INTO {TABLE} ({', '.join(MATCH_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(MATCH_COLUMNS))}) "
-    "ON DUPLICATE KEY UPDATE "
-    + ", ".join(f"{column} = VALUES({column})" for column in MATCH_COLUMNS[1:])
+    f"ON CONFLICT ({MATCH_COLUMNS[0]}) DO UPDATE SET "
+    + ", ".join(f"{column} = EXCLUDED.{column}" for column in MATCH_COLUMNS[1:])
 )
 
 # Newest check first, then rank within it. Rank ascending inside a descending
@@ -154,7 +182,7 @@ def match_id_for(query_image_id: str, checked_at: str, query_url: str = "", nonc
     """Id for one check, shared by every row it wrote.
 
     The nonce is what keeps two checks distinct, and it is not optional in
-    practice: `checked_at` is second-precision (a `DATETIME` column holds no
+    practice: `checked_at` is written to second precision (the column holds no
     more), so the same image checked twice against the same URL inside one
     second would otherwise hash to one id and the second check would silently
     overwrite the first. Two identical checks are still two events, and an audit
@@ -239,8 +267,8 @@ def split_list(value: Any) -> List[str]:
 def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
     """Render one record as the values that go into the table.
 
-    Typed per column, which is where "MySQL will take it without a warning" is
-    actually enforced. A null score is written as 0 rather than left NULL: a
+    Typed per column, which is where "the server will take it without complaint"
+    is actually enforced. A null score is written as 0 rather than left NULL: a
     candidate with no scene vector has no scene score, the column is NOT NULL
     with a default of 0, and 0 is the honest reading of "nothing to compare".
     """
@@ -250,7 +278,7 @@ def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
         if column in INT_COLUMNS:
             row[column] = _as_int(value)
         elif column in SCORE_COLUMNS:
-            # Rounded to the column's own scale, so a float that MySQL would
+            # Rounded to the column's own scale, so a float the server would
             # round on insert is already the value that comes back out.
             row[column] = round(_as_float(value), 6)
         elif column in FLOAT_COLUMNS:
@@ -265,6 +293,11 @@ def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
             row[column] = _text(value, MAX_MESSAGE_LENGTH)
         else:
             row[column] = _text(value)
+    # Derived, never taken from the record: the key and the URL beside it have
+    # to be the same string hashed, or the lookup silently stops finding rows
+    # that are sitting right there. Hashed AFTER truncation, so a 3,000-character
+    # URL keys on what was actually stored.
+    row["query_url_sha256"] = url_key(row["query_url"]) if row["query_url"] else ""
     return row
 
 
@@ -285,6 +318,23 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
             out[column] = _as_timestamp(value)
         else:
             out[column] = value or ""
+    # Derived, not stored: was this candidate the very link being checked?
+    #
+    # Computed on the way out rather than written on the way in, and deliberately
+    # so -- it makes every row already in the table answer the question, including
+    # the ones logged before anyone thought to ask it. The log is an audit record
+    # and is not rewritten; this is a reading of it.
+    #
+    # The score is part of the test because identity is the claim: an image finding
+    # itself scores 1.0, and below SELF_MATCH_MIN_SCORE the answer is no whatever
+    # the URLs say. Compared on the URL and never on `candidate_image_id`, because
+    # ids are content hashes -- a *different* link holding the same photograph
+    # shares the id and is a genuine duplicate that must not be swallowed.
+    out["same_url"] = bool(
+        out.get("candidate_url")
+        and out["candidate_url"].strip() == (out.get("query_url") or "").strip()
+        and float(out.get("image_score") or 0.0) >= SELF_MATCH_MIN_SCORE
+    )
     return out
 
 
@@ -304,8 +354,80 @@ class MatchRecordStore:
         """The record database, resolved on first use -- see UrlRecordStore.db."""
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(MYSQL_TABLE, CREATE_TABLE_SQL)
+        # Migration BEFORE ensure_table, and the order is not cosmetic. On a table
+        # that already exists, `CREATE TABLE IF NOT EXISTS` is a no-op -- so the
+        # column is never added -- and the index statements that follow it then
+        # fail outright on the missing column, taking the whole store down rather
+        # than leaving it merely unmigrated.
+        self._ensure_query_url_key(self._db)
+        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
+
+    @staticmethod
+    def _ensure_query_url_key(db) -> None:
+        """Add `query_url_sha256` to a table that predates it, and backfill it.
+
+        `ensure_table` only creates, so a database written before this column
+        existed would keep taking inserts -- the INSERT names its columns -- and
+        answer every "have I checked this link before" with nothing. That is the
+        worst failure available here: it reads as "never seen it" and quietly
+        pays for a reading of an image already on file.
+
+        Runs *before* `ensure_table`, which is what makes it work at all: on an
+        existing table the CREATE is a no-op, so nothing else would ever add the
+        column. On a database with no table yet this does nothing and returns --
+        the CREATE that follows declares the column and its index itself.
+
+        Once per process, and cheap: two `LIMIT 0` selects that either succeed or
+        do not. The backfill is one UPDATE over rows that are already there, and
+        it runs before the index is created so the index is built on finished
+        data.
+        """
+        if getattr(db, "_match_query_url_key", False):
+            return
+        try:
+            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            # No table to migrate. Deliberately not cached: `ensure_table` is
+            # about to create it, and a later caller must still find the column
+            # present rather than find this having declared victory.
+            return
+        try:
+            db.select(f"SELECT query_url_sha256 FROM {TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            try:
+                db.execute(
+                    f"ALTER TABLE {TABLE} "
+                    f"ADD COLUMN query_url_sha256 CHAR(64) NOT NULL DEFAULT ''"
+                )
+                db.execute(
+                    f"UPDATE {TABLE} SET "
+                    f"query_url_sha256 = encode(sha256(convert_to(query_url, 'UTF8')), 'hex') "
+                    f"WHERE query_url <> '' AND query_url_sha256 = ''"
+                )
+            except RecordDatabaseError as exc:
+                # SQLite has no sha256(), so the backfill is done in Python there.
+                logger.info("Backfilling %s.query_url_sha256 row by row: %s", TABLE, exc)
+                try:
+                    rows = db.select(
+                        f"SELECT match_row_id, query_url FROM {TABLE} "
+                        f"WHERE query_url <> '' AND query_url_sha256 = ''"
+                    )
+                    for row in rows:
+                        db.execute(
+                            f"UPDATE {TABLE} SET query_url_sha256 = %s WHERE match_row_id = %s",
+                            (url_key(row["query_url"]), row["match_row_id"]),
+                        )
+                except RecordDatabaseError as inner:
+                    logger.warning("Could not backfill %s: %s", TABLE, inner)
+            try:
+                db.execute(
+                    f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_url "
+                    f"ON {TABLE} (query_url_sha256)"
+                )
+            except RecordDatabaseError:
+                pass  # already there, or the backend named it something else
+        db._match_query_url_key = True
 
     # --- writing ------------------------------------------------------------
 
@@ -332,14 +454,14 @@ class MatchRecordStore:
 
     def clear(self) -> int:
         removed = self.count()
-        self.db.execute(f"DELETE FROM {MYSQL_TABLE}")
+        self.db.execute(f"DELETE FROM {TABLE}")
         return removed
 
     # --- reading ------------------------------------------------------------
 
     def get(self, match_row_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.select_one(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE match_row_id = %s", (match_row_id,)
+            f"SELECT * FROM {TABLE} WHERE match_row_id = %s", (match_row_id,)
         )
         return normalise(row) if row is not None else None
 
@@ -348,17 +470,43 @@ class MatchRecordStore:
         if not match_id:
             return []
         rows = self.db.select(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE match_id = %s ORDER BY candidate_rank ASC",
+            f"SELECT * FROM {TABLE} WHERE match_id = %s ORDER BY candidate_rank ASC",
             (match_id,),
         )
         return [normalise(row) for row in rows]
+
+    def latest_for_query_url(self, url: str) -> List[Dict[str, Any]]:
+        """The most recent check of this exact link, one row per candidate.
+
+        The lookup the single-image match makes *before* it downloads anything:
+        a link already checked has an answer on file, and re-deriving it costs a
+        fetch, an image embed and a vision call to arrive at the same row.
+
+        Exact, by the same hash the URL log uses -- so the same picture behind a
+        re-signed S3 query string is a different link and is checked again. That
+        is the honest reading: this table is keyed by URL, and a different URL is
+        a different question until the bytes say otherwise.
+
+        Empty when the link has never been checked. Rank order within the check,
+        best first, which is the order `for_match` returns and the API expects.
+        """
+        if not url or not url.strip():
+            return []
+        newest = self.db.select_one(
+            f"SELECT match_id FROM {TABLE} WHERE query_url_sha256 = %s "
+            f"ORDER BY checked_at IS NULL, checked_at DESC, match_row_id ASC LIMIT 1",
+            (url_key(url.strip()),),
+        )
+        if not newest or not newest.get("match_id"):
+            return []
+        return self.for_match(newest["match_id"])
 
     def for_candidate(self, image_id: str) -> List[Dict[str, Any]]:
         """Every check an ingested image was ever a candidate in."""
         if not image_id:
             return []
         rows = self.db.select(
-            f"SELECT * FROM {MYSQL_TABLE} WHERE candidate_image_id = %s {_ORDER_BY}",
+            f"SELECT * FROM {TABLE} WHERE candidate_image_id = %s {_ORDER_BY}",
             (image_id,),
         )
         return [normalise(row) for row in rows]
@@ -397,12 +545,12 @@ class MatchRecordStore:
         primary_only: bool = False,
     ) -> List[Dict[str, Any]]:
         where, params = self._where(match_id, candidate_image_id, verdict, primary_only)
-        sql = f"SELECT * FROM {MYSQL_TABLE} {where} {_ORDER_BY}"
+        sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
             params += [int(limit), int(offset)]
         elif offset:
-            sql += " LIMIT 18446744073709551615 OFFSET %s"
+            sql += " LIMIT ALL OFFSET %s"
             params.append(int(offset))
         return [normalise(row) for row in self.db.select(sql, params)]
 
@@ -414,7 +562,7 @@ class MatchRecordStore:
         primary_only: bool = False,
     ) -> int:
         where, params = self._where(match_id, candidate_image_id, verdict, primary_only)
-        return int(self.db.scalar(f"SELECT COUNT(*) FROM {MYSQL_TABLE} {where}", params, 0))
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def totals(self) -> Dict[str, Any]:
         """How many checks ran, and how many of them found their image.
@@ -429,12 +577,13 @@ class MatchRecordStore:
                        COUNT(DISTINCT match_id)                           AS checks,
                        COUNT(DISTINCT CASE WHEN is_primary = 1
                                            THEN match_id END)             AS matched,
-                       COALESCE(SUM(candidate_image_id <> ''), 0)         AS candidates_considered,
+                       COALESCE(SUM(CASE WHEN candidate_image_id <> ''
+                                         THEN 1 ELSE 0 END), 0)          AS candidates_considered,
                        COALESCE(SUM(CASE WHEN candidate_rank = 0
                                          THEN total_tokens ELSE 0 END), 0) AS total_tokens,
                        COALESCE(SUM(CASE WHEN candidate_rank = 0
                                          THEN cost_usd ELSE 0 END), 0)     AS total_cost_usd
-                FROM {MYSQL_TABLE}"""
+                FROM {TABLE}"""
         ) or {}
         checks = _as_int(row.get("checks"))
         matched = _as_int(row.get("matched"))
