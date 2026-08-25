@@ -14,16 +14,20 @@ to it alone. They are configured separately (`RECORD_DB_*` against `DB_*`)
 because conflating them is how a read-only credential ends up being asked to
 write, or a writable one ends up pointed at production.
 
-**Blank host falls back to a local file.** `RECORD_DB_PATH` is a SQLite database
-holding the same three tables, written through the same statements -- see
-app/core/record_db_local.py, and `get_record_db()` for which one a caller gets.
-Blanking both is what genuinely disables the logs: the service still starts,
-still ingests and still matches, it simply keeps no record of having done so.
-That is the same bargain the CSV made when the disk was read-only, and it is why
-every caller treats a write failure as a warning rather than an error.
+**Blank host means no logs at all.** There is no second backend and no local
+file: PostgreSQL or nothing. The service still starts, still ingests and still
+matches with `RECORD_DB_HOST` unset, it simply keeps no record of having done
+so. That is the same bargain the CSV made when the disk was read-only, and it is
+why every caller treats a write failure as a warning rather than an error.
+
+There was a SQLite fallback here once, translating these statements into
+SQLite's dialect for an install with no server. It is gone: a second dialect is
+a second schema to keep in step, and the divergence would show up as a log that
+is subtly the wrong shape rather than as a failure. `uzi_image_analysis` is the
+store.
 
 **Pooled, because of the shape of an ingest.** A run writes one row per URL
-with `batch_concurrency` in flight, and against a remote server the TCP handshake
+one after another, and against a remote server the TCP handshake
 plus authentication is most of the cost of the write. Connections are therefore
 kept and handed round. Every borrow probes first, so a connection the server
 dropped is rebuilt rather than handed out dead -- which is the failure a naive
@@ -139,6 +143,14 @@ class RecordDatabase:
             ) from exc
 
         settings = self.settings
+        # Only passed when set, so an install pointing at the container keeps
+        # libpq's own default and this is a no-op for it. See
+        # `record_db_sslmode` in app/config.py on why a cloud target must not be
+        # left to that default.
+        extra = {}
+        sslmode = (getattr(settings, "record_db_sslmode", None) or "").strip()
+        if sslmode:
+            extra["sslmode"] = sslmode
         try:
             return psycopg.connect(
                 host=settings.record_db_host,
@@ -147,6 +159,7 @@ class RecordDatabase:
                 password=settings.record_db_password,
                 dbname=self.database,
                 connect_timeout=int(settings.record_db_connect_timeout),
+                **extra,
                 # libpq has no read timeout, so the equivalent is asked of the
                 # server: a statement that runs longer than this is cancelled
                 # there rather than leaving the client blocked on a socket.
@@ -331,10 +344,9 @@ class RecordDatabase:
         next borrower expects.
 
         Driver errors are re-raised as `RecordDatabaseError` like every other
-        method here. `get_record_db` promises callers that both backends raise
-        the same class, and a caller that wrote `except RecordDatabaseError`
-        against the SQLite backend would otherwise meet a bare
-        `psycopg.errors.*` on PostgreSQL and turn a warn-and-continue into a 500.
+        method here, so a caller that wrote `except RecordDatabaseError` around a
+        log write never meets a bare `psycopg.errors.*` and never turns a
+        warn-and-continue into a 500.
         """
         try:
             with self.connection() as connection:
@@ -376,36 +388,30 @@ _record_db_lock = threading.Lock()
 
 
 def record_db_enabled(settings=None) -> bool:
-    """Whether a record database is configured at all -- server or local file."""
+    """Whether a record database is configured at all."""
     resolved = settings or get_settings()
-    return bool(resolved.record_db_host or (resolved.record_db_path or "").strip())
+    return bool(resolved.record_db_host)
 
 
 def get_record_db():
-    """The record database: PostgreSQL when a host is configured, else the local file.
+    """The record database. Raises when `RECORD_DB_HOST` is unset.
 
-    The host wins whenever it is set, so pointing `RECORD_DB_HOST` at the real
-    `uzi_image_analysis` moves the logs there with no other change. The local
-    SQLite file is the fallback for an install that has not been given a server
-    -- see app/core/record_db_local.py -- and blanking both is how an install
-    genuinely keeps no record.
-
-    Returns either class. Nothing above this cares which: they answer the same
-    methods and raise the same `RecordDatabaseError`.
+    Callers check `record_db_enabled()` first: with no host there is no store to
+    hand back, and returning something that silently swallowed writes is how a
+    run reports "logged" for rows that went nowhere.
     """
     global _record_db
     if _record_db is None:
         with _record_db_lock:
             if _record_db is None:
                 settings = get_settings()
-                if settings.record_db_host:
-                    _record_db = RecordDatabase(settings)
-                else:
-                    # Imported here, not at the top: this module is the one the
-                    # local backend imports its error class from.
-                    from app.core.record_db_local import LocalRecordDatabase
-
-                    _record_db = LocalRecordDatabase(settings)
+                if not settings.record_db_host:
+                    raise RecordDatabaseError(
+                        "RECORD_DB_HOST is not set, so there is no record database. "
+                        "Create the schema with scripts/postgres_init.sql and point "
+                        "RECORD_DB_HOST at it."
+                    )
+                _record_db = RecordDatabase(settings)
     return _record_db
 
 

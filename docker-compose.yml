@@ -1,0 +1,73 @@
+# One PostgreSQL server in a container, holding two unrelated databases:
+#
+#   hoppscotch           the API client's own store (POSTGRES_DB below)
+#   uzi_image_analysis   this service's record database -- the URL log, the match
+#                        log, the scene log and the vector mirror
+#
+# The second one is created at first boot by docker/initdb/, which runs
+# scripts/postgres_init.sql. That file stays the single definition of the schema:
+# nothing here repeats a column, so the two cannot drift.
+#
+#   docker compose up -d
+#   pwsh scripts/migrate_to_docker.ps1     # copy the rows out of the local server
+#
+# Bring it up, migrate, then point the app at it by setting RECORD_DB_PORT=5433
+# in .env. Nothing else in .env changes -- same host, user, password, database.
+
+services:
+  db:
+    # 18, not 15. The server being migrated from is 18.6, and a pg_dump 18
+    # writes `SET transaction_timeout = 0` -- a parameter that did not exist
+    # before 17, so a 15 server aborts the restore on it. Dumping with 15's
+    # pg_dump instead is not a way out: it refuses to read a newer server.
+    image: postgres:18
+    container_name: hoppscotch-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: changeme_strongpass
+      POSTGRES_DB: hoppscotch
+      # Two roles, two passwords, both read from .env (compose interpolates that
+      # file automatically) so neither is written here. `:?` fails the `up`
+      # rather than creating a role whose password is the empty string, which
+      # would look like it worked until the first connection.
+      #
+      # uzi_image_ana owns the schema and nothing logs in as it; uzi_app is what
+      # the application connects as. scripts/postgres_app_role.sql says why the
+      # split is a credential rather than a narrower privilege set.
+      UZI_DB_PASSWORD: ${RECORD_DB_OWNER_PASSWORD:?set RECORD_DB_OWNER_PASSWORD in .env first}
+      UZI_APP_PASSWORD: ${RECORD_DB_PASSWORD:?set RECORD_DB_PASSWORD in .env first}
+    ports:
+      # 5433 on the host because the local PostgreSQL 18 service still owns
+      # 5432, and it has to keep owning it until the migration has been
+      # verified. Inside the container it is the usual 5432.
+      - "5433:5432"
+    volumes:
+      # /var/lib/postgresql, NOT /var/lib/postgresql/data. From 18 the image
+      # keeps the cluster in a version-named subdirectory
+      # (/var/lib/postgresql/18/docker) so that a future pg_upgrade --link can
+      # see both versions inside one mount. A volume on the old .../data path is
+      # rejected outright -- "in 18+, these Docker images are configured to
+      # store database data in a format which is compatible with pg_ctlcluster"
+      # -- and the container restart-loops before initdb ever runs.
+      - hoppscotch-db-data:/var/lib/postgresql
+      # Run once, on an empty data directory only. A second `up` skips this
+      # entirely -- editing postgres_init.sql later does NOT re-run it.
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+      # The schema file itself, mounted where that script can read it.
+      - ./scripts:/schema:ro
+    healthcheck:
+      # -U/-d name the application database, not the default one: the server
+      # accepts connections a moment before the init scripts have finished, and
+      # "ready" has to mean "uzi_image_analysis exists" for the migration script
+      # to be safe to start.
+      test: ["CMD-SHELL", "pg_isready -U uzi_image_ana -d uzi_image_analysis"]
+      interval: 5s
+      timeout: 5s
+      # Generous: the retries have to cover the whole init run, not just a
+      # restart, or a slow first boot is reported as a broken container.
+      retries: 20
+      start_period: 30s
+
+volumes:
+  hoppscotch-db-data:

@@ -3,9 +3,13 @@
 The logs were written before `uzi_image_analysis` had a host, so they are spread
 across two places the server knows nothing about:
 
-* `image_data/records.sqlite3` -- the local fallback (`app/core/record_db_local.py`),
-  holding `image_matches` and `image_urls`. This is where every check made while
-  `RECORD_DB_HOST` was unset went.
+* `image_data/records.sqlite3` -- the local SQLite fallback the service used to
+  carry, holding `image_matches` and `image_urls`. This is where every check
+  made while `RECORD_DB_HOST` was unset went. **That backend has since been
+  deleted from the application**; this script keeps reading the file with the
+  standard-library `sqlite3` module, because the rows in it are still the only
+  copy until they have been carried over. It is the whole reason the file is
+  still on disk -- run this, verify, and only then delete it.
 * `image_data/scenes.csv` and `image_data/urls.csv` -- the CSV logs from before
   the fallback existed. There is no `matches.csv`: the match log was already a
   database by the time it was first written, which is why the `\\copy` for it in
@@ -45,6 +49,12 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+# Hard-coded rather than read from settings: `RECORD_DB_PATH` is gone along with
+# the backend that wrote this file, and the path was never configurable in
+# practice -- it is where the fallback put its rows, and this script exists to
+# empty it.
+LEGACY_SQLITE_PATH = "image_data/records.sqlite3"
 
 import psycopg  # noqa: E402
 
@@ -238,7 +248,7 @@ def main() -> int:
         print("RECORD_DB_HOST is not set -- there is no server to migrate to.", file=sys.stderr)
         return 1
 
-    sqlite_path = ROOT / (settings.record_db_path or "image_data/records.sqlite3")
+    sqlite_path = ROOT / LEGACY_SQLITE_PATH
     data = ROOT / "image_data"
 
     print(

@@ -3,7 +3,7 @@ import pytest
 
 from app.config import get_settings
 from app.core import costing
-from app.core.costing import IMAGE_EMBED_TOKENS, Usage, estimate_text_tokens
+from app.core.costing import IMAGE_EMBED_TOKENS, Usage
 
 from tests.conftest import ingest, make_image
 
@@ -14,9 +14,8 @@ def test_total_tokens_is_the_sum_of_every_call():
         vision_output_tokens=107,
         vision_thought_tokens=12,
         image_embed_tokens=258,
-        scene_embed_tokens=40,
     )
-    assert usage.total_tokens == 1220
+    assert usage.total_tokens == 1180
 
 
 def test_cost_prices_input_output_and_embedding_at_their_own_rates():
@@ -55,11 +54,6 @@ def test_an_empty_batch_costs_nothing():
     assert costing.total([]).total_tokens == 0
 
 
-def test_text_tokens_are_estimated_from_length():
-    assert estimate_text_tokens("a" * 400) == 100
-    assert estimate_text_tokens("") == 0
-
-
 def test_usage_is_flagged_estimated_because_embedcontent_reports_none():
     """embedContent returns the vector and no usageMetadata. Say so."""
     usage = costing.from_scene(None) + Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
@@ -83,13 +77,14 @@ def test_an_ingest_reports_what_it_spent(client):
 
     assert usage["vision_input_tokens"] == 803
     assert usage["vision_output_tokens"] == 107
+    # The image is the only thing embedded, so this is the whole of the embed
+    # line -- there is no second `embedContent` call on the scene description.
     assert usage["image_embed_tokens"] == IMAGE_EMBED_TOKENS
-    # The scene description was embedded too, which is the second embed call.
-    assert usage["scene_embed_tokens"] > 0
+    assert "scene_embed_tokens" not in usage
     assert usage["total_tokens"] == sum(
         usage[key] for key in (
             "vision_input_tokens", "vision_output_tokens", "vision_thought_tokens",
-            "image_embed_tokens", "scene_embed_tokens",
+            "image_embed_tokens",
         )
     )
     assert usage["cost_usd"] > 0
@@ -121,7 +116,9 @@ def test_a_failed_probe_is_not_billed_for_tokens_it_never_spent(client, fake_vis
     assert usage["image_embed_tokens"] == IMAGE_EMBED_TOKENS
 
 
-def test_stats_totals_what_the_corpus_has_cost(client):
+def test_stats_totals_what_the_corpus_has_cost(client, url_records):
+    # `url_records` for the skip, not for the handle: the totals are summed out
+    # of `image_urls`, so without a record database this asserts on zeroes.
     ingest(client, make_image(colour=(1, 2, 3)), image_id="cost-3")
     ingest(client, make_image(colour=(4, 5, 6)), image_id="cost-4")
 

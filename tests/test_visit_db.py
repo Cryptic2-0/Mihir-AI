@@ -30,6 +30,10 @@ def settings_with(**overrides):
         "db_table": "dealerhistory",
         "db_url_column": "selfieimage_s3",
         "db_order_column": "entry_timestamp",
+        # Off unless a test is about it, so every other test asserts the SQL it
+        # is actually about rather than that plus a clause it never mentions.
+        # The floor has its own block below.
+        "db_min_date": "",
     }
     base.update(overrides)
     return get_settings().model_copy(update=base)
@@ -298,3 +302,559 @@ def test_the_limit_still_counts_rows_after_the_window():
     sql, params = statements[0]
     assert sql.rstrip().endswith("LIMIT %s")
     assert params == ("4482", 4)
+
+
+# --- the area search's two reads ----------------------------------------------
+
+
+def _visit_row(url, lat, lon, dealer="D1"):
+    """One row in the eight-column order both new reads select."""
+    return (url, "2026-08-01", "2026-08-01 10:00:00", lat, lon, dealer, "U1", "Kolkata")
+
+
+def test_fixes_for_dealer_filters_on_the_dealer_column_by_parameter():
+    """A dealer number is a bound value, never interpolated: `' OR 1=1 --` is a
+    dealer id that matches nothing, which is the right answer to it."""
+    db, statements, _ = db_with_rows([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.fixes_for_dealer("' OR 1=1 --")
+
+    sql, params = statements[0]
+    assert "WHERE `dealer_id` = %s" in sql
+    assert params == ("' OR 1=1 --",)
+    assert "OR 1=1" not in sql
+
+
+def test_fixes_for_dealer_reads_the_columns_that_place_a_visit():
+    db, statements, _ = db_with_rows([_visit_row("https://x/a.png", "22.5", "88.3")])
+    found = db.fixes_for_dealer("D1")
+
+    sql, _ = statements[0]
+    for column in ("selfieimage_s3", "latitude", "longitude", "dealer_id", "post_user"):
+        assert f"`{column}`" in sql
+    # Newest first, so "the dealer's most recent indexed selfie" is the first hit.
+    assert "ORDER BY `entry_timestamp` DESC" in sql
+    assert len(found) == 1
+    assert found[0].latitude == 22.5
+    assert found[0].has_fix
+
+
+def test_fixes_for_dealer_skips_rows_with_no_link():
+    db, statements, _ = db_with_rows([_visit_row("", "22.5", "88.3")])
+    assert db.fixes_for_dealer("D1") == []
+    assert "`selfieimage_s3` IS NOT NULL" in statements[0][0]
+
+
+def test_a_blank_dealer_is_refused():
+    db, _, _ = db_with_rows([])
+    with pytest.raises(VisitDatabaseError, match="Supply a dealer number"):
+        db.fixes_for_dealer("   ")
+
+
+def test_the_bounding_box_casts_before_it_compares():
+    """The columns are `varchar(25)`, so an uncast BETWEEN is a *string*
+    comparison -- under which '8.9' is greater than '22.1' and a box across a
+    digit boundary returns the wrong rows entirely."""
+    db, statements, _ = db_with_rows([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.visits_in_box(22.4, 22.6, 88.2, 88.4)
+
+    sql, params = statements[0]
+    assert "CAST(`latitude` AS DECIMAL(12,8)) BETWEEN %s AND %s" in sql
+    assert "CAST(`longitude` AS DECIMAL(12,8)) BETWEEN %s AND %s" in sql
+    assert params == (22.4, 22.6, 88.2, 88.4)
+
+
+def test_the_bounding_box_bounds_its_own_row_count():
+    db, statements, _ = db_with_rows([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.visits_in_box(22.4, 22.6, 88.2, 88.4, limit=5000)
+
+    sql, params = statements[0]
+    assert sql.rstrip().endswith("LIMIT %s")
+    assert params[-1] == 5000
+
+
+def test_a_row_at_zero_zero_has_no_fix():
+    """0,0 is the Gulf of Guinea and is what a handset with no fix writes."""
+    db, _, _ = db_with_rows([_visit_row("https://x/a.png", "0", "0")])
+    found = db.visits_in_box(-1, 1, -1, 1)
+    assert found[0].has_fix is False
+
+
+# --- the June-2025 floor ------------------------------------------------------
+#
+# `DB_MIN_DATE` is not the ingest window with a different name. The window is
+# what a reviewer typed and can widen; the floor is what this service is allowed
+# to look at at all, so it is added to every read that *selects* rows and cannot
+# be argued out of by a date field. `dealerhistory` reaches back to 2022 and
+# those rows are a different corpus.
+
+
+def floored(rows, floor="2025-06-01", **overrides):
+    return db_with_rows(rows, db_min_date=floor, **overrides)
+
+
+def test_the_floor_bounds_the_ingest_window():
+    db, statements, _ = floored([("https://x/a.png",)])
+    db.latest_urls(5)
+
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" in sql
+    assert date(2025, 6, 1) in params
+
+
+def test_a_date_from_below_the_floor_is_raised_to_it_not_refused():
+    """The reviewer asked for everything from January. Everything this service
+    looks at starts in June, and that is the honest answer to it."""
+    db, statements, _ = floored([("https://x/a.png",)])
+    db.latest_urls(5, date_from="2025-01-01")
+
+    _, params = statements[0]
+    assert date(2025, 1, 1) not in params
+    assert date(2025, 6, 1) in params
+
+
+def test_a_date_from_above_the_floor_is_left_alone():
+    db, statements, _ = floored([("https://x/a.png",)])
+    db.latest_urls(5, date_from="2025-09-01")
+
+    _, params = statements[0]
+    assert date(2025, 9, 1) in params
+    assert date(2025, 6, 1) not in params
+
+
+def test_the_floor_bounds_a_dealers_own_visits():
+    db, statements, _ = floored([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.fixes_for_dealer("D1")
+
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" in sql
+    assert params == ("D1", date(2025, 6, 1))
+
+
+def test_the_floor_bounds_the_bounding_box():
+    db, statements, _ = floored([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.visits_in_box(22.4, 22.6, 88.2, 88.4)
+
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" in sql
+    assert params == (22.4, 22.6, 88.2, 88.4, date(2025, 6, 1))
+
+
+def test_the_floor_does_not_touch_a_lookup_by_link():
+    """`details_for_urls` reads the visit behind links already chosen. Filtering
+    it would strip the date and distance off a match rather than narrow it."""
+    db, statements, _ = floored([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.details_for_urls(["https://x/a.png"])
+
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" not in sql
+    assert params == ("https://x/a.png",)
+
+
+def test_a_malformed_floor_is_refused_at_construction():
+    with pytest.raises(VisitDatabaseError, match="DB_MIN_DATE"):
+        VisitDatabase(settings=settings_with(db_min_date="June 2025"))
+
+
+def test_a_blank_floor_disables_it():
+    db, statements, _ = db_with_rows([("https://x/a.png",)], db_min_date="")
+    db.latest_urls(5)
+    assert "`entry_timestamp` >= %s" not in statements[0][0]
+
+
+# --- the dealer master --------------------------------------------------------
+
+
+def test_dealer_types_are_what_a_dealer_is_not_how_the_account_stands():
+    """`account_type_tbl` — Dealer, Mason/Contractor, IHB Owner. Not
+    `dealer_master.dealer_type`, which is Active/Dormant/Rejected."""
+    db, statements, _ = floored([(10, "IHB OWNER", "IHB", 350561), (4, "Mason/Contractor", "MSN", 84884)])
+    found = db.dealer_types()
+
+    sql, _ = statements[0]
+    assert "FROM `account_type_tbl` a" in sql
+    assert "JOIN `dealer_master` m" in sql
+    assert "m.`account_type_id` = a.`account_type_id`" in sql
+    assert "dealer_type" not in sql
+    assert [(t.account_type_id, t.account_title, t.dealers) for t in found] == [
+        (10, "IHB OWNER", 350561), (4, "Mason/Contractor", 84884)
+    ]
+
+
+def test_a_type_no_dealer_holds_is_not_offered():
+    """The table lists eighteen types and six have no dealers. A choice that can
+    only ever return nothing is worse than no choice, so the join drops them."""
+    db, statements, _ = floored([])
+    db.dealer_types()
+    assert "LEFT JOIN" not in statements[0][0]
+
+
+def test_dealers_of_type_offers_only_dealers_with_a_photograph_to_search():
+    """The master holds 350,000 IHB Owners. Offering one with no visits means
+    the screen suggests a choice the search then refuses."""
+    db, statements, _ = floored([(52830, "M/S DHOODHNATH GUPTA", "803881")])
+    found = db.dealers_of_type(4)
+
+    sql, params = statements[0]
+    assert "m.`account_type_id` = %s" in sql
+    assert "EXISTS (SELECT 1 FROM `dealerhistory` h" in sql
+    assert "h.`dealer_id` = m.`dealer_id`" in sql
+    assert "h.`selfieimage_s3` IS NOT NULL" in sql
+    # The floor applies inside the EXISTS too: a dealer whose only visits are
+    # from 2022 has nothing this service will search.
+    assert "h.`entry_timestamp` >= %s" in sql
+    assert params == (4, date(2025, 6, 1), 200)
+    assert found[0].dealer_id == "52830"
+    assert found[0].dealer_name == "M/S DHOODHNATH GUPTA"
+
+
+def test_a_search_narrows_by_dealer_number_and_by_nothing_else():
+    """One box, one field. Matching the code and the name too meant typing "33"
+    offered 233107804, whose number does not start 33 -- which reads as a broken
+    filter rather than a wider one."""
+    db, statements, _ = floored([])
+    db.dealers_of_type(4, "52", limit=20)
+
+    sql, params = statements[0]
+    assert sql.count("LIKE %s") == 1
+    assert "`dealer_id` AS CHAR) LIKE %s" in sql
+    assert "`dealer_code` LIKE" not in sql
+    assert "`dealer_name` LIKE" not in sql
+    # A prefix, so 52 and 52830 match and 10521 does not.
+    assert params[1] == "52%"
+    assert params[-1] == 20
+
+
+def test_a_wildcard_typed_into_the_search_is_a_character_not_a_wildcard():
+    """`50%` is a search for those three characters. Unescaped it would be a
+    search for everything starting `50`, which is not what was asked."""
+    db, statements, _ = floored([])
+    db.dealers_of_type(4, "50%_x")
+
+    _, params = statements[0]
+    assert params[1] == r"50\%\_x%"
+
+
+def test_a_type_that_is_not_an_id_is_refused_rather_than_interpolated():
+    db, _, _ = floored([])
+    with pytest.raises(VisitDatabaseError, match="account_type_tbl"):
+        db.dealers_of_type("4 OR 1=1 --")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "db_master_table",
+        "db_master_dealer_column",
+        "db_master_account_type_column",
+        "db_account_type_table",
+        "db_account_type_title_column",
+    ],
+)
+def test_a_master_identifier_that_could_carry_sql_is_refused(field):
+    with pytest.raises(VisitDatabaseError, match="bare SQL identifier"):
+        VisitDatabase(settings=settings_with(**{field: "dealer_master; DROP TABLE users"}))
+
+
+# --- the visits of one site ---------------------------------------------------
+#
+# `site_visits` is the second read of `dealerhistory` and it reads twelve columns
+# where `fixes_for_dealer` reads eight. The four extra ones are the point, so
+# they are what these tests assert on.
+
+
+SITE_ROW = (
+    "https://example.invalid/a.png",   # selfieimage_s3
+    date(2026, 8, 18),                 # date
+    "2026-08-18 09:00:00",             # entry_timestamp
+    "26.015341",                       # latitude
+    "89.970726",                       # longitude
+    "233150871",                       # dealer_id
+    "3172",                            # post_user
+    "Guwahati",                        # location
+    14035174,                          # dh_id
+    "Visit",                           # visit_call
+    2,                                 # selfie_status
+    "<b>Discussion:&nbsp;</b>No Of Running Sites(3)",   # remarks
+)
+
+
+def test_site_visits_reads_the_four_columns_a_progress_reading_needs():
+    db, statements, _ = db_with_rows([SITE_ROW])
+    found = db.site_visits("233150871")
+
+    sql, params = statements[0]
+    for column in ("dh_id", "visit_call", "selfie_status", "remarks"):
+        assert f"`{column}`" in sql, f"{column} is not selected"
+    assert params == ("233150871",)
+
+    assert len(found) == 1
+    visit = found[0]
+    assert visit.dh_id == 14035174
+    assert visit.visit_call == "Visit"
+    assert visit.selfie_status == 2
+    assert visit.selfie_rejected is True
+    assert visit.declared_running_sites == 3
+
+
+def test_site_visits_filters_on_the_dealer_column_by_parameter():
+    db, statements, _ = db_with_rows([])
+    db.site_visits("233150871 OR 1=1 --")
+    sql, params = statements[0]
+    assert "`dealer_id` = %s" in sql
+    assert params == ("233150871 OR 1=1 --",)
+
+
+def test_site_visits_keeps_a_visit_that_carries_no_photograph():
+    """A visit logged without a selfie still dates the account's activity.
+
+    Dropping it here would make a site look as though nobody had been for a
+    month. `fixes_for_dealer` drops them; this deliberately does not.
+    """
+    row = ("", date(2026, 8, 1), "2026-08-01 09:00:00", "26.0", "89.9",
+           "D1", "U1", "here", 1, "Call", 0, "")
+    db, _, _ = db_with_rows([row])
+    found = db.site_visits("D1")
+    assert len(found) == 1
+    assert found[0].source_url == ""
+
+
+def test_site_visits_orders_newest_first_and_breaks_ties_on_the_key():
+    db, statements, _ = db_with_rows([])
+    db.site_visits("D1")
+    sql, _ = statements[0]
+    assert "ORDER BY `entry_timestamp` DESC, `dh_id` DESC" in sql
+
+
+def test_site_visits_binds_its_window_and_includes_the_closing_day_whole():
+    db, statements, _ = db_with_rows([])
+    db.site_visits("D1", date_from="2026-06-01", date_to="2026-08-31")
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" in sql
+    assert "`entry_timestamp` < %s" in sql
+    assert params == ("D1", date(2026, 6, 1), date(2026, 9, 1))
+
+
+def test_the_floor_bounds_a_site_read_and_raises_a_lower_date_to_it():
+    db, statements, _ = db_with_rows([], db_min_date="2025-06-01")
+    db.site_visits("D1", date_from="2024-01-01")
+    _, params = statements[0]
+    # The floor clause and the raised window, both bound, neither below the floor.
+    assert params == ("D1", date(2025, 6, 1), date(2025, 6, 1))
+
+
+def test_a_blank_dealer_is_refused_by_the_site_read_too():
+    db, _, _ = db_with_rows([])
+    with pytest.raises(VisitDatabaseError, match="dealer number"):
+        db.site_visits("   ")
+
+
+# --- watching for new rows -----------------------------------------------------
+
+
+def test_new_since_filters_on_the_key_and_orders_ascending():
+    db, statements, _ = db_with_rows([])
+    db.new_since(14035174, limit=100)
+    sql, params = statements[0]
+    assert "`dh_id` > %s" in sql
+    assert "ORDER BY `dh_id` ASC" in sql
+    assert "LIMIT %s" in sql
+    assert params == (14035174, 100)
+
+
+def test_new_since_only_counts_rows_that_carry_a_link():
+    db, statements, _ = db_with_rows([])
+    db.new_since(0)
+    sql, _ = statements[0]
+    assert "`selfieimage_s3` IS NOT NULL" in sql
+    assert "`selfieimage_s3` <> ''" in sql
+
+
+def test_new_since_does_not_apply_the_date_floor():
+    """A row that just arrived cannot be behind DB_MIN_DATE; nothing filters on it here."""
+    db, statements, _ = db_with_rows([], db_min_date="2025-06-01")
+    db.new_since(0)
+    sql, params = statements[0]
+    assert "`entry_timestamp` >=" not in sql
+    assert params == (0, 500)
+
+
+def test_new_since_reads_the_twelve_site_visit_columns():
+    db, _, _ = db_with_rows([SITE_ROW])
+    found = db.new_since(0)
+    assert len(found) == 1
+    visit = found[0]
+    assert visit.dh_id == 14035174
+    assert visit.dealer_id == "233150871"
+    assert visit.source_url == "https://example.invalid/a.png"
+
+
+def test_latest_dh_id_reads_the_max():
+    db, statements, _ = db_with_rows([(14035174,)])
+    assert db.latest_dh_id() == 14035174
+    sql, _ = statements[0]
+    assert sql == "SELECT MAX(`dh_id`) FROM `dealerhistory`"
+
+
+def test_latest_dh_id_is_none_on_an_empty_table():
+    db, _, _ = db_with_rows([(None,)])
+    assert db.latest_dh_id() is None
+
+
+# --- the dealer master --------------------------------------------------------
+
+
+PROFILE_ROW = (
+    "233150871",          # dealer_id
+    "REZZAK",             # dealer_name
+    "DLR001",             # dealer_code
+    10,                   # account_type_id
+    "IHB OWNER",          # account_title
+    "Inactive",           # dealer_type
+    "26.015341",          # latitude
+    "89.970726",          # longitude
+    "Barpeta Road",       # location
+    "kamrup",             # area
+    "Guwahati",           # city
+    "783335",             # pin_no
+    7,                    # state_id
+    5,                    # region
+    "tata then shyam",    # other_brand
+    "20 mt",              # steel_req
+    0,                    # d_status
+)
+
+
+def test_dealer_profiles_joins_the_account_type_and_decodes_positionally():
+    db, statements, _ = db_with_rows([PROFILE_ROW])
+    found = db.dealer_profiles(["233150871"])
+
+    sql, params = statements[0]
+    assert "LEFT JOIN `account_type_tbl`" in sql
+    assert "`dealer_id` IN (%s)" in sql
+    assert params == ("233150871",)
+
+    profile = found["233150871"]
+    assert profile.dealer_name == "REZZAK"
+    assert profile.account_type_id == 10
+    assert profile.account_title == "IHB OWNER"
+    # The account's *kind* and its *standing* are different columns and must not
+    # be confused: `dealer_type` here is Active/Inactive/Prospective.
+    assert profile.dealer_type == "Inactive"
+    assert profile.latitude == pytest.approx(26.015341)
+    assert profile.city == "Guwahati"
+    assert profile.other_brand == "tata then shyam"
+    assert profile.deleted is False
+    assert profile.has_fix is True
+
+
+def test_dealer_profiles_deduplicates_and_ignores_blanks():
+    db, statements, _ = db_with_rows([])
+    db.dealer_profiles(["D1", "D1", "", None, "D2"])
+    _, params = statements[0]
+    assert params == ("D1", "D2")
+
+
+def test_dealer_profiles_asks_nothing_when_there_is_nothing_to_ask():
+    db, statements, _ = db_with_rows([])
+    assert db.dealer_profiles(["", None]) == {}
+    assert statements == []
+
+
+def test_an_account_with_no_master_row_is_absent_rather_than_empty():
+    """`dealerhistory` holds visits against accounts `dealer_master` no longer has.
+
+    Reporting one as an account with no name would hide that.
+    """
+    db, _, _ = db_with_rows([])
+    assert db.dealer_profiles(["D1"]) == {}
+
+
+def test_a_deleted_account_says_so():
+    row = ("D1", "Gone", "", 1, "Dealer", "Rejected", "", "", "", "", "", "", 0, 0, "", "", 1)
+    db, _, _ = db_with_rows([row])
+    assert db.dealer_profiles(["D1"])["D1"].deleted is True
+
+
+def test_a_master_row_with_no_usable_fix_has_none():
+    """`latitude` is varchar(25); 247,047 of 565,689 rows hold nothing usable."""
+    row = ("D1", "N", "", 1, "Dealer", "Survey", "0", "null", "", "", "", "", 0, 0, "", "", 0)
+    db, _, _ = db_with_rows([row])
+    profile = db.dealer_profiles(["D1"])["D1"]
+    assert profile.latitude is None and profile.longitude is None
+    assert profile.has_fix is False
+
+
+# --- the remarks column -------------------------------------------------------
+#
+# Real remarks, copied verbatim out of `dealerhistory`. The CRM app writes a
+# form's answers as HTML wrapping Key(Value) pairs; measured over the 20,000 most
+# recent visits carrying a selfie, 37 distinct keys appear.
+
+
+REAL_REMARK = (
+    "<b>Discussion:&nbsp;</b>No Of Running Sites(3), Others Discussion(Quality Rate "
+    "Services company history compare of primary and secondary tmt rebar and schemes), "
+    "Probable Date Of Activation(24-09-2026)<br><b>Action Plan:&nbsp;</b>Others "
+    "Plan(follow up)"
+)
+
+
+def test_parse_remarks_reads_the_form_out_of_the_html():
+    from app.core.visit_db import parse_remarks
+
+    pairs = parse_remarks(REAL_REMARK)
+    assert pairs["No Of Running Sites"] == "3"
+    assert pairs["Probable Date Of Activation"] == "24-09-2026"
+    assert pairs["Others Plan"] == "follow up"
+    assert "Quality Rate Services" in pairs["Others Discussion"]
+
+
+def test_the_declared_site_count_is_read_and_a_leading_zero_is_parsed():
+    from app.core.visit_db import declared_running_sites
+
+    assert declared_running_sites(REAL_REMARK) == 3
+    assert declared_running_sites("No Of Running Sites(04)") == 4
+
+
+def test_a_form_that_did_not_ask_is_none_and_zero_is_not_none():
+    """None and 0 are different answers, and both occur.
+
+    The field is absent on three visits in four; a user who answered `0` said
+    the account has no site running.
+    """
+    from app.core.visit_db import declared_running_sites
+
+    assert declared_running_sites("<b>Discussion: </b>Others Discussion(nothing)") is None
+    assert declared_running_sites("") is None
+    assert declared_running_sites(None) is None
+    assert declared_running_sites("No Of Running Sites(0)") == 0
+
+
+def test_progress_stage_in_the_remarks_is_the_sales_funnel_not_construction():
+    """`Progress Stage(Converted)` means steel was sold, not that a roof is on.
+
+    5,423 real visits carry it, and its values are Visited, Order Placed, KYC
+    Done, Converted. Nothing in this service may read it as a construction
+    stage, so the parser hands it back under its own name and no construction
+    reader ever looks for it.
+    """
+    from app.core.stage_model import LADDER
+    from app.core.visit_db import parse_remarks
+
+    pairs = parse_remarks("<b>Action Plan:&nbsp;</b>Progress Stage(Converted)")
+    assert pairs["Progress Stage"] == "Converted"
+    assert "Converted" not in LADDER
+
+
+def test_prose_and_unbalanced_brackets_parse_to_nothing_rather_than_raising():
+    from app.core.visit_db import parse_remarks
+
+    assert parse_remarks("just a note from the field user") == {}
+    assert parse_remarks("No Of Running Sites(3") == {}
+    assert parse_remarks(None) == {}
+
+
+def test_a_key_written_twice_keeps_the_first_value():
+    from app.core.visit_db import parse_remarks
+
+    assert parse_remarks("Others Plan(first), Others Plan(second)")["Others Plan"] == "first"

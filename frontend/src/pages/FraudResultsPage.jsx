@@ -28,13 +28,11 @@
  * a similarity, and the call on what it means is the reviewer's.
  *
  * ─── When the log is not recording ───────────────────────────────────────────
- * `image_matches` is written whenever RECORD_DB_HOST *or* RECORD_DB_PATH is set —
- * the second is a local SQLite file and is the default, so most installs do record.
- * The log is off only when both are blank, which is legitimate: the service still
- * ingests and still matches, it simply keeps no record. A write can also just fail
- * — an unwritable file, a server that went away — and that is swallowed as a
- * warning by design. Either way the check happened, the answer came back, and
- * `GET /main/matches` has nothing to say about it.
+ * `image_matches` is written whenever RECORD_DB_HOST is set. Blank, and the log
+ * is off — which is legitimate: the service still ingests and still matches, it
+ * simply keeps no record. A write can also just fail — a server that went away —
+ * and that is swallowed as a warning by design. Either way the check happened,
+ * the answer came back, and `GET /main/matches` has nothing to say about it.
  *
  * So the run's own response is the fallback: it already carries every row this
  * table draws. The log is preferred whenever it holds the run, because it is the
@@ -137,7 +135,6 @@ function foldChecks(records) {
       // reads as "we compared it and it scored zero", which is a different and
       // false statement — an em dash is the honest one.
       best_score: row.candidate_image_id ? row.image_score : null,
-      scene_score: row.scene_score,
       agreement: row.agreement,
       threshold: row.threshold,
       primary_match_found: row.primary_match_found,
@@ -181,7 +178,6 @@ function fromRun(run) {
         candidate_ingested_at: row.closest_ingested_at,
         total_candidates: row.total_candidates,
         best_score: row.best_score,
-        scene_score: row.scene_score,
         agreement: row.agreement,
         threshold: row.threshold,
         primary_match_found: row.primary_match_found,
@@ -363,8 +359,8 @@ export default function FraudResultsPage({ baseUrl, live, revision, checkRun, on
         <Notice tone="warn">
           <strong className="font-semibold">These rows are the run's own answer, not the log.</strong>{" "}
           Nothing has been written to <code className="font-mono">image_matches</code> for them —
-          either the log is switched off (both <code className="font-mono">RECORD_DB_PATH</code>{" "}
-          and <code className="font-mono">RECORD_DB_HOST</code> blank) or the write failed, which
+          either the log is switched off (<code className="font-mono">RECORD_DB_HOST</code>{" "}
+          blank) or the write failed, which
           the service reports as a warning rather than failing the check. The checks ran and the
           scores are real, but they are held in this page only and go when it reloads. Check the
           service log, or read these off the Ingest check screen before leaving it.

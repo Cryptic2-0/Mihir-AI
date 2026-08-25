@@ -32,15 +32,12 @@ def row(image_id="img-1", **overrides):
         "activity_level": "Moderate",
         "ppe_observed": ["helmet"],
         "scene_text": "Scene: Building Construction. Construction state: Masonry.",
-        "scene_vector_id": f"{image_id}::scene",
-        "scene_indexed": True,
         "vision_model": "gemini-2.5-flash",
         "vision_input_tokens": 803,
         "vision_output_tokens": 107,
         "vision_thought_tokens": 0,
         "image_embed_tokens": 258,
-        "scene_embed_tokens": 40,
-        "total_tokens": 1208,
+        "total_tokens": 1168,
         "cost_usd": 0.00053,
         "filename": f"{image_id}.png",
         "mime_type": "image/png",
@@ -63,9 +60,8 @@ def test_a_record_survives_the_round_trip_with_its_types(store):
     assert record["people_count"] == 3
     assert record["equipment"] == ["concrete mixer", "scaffolding"]
     assert record["materials"] == ["bricks", "sand"]
-    assert record["scene_indexed"] is True
     assert record["cost_usd"] == pytest.approx(0.00053)
-    assert record["total_tokens"] == 1208
+    assert record["total_tokens"] == 1168
 
 
 def test_the_iso_stamp_lands_in_the_same_shape_as_the_other_two_logs(store):
@@ -189,7 +185,6 @@ def test_the_export_still_spells_flags_true_and_false(store):
 
     assert exported["steel_visible"] == "true"
     assert exported["bricks_visible"] == "false"
-    assert exported["scene_indexed"] == "true"
     # Never asked is blank, not "false" -- the tri-state survives the export too.
     assert exported["gst_number_visible"] == ""
     # DECIMAL(16,8) would stringify as 0.00053000; the export has always said 0.00053.
@@ -234,17 +229,20 @@ def test_ingesting_an_image_writes_its_row(client, scene_records):
     assert record["materials"] == ["bricks", "sand"]
     assert record["activity_level"] == "Moderate"
     assert record["ppe_observed"] == ["helmet"]
-    assert record["scene_vector_id"] == "csv-1::scene"
+    assert record["scene_text"]
 
 
-def test_the_row_and_the_scene_vector_share_the_image_id(client, scene_records, fake_scene_store):
+def test_the_row_and_the_image_vector_share_the_image_id(client, scene_records, fake_store):
     """The join key. Both sides have to agree on it or nothing can be joined."""
     ingest(client, make_image(), image_id="csv-2")
 
     record = scene_records.get("csv-2")
-    vector_metadata = fake_scene_store.get("csv-2::scene")
-    assert vector_metadata["parent_image_id"] == record["image_id"] == "csv-2"
+    vector_metadata = fake_store.get("csv-2")
+    assert record["image_id"] == "csv-2"
+    # The same answers by both routes: the table is what gets queried, and the
+    # vector's metadata is what makes a search hit complete without a lookup.
     assert record["scene_text"] == vector_metadata["scene_text"]
+    assert record["scene"] == vector_metadata["scene"]
 
 
 def test_a_failed_probe_writes_no_row(client, scene_records, fake_vision, gemini_error):

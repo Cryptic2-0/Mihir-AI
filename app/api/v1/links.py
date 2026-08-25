@@ -1,37 +1,19 @@
-"""Builds the public links returned by the API."""
-from typing import Optional
+"""Where an image can actually be fetched.
 
-from fastapi import Request
+There is one answer, and it is the link the image was ingested from. This
+service keeps no bytes -- see app/core/image_id.py -- so it has no file route to
+point at and nothing to serve from one. The `source_url` recorded on every
+vector and in `image_urls` is the copy.
+"""
+from typing import Any, Dict, Optional
 
-from app.config import get_settings
 
+def viewable_url(metadata: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The link a vector was ingested from, or None when it records none.
 
-def image_url(request: Request, image_id: str) -> str:
-    """Absolute URL at which an image's bytes can be fetched.
-
-    Prefers PUBLIC_BASE_URL when set, since behind a proxy the request's own
-    host/scheme is the internal one and would produce unreachable links.
+    `None` rather than a placeholder: a vector written without a source URL is
+    one whose picture this service cannot show, and saying so is more use than a
+    route that would 404.
     """
-    base = get_settings().public_base_url
-    if base:
-        return f"{base.rstrip('/')}/api/v1/images/{image_id}/file"
-    return str(request.url_for("get_image_file", image_id=image_id))
-
-
-def image_url_if_stored(request: Request, image_id: str, stored: bool) -> Optional[str]:
-    """Only hand out a link when the bytes are actually there to serve."""
-    return image_url(request, image_id) if stored else None
-
-
-def viewable_url(request: Request, image_id: str, source_url: Optional[str], stored: bool) -> Optional[str]:
-    """Where this image can actually be fetched.
-
-    The main API does not keep a copy of what it downloads, so for anything it
-    ingested the answer is the link it came from -- that is the whole reason the
-    URL is recorded. The local file route is the fallback, for images that were
-    uploaded (or ingested while STORE_IMAGE_FILES was on) and therefore do have
-    bytes on our disk. `None` when neither exists.
-    """
-    if source_url:
-        return source_url
-    return image_url_if_stored(request, image_id, stored)
+    url = (metadata or {}).get("source_url")
+    return url.strip() if isinstance(url, str) and url.strip() else None

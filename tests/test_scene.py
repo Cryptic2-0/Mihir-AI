@@ -20,7 +20,6 @@ from app.core.vision_client import (
     _thinking_config,
     build_schema,
 )
-from app.services.embedding_service import SCENE_ID_SUFFIX, scene_vector_id
 from tests.conftest import ingest, make_image
 
 
@@ -59,48 +58,29 @@ def test_scene_lands_on_the_image_vector_metadata(client, fake_store):
     assert metadata["materials"] == "bricks, sand"
 
 
-def test_scene_vector_goes_to_its_own_namespace(client, fake_store, fake_scene_store):
-    """Regression: a text vector in the image namespace would surface in every
-    image search and be scored against image-to-image thresholds."""
+def test_the_image_is_the_only_vector_an_ingest_writes(client, fake_store, fake_gemini):
+    """The scene answers ride on the image vector's metadata; they are not a
+    vector of their own any more, and nothing embeds text at all."""
     result = ingest(client, make_image())
-    image_id = result["image_id"]
 
-    assert list(fake_store.records) == [image_id]
-    assert list(fake_scene_store.records) == [scene_vector_id(image_id)]
-    assert result["scene"]["indexed"] is True
-    assert result["scene"]["scene_vector_id"] == image_id + SCENE_ID_SUFFIX
+    assert list(fake_store.records) == [result["image_id"]]
+    assert len(fake_gemini.image_calls) == 1
+    assert not hasattr(fake_gemini, "embed_text")
 
 
-def test_scene_vector_carries_the_image_metadata(client, fake_scene_store):
-    result = ingest(client, make_image(), metadata={"post_user": "u1", "dealer_id": "d9"})
+def test_the_description_is_recorded_even_though_nothing_embeds_it(client, fake_store):
+    """`scene_text` is what the model wrote. It is worth keeping and exporting
+    whether or not it is ever turned into a vector."""
+    result = ingest(client, make_image())
 
-    metadata = fake_scene_store.get(scene_vector_id(result["image_id"]))
-    assert metadata["parent_image_id"] == result["image_id"]
-    assert metadata["vector_type"] == "scene"
-    # Carried across so a scene search can still be filtered by user or dealer.
-    assert metadata["post_user"] == "u1"
-    assert metadata["dealer_id"] == "d9"
-
-
-def test_scene_text_is_what_gets_embedded(client, fake_gemini):
-    ingest(client, make_image())
-
-    text, task_type = fake_gemini.text_calls[-1]
-    assert text == (
+    expected = (
         "Scene: Building Construction. Construction state: Masonry. "
         "People visible: 2 people. Activity level: Moderate. PPE observed: helmet. "
         "Equipment: concrete mixer. Materials: bricks, sand. "
         "Workers laying brick on an unfinished two-storey structure."
     )
-    assert task_type == "RETRIEVAL_DOCUMENT"
-
-
-def test_scene_id_cannot_collide_with_an_image_id():
-    """Image ids are validated against a pattern with no ":", so the suffix is safe."""
-    from app.core.image_store import InvalidImageIdError, validate_image_id
-
-    with pytest.raises(InvalidImageIdError):
-        validate_image_id(scene_vector_id("img-abc"))
+    assert result["scene"]["scene_text"] == expected
+    assert fake_store.get(result["image_id"])["scene_text"] == expected
 
 
 # --- failure is never fatal -------------------------------------------------
@@ -117,24 +97,9 @@ def test_probe_failure_still_stores_the_image(client, fake_vision, fake_store):
     assert "429" in result["scene"]["message"]
 
 
-def test_scene_embed_failure_still_stores_the_image(client, fake_gemini, fake_store, fake_scene_store):
-    """The second embedContent call is the one that hits the daily cap first."""
-    fake_gemini.fail_text_with = GeminiAPIError("quota exceeded", status_code=429)
-
-    result = ingest(client, make_image())
-
-    assert result["status"] == "success"
-    assert fake_store.exists(result["image_id"])
-    assert fake_scene_store.count() == 0
-    # The description survives as metadata even though its vector did not.
-    assert result["scene"]["status"] == "success"
-    assert result["scene"]["indexed"] is False
-    assert "not indexed" in result["scene"]["message"]
-
-
-async def test_a_sparse_answer_still_produces_an_indexable_description(service, fake_vision, fake_scene_store):
-    """Nothing recognisable in the frame still yields the labels, so there is
-    always something to embed."""
+async def test_a_sparse_answer_still_produces_a_description(service, fake_vision):
+    """Nothing recognisable in the frame still yields the labels, so the record
+    is never blank."""
     fake_vision.scene = SceneAnalysis(
         people_count=0, scene="Other", construction_state="Unknown", summary="",
         model="fake-vision",
@@ -143,53 +108,51 @@ async def test_a_sparse_answer_still_produces_an_indexable_description(service, 
     result = await service.ingest_image(image_bytes=make_image(), mime_type="image/png")
 
     assert result.status == "success"
-    assert result.scene.indexed is True
-    assert fake_scene_store.count() == 1
+    assert result.scene.status == "success"
+    assert "Scene: Other." in result.scene.scene_text
 
 
 # --- switches ---------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_disabled_skips_the_probe_entirely(service, fake_vision, fake_scene_store):
+async def test_disabled_skips_the_probe_entirely(service, fake_vision, fake_store):
     reconfigure(service, scene_analysis_enabled=False)
 
     result = await service.ingest_image(image_bytes=make_image(), mime_type="image/png")
 
     assert result.status == "success"
     assert fake_vision.calls == []
-    assert fake_scene_store.count() == 0
     assert result.scene.status == "disabled"
+    # The image vector is still written; it is the scene that was skipped.
+    assert fake_store.exists(result.image_id)
 
 
 @pytest.mark.asyncio
-async def test_metadata_only_mode_skips_the_second_embed(service, fake_gemini, fake_scene_store, fake_store):
-    """SCENE_INDEX_TEXT=false keeps the description but not the extra API call."""
-    reconfigure(service, scene_index_text=False)
+async def test_the_probe_is_the_only_extra_call_an_ingest_makes(service, fake_gemini, fake_vision):
+    """One `embedContent` and one `generateContent`. There used to be a second
+    embed on the description, and the free tier's 1,000-a-day ceiling is why
+    there is not: it halved how many images a day could be ingested."""
+    await service.ingest_image(image_bytes=make_image(), mime_type="image/png")
 
-    result = await service.ingest_image(image_bytes=make_image(), mime_type="image/png")
-
-    assert result.scene.status == "success"
-    assert result.scene.indexed is False
-    assert fake_gemini.text_calls == []
-    assert fake_scene_store.count() == 0
-    assert fake_store.get(result.image_id)["people_count"] == 2
+    assert len(fake_gemini.image_calls) == 1
+    assert len(fake_vision.calls) == 1
 
 
 # --- lifecycle --------------------------------------------------------------
 
 
-def test_delete_removes_the_scene_vector(client, fake_scene_store):
+def test_delete_removes_the_image_vector(client, fake_store):
     result = ingest(client, make_image())
-    assert fake_scene_store.count() == 1
+    assert fake_store.count() == 1
 
     response = client.delete(f"/api/v1/images/{result['image_id']}")
 
     assert response.status_code == 200
-    assert fake_scene_store.count() == 0
+    assert fake_store.count() == 0
 
 
-def test_clear_empties_both_namespaces(client, fake_store, fake_scene_store):
+def test_clear_empties_the_namespace(client, fake_store):
     ingest(client, make_image(colour=(1, 2, 3)))
     ingest(client, make_image(colour=(4, 5, 6)))
 
@@ -198,44 +161,29 @@ def test_clear_empties_both_namespaces(client, fake_store, fake_scene_store):
     assert response.status_code == 200
     body = response.json()
     assert body["deleted_embeddings"] == 2
-    assert body["deleted_scene_embeddings"] == 2
+    # One namespace, so there is no second count to report and the field is gone.
+    assert "deleted_scene_embeddings" not in body
     assert fake_store.count() == 0
-    assert fake_scene_store.count() == 0
 
 
-def test_stats_report_the_scene_namespace(client):
+def test_stats_report_the_one_namespace(client):
     ingest(client, make_image())
 
     body = client.get("/api/v1/stats").json()
 
     assert body["total_embeddings"] == 1
-    assert body["total_scene_embeddings"] == 1
+    assert "total_scene_embeddings" not in body
 
 
-# --- scene search -----------------------------------------------------------
+# --- search -----------------------------------------------------------------
 
 
-def test_scene_search_returns_the_image_id_not_the_scene_id(client, fake_scene_store):
-    result = ingest(client, make_image())
-
-    response = client.post("/api/v1/search/scene", data={"query": "brick structure", "top_k": 5})
-
-    assert response.status_code == 200
-    hits = response.json()["results"]
-    assert [hit["image_id"] for hit in hits] == [result["image_id"]]
-    assert hits[0]["metadata"]["vector_type"] == "scene"
-
-
-def test_scene_search_does_not_see_image_vectors(client, fake_store):
-    """The two namespaces stay apart: an image search must not return scenes,
-    and a scene search must not return images."""
-    ingest(client, make_image())
-
-    scene_hits = client.post("/api/v1/search/scene", data={"query": "anything"}).json()["results"]
-    image_hits = client.post("/api/v1/search/text", data={"query": "anything"}).json()["results"]
-
-    assert all(hit["metadata"]["vector_type"] == "scene" for hit in scene_hits)
-    assert all("vector_type" not in (hit["metadata"] or {}) for hit in image_hits)
+@pytest.mark.parametrize("route", ["/api/v1/search/text", "/api/v1/search/scene"])
+def test_the_text_search_routes_are_gone(client, route):
+    """Both embedded a typed query, and nothing embeds text any more. A 404 is
+    the honest answer; a route that quietly returned nothing would read as an
+    empty corpus."""
+    assert client.post(route, data={"query": "brick structure"}).status_code == 404
 
 
 # --- fraud check ------------------------------------------------------------
@@ -485,7 +433,7 @@ async def test_request_payload_matches_the_shape_verified_against_the_live_model
     assert config["temperature"] == 0.0
     # A ceiling, not a reservation: a call capped here that uses 1,343 tokens
     # bills 1,343. It exists so a long answer is never cut off mid-JSON.
-    assert config["maxOutputTokens"] == 2000
+    assert config["maxOutputTokens"] == 5000
 
 
 @pytest.mark.parametrize("setting,expected", [

@@ -1,0 +1,724 @@
+"""Layer three: what goes into the one call, and the ways it declines.
+
+Nothing here reaches Gemini. `FakeJudge` stands in for the HTTP call and returns
+whatever body a test hands it, which is the right seam: what is worth testing is
+not that `httpx` posts -- `tests/test_gemini_client.py` covers that -- but the
+things that only exist here.
+
+  * **What is sent, and what is not.** The whole rebuild is that the model gets
+    the stored questionnaires and the match numbers and *nothing else*: no
+    photographs, no `dealerhistory` rows, no `dealer_master` block, no second
+    lookup of nearby photographs inside the call. All four used to be assembled
+    fresh for every pair, up to fifteen times an upload. Only a test says so.
+  * **All fifty-five fields, for every photograph.** The questionnaire is the
+    evidence now. A digest would be this module deciding the verdict in advance.
+  * **Six answers, not twenty-four.** The other eighteen are derived from the
+    stored rows by `scene_verdict` for nothing, and `merge` puts the row back
+    together in the shape the record and the screen already expect.
+  * **The free answer.** A candidate whose `image_id` equals the upload's is one
+    photograph filed twice, decided by identity, with no call opened at all.
+  * **A gap is named, never silent**, and **a failure leaves the band standing**.
+"""
+import json
+
+import pytest
+
+from app.config import get_settings
+from app.core.candidates import Candidate, CandidateSet
+from app.core.comparison import Comparison, apply_judgement
+from app.core.gemini_client import GeminiAPIError
+from app.core.image_fields import MODEL_FIELDS
+from app.core.judgement import (
+    Brief,
+    Judgement,
+    build_brief,
+    by_identity,
+    judge_enabled,
+    judge_pair,
+    judge_upload,
+    worst_case_cost,
+)
+from app.core.verdict_model import ASKED, STRUCTURAL_CALCULATION_BASIS, VERDICT_FIELDS
+
+UPLOAD = "https://example.invalid/upload.png"
+OTHER = "https://example.invalid/other.png"
+
+
+# --- the evidence ---------------------------------------------------------------
+
+
+def scene(**overrides):
+    """A questionnaire row, with enough filled in to derive a whole verdict."""
+    row = {
+        "primary_subject": "building_under_construction",
+        "subject_confidence": "high",
+        "construction_present": True,
+        "construction_stage": "roofing_slab",
+        "storeys_visible": 2,
+        "work_activity": "active_work",
+        "people_count": 3,
+        "people_activity": "working",
+        "ppe_observed": [],
+        "equipment_present": ["mixer"],
+        "materials_present": ["bricks", "cement_bags"],
+        "steel_visible": True,
+        "steel_form": "tmt_bars",
+        "image_quality": "sharp",
+        "image_usable": True,
+        "shop_name_text": "Maa Tara Hardware",
+        "timestamp_overlay_text": "12/03/2025 09:41",
+        "rephotograph_suspected": False,
+        "description": "A two-storey frame with slab formwork going in.",
+    }
+    row.update(overrides)
+    return row
+
+
+def upload_side(image_id="img_upload", **overrides):
+    return Candidate(
+        index=0,
+        source_url=UPLOAD,
+        image_id=image_id,
+        visit_date=overrides.pop("visit_date", "2025-08-01"),
+        dealer_id=overrides.pop("dealer_id", "40219"),
+        post_user=overrides.pop("post_user", "U1"),
+        fields=overrides.pop("fields", scene()),
+        **overrides,
+    )
+
+
+def candidate_side(index=1, image_id="img_other", **overrides):
+    return Candidate(
+        index=index,
+        source_url=overrides.pop("source_url", OTHER),
+        image_id=image_id,
+        buckets=overrides.pop("buckets", ["nearest_match", "same_dealer"]),
+        similarity=overrides.pop("similarity", 0.94),
+        distance_m=overrides.pop("distance_m", 41000.0),
+        days_apart=overrides.pop("days_apart", 21),
+        same_dealer=overrides.pop("same_dealer", False),
+        same_user=overrides.pop("same_user", False),
+        same_image=overrides.pop("same_image", False),
+        visit_date=overrides.pop("visit_date", "2025-07-11"),
+        dealer_id=overrides.pop("dealer_id", "33107"),
+        post_user=overrides.pop("post_user", "U2"),
+        fields=overrides.pop("fields", scene(construction_stage="walls_masonry")),
+        **overrides,
+    )
+
+
+def found(*candidates, upload=None, gaps=(), dropped=0):
+    return CandidateSet(
+        upload=upload or upload_side(),
+        candidates=list(candidates) or [candidate_side()],
+        gaps=list(gaps),
+        dropped_unread=dropped,
+    )
+
+
+def brief(*candidates, **kwargs):
+    return build_brief(found(*candidates, **kwargs), get_settings())
+
+
+# --- an answer a judge would give ------------------------------------------------
+
+
+def answer(**overrides):
+    """A well-formed layer-three answer. Six fields, and that is all of them."""
+    body = {
+        "candidate": 1,
+        "pair": "same_photo",
+        "fraud": "fraud",
+        "fraud_confidence": 0.91,
+        "fraud_kind": "reused_photograph",
+        "reason": "Candidate 1 is filed against account 33107 and this one against 40219, "
+                  "21 days and 41 km apart, at 0.94 similarity.",
+    }
+    body.update(overrides)
+    return body
+
+
+def body_for(payload, finish="STOP", tokens=(8600, 60)):
+    """A Gemini `generateContent` body around one JSON answer."""
+    return {
+        "candidates": [{
+            "content": {"parts": [{
+                "text": json.dumps(payload) if isinstance(payload, (dict, list)) else payload
+            }]},
+            "finishReason": finish,
+        }],
+        "usageMetadata": {
+            "promptTokenCount": tokens[0],
+            "candidatesTokenCount": tokens[1],
+            "totalTokenCount": sum(tokens),
+        },
+    }
+
+
+class FakeJudge:
+    """The judge client with the HTTP call replaced by a scripted reply.
+
+    Wraps the real one so the prompt, the schema, the coercion, the derivation,
+    the salvage and the temperature ladder are all the real code -- only `post`
+    is fake.
+    """
+
+    def __init__(self, *bodies, error=None, errors=None, retry_temperatures=()):
+        from app.core.image_fields import schema_for
+        from app.core.judgement import GeminiJudgeClient
+        from app.core.verdict_model import ASKED_FIELDS, PROMPT
+
+        inner = GeminiJudgeClient.__new__(GeminiJudgeClient)
+        inner.model = "fake-judge"
+        inner.prompt = PROMPT
+        inner.schema = schema_for(ASKED_FIELDS)
+        inner.temperature = 0.0
+        inner.max_output_tokens = 400
+        inner.thinking = None
+        inner.retry_temperatures = list(retry_temperatures)
+        inner.settings = get_settings()
+
+        self._inner = inner
+        self.bodies = list(bodies)
+        self.errors = list(errors or ([error] if error else []))
+        self.calls = []
+
+        async def post(method, payload):
+            self.calls.append((method, payload))
+            if self.errors:
+                raise self.errors.pop(0)
+            return self.bodies.pop(0) if self.bodies else body_for(answer())
+
+        inner.post = post
+
+    async def judge(self, brief):
+        return await self._inner.judge(brief)
+
+    # --- what the one request actually carried ------------------------------
+
+    @property
+    def payload(self):
+        assert self.calls, "the judge was never called"
+        return self.calls[-1][1]
+
+    @property
+    def parts(self):
+        return self.payload["contents"][0]["parts"]
+
+    @property
+    def text(self):
+        return "\n".join(part["text"] for part in self.parts if "text" in part)
+
+    @property
+    def inline_images(self):
+        return [part for part in self.parts if "inlineData" in part]
+
+
+@pytest.fixture(autouse=True)
+def judging(monkeypatch):
+    """Layer three on, for every test in this file."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "judge_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key", raising=False)
+    return settings
+
+
+# --- what is sent -----------------------------------------------------------------
+
+
+async def test_no_photographs_are_sent(judging):
+    """The whole rebuild, in one assertion.
+
+    Two inline images per call, fifteen calls an upload, was the bill. The pixel
+    signals it carried -- a photograph of a screen, a burned-in timestamp -- are
+    already on the questionnaire, so nothing was lost by stopping.
+    """
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    assert judge.inline_images == []
+    assert all("text" in part for part in judge.parts)
+    assert len(judge.parts) == 2, "the evidence, then the instruction. Nothing else"
+
+
+async def test_every_questionnaire_field_is_sent_for_every_photograph(judging):
+    """All fifty-five, for the upload and for each candidate. Not a digest.
+
+    The questionnaire IS the evidence now. Choosing here which of its answers
+    matter would be this module deciding the verdict before the model sees it.
+    """
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    for name in MODEL_FIELDS:
+        assert judge.text.count(f"{name}:") >= 2, f"{name} missing for a photograph"
+
+
+async def test_the_dossier_that_used_to_be_sent_is_not(judging):
+    """No visit rows, no account block, no nested neighbour lookup.
+
+    Those three cost a `site_visits`, a `dealer_profiles` and a `visits_in_box`
+    -- the last a four-second unindexed scan of 3.3 million rows -- **per pair**,
+    up to fifteen times an upload, for evidence that was identical every time.
+    """
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    assert "dealer_master" not in judge.text
+    assert "entry timestamp" not in judge.text
+    assert "selfie" not in judge.text.lower() or "is_selfie" in judge.text
+    assert "THE NEAREST" not in judge.text
+
+
+async def test_the_match_numbers_are_sent_with_each_candidate(judging):
+    """The other half of the evidence: how the two actually matched."""
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    assert "0.9400" in judge.text
+    assert "41000.0" in judge.text
+    assert "days between the two visit dates: 21" in judge.text
+    assert "both filed against one account: NO" in judge.text
+
+
+async def test_why_a_candidate_is_here_is_sent(judging):
+    """A photograph three ways of looking picked independently is stronger
+    evidence than one a single way found, and the model is told which."""
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    assert "one of the closest matches in the whole corpus" in judge.text
+    assert "filed against the same account" in judge.text
+
+
+async def test_a_candidate_with_no_questionnaire_says_so(judging):
+    """Never silence. A candidate with a vector and no scene row is evidence
+    about its similarity and nothing else, and the prompt has to say that rather
+    than print fifty-five nulls that read as answered."""
+    judge = FakeJudge()
+    await judge_upload(found(candidate_side(fields={})), client=judge, settings=judging)
+
+    assert "NOT RECORDED for this photograph" in judge.text
+
+
+async def test_the_gaps_lead_the_prompt(judging):
+    """A finding reached without the visit table is weaker than one reached with
+    it, and the model must not read an absence as a negative finding."""
+    judge = FakeJudge()
+    await judge_upload(
+        found(gaps=["the visit table could not be read"]), client=judge, settings=judging
+    )
+
+    assert judge.text.index("WHAT IS MISSING") < judge.text.index("THE UPLOAD")
+    assert "do not treat any of it as a negative finding" in judge.text
+
+
+# --- what is asked ----------------------------------------------------------------
+
+
+async def test_only_six_fields_are_asked_for(judging):
+    """Eighteen of the twenty-four used to be bought from a model that had
+    already been paid to answer them at ingest."""
+    judge = FakeJudge()
+    await judge_upload(found(), client=judge, settings=judging)
+
+    schema = judge.payload["generationConfig"]["responseSchema"]
+    assert set(schema["properties"]) == set(ASKED)
+    assert "stage" not in schema["properties"]
+    assert "ppe" not in schema["properties"]
+    assert "summary" not in schema["properties"]
+
+
+async def test_the_row_still_carries_every_verdict_field(judging):
+    """The row's shape has not changed -- only where each value came from. The
+    columns, the screen and `flags_for` are all written against these names."""
+    judge = FakeJudge()
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered
+    for name in VERDICT_FIELDS:
+        assert name in result.fields, name
+
+
+async def test_the_derived_half_comes_from_the_stored_questionnaires(judging):
+    """The model answered none of these. They were read at ingest."""
+    judge = FakeJudge()
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.get("stage") == "roofing_slab"
+    assert result.get("site_activity") == "active_work"
+    assert result.get("workers_visible") == 3
+    assert result.get("ppe") == "not_worn"
+    assert result.get("quality_left") == "fit"
+    assert "reinforcement bar" in result.get("structural_observations")
+
+
+async def test_the_one_sentence_becomes_both_reason_columns(judging):
+    """`pair_reason` and `fraud_reasons` are separate columns because the record
+    was built that way. Buying a second sentence to fill the second would be
+    paying twice to say one thing."""
+    judge = FakeJudge()
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.get("pair_reason").startswith("Candidate 1 is filed against")
+    assert result.get("fraud_reasons") == [result.get("pair_reason")]
+
+
+async def test_no_evidence_carries_no_fraud_reasons(judging):
+    """A reason under a finding that was never made would read as evidence for
+    it. `coerce` already drops `fraud_kind`; this is the same rule for the list."""
+    judge = FakeJudge(body_for(answer(fraud="no_evidence", fraud_kind=None, candidate=None)))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.get("fraud") == "no_evidence"
+    assert result.get("fraud_reasons") == []
+    assert result.get("fraud_kind") is None
+
+
+async def test_the_named_candidate_is_recorded(judging):
+    """One call answers the whole list, so the answer has to say which pair it
+    is about -- every other candidate keeps its own cosine band."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(1), candidate_side(2, image_id="img_third")),
+        client=judge, settings=judging,
+    )
+
+    assert result.candidate == 1
+    assert result.neighbours_read == 2
+
+
+async def test_a_candidate_number_that_does_not_exist_is_a_gap(judging):
+    """Not an exception, and not a silently dropped verdict: the finding is real
+    and the pair it points at is not, so the row says so."""
+    judge = FakeJudge(body_for(answer(candidate=99)))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered
+    assert result.candidate is None
+    assert any("not one of the 1 it was shown" in gap for gap in result.gaps)
+
+
+async def test_a_missing_decision_field_is_named(judging):
+    """Only the ones the model was asked for. A derived field is never absent,
+    and reporting it here would blame `scene_verdict` for something it answered."""
+    judge = FakeJudge(body_for({"candidate": 1, "reason": "something"}))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    named = " ".join(result.gaps)
+    assert "pair" in named and "fraud" in named
+    assert "stage" not in named, "stage is derived, not asked"
+
+
+# --- the answer that costs nothing ------------------------------------------------
+
+
+async def test_a_byte_identical_candidate_is_answered_without_a_call(judging):
+    """`image_id` is a hash of the bytes. A candidate carrying the upload's own
+    id is not similar to it -- it IS it, filed against a second visit. There is
+    no judgement to make and nothing a model could add."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(image_id="img_upload", same_image=True)),
+        client=judge, settings=judging,
+    )
+
+    assert judge.calls == [], "no call was opened"
+    assert result.answered
+    assert result.by_identity is True
+    assert result.cost_usd == 0.0
+    assert result.usage.total_tokens == 0
+    assert result.get("pair") == "same_photo"
+    assert result.get("fraud_kind") == "reused_photograph"
+
+
+async def test_the_identity_answer_names_both_accounts(judging):
+    """The finding is not that two files match. It is that one photograph is
+    filed against two different dealers, and the sentence has to say so."""
+    result = await judge_upload(
+        found(candidate_side(image_id="img_upload", same_image=True)),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert "33107" in result.get("pair_reason")
+    assert "40219" in result.get("pair_reason")
+    assert result.get("fraud") == "fraud"
+
+
+async def test_one_account_filing_it_twice_is_suspected_not_fraud(judging):
+    """A picture filed twice against one account on one day is a filing
+    duplicate. The same picture on two accounts is the finding."""
+    result = await judge_upload(
+        found(candidate_side(
+            image_id="img_upload", same_image=True, same_dealer=True,
+            dealer_id="40219", days_apart=0, distance_m=0.0,
+        )),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert result.get("fraud") == "suspected"
+
+
+async def test_the_worst_duplicate_is_the_one_named(judging):
+    """Several identical candidates: the one on a different account leads."""
+    result = await judge_upload(
+        found(
+            candidate_side(1, image_id="img_upload", same_image=True, same_dealer=True),
+            candidate_side(2, image_id="img_upload", same_image=True, same_dealer=False),
+        ),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert result.candidate == 2
+
+
+async def test_identity_beats_the_ceiling(judging):
+    """A finding that costs nothing must not be refused by a cost ceiling."""
+    result = await judge_upload(
+        found(candidate_side(image_id="img_upload", same_image=True)),
+        max_cost=0.0000001, client=FakeJudge(), settings=judging,
+    )
+
+    assert result.answered
+    assert result.by_identity is True
+
+
+# --- the ways it declines ---------------------------------------------------------
+
+
+async def test_the_layer_switched_off_answers_nothing(monkeypatch, judging):
+    monkeypatch.setattr(judging, "judge_enabled", False, raising=False)
+    result = await judge_upload(found(), client=FakeJudge(), settings=judging)
+
+    assert result.answered is False
+    assert "JUDGE_ENABLED" in result.unavailable
+
+
+async def test_nothing_to_judge_is_not_a_verdict_of_different(judging):
+    """A model asked about an empty list would produce a confident answer about
+    it, and `different` would read as a finding rather than as no evidence."""
+    judge = FakeJudge()
+    result = await judge_upload(found(*[], upload=upload_side()), client=judge, settings=judging)
+    # `found()` defaults to one candidate; ask with a genuinely empty list.
+    empty = CandidateSet(upload=upload_side(), candidates=[])
+    result = await judge_upload(empty, client=judge, settings=judging)
+
+    assert result.answered is False
+    assert "nothing to judge" in result.unavailable
+
+
+async def test_an_unusable_upload_is_refused_rather_than_judged(judging):
+    """The quality gate acts at ingest and at /match. This was the one place it
+    observed and did nothing, so an unreadable photograph still cost a verdict."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(upload=upload_side(fields=scene(image_usable=False))),
+        client=judge, settings=judging,
+    )
+
+    assert judge.calls == []
+    assert result.answered is False
+    assert "nothing in the picture to read" in result.unavailable
+
+
+async def test_no_questionnaire_anywhere_is_refused(judging):
+    """With the pictures gone, the questionnaires are the whole of the evidence.
+    Nothing on file means nothing to judge, not a cheap `different`."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(fields={}), upload=upload_side(fields={})),
+        client=judge, settings=judging,
+    )
+
+    assert judge.calls == []
+    assert result.answered is False
+
+
+async def test_the_ceiling_refuses_before_anything_is_sent(judging):
+    judge = FakeJudge()
+    result = await judge_upload(found(), max_cost=0.0000001, client=judge, settings=judging)
+
+    assert judge.calls == []
+    assert result.answered is False
+    assert "ceiling" in result.unavailable
+
+
+async def test_a_gemini_failure_leaves_the_band_standing(judging):
+    """`answered: false` is a first-class outcome. The cosine happened and the
+    band was computed; losing the judgement must not lose them."""
+    judge = FakeJudge(error=GeminiAPIError("503 from 'fake-judge'", status_code=503))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered is False
+    assert "503" in result.unavailable
+
+    comparison = Comparison(
+        left_url=UPLOAD, right_url=OTHER, similarity=0.94,
+        verdict="same_place", band="same_place",
+    )
+    apply_judgement(comparison, result)
+    assert comparison.verdict == "same_place"
+    assert comparison.decided_by == "thresholds"
+
+
+async def test_a_billed_failure_is_reported_as_billed(judging):
+    """A refused call is often a billed call, and reporting it as free would make
+    the failures look like the cheap outcome."""
+    error = GeminiAPIError("blocked", status_code=400)
+    error.usage = {"promptTokenCount": 8600, "candidatesTokenCount": 0}
+    judge = FakeJudge(error=error)
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered is False
+    assert result.usage.vision_input_tokens == 8600
+    assert result.cost_usd > 0
+
+
+# --- truncation and salvage --------------------------------------------------------
+
+
+async def test_a_truncated_answer_is_salvaged(judging):
+    """`propertyOrdering` puts the decisions before the sentence, so an answer
+    cut off inside `reason` still carries the whole fraud block. What is lost is
+    the sentence, and the row says which fields were never written rather than
+    letting the blanks read as answered."""
+    # Cut off part-way through `reason`, which is written last.
+    cut = json.dumps(answer())[:-30]
+    judge = FakeJudge(body_for(cut, finish="MAX_TOKENS"))
+
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered is True
+    assert result.truncated is True
+    assert result.get("pair") == "same_photo"
+    assert result.get("fraud") == "fraud"
+    assert result.get("fraud_kind") == "reused_photograph"
+    assert any("cut off by the output cap" in gap for gap in result.gaps)
+
+
+async def test_a_hotter_retry_is_only_for_truncation(judging):
+    """A 503 asked again at 0.5 is a 503. Only a repetition loop is worth a
+    second call, and everything else is final."""
+    judge = FakeJudge(
+        error=GeminiAPIError("503 unavailable", status_code=503),
+        retry_temperatures=[0.5],
+    )
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.answered is False
+    assert len(judge.calls) == 1
+
+
+async def test_a_second_schema_rejection_still_reaches_the_salvage(judging):
+    """The `maxItems` retry used to be unguarded: a second 400 escaped `judge()`
+    entirely and skipped the salvage, turning one recoverable schema complaint
+    into a lost verdict."""
+    judge = FakeJudge(
+        errors=[
+            GeminiAPIError("bad schema", status_code=400),
+            GeminiAPIError("bad schema again", status_code=400),
+        ]
+    )
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    # Reported as unavailable, not raised out of `judge_upload`.
+    assert result.answered is False
+    assert "schema" in result.unavailable
+
+
+# --- the price ---------------------------------------------------------------------
+
+
+def test_the_worst_case_scales_with_the_candidate_count(judging):
+    one = worst_case_cost(judging, candidates=1)
+    twenty = worst_case_cost(judging, candidates=20)
+
+    assert one < twenty
+    # Twenty candidates is nineteen more questionnaires, not nineteen more calls.
+    assert twenty < one * 8
+
+
+def test_one_batched_verdict_beats_the_calls_it_replaced(judging):
+    """The measured shape: fifteen per-pair calls at ~3,900 in and ~650 out each,
+    against one call at ~8,700 in and 60 out."""
+    batched = worst_case_cost(judging, candidates=20)
+
+    from app.core.costing import Usage
+    per_pair = Usage(
+        vision_input_tokens=3900 * 15, vision_output_tokens=650 * 15, estimated=True
+    ).cost_usd(judging)
+
+    assert batched < per_pair
+
+
+# --- one pair, for the interactive screen -------------------------------------------
+
+
+async def test_judge_pair_is_a_batch_of_one(judging, monkeypatch):
+    """`POST /compare` and the watcher must not disagree about what a verdict is,
+    so there is no second code path for the interactive case."""
+    judge = FakeJudge()
+
+    class Scenes:
+        def get_many(self, ids):
+            return {"img_upload": scene(), "img_other": scene()}
+
+    comparison = Comparison(
+        left_url=UPLOAD, right_url=OTHER, similarity=0.94, verdict="same_place",
+        band="same_place", left_image_id="img_upload", right_image_id="img_other",
+        left_visit_date="2025-08-01", right_visit_date="2025-07-11",
+        left_dealer_id="40219", right_dealer_id="33107",
+        distance_m=41000.0, days_apart=21, visits_read=True,
+    )
+    result = await judge_pair(
+        comparison, client=judge, settings=judging, scene_store=Scenes()
+    )
+
+    assert result.answered
+    assert result.neighbours_read == 1
+    assert judge.inline_images == []
+    assert "CANDIDATE [1]" in judge.text
+
+
+async def test_judge_pair_answers_an_identical_pair_free(judging):
+    """The same short-circuit on the manual screen. Two links, one photograph."""
+    class Scenes:
+        def get_many(self, ids):
+            return {"img_same": scene()}
+
+    judge = FakeJudge()
+    comparison = Comparison(
+        left_url=UPLOAD, right_url=OTHER, similarity=1.0, verdict="same_photo",
+        band="same_photo", left_image_id="img_same", right_image_id="img_same",
+        left_dealer_id="40219", right_dealer_id="33107", visits_read=True,
+    )
+    result = await judge_pair(
+        comparison, client=judge, settings=judging, scene_store=Scenes()
+    )
+
+    assert judge.calls == []
+    assert result.by_identity is True
+    assert result.cost_usd == 0.0
+
+
+# --- the refusal that is written in code, not asked of the model -------------------
+
+
+async def test_no_structural_calculation_is_ever_claimed(judging):
+    """A refusal generated by the thing being refused is not a refusal."""
+    result = await judge_upload(found(), client=FakeJudge(), settings=judging)
+
+    assert result.structural_basis == STRUCTURAL_CALCULATION_BASIS
+    assert result.to_dict()["structural_basis"] == STRUCTURAL_CALCULATION_BASIS
+
+
+def test_an_unanswered_judgement_still_serialises_lists_as_lists():
+    """A `None` in a list column is a 500 at serialisation time, or an empty chip
+    on a screen. Neither is what "the layer did not run" should look like."""
+    blank = Judgement(answered=False, unavailable="off").to_dict()
+
+    assert blank["fraud_reasons"] == []
+    assert blank["indicators"] == []
+    assert blank["safety_observations"] == []
+    assert blank["candidate"] is None
+    assert blank["by_identity"] is False

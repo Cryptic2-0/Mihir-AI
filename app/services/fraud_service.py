@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from app.config import get_settings
 from app.core.geo import bbox_filter, distance_to_hit
-from app.core.image_store import content_id
+from app.core.image_id import content_id
 from app.services.embedding_service import EmbeddingService
 
 logger = logging.getLogger(__name__)

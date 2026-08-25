@@ -14,8 +14,13 @@ one, because it is the same code -- `EmbeddingService.ingest_image`:
   1. download the bytes from S3 and validate them
   2. `embedContent` on the image        -> the image vector
   3. `generateContent` on the image     -> the 55-field questionnaire
-  4. `embedContent` on the answer       -> the scene vector
-  5. upsert both vectors, write `scenes.csv` and `urls.csv`
+  4. upsert the vector, write `image_scenes` and `image_urls`
+
+The image is the only thing embedded. There was a step between 3 and 4 -- a
+second `embedContent`, on the questionnaire's answer, producing a scene vector
+in its own namespace -- and it is gone: it doubled the embed spend against the
+free tier's 1,000-a-day ceiling, and the structured fields compare two images
+for nothing.
 
 So this script is a driver, not a second pipeline: it decides *which* images
 and *how many at once*, and adds the three things an HTTP request cannot give
@@ -47,7 +52,6 @@ from app.config import get_settings  # noqa: E402
 # The ceiling and the per-image estimate live in app.core.budget so this script
 # and POST /api/v1/main/db/ingest price the same work the same way.
 from app.core.budget import (  # noqa: E402
-    EST_SCENE_EMBED_TOKENS,
     EST_VISION_INPUT_TOKENS,
     Budget,
     expected_image_usage,
@@ -55,7 +59,7 @@ from app.core.budget import (  # noqa: E402
 from app.core.cost_report import CostReport, ImageCost, write_report  # noqa: E402
 from app.core.costing import Usage  # noqa: E402
 from app.core.image_fetch import fetch_image  # noqa: E402
-from app.core.image_store import content_id  # noqa: E402
+from app.core.image_id import content_id  # noqa: E402
 from app.core.uploads import UploadValidationError, validate_image  # noqa: E402
 from app.core.visit_db import VisitDatabaseError, get_visit_db  # noqa: E402
 
@@ -68,10 +72,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--max-cost", type=float, default=0.50,
                         help="Hard USD ceiling for the run; the guard reserves each call's worst "
                              "case before dispatching it (default 0.50)")
-    parser.add_argument("--concurrency", type=int, default=None,
-                        help="Images in flight at once (default BATCH_CONCURRENCY)")
     parser.add_argument("--reset", action="store_true",
-                        help="Empty both Pinecone namespaces before ingesting. Destructive.")
+                        help="Empty the Pinecone namespace before ingesting. Destructive.")
     parser.add_argument("--yes", action="store_true", help="Do not ask before a reset")
     parser.add_argument("--dry-run", action="store_true",
                         help="List the links and what they would cost. No model calls, no writes.")
@@ -82,46 +84,47 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 async def reset_index(settings, assume_yes: bool) -> Tuple[bool, dict]:
-    """Empty both Pinecone namespaces. Returns (performed, counts removed).
+    """Empty the Pinecone namespace. Returns (performed, counts removed).
 
-    The CSV logs are deliberately left alone. Wiping the index is a decision
-    about what the matcher can see; `scenes.csv`, `urls.csv` and `matches.csv`
+    One namespace now, not two: nothing embeds the scene descriptions any more,
+    so there is no second namespace to drain alongside this one. The old scene
+    vectors are emptied once, by `scripts/drop_scene_vectors.py`, rather than on
+    every reset.
+
+    The logs are deliberately left alone. Wiping the index is a decision about
+    what the matcher can see; `image_scenes`, `image_urls` and `image_matches`
     are the record of what was done, and a record that is deleted whenever the
     thing it describes is rebuilt is not a record.
     """
-    from app.core.vector_store import get_scene_vector_store, get_vector_store
+    from app.core.vector_store import get_vector_store
 
     images = get_vector_store()
-    scenes = get_scene_vector_store()
-    before = {"images": images.count(), "scenes": scenes.count()}
+    before = {"images": images.count()}
 
     if not assume_yes:
-        total = before["images"] + before["scenes"]
-        print(f"\nAbout to permanently delete {total} vector(s) from Pinecone index "
+        print(f"\nAbout to permanently delete {before['images']} vector(s) from Pinecone index "
               f"'{settings.pinecone_index}':")
         print(f"  namespace '{settings.pinecone_namespace or '(default)'}': {before['images']}")
-        print(f"  namespace '{settings.pinecone_scene_namespace}': {before['scenes']}")
-        print("This cannot be undone. The CSV logs are not touched.")
+        print("This cannot be undone. The logs are not touched.")
         answer = input("Type DELETE to proceed: ").strip()
         if answer != "DELETE":
             print("Reset cancelled.")
             return False, {}
 
     images.clear()
-    scenes.clear()
 
     # Pinecone's delete_all is eventually consistent, and re-ingesting into a
     # namespace that is still draining can lose the new vectors. Wait for the
     # count to actually reach zero before anything is written back.
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if images.count() == 0 and scenes.count() == 0:
+        if images.count() == 0:
             break
         await asyncio.sleep(2)
     else:
-        logger.warning("Namespaces still reported non-empty after 60s; continuing anyway")
+        logger.warning("The namespace still reported non-empty after 60s; continuing anyway")
 
-    logger.info("Reset removed %d image and %d scene vector(s)", before["images"], before["scenes"])
+    logger.info("Reset removed %d image vector(s)", before["images"])
     return True, before
 
 
@@ -162,7 +165,6 @@ async def ingest_one(service, index: int, url: str, run_id: str) -> ImageCost:
             mime_type=mime_type,
             image_id=None,  # content hash: the same photograph on two links is one vector
             metadata=item_metadata,
-            store_file=service.settings.store_image_files,
         )
         result.source_url = url
         if result.status == "success":
@@ -204,7 +206,6 @@ def _usage_from_result(result) -> Usage:
         vision_output_tokens=report.vision_output_tokens,
         vision_thought_tokens=report.vision_thought_tokens,
         image_embed_tokens=report.image_embed_tokens,
-        scene_embed_tokens=report.scene_embed_tokens,
         estimated=report.estimated,
     )
 
@@ -265,55 +266,44 @@ async def run(args: argparse.Namespace) -> int:
     from app.services.embedding_service import EmbeddingService
 
     service = EmbeddingService()
-    concurrency = args.concurrency or settings.batch_concurrency
-    semaphore = asyncio.Semaphore(max(1, concurrency))
     rows: List[Optional[ImageCost]] = [None] * len(urls)
     t0 = time.monotonic()
 
-    async def worker(position: int, url: str) -> None:
-        async with semaphore:
-            # Reserved, not merely checked. The semaphore admits `concurrency`
-            # workers at once; if each only checked the spent total, all of
-            # them would pass on headroom that none of them had claimed.
-            #
-            # No lock: `reserve` and `record` contain no `await`, so on a
-            # single-threaded event loop each runs to completion before another
-            # coroutine can observe it. A lock here would add a suspension
-            # point to the very sequence it is meant to make indivisible.
-            if not budget.reserve():
-                if not budget.stopped:
-                    logger.warning(
-                        "Spend ceiling reached at $%.6f committed of $%.4f; skipping the rest",
-                        budget.committed, budget.max_cost,
-                    )
-                budget.stopped = True
-                return
-            try:
-                row = await ingest_one(service, position + 1, url, run_id)
-            except BaseException:
-                # Give the headroom back. A reservation left behind by a worker
-                # that died would refuse budget to a later image that nothing
-                # is now going to spend.
-                budget.release()
-                raise
-            budget.record(row.usage)
-            rows[position] = row
-            state = row.status if row.status == "success" else f"error: {(row.message or '')[:60]}"
-            logger.info("[%d/%d] %s -- %s ($%.6f)", position + 1, len(urls),
-                        row.image_id or url.rsplit("/", 1)[-1], state, row.usage.cost_usd(settings))
-
-    # return_exceptions so a defect in `worker` itself cannot throw away a
-    # report of what the images that did succeed have already been billed.
-    outcomes = await asyncio.gather(
-        *(worker(i, url) for i, url in enumerate(urls)), return_exceptions=True
-    )
-    for position, outcome in enumerate(outcomes):
-        if isinstance(outcome, BaseException) and rows[position] is None:
-            logger.error("Worker for %s died: %s", urls[position], outcome)
-            rows[position] = ImageCost(
-                index=position + 1, url=urls[position], status="error",
-                message=f"{type(outcome).__name__}: {outcome}",
+    # One image at a time, newest link first. Every image is a vision call and two
+    # embed calls against one rate-limited Gemini account, so running several at
+    # once never bought throughput -- it moved the queue into the API and turned a
+    # clean 429 into a run that died halfway with an unclear prefix ingested.
+    for position, url in enumerate(urls):
+        # Reserved, not merely checked: the ceiling has to hold the worst case of
+        # the call about to go out, or a run discovers the overrun after paying
+        # for it.
+        if not budget.reserve():
+            logger.warning(
+                "Spend ceiling reached at $%.6f committed of $%.4f; skipping the rest",
+                budget.committed, budget.max_cost,
             )
+            budget.stopped = True
+            break
+        try:
+            row = await ingest_one(service, position + 1, url, run_id)
+        except BaseException as exc:
+            # Give the headroom back, record what happened, and keep going. A
+            # defect in one image must not throw away the report of what the
+            # images that did succeed have already been billed.
+            budget.release()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.error("Ingesting %s died: %s", url, exc)
+            rows[position] = ImageCost(
+                index=position + 1, url=url, status="error",
+                message=f"{type(exc).__name__}: {exc}",
+            )
+            continue
+        budget.record(row.usage)
+        rows[position] = row
+        state = row.status if row.status == "success" else f"error: {(row.message or '')[:60]}"
+        logger.info("[%d/%d] %s -- %s ($%.6f)", position + 1, len(urls),
+                    row.image_id or url.rsplit("/", 1)[-1], state, row.usage.cost_usd(settings))
 
     done = [row for row in rows if row is not None]
     elapsed = time.monotonic() - t0

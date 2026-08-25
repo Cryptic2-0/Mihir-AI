@@ -32,20 +32,26 @@ def test_ingest_undecodable_image(client):
     assert "not a readable image" in response.json()["detail"]
 
 
-def test_ingest_success_returns_url(client, fake_store, image_store):
+def test_ingest_success_indexes_and_keeps_no_bytes(client, fake_store):
+    """An upload is embedded and indexed. The bytes are not kept anywhere.
+
+    So `url` is null on this route: the caller posted a file, there is no source
+    link to hand back, and this server has nothing to serve. A caller that wants
+    a link should ingest by URL -- see POST /api/v1/main/ingest, which records it.
+    """
     result = ingest(client, make_image(), image_id="img-1", metadata={"source": "unit"})
 
     assert result["status"] == "success"
     assert result["image_id"] == "img-1"
     assert result["dimensions"] == EMBED_DIM
-    assert result["url"].endswith("/api/v1/images/img-1/file")
+    assert result["url"] is None
 
     assert fake_store.exists("img-1")
-    assert image_store.exists("img-1")
+
     metadata = fake_store.get("img-1")
     assert metadata["source"] == "unit"
     assert metadata["mime_type"] == "image/png"
-    assert metadata["filename"] == "img-1.png"
+    assert "filename" not in metadata
 
 
 def test_ingest_without_id_derives_content_hash(client):
@@ -178,10 +184,12 @@ def test_batch_id_count_mismatch(client):
     assert "must match files" in response.json()["detail"]
 
 
-def test_batch_results_carry_urls(client):
+def test_batch_results_have_no_url_because_an_upload_has_no_link(client):
     response = client.post(
         "/api/v1/images/batch",
         data={"image_ids": "b-1"},
         files=[("files", ("a.png", make_image(), "image/png"))],
     )
-    assert response.json()["results"][0]["url"].endswith("/api/v1/images/b-1/file")
+    result = response.json()["results"][0]
+    assert result["status"] == "success"
+    assert result["url"] is None

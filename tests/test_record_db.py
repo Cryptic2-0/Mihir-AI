@@ -19,6 +19,10 @@ from pathlib import Path
 import pytest
 
 from app.config import Settings
+from app.core.comparison_record import COMPARISON_COLUMNS
+from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
+from app.core.comparison_record import TABLE as COMPARISON_TABLE
+from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
 from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL
 from app.core.match_record import MATCH_COLUMNS
 from app.core.match_record import TABLE as MATCH_TABLE
@@ -34,6 +38,8 @@ from app.core.url_record import TABLE as URL_TABLE
 from app.core.url_record import URL_COLUMNS
 from app.core.url_record import _INSERT_SQL as URL_INSERT
 from app.core.url_record import UrlRecordStore
+from app.core.vector_store_pg import CREATE_TABLE_SQL as VECTOR_DDL
+from app.core.vector_store_pg import TABLE as VECTOR_TABLE
 
 MIGRATION = Path(__file__).resolve().parent.parent / "scripts" / "postgres_init.sql"
 
@@ -82,8 +88,14 @@ def migration_sql():
 
 @pytest.mark.parametrize(
     "table, module_ddl",
-    [(URL_TABLE, URL_DDL), (MATCH_TABLE, MATCH_DDL), (SCENE_TABLE, SCENE_DDL)],
-    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE],
+    [
+        (URL_TABLE, URL_DDL),
+        (MATCH_TABLE, MATCH_DDL),
+        (SCENE_TABLE, SCENE_DDL),
+        (VECTOR_TABLE, VECTOR_DDL),
+        (COMPARISON_TABLE, COMPARISON_DDL),
+    ],
+    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)
@@ -97,8 +109,14 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
 
 @pytest.mark.parametrize(
     "table, module_ddl",
-    [(URL_TABLE, URL_DDL), (MATCH_TABLE, MATCH_DDL), (SCENE_TABLE, SCENE_DDL)],
-    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE],
+    [
+        (URL_TABLE, URL_DDL),
+        (MATCH_TABLE, MATCH_DDL),
+        (SCENE_TABLE, SCENE_DDL),
+        (VECTOR_TABLE, VECTOR_DDL),
+        (COMPARISON_TABLE, COMPARISON_DDL),
+    ],
+    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE],
 )
 def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""
@@ -150,10 +168,48 @@ def test_the_insert_binds_one_placeholder_per_column(insert, columns):
     assert f"ON CONFLICT ({columns[0]}) DO UPDATE SET" in insert
 
 
+def test_the_comparison_insert_binds_one_placeholder_per_column():
+    """Its own test, because it is the one log with TWO columns left out of the
+    update: `comparison_id` cannot change without being a different row, and
+    `first_saved_at` is deliberately not overwritten so a pair re-checked in
+    August still shows when somebody first looked at it in June."""
+    assert COMPARISON_INSERT.count("%s") == len(COMPARISON_COLUMNS)
+    assert COMPARISON_INSERT.count("= EXCLUDED.") == len(COMPARISON_COLUMNS) - 2
+    for held in ("comparison_id", "first_saved_at"):
+        assert f"{held} = EXCLUDED.{held}" not in COMPARISON_INSERT
+    assert "ON CONFLICT (comparison_id) DO UPDATE SET" in COMPARISON_INSERT
+
+
+def test_the_comparison_table_carries_every_layer_three_field():
+    """A field added to `verdict_model.FIELDS` has to become a column here.
+
+    The columns are generated from that list, so this asserts the generation ran
+    rather than the list being right -- which is what would break if somebody
+    ever wrote `COMPARISON_COLUMNS` out by hand again.
+    """
+    from app.core.verdict_model import VERDICT_FIELDS
+
+    missing = [name for name in VERDICT_FIELDS if name not in COMPARISON_COLUMNS]
+    assert not missing, f"{missing} is answered by layer three and stored nowhere"
+
+
+def test_the_layer_three_names_never_collide_with_the_questionnaire():
+    """"What the picture showed" and "what we concluded" must stay distinct.
+
+    Both readings travel together -- both go into the dossier, both end up on a
+    row -- and one shared name is how `construction_stage` (observed) gets
+    confused for `stage` (decided) in a report nobody can then unpick.
+    """
+    from app.core.image_fields import MODEL_FIELDS
+    from app.core.verdict_model import VERDICT_FIELDS
+
+    assert not set(MODEL_FIELDS) & set(VERDICT_FIELDS)
+
+
 @pytest.mark.parametrize(
     "columns",
-    [URL_COLUMNS, MATCH_COLUMNS, SCENE_COLUMNS],
-    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE],
+    [URL_COLUMNS, MATCH_COLUMNS, SCENE_COLUMNS, COMPARISON_COLUMNS],
+    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, COMPARISON_TABLE],
 )
 def test_no_column_is_named_twice(columns):
     assert len(columns) == len(set(columns))
@@ -190,11 +246,9 @@ def test_primary_only_is_a_literal_not_a_parameter():
 
 # --- the pool, driven with a fake driver --------------------------------------
 #
-# The pool is PostgreSQL-only: LocalRecordDatabase keeps one connection per
-# thread and has no queue, so the SQLite suite proves nothing about it. Rather
-# than require a server, these replace `_connect` and assert the accounting --
-# which is where every one of its bugs lives, because a leaked slot only shows
-# up as a hang, hours later, in production.
+# These replace `_connect` rather than requiring a server, and assert the
+# accounting -- which is where every one of the pool's bugs lives, because a
+# leaked slot only shows up as a hang, hours later, in production.
 
 
 class _FakeConnection:
@@ -339,11 +393,10 @@ def test_an_exhausted_pool_raises_rather_than_blocking_forever(monkeypatch):
 def test_a_configured_server_is_the_one_the_suite_used(record_db):
     """Guard against a green run that proved nothing.
 
-    `record_db` falls back to SQLite whenever the server cannot be reached, and
-    that fallback is deliberate -- it is what keeps the log tests running on a
-    laptop. But it means a run with `TEST_RECORD_DB_HOST` set, a typo in the
-    password and every PostgreSQL statement unexecuted still reports 532 passed.
-    A silent fallback is worse than a failure, so when a server is configured,
+    A run with `TEST_RECORD_DB_HOST` set, a typo in the password and every
+    PostgreSQL statement unexecuted must not report 532 passed: `record_db`
+    yields None when the server cannot be reached, and the log tests then skip
+    rather than assert against nothing. When a server IS configured, actually
     using it is not optional.
     """
     # Resolved exactly as `_test_settings` resolves it -- including out of
@@ -352,51 +405,68 @@ def test_a_configured_server_is_the_one_the_suite_used(record_db):
     from tests.conftest import _test_settings
 
     if _test_settings() is None:
-        pytest.skip("No server configured, so the local SQLite backend is the correct one here.")
+        pytest.skip("No record database server configured.")
     assert isinstance(record_db, RecordDatabase), (
-        "A record database host is configured, but the suite fell back to the "
-        "local SQLite backend -- so none of the PostgreSQL statements under test "
-        "were ever sent to a server. Check the credentials and the database name."
+        "A record database host is configured, but the suite did not connect to "
+        "it -- so none of the PostgreSQL statements under test were ever sent to "
+        "a server. Check the credentials and the database name."
     )
 
 
 # --- no host is a supported configuration, not a crash -----------------------
 
 
-def test_a_blank_host_falls_back_to_the_local_file():
-    """A blank host is no longer "no log": it is the local SQLite one.
+def _pinecone_only(**overrides):
+    """`Settings` for an install that keeps no vectors in the record database.
 
-    `uzi_image_analysis` may be hosted nowhere yet, and a check that ran,
-    answered and was then forgotten is the one outcome the match log exists to
-    prevent. The server class still refuses a blank host -- it is a PostgreSQL
-    connection and there is nothing to connect to -- but `record_db_enabled`
-    counts the path.
+    `_env_file=None` and both vector settings pinned, because `.env` on a
+    working checkout sets `VECTOR_BACKEND=postgres` and `VECTOR_READ_BACKEND=
+    postgres` -- and those now require `RECORD_DB_HOST`, so a test about the
+    blank-host case would fail on a validator it is not asking about. That
+    coupling has its own test, in tests/test_vector_store_pg.py.
     """
-    settings = Settings(record_db_host=None, record_db_path="image_data/records.sqlite3")
-    assert record_db_enabled(settings) is True
+    return Settings(
+        _env_file=None,
+        vector_backend="pinecone",
+        vector_read_backend="pinecone",
+        **overrides,
+    )
+
+
+def test_a_blank_host_is_what_disables_the_logs():
+    """PostgreSQL or nothing. There is no local file behind a blank host.
+
+    The SQLite fallback that used to answer here is gone: a second SQL dialect
+    is a second schema to keep in step. An install with no `RECORD_DB_HOST`
+    still starts, still ingests and still matches -- it keeps no record of it,
+    and `app/main.py` warns at startup rather than letting that pass unremarked.
+    """
+    settings = _pinecone_only(record_db_host=None)
+    assert record_db_enabled(settings) is False
     with pytest.raises(RecordDatabaseError) as exc:
         RecordDatabase(settings)
     assert "RECORD_DB_HOST" in str(exc.value)
 
 
-def test_blanking_both_is_what_disables_the_logs():
-    """The escape hatch is still there; it just takes saying so twice."""
-    settings = Settings(record_db_host=None, record_db_path=None)
-    assert record_db_enabled(settings) is False
+def test_get_record_db_refuses_a_blank_host(monkeypatch):
+    """And the accessor raises rather than handing back a store that eats writes."""
+    from app.core import record_db as record_db_module
 
-    from app.core.record_db_local import LocalRecordDatabase
-
-    with pytest.raises(RecordDatabaseError) as exc:
-        LocalRecordDatabase(settings)
-    assert "RECORD_DB_PATH" in str(exc.value)
-
-
-def test_a_configured_host_wins_over_the_local_file():
-    """Setting RECORD_DB_HOST moves the logs to PostgreSQL with no other change."""
-    settings = Settings(
-        record_db_host="db.example.com",
-        record_db_path="image_data/records.sqlite3",
+    monkeypatch.setattr(
+        record_db_module, "get_settings", lambda: _pinecone_only(record_db_host=None)
     )
+    record_db_module.reset_record_db()
+    try:
+        with pytest.raises(RecordDatabaseError) as exc:
+            record_db_module.get_record_db()
+        assert "RECORD_DB_HOST" in str(exc.value)
+    finally:
+        record_db_module.reset_record_db()
+
+
+def test_a_configured_host_is_a_postgresql_store():
+    """Setting RECORD_DB_HOST is the whole of turning the logs on."""
+    settings = _pinecone_only(record_db_host="db.example.com")
     assert record_db_enabled(settings) is True
     # Constructed, not connected: the class only opens a socket on first use, so
     # this asserts which backend was chosen without needing a server.

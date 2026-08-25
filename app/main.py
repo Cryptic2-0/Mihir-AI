@@ -91,12 +91,16 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Image Embedding API")
     logger.info("Gemini model: %s (dim %d)", settings.gemini_embedding_model, settings.embedding_dimension)
     logger.info("Pinecone index: %s (%s/%s)", settings.pinecone_index, settings.pinecone_cloud, settings.pinecone_region)
-    logger.info(
-        "Image files: %s",
-        settings.image_storage_path
-        if settings.store_image_files
-        else f"not stored by the main API; uploads go to {settings.image_storage_path}",
-    )
+    # Said out loud on every boot, because "the vectors are being backed up" is
+    # exactly the kind of belief that survives the config that stopped being true.
+    if settings.vector_backend == "both":
+        logger.info(
+            "Vectors: Pinecone AND image_vectors, searched in %s (mirror failures %s)",
+            settings.vector_read_backend,
+            "raise" if settings.vector_mirror_strict else "warn",
+        )
+    else:
+        logger.info("Vectors: %s only -- there is no second copy", settings.vector_backend)
     if settings.record_db_host:
         logger.info(
             "Record database: %s@%s:%s/%s (URL log %s, match log %s, scene log %s)",
@@ -108,25 +112,14 @@ async def lifespan(app: FastAPI):
             "on" if settings.match_log_enabled else "off",
             "on" if settings.scene_log_enabled else "off",
         )
-    elif (settings.record_db_path or "").strip():
-        # The local fallback. A note rather than a warning: the logs are being
-        # kept, just not where they will eventually live.
-        logger.info(
-            "Record database: local SQLite at %s (URL log %s, match log %s, scene log %s). "
-            "Set RECORD_DB_HOST to move all three logs to PostgreSQL.",
-            settings.record_db_path,
-            "on" if settings.url_log_enabled else "off",
-            "on" if settings.match_log_enabled else "off",
-            "on" if settings.scene_log_enabled else "off",
-        )
     else:
         # Worth a warning rather than a note: the service still ingests and
         # still matches, but it keeps no record of having done either, and that
         # is almost never what was intended.
         logger.warning(
-            "Record database: neither RECORD_DB_HOST nor RECORD_DB_PATH is set, so "
-            "the URL, match and scene logs are disabled. Create the schema with "
-            "scripts/postgres_init.sql, or set RECORD_DB_PATH for a local file."
+            "Record database: RECORD_DB_HOST is not set, so the URL, match and "
+            "scene logs are disabled. Create the schema with "
+            "scripts/postgres_init.sql and point RECORD_DB_HOST at it."
         )
 
     if settings.seed_sample_image:
@@ -142,6 +135,20 @@ async def lifespan(app: FastAPI):
             logger.exception("Startup seeding skipped")
 
     yield
+
+    # The auto watcher, if a request started one. Stopped before the clients it
+    # depends on are closed, and stopped rather than cancelled: an upload halfway
+    # through has already paid for its embeddings, and killing it between those
+    # and its judgements would spend money and record nothing.
+    from app.core.auto_watch import get_watcher
+
+    watcher = get_watcher()
+    if watcher.running:
+        logger.info("Stopping the auto watcher before shutdown")
+        try:
+            await watcher.stop()
+        except Exception:
+            logger.exception("The auto watcher did not stop cleanly")
 
     await get_gemini_client().close()
     if settings.scene_analysis_enabled:
@@ -161,7 +168,8 @@ def create_app() -> FastAPI:
             "Two APIs over Google Gemini embeddings and a Pinecone vector database. "
             "Both take image **URLs** — one or many; uploads are not accepted here.\n\n"
             "**API 1** `POST /api/v1/main/ingest` — download each URL, embed the image, "
-            "read its scene, embed that description too, and store both vectors. The bytes "
+            "read its scene with the vision probe, and store the vector with those answers "
+            "on its metadata. The image is the only thing embedded. The bytes "
             "are not kept: the URL is the copy, logged as a row in the `image_urls` table "
             "(`GET /api/v1/main/urls`).\n\n"
             "**API 2** `POST /api/v1/main/match` — download, embed and compare without adding "

@@ -49,7 +49,7 @@ PINECONE_STORAGE_GB_MONTH = 0.33
 PINECONE_READ_PER_1M = 8.25
 PINECONE_WRITE_PER_1M = 2.0
 
-EMBEDDING_DIMS = 3072
+EMBEDDING_DIMS = 1536       # MRL prefix of the model's native 3072; see app/config.py
 BYTES_PER_FLOAT = 4
 METADATA_BYTES = 400          # post_user, dealer, timestamps, coordinates, urls
 STAGES_PER_CHECK = 4          # the fraud check issues one query per stage

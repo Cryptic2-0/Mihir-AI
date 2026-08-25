@@ -10,11 +10,12 @@
  * `app/core/image_fields.py` reads is available as a column; the first row is the
  * query, pinned; and a value that differs from the query's is marked, not recoloured.
  */
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
   Badge,
+  CandidateTile,
   Chip,
   Endpoint,
   Eyebrow,
@@ -31,10 +32,32 @@ import {
   areaClass,
 } from "../components/ui.jsx";
 import { runMatch } from "../api.js";
+import FieldPicker from "../components/FieldPicker.jsx";
 import { ALL_COLUMNS, DEFAULT_COLUMNS, GROUPS, IDENTITY_COLUMNS } from "../lib/fields.js";
-import { count, dayOnly, same, shortUrl, usd } from "../lib/format.js";
+import { EMPTY, count, dayOnly, days, metres, same, shortDate, shortUrl, usd } from "../lib/format.js";
 
 const ALT_CHOICES = [3, 5, 10, 20].map((n) => ({ value: n, label: String(n) }));
+
+/**
+ * The visit fields, flattened and prefixed.
+ *
+ * Prefixed because the scene answers spread into the same row and two of them
+ * would otherwise collide — `location` is a metafield the vision model writes
+ * about the picture, and the visit's `location` is what the app recorded about
+ * the place. Same word, different claim; one column each.
+ */
+function visitFields(visit) {
+  const v = visit || {};
+  return {
+    visit_date: v.visit_date ?? null,
+    visit_entry_timestamp: v.entry_timestamp ?? null,
+    visit_dealer_id: v.dealer_id ?? null,
+    visit_post_user: v.post_user ?? null,
+    visit_location: v.location ?? null,
+    visit_latitude: v.latitude ?? null,
+    visit_longitude: v.longitude ?? null,
+  };
+}
 
 /** One candidate, flattened into the row the table draws. */
 function candidateRow(candidate, index) {
@@ -42,11 +65,15 @@ function candidateRow(candidate, index) {
   const comparison = candidate.comparison || {};
   return {
     ...(candidate.scene?.fields || {}),
+    ...visitFields(candidate.visit),
+    // Both measured against the QUERY's visit, so the query row has neither —
+    // the distance from a thing to itself is not a fact about the thing.
+    distance_m: candidate.distance_m ?? null,
+    days_apart: candidate.days_apart ?? null,
     candidate_image_id: candidate.image_id,
     candidate_rank: index + 1,
     candidate_ingested_at: ingest.ingested_at ?? null,
     image_score: candidate.score ?? null,
-    scene_score: comparison.scene_score ?? null,
     agreement: comparison.agreement ?? null,
     combined_score: comparison.combined_score ?? candidate.score ?? null,
     source_url: ingest.source_url ?? candidate.url ?? null,
@@ -58,7 +85,6 @@ function candidateRow(candidate, index) {
     size_bytes: ingest.size_bytes ?? null,
     dimensions: ingest.dimensions ?? null,
     scene_status: candidate.scene?.status ?? ingest.scene_status ?? null,
-    scene_indexed: ingest.scene_indexed ?? candidate.scene?.indexed ?? null,
     vision_model: ingest.vision_model ?? candidate.scene?.model ?? null,
     total_tokens: ingest.usage?.total_tokens ?? null,
     cost_usd: ingest.usage?.cost_usd ?? null,
@@ -72,11 +98,15 @@ function queryRowFrom(result) {
   if (!result) return null;
   return {
     ...(result.query_scene?.fields || {}),
+    ...visitFields(result.query_visit),
+    // Null, not 0. Every candidate's distance is measured FROM this row, so the
+    // question does not apply to it, and a 0 would read as "same spot".
+    distance_m: null,
+    days_apart: null,
     candidate_image_id: result.query?.image_id ?? null,
     candidate_rank: null,
     candidate_ingested_at: null,
     image_score: null,
-    scene_score: null,
     agreement: null,
     combined_score: null,
     source_url: result.query?.source_url ?? null,
@@ -87,7 +117,6 @@ function queryRowFrom(result) {
     size_bytes: null,
     dimensions: null,
     scene_status: result.query_scene?.status ?? null,
-    scene_indexed: null,
     vision_model: result.query_scene?.model ?? null,
     total_tokens: null,
     cost_usd: null,
@@ -102,6 +131,9 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
   const [threshold, setThreshold] = useState(0.9);
   const [filterMeta, setFilterMeta] = useState("{}");
   const [compareScene, setCompareScene] = useState(true);
+  // On: the visit is what makes a similarity actionable. It costs one scan of
+  // `dealerhistory` and no model calls.
+  const [compareLocation, setCompareLocation] = useState(true);
   const [indexQuery, setIndexQuery] = useState(false);
   // On: the same link is the same picture, and the log already holds the ranked
   // candidates. The server decides whether the recorded answer still applies —
@@ -177,6 +209,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
         threshold,
         filter_metadata: filterMeta || "{}",
         compare_scene: compareScene,
+        compare_location: compareLocation,
         index_query: indexQuery,
         reuse_recorded: reuseRecorded,
       });
@@ -191,25 +224,48 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
     }
   }
 
-  const best = candidates[0] || null;
-  const bestScore = result?.best_score ?? best?.image_score ?? null;
+  // The strongest IMAGE score, which is not `candidates[0]`: the list is in
+  // display order, and when the scene evidence re-ranked it that order is by the
+  // combined score. Asking for the maximum is the same thing the server's
+  // `_decide` does, and doing it any other way is what used to report a 0.93
+  // duplicate sitting at rank 2 as "nothing found".
+  const strongest = (rows_) => {
+    let found = null;
+    for (const row of rows_) {
+      if (typeof row.image_score !== "number") continue;
+      if (found === null || row.image_score > found.image_score) found = row;
+    }
+    return found;
+  };
 
-  // Read live against the field rather than against `result.threshold`, so moving the
-  // slider re-answers the question without paying for a second check. `staleBar` is
-  // what keeps that honest: the run itself was decided at whatever bar was sent, and
-  // the badge below still reports that one.
-  // The image finding itself. The server compares the candidate's source URL
-  // against the query's after the search has run and reports it; it is read from
-  // there rather than recomputed here, because the browser only ever sees the
-  // *viewable* link, which is this server's file route whenever a local copy was
-  // kept and so would not compare equal.
+  // The image finding itself. The server compares each candidate's source URL
+  // against the query's after the search has run and reports it per candidate —
+  // at any rank, not only at rank 0.
   const selfMatch = !!result?.self_match;
-  // A self-match is not a duplicate, so it must not raise the duplicate warning —
-  // that banner is the one a reviewer acts on. The closest OTHER image is what
-  // answers the question, and on a self-match that is rank 1, not rank 0.
-  const otherBest = selfMatch ? (candidates[1]?.image_score ?? null) : bestScore;
-  const duplicate = !selfMatch && bestScore !== null && bestScore >= threshold;
+  const top = strongest(candidates);
+  // A self-hit is not a duplicate, so the figure that answers "has this picture
+  // been submitted before" is the best score among candidates that are NOT this
+  // link's own copy. The server decides the same way; this is recomputed here so
+  // that moving the slider re-answers the question without paying for a second
+  // check. `staleBar` keeps that honest — the run itself was decided at whatever
+  // bar was sent, and the badge below still reports that one.
+  const contender = strongest(candidates.filter((row) => !row.same_url));
+  const best = top;
+  const bestScore = top?.image_score ?? result?.best_score ?? null;
+  const otherBest = contender?.image_score ?? null;
+  const duplicate = otherBest !== null && otherBest >= threshold;
   const staleBar = result?.threshold !== undefined && Math.abs(result.threshold - threshold) > 1e-9;
+
+  // The visit behind the query, and behind whichever candidate the verdict is
+  // about. Distance and days are only ever measured between those two.
+  const queryVisit = result?.query_visit || null;
+  const subject = contender || top;
+  const gap =
+    subject && (subject.distance_m !== null || subject.days_apart !== null)
+      ? `${subject.distance_m === null ? "an unknown distance" : metres(subject.distance_m)} apart, ${
+          subject.days_apart === null ? "dates unknown" : days(subject.days_apart)
+        }`
+      : null;
 
   const closeness =
     bestScore === null
@@ -294,6 +350,12 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             onChange={setCompareScene}
           />
           <Toggle
+            label="Compare where and when"
+            note="compare_location · looks each link up in dealerhistory and reports how far apart and how many days apart the two visits were. No model calls; about four seconds, because selfieimage_s3 carries no index."
+            checked={compareLocation}
+            onChange={setCompareLocation}
+          />
+          <Toggle
             label="Index this query"
             note="index_query=true · the search doubles as ingestion, and costs a second reading"
             checked={indexQuery}
@@ -370,15 +432,33 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           {duplicate && (
             <Notice tone="flag">
               <strong className="font-semibold">Possible duplicate.</strong>{" "}
-              {best?.candidate_image_id} scored {bestScore.toFixed(4)}, at or above the{" "}
+              {contender?.candidate_image_id} scored {otherBest.toFixed(4)}, at or above the{" "}
               {threshold.toFixed(2)} threshold — it was ingested{" "}
-              {dayOnly(best?.candidate_ingested_at)}.
+              {dayOnly(contender?.candidate_ingested_at)}.
+              {/* The score alone does not say which kind of duplicate this is.
+                  Same dealer, same afternoon, a few metres apart is one visit
+                  logged twice; weeks and kilometres apart is one photograph
+                  filed for two visits, which is the finding worth acting on. */}
+              {gap && (
+                <>
+                  {" "}
+                  The two visits were <strong className="font-semibold">{gap}</strong>
+                  {contender?.visit_post_user && queryVisit?.post_user
+                    ? contender.visit_post_user === queryVisit.post_user
+                      ? ", both logged by the same field user."
+                      : `, logged by different field users (${queryVisit.post_user} and ${contender.visit_post_user}).`
+                    : "."}
+                </>
+              )}
+              {!gap && result?.query_visit === null && (
+                <> No visit row was found for this link, so there is no distance to report.</>
+              )}
               {staleBar &&
                 ` This check ran at ${result.threshold.toFixed(2)}; re-run it to decide the match at ${threshold.toFixed(2)}.`}
             </Notice>
           )}
 
-          <Section bodyless className="p-7 flex items-center gap-8 flex-wrap">
+          <Section bodyless className="p-6 flex items-center gap-8 flex-wrap">
             <div className="flex flex-col gap-0.5">
               <Eyebrow>Closest similarity</Eyebrow>
               <span className="font-mono tabular-nums text-[32px] font-bold leading-none tracking-tight">
@@ -402,7 +482,16 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                       : `below the ${result.threshold?.toFixed(2)} threshold`}
                   </Badge>
                 )}
-                {selfMatch && <Chip label="rank 0">same link</Chip>}
+                {selfMatch && <Chip label="self">same link</Chip>}
+                {/* The two numbers that say what KIND of duplicate this is. Shown
+                    beside the score rather than under it, because a reviewer
+                    reading 0.97 decides on these. */}
+                {subject?.distance_m !== null && subject?.distance_m !== undefined && (
+                  <Chip label="apart">{metres(subject.distance_m)}</Chip>
+                )}
+                {subject?.days_apart !== null && subject?.days_apart !== undefined && (
+                  <Chip label="dated">{days(subject.days_apart)}</Chip>
+                )}
                 <Chip label="match_id">{result?.match_id || "—"}</Chip>
                 <Chip label="ranked_by">{result?.ranked_by || "—"}</Chip>
                 <Chip label="candidates">{count(result?.total_candidates ?? 0)}</Chip>
@@ -427,17 +516,40 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                 tag: "QUERY",
                 id: result?.query?.image_id,
                 src: result?.query?.source_url || url.trim() || null,
-                meta: result ? "the image you asked about" : "not run yet",
+                // Every row is drawn on both panels, always, with an em dash where
+                // there is no answer. A field that disappears when it is empty is a
+                // field a reviewer stops looking for — and "we do not know where
+                // this was taken" is itself worth reading, not worth hiding.
+                rows: [
+                  ["Visit date", dayOnly(queryVisit?.visit_date)],
+                  ["Uploaded at", shortDate(queryVisit?.entry_timestamp)],
+                  ["Distance", "—"],
+                  ["Field user", queryVisit?.post_user || EMPTY],
+                  ["Location", queryVisit?.location || EMPTY],
+                ],
                 rotation: queryRotation,
                 onRotate: setQueryRotation,
               },
               {
-                tag: selected === 0 ? "CLOSEST" : `RANK ${selected + 1}`,
+                tag: `RANK ${selected + 1}`,
                 id: chosen?.candidate_image_id,
                 src: chosen?.__url || null,
-                meta: chosen
-                  ? `${dayOnly(chosen.candidate_ingested_at)} · ${chosen.image_score?.toFixed(4)} similar`
-                  : "pick a candidate below",
+                // The visit date, not the ingest date: when this service happened
+                // to index a picture is a fact about this service, and when the
+                // photograph was TAKEN is the fact the comparison is about. The
+                // upload time is the same argument one level finer -- `days_apart`
+                // above rounds to whole days, and the pair a reviewer most wants
+                // separated is two uploads a few minutes apart on one afternoon.
+                rows: [
+                  ["Visit date", dayOnly(chosen?.visit_date)],
+                  ["Uploaded at", shortDate(chosen?.visit_entry_timestamp)],
+                  [
+                    "Distance",
+                    chosen ? `${metres(chosen.distance_m)} · ${days(chosen.days_apart)}` : EMPTY,
+                  ],
+                  ["Field user", chosen?.visit_post_user || EMPTY],
+                  ["Location", chosen?.visit_location || EMPTY],
+                ],
                 rotation: candidateRotation,
                 onRotate: setCandidateRotation,
               },
@@ -445,9 +557,23 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               <div key={index} className="flex flex-col gap-2 min-w-0">
                 <ImageFrame src={panel.src} alt={panel.tag} tag={panel.tag} rotation={panel.rotation} />
                 <RotateControl value={panel.rotation} onChange={panel.onRotate} disabled={!panel.src} />
-                <div className="flex flex-col gap-0.5 min-w-0">
-                  <span className="font-mono text-[11px] truncate">{panel.id || "—"}</span>
-                  <span className="text-[11px] text-muted-foreground truncate">{panel.meta}</span>
+                <div className="flex flex-col gap-1 min-w-0">
+                  <span className="font-mono text-[11px] truncate">{panel.id || EMPTY}</span>
+                  <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+                    {panel.rows.map(([label, value]) => (
+                      <Fragment key={label}>
+                        <dt className="text-[11px] text-muted-foreground">{label}</dt>
+                        <dd
+                          className={`m-0 text-[11px] tabular-nums truncate ${
+                            value === EMPTY ? "text-muted-foreground/60" : "text-foreground/85"
+                          }`}
+                          title={String(value)}
+                        >
+                          {value}
+                        </dd>
+                      </Fragment>
+                    ))}
+                  </dl>
                 </div>
               </div>
             ))}
@@ -468,147 +594,49 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               {candidates.length === 0 && (
                 <span className="text-xs text-muted-foreground">No candidates yet.</span>
               )}
-              {candidates.map((candidate, index) => {
-                const on = index === selected;
-                return (
-                  <button
-                    key={candidate.candidate_image_id}
-                    type="button"
-                    onClick={() => setSelected(index)}
-                    title={candidate.source_url || ""}
-                    className={`shrink-0 w-[152px] min-w-0 overflow-hidden flex flex-col gap-1.5 text-left p-2 rounded-lg border cursor-pointer transition-colors ${
-                      on
-                        ? "bg-primary/10 border-primary"
-                        : "bg-card border-border hover:border-muted-foreground/40"
-                    }`}
-                  >
-                    <div className="relative">
-                      <ImageFrame src={candidate.__url} alt="" className="rounded-sm" maxHeight="none" />
-                      {/* Rank 1 is the only one filled: it is the fact the rail exists
-                          to surface, and a fill finds it without a second colour. */}
-                      <span
-                        className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9.5px] font-semibold tracking-wide ${
-                          index === 0
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-black/55 text-white"
-                        }`}
-                      >
-                        {index === 0 ? "CLOSEST" : `#${index + 1}`}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1.5">
-                      <span className="font-mono tabular-nums text-base font-bold tracking-tight">
-                        {candidate.image_score?.toFixed(3)}
-                      </span>
-                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        similar
-                      </span>
-                    </div>
-                    <div className="h-1 rounded-full bg-muted overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-primary"
-                        style={{ width: `${((candidate.image_score || 0) * 100).toFixed(1)}%` }}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-px min-w-0 overflow-hidden">
-                      <span className="block max-w-full font-mono text-[10px] text-muted-foreground truncate">
-                        {candidate.candidate_image_id}
-                      </span>
-                      <span className="block max-w-full text-[10px] text-muted-foreground truncate">
-                        {dayOnly(candidate.candidate_ingested_at)}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
+              {candidates.map((candidate, index) => (
+                <CandidateTile
+                  key={candidate.candidate_image_id}
+                  src={candidate.__url}
+                  title={candidate.source_url}
+                  on={index === selected}
+                  onClick={() => setSelected(index)}
+                  tag={candidate.same_url ? "SAME LINK" : `#${index + 1}`}
+                  tagFilled={candidate === subject}
+                  score={candidate.image_score}
+                  id={candidate.candidate_image_id}
+                  // How far and how long from the query's visit.
+                  note={`${metres(candidate.distance_m)} · ${days(candidate.days_apart)}`}
+                />
+              ))}
             </div>
 
-            <div className="flex items-center justify-between gap-3 flex-wrap px-6 py-3.5 bg-subtle border-y border-divider">
-              <div className="flex items-center gap-3.5 flex-wrap">
-                <Eyebrow>Metafields</Eyebrow>
-                <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={diffOnly}
-                    onChange={(event) => setDiffOnly(event.target.checked)}
-                  />
-                  Only fields that differ from the query
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={markDiff}
-                    onChange={(event) => setMarkDiff(event.target.checked)}
-                  />
-                  Mark differences
-                </label>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {columns.length} of {ALL_COLUMNS.length} fields
-                </span>
-                <GhostButton active={pickerOpen} onClick={() => setPickerOpen((open) => !open)}>
-                  Choose fields
-                </GhostButton>
-              </div>
-            </div>
-
-            {pickerOpen && (
-              <div className="scroll-thin flex flex-col gap-3.5 p-6 max-h-80 overflow-auto border-b border-divider">
-                {GROUPS.map(([id, label, groupColumns]) => (
-                  <div key={id} className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-2">
-                      <Eyebrow>{label}</Eyebrow>
-                      <GhostButton
-                        size="sm"
-                        onClick={() =>
-                          setVisibleColumns((current) =>
-                            Array.from(new Set(current.concat(groupColumns.map((c) => c[0]))))
-                          )
-                        }
-                      >
-                        all
-                      </GhostButton>
-                      <GhostButton
-                        size="sm"
-                        onClick={() =>
-                          setVisibleColumns((current) =>
-                            current.filter((name) => !groupColumns.some((c) => c[0] === name))
-                          )
-                        }
-                      >
-                        none
-                      </GhostButton>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {groupColumns.map(([name, , columnLabel]) => {
-                        const on = visibleColumns.includes(name);
-                        return (
-                          <button
-                            key={name}
-                            type="button"
-                            title={name}
-                            aria-pressed={on}
-                            onClick={() =>
-                              setVisibleColumns((current) =>
-                                on ? current.filter((c) => c !== name) : current.concat([name])
-                              )
-                            }
-                            className={`h-6 px-2.5 rounded-md border text-[11px] cursor-pointer transition-colors ${
-                              on
-                                ? "bg-primary/10 border-primary/40 text-primary"
-                                : "bg-card border-border text-muted-foreground hover:bg-muted"
-                            }`}
-                          >
-                            {columnLabel || name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <FieldPicker
+              eyebrow="Metafields"
+              groups={GROUPS}
+              allColumns={ALL_COLUMNS}
+              visible={visibleColumns}
+              onChange={setVisibleColumns}
+              open={pickerOpen}
+              onToggleOpen={() => setPickerOpen((open) => !open)}
+            >
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={diffOnly}
+                  onChange={(event) => setDiffOnly(event.target.checked)}
+                />
+                Only fields that differ from the query
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={markDiff}
+                  onChange={(event) => setMarkDiff(event.target.checked)}
+                />
+                Mark differences
+              </label>
+            </FieldPicker>
 
             <DataTable
               columns={columns}

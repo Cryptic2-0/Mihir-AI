@@ -1,8 +1,22 @@
 """Tests for the /scenes routes -- browsing and exporting the recorded answers."""
+import pytest
+
 from app.core.scene_record import SCENE_COLUMNS
 from app.core.vision_client import SceneAnalysis
 
 from tests.conftest import ingest, make_image
+
+
+@pytest.fixture(autouse=True)
+def _needs_the_scene_log(scene_records):
+    """Every route in this file reads `image_scenes` back, so all of it needs a server.
+
+    Autouse and file-wide rather than a parameter on nine of the ten tests: what
+    these routes DO is serve that table, so a run without it is not testing them
+    at all. `scene_records` skips when there is no record database -- which used
+    to be impossible, because a SQLite fallback meant there was always one.
+    Start the container to run these.
+    """
 
 
 def analysis(**overrides):
@@ -27,10 +41,17 @@ def test_listing_returns_the_recorded_rows(client):
     assert body["totals"]["images"] == 2
 
 
-def test_every_row_links_back_to_its_image(client):
+def test_a_listing_carries_no_link(client):
+    """`image_scenes` does not hold the source URL, and a listing will not go and get it.
+
+    Filling `url` in would be one query into `image_urls` per row, for a page of
+    fifty. The single-record route pays for that lookup, because it is one row;
+    a listing asks `GET /main/urls?image_id=` instead.
+    """
     ingest(client, make_image(), image_id="s-3")
     record = client.get("/api/v1/scenes").json()["records"][0]
-    assert record["url"].endswith("/api/v1/images/s-3/file")
+    assert record["image_id"] == "s-3"
+    assert record["url"] is None
 
 
 def test_listing_filters_by_scene_label(client, fake_vision):
@@ -68,7 +89,7 @@ def test_one_record_by_id(client):
     ingest(client, make_image(), image_id="s-single")
     body = client.get("/api/v1/scenes/s-single").json()
     assert body["image_id"] == "s-single"
-    assert body["scene_vector_id"] == "s-single::scene"
+    assert body["scene_text"]
     assert body["total_tokens"] > 0
 
 

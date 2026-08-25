@@ -28,6 +28,8 @@
  */
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
 
+import { EMPTY } from "../lib/format.js";
+
 // ─── Form controls ───────────────────────────────────────────────────────────
 // One height, one radius, one focus ring. `field` is the single-line control and
 // `area` the multi-line one; both are mono because everything typed into this app is
@@ -356,6 +358,93 @@ export function Endpoint({ children }) {
   return <code className="font-mono text-[11px] text-muted-foreground">{children}</code>;
 }
 
+/**
+ * A page on top of the page.
+ *
+ * The one container in this app that is not part of the layout, and it exists for
+ * one shape: a table dense enough to scan, whose rows each carry far more than a
+ * row can hold. Everything a reviewer needs to *find* the row goes in the table;
+ * everything they need to *act on it* goes in here.
+ *
+ * Three behaviours it owns, because a reviewer will expect all three and a div
+ * with a fixed position has none of them:
+ *
+ *   * **Escape closes it**, at the window rather than on a focused child, so it
+ *     works whatever inside it has focus.
+ *   * **The backdrop closes it**, and only the backdrop — a click that started
+ *     inside the panel and ended on the backdrop (a drag over a caption) must not
+ *     count, which is why the test is on the target being the backdrop itself.
+ *   * **The page underneath does not scroll.** Without this, a wheel over the
+ *     backdrop scrolls the table behind it and the row a reviewer came from is
+ *     somewhere else when they close it.
+ */
+export function Modal({ open, onClose, title, aside, children, maxWidth = "900px" }) {
+  useEffect(() => {
+    if (!open) return undefined;
+    function onKey(event) {
+      if (event.key === "Escape") onClose?.();
+    }
+    window.addEventListener("keydown", onKey);
+    const held = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = held;
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={typeof title === "string" ? title : "Details"}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose?.();
+      }}
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/45 p-4 sm:p-8 backdrop-blur-[2px]"
+    >
+      <div
+        className="w-full bg-card text-card-foreground border border-divider rounded-lg shadow-lg my-auto min-w-0"
+        style={{ maxWidth }}
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 flex-wrap px-6 py-[18px] bg-card border-b border-divider rounded-t-lg">
+          {typeof title === "string" ? (
+            <h2 className="m-0 text-sm font-semibold text-foreground/85">{title}</h2>
+          ) : (
+            title
+          )}
+          <div className="flex items-center gap-2">
+            {aside}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              title="Close (Esc)"
+              className="w-7 h-7 grid place-items-center rounded-md p-0 border-none bg-transparent cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div className="p-6 flex flex-col gap-5 min-w-0">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Badges and chips ────────────────────────────────────────────────────────
 const CHIP =
   "inline-flex items-center gap-1 px-2 py-[3px] rounded-sm text-[10px] font-medium tracking-[0.04em]";
@@ -647,6 +736,72 @@ export function ImageFrame({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * One card in a horizontal rail of candidates.
+ *
+ * Two screens draw this rail — Match ranks the corpus against a link, Ingest check
+ * ranks it against a whole window of them — and they were carrying the same fifty
+ * lines twice. They ask different questions and label the tile differently, so the
+ * label and the second line are the caller's; the frame, the score, the bar and the
+ * truncation are not, because a rail that reads one way on Match and another on
+ * Ingest check is two rails.
+ *
+ * `RAIL_TILE` is split out because the rail also holds one tile that is NOT a
+ * candidate — the query's own photograph, unranked and unclickable — and it has to
+ * be the same 152px box or the row does not line up.
+ */
+export const RAIL_TILE = "shrink-0 w-[152px] min-w-0 flex flex-col gap-1.5 p-2 rounded-lg border";
+
+export function CandidateTile({ src, tag, tagFilled, score, id, note, on, onClick, title }) {
+  const value = Number(score);
+  const pct = Number.isFinite(value) ? value : 0;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title || ""}
+      aria-pressed={on === undefined ? undefined : !!on}
+      className={`${RAIL_TILE} overflow-hidden text-left cursor-pointer transition-colors ${
+        on ? "bg-primary/10 border-primary" : "bg-card border-border hover:border-muted-foreground/40"
+      }`}
+    >
+      <div className="relative">
+        <ImageFrame src={src} alt="" className="rounded-sm" maxHeight="none" />
+        {/* Filled for the tile the finding is about — which is not always rank 1:
+            the rail is in display order, and the scene evidence can put a weaker
+            photograph in front. A fill finds it without a second colour. */}
+        <span
+          className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9.5px] font-semibold tracking-wide ${
+            tagFilled ? "bg-primary text-primary-foreground" : "bg-black/55 text-white"
+          }`}
+        >
+          {tag}
+        </span>
+      </div>
+      <div className="flex items-baseline justify-between gap-1.5">
+        <span className="font-mono tabular-nums text-base font-bold tracking-tight">
+          {Number.isFinite(value) ? value.toFixed(3) : EMPTY}
+        </span>
+        <span className="text-[10px] uppercase tracking-wide text-muted-foreground">similar</span>
+      </div>
+      <div className="h-1 rounded-full bg-muted overflow-hidden">
+        <div className="h-full rounded-full bg-primary" style={{ width: `${(pct * 100).toFixed(1)}%` }} />
+      </div>
+      <div className="flex flex-col gap-px min-w-0 overflow-hidden">
+        <span className="block max-w-full font-mono text-[10px] text-muted-foreground truncate">
+          {id}
+        </span>
+        {/* Em dash rather than nothing when the caller has no second line: an
+            unknown distance is not a short one, and a tile that loses a row is a
+            tile the next one no longer lines up with. */}
+        <span className="block max-w-full text-[10px] text-muted-foreground truncate">
+          {note || EMPTY}
+        </span>
+      </div>
+    </button>
   );
 }
 

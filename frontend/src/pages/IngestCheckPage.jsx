@@ -45,6 +45,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
   Badge,
+  CandidateTile,
   Chip,
   Endpoint,
   Eyebrow,
@@ -54,6 +55,7 @@ import {
   Notice,
   PrimaryButton,
   Progress,
+  RAIL_TILE,
   SearchInput,
   Section,
   Segmented,
@@ -66,7 +68,7 @@ import {
 } from "../components/ui.jsx";
 import { getDbLinks, runDbCheck, runMatch } from "../api.js";
 import { CHECK_COLUMNS } from "../lib/fields.js";
-import { count, dayOnly, usd } from "../lib/format.js";
+import { MIN_DATE, count, dayOnly, notBefore, usd } from "../lib/format.js";
 
 const MODES = [
   { value: "all", label: "Check all" },
@@ -111,7 +113,6 @@ function rowFromMatch(link, result) {
       is_primary: rank === 0 && !!result.primary_match,
       in_corpus: true,
       ingested_at: candidate.ingest?.ingested_at || null,
-      scene_score: candidate.comparison?.scene_score ?? null,
       agreement: candidate.comparison?.agreement ?? null,
       combined_score: candidate.comparison?.combined_score ?? null,
     })),
@@ -128,7 +129,6 @@ function rowFromMatch(link, result) {
     closest_image_id: closest?.image_id || "",
     closest_url: closest?.url || null,
     closest_ingested_at: closest?.ingest?.ingested_at || null,
-    scene_score: comparison?.scene_score ?? null,
     agreement: comparison?.agreement ?? null,
     combined_score: comparison?.combined_score ?? null,
     total_candidates: result.total_candidates ?? 0,
@@ -137,7 +137,6 @@ function rowFromMatch(link, result) {
     // file, so both saves are honestly false rather than absent — an empty cell
     // reads as "unknown", which is not what happened.
     indexed: false,
-    stored_locally: false,
     match_id: result.match_id || null,
     usage: result.usage || null,
     message: result.message || "",
@@ -148,12 +147,11 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
   const [mode, setMode] = useState("all");
 
   // The window — the same fields, in the same order, as Ingest.
-  const [dateFrom, setDateFrom] = useState(today(-7));
-  const [dateTo, setDateTo] = useState(today());
+  const [dateFrom, setDateFrom] = useState(notBefore(today(-7)));
+  const [dateTo, setDateTo] = useState(notBefore(today()));
   const [postUser, setPostUser] = useState("");
   const [limit, setLimit] = useState(100);
   const [maxCost, setMaxCost] = useState(0.5);
-  const [concurrency, setConcurrency] = useState(3);
 
   // The single link.
   const [singleUrl, setSingleUrl] = useState("");
@@ -163,10 +161,6 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
   const [alternatives, setAlternatives] = useState(5);
   const [compareScene, setCompareScene] = useState(true);
   const [indexAfter, setIndexAfter] = useState(true);
-  // On, and sent explicitly rather than left to STORE_IMAGE_FILES: a reviewer
-  // opening a flagged row a month from now needs the picture, and the S3 links
-  // these come from are the kind that expire.
-  const [storeFiles, setStoreFiles] = useState(true);
   const [skipSeen, setSkipSeen] = useState(true);
   const [filterMeta, setFilterMeta] = useState("{}");
   const [dryRun, setDryRun] = useState(false);
@@ -265,13 +259,11 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
           post_user: postUser,
           limit,
           max_cost: maxCost,
-          concurrency,
           alternatives,
           threshold,
           filter_metadata: filterMeta || "{}",
           compare_scene: compareScene,
           index: indexAfter,
-          store_files: storeFiles,
           skip_seen: skipSeen,
           dry_run: dryRun,
         });
@@ -323,8 +315,6 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
           // below — and says so, rather than leaving the two tiles blank.
           indexed: false,
           total_indexed: 0,
-          stored_files: false,
-          total_stored: 0,
           total_clear: body.primary_match_found ? 0 : 1,
           total_failed: 0,
           duplicates_ignored: 0,
@@ -388,20 +378,27 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                   <strong className="font-semibold text-foreground">Nothing is indexed.</strong>
                 </p>
 
+                {/* The floor is the server's — DB_MIN_DATE is applied in SQL to
+                    every read that selects rows, so a window reaching further
+                    back is raised to it rather than honoured. `min` is that same
+                    date on this side, so the picker refuses what the server
+                    would silently have ignored. */}
                 <div className="flex gap-2">
                   <Field label="From date">
                     <input
                       type="date"
+                      min={MIN_DATE}
                       value={dateFrom}
-                      onChange={(event) => setDateFrom(event.target.value)}
+                      onChange={(event) => setDateFrom(notBefore(event.target.value))}
                       className={fieldClass}
                     />
                   </Field>
                   <Field label="To date">
                     <input
                       type="date"
+                      min={MIN_DATE}
                       value={dateTo}
-                      onChange={(event) => setDateTo(event.target.value)}
+                      onChange={(event) => setDateTo(notBefore(event.target.value))}
                       className={fieldClass}
                     />
                   </Field>
@@ -437,21 +434,11 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                       className={`${fieldClass} tabular-nums`}
                     />
                   </Field>
-                  <Field label="concurrency">
-                    <input
-                      type="number"
-                      min="1"
-                      max="64"
-                      value={concurrency}
-                      onChange={(event) => setConcurrency(Number(event.target.value))}
-                      className={`${fieldClass} tabular-nums`}
-                    />
-                  </Field>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-md border border-border bg-subtle">
                   <span className="text-xs text-muted-foreground">Links matching this window</span>
-                  <span className="font-mono tabular-nums text-[13px] font-semibold">
+                  <span className="font-mono tabular-nums text-sm font-semibold">
                     {window_ ? count(window_.total) : "—"}
                   </span>
                 </div>
@@ -494,12 +481,6 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
               note="index · checked first, then written to Pinecone — so it can never be its own match. This is what makes the check cumulative; without it the corpus stays empty and every window comes back clean. Reads each image twice, so it doubles the cost."
               checked={indexAfter}
               onChange={setIndexAfter}
-            />
-            <Toggle
-              label="Keep a copy of each image on the server"
-              note="store_files · written the moment the link downloads, before anything is searched, so an image survives a model call that fails. Costs disk, not API calls — and it is what a reviewer opens a month later, when the S3 link has expired."
-              checked={storeFiles}
-              onChange={setStoreFiles}
             />
             <Toggle
               label="Ignore links already checked or ingested"
@@ -590,14 +571,6 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
               label="Indexed"
               value={count(outcome?.total_indexed ?? 0)}
               note={outcome?.indexed === false ? "index off" : undefined}
-            />
-            {/* Its own tile, not folded into "Indexed": the two saves happen at
-                different moments and either can be off on its own, so one number
-                covering both would be unreadable the moment they disagreed. */}
-            <Stat
-              label="Saved to disk"
-              value={count(outcome?.total_stored ?? 0)}
-              note={outcome?.stored_files === false ? "copies off" : undefined}
             />
             <Stat label="Repeats ignored" value={count(outcome?.duplicates_ignored ?? 0)} tone="muted" />
             <Stat
@@ -729,7 +702,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
               <div className="scroll-thin flex gap-4 p-6 overflow-x-auto">
                 {/* The query first, unranked and unscored, so the comparison has a
                     left-hand side. */}
-                <div className="shrink-0 w-[152px] min-w-0 flex flex-col gap-1.5 p-2 rounded-lg border border-border bg-subtle">
+                <div className={`${RAIL_TILE} border-border bg-subtle`}>
                   <ImageFrame src={selected.source_url} alt="" tag="CHECKED" className="rounded-sm" maxHeight="none" />
                   <span className="font-mono text-[10px] text-muted-foreground truncate">
                     {selected.query_image_id || "—"}
@@ -739,7 +712,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                       bytes are still reachable once the S3 link dies. */}
                   <span className="text-[10px] text-muted-foreground truncate">
                     {selected.indexed ? "indexed after the check" : "not indexed"}
-                    {selected.stored_locally ? " · copy on server" : ""}
+
                   </span>
                 </div>
 
@@ -751,54 +724,22 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                 )}
 
                 {(selected.candidates || []).map((candidate) => (
-                  <button
+                  <CandidateTile
                     key={`${candidate.rank}-${candidate.image_id}`}
-                    type="button"
+                    src={candidate.url}
+                    title={candidate.url}
+                    on={candidate.is_primary}
                     onClick={() => candidate.url && onOpenMatch?.(candidate.url)}
-                    title={candidate.url || ""}
-                    className={`shrink-0 w-[152px] min-w-0 overflow-hidden flex flex-col gap-1.5 text-left p-2 rounded-lg border cursor-pointer transition-colors ${
-                      candidate.is_primary
-                        ? "bg-primary/10 border-primary"
-                        : "bg-card border-border hover:border-muted-foreground/40"
-                    }`}
-                  >
-                    <div className="relative">
-                      <ImageFrame src={candidate.url} alt="" className="rounded-sm" maxHeight="none" />
-                      <span
-                        className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9.5px] font-semibold tracking-wide ${
-                          candidate.is_primary
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-black/55 text-white"
-                        }`}
-                      >
-                        {candidate.is_primary ? "MATCH" : `#${candidate.rank + 1}`}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1.5">
-                      <span className="font-mono tabular-nums text-base font-bold tracking-tight">
-                        {candidate.score?.toFixed(3)}
-                      </span>
-                      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        similar
-                      </span>
-                    </div>
-                    <div className="h-1 rounded-full bg-muted overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-primary"
-                        style={{ width: `${((candidate.score || 0) * 100).toFixed(1)}%` }}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-px min-w-0 overflow-hidden">
-                      <span className="block max-w-full font-mono text-[10px] text-muted-foreground truncate">
-                        {candidate.image_id}
-                      </span>
-                      <span className="block max-w-full text-[10px] text-muted-foreground truncate">
-                        {candidate.in_corpus
-                          ? dayOnly(candidate.ingested_at)
-                          : "this run, submitted earlier"}
-                      </span>
-                    </div>
-                  </button>
+                    tag={candidate.is_primary ? "MATCH" : `#${candidate.rank + 1}`}
+                    tagFilled={candidate.is_primary}
+                    score={candidate.score}
+                    id={candidate.image_id}
+                    note={
+                      candidate.in_corpus
+                        ? dayOnly(candidate.ingested_at)
+                        : "this run, submitted earlier"
+                    }
+                  />
                 ))}
               </div>
 

@@ -36,7 +36,6 @@ def row(rank=0, **overrides):
         "candidate_construction_state": "Masonry",
         "candidate_ingested_at": "2026-08-04 09:00:00",
         "image_score": 0.9634,
-        "scene_score": 0.8812,
         "agreement": 0.75,
         "combined_score": 0.9387,
         "threshold": 0.9,
@@ -223,17 +222,17 @@ def test_an_iso_timestamp_becomes_a_mysql_datetime(store):
 
 def test_scores_keep_six_decimals(store):
     """DECIMAL(9,6). The fraud cut-offs turn on the fourth place."""
-    store.put(row(image_score=0.9634217, scene_score=0.881234))
+    store.put(row(image_score=0.9634217, agreement=0.881234))
     back = store.get(row_key(MATCH_ID, 0))
     assert back["image_score"] == pytest.approx(0.963422, abs=1e-9)
-    assert back["scene_score"] == pytest.approx(0.881234, abs=1e-9)
+    assert back["agreement"] == pytest.approx(0.881234, abs=1e-9)
 
 
 def test_a_numeric_column_is_never_handed_none(store):
-    """A candidate with no scene vector has no scene score; the column is NOT NULL."""
-    store.put(row(scene_score=None, agreement=None, total_tokens=None, cost_usd=None))
+    """A candidate whose record answers none of the query's fields has no
+    agreement score; the column is NOT NULL."""
+    store.put(row(agreement=None, total_tokens=None, cost_usd=None))
     back = store.get(row_key(MATCH_ID, 0))
-    assert back["scene_score"] == 0.0
     assert back["agreement"] == 0.0
     assert back["total_tokens"] == 0
     assert back["cost_usd"] == 0.0

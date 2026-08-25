@@ -1,20 +1,25 @@
 """The readable copy of what the vision model said, one row per image.
 
-Pinecone holds the *vector* -- 3072 floats that answer "what else looks like
+Pinecone holds the *vector* -- EMBEDDING_DIMENSION floats that answer "what else looks like
 this" fast and answer "what did the model actually say" not at all. Metadata
 comes back on a query, but only for rows a query returned, it is capped in
 size, and it cannot be joined against.
 
-So the same answers are written twice, on purpose:
+So this table is where the answers live: one row per `image_id`, the thing that
+gets read, exported, joined and audited. The same answers are also copied onto
+the image vector's metadata, so a search hit is complete without a second
+lookup -- but this is the copy that can be queried.
 
-  * as a vector, in the `scene` namespace, keyed `<image_id>::scene` -- the
-    fast path, used for ranking
-  * as a row in `image_scenes`, keyed `image_id` -- the real data, used for
-    reading, exporting, joining and auditing
+The vision answers used to be embedded as a *second* vector too, in a `scene`
+namespace, keyed `<image_id>::scene`, and ranking ran on that. Nothing embeds
+text any more, so the two columns that pointed at it -- `scene_vector_id` and
+`scene_indexed` -- are gone, along with `scene_embed_tokens`, the line on the
+bill they cost. `scene_text` stays: it is what the model wrote, which is worth
+keeping whether or not anything embeds it.
 
-`image_id` is the join key on both sides, which is what makes a search result
-resolvable to the full record without a second network call. It is also the join
-to `image_urls.image_id`, which is the link the picture arrived on.
+`image_id` is the join key here and on the vector, which is what makes a search
+result resolvable to the full record without a second network call. It is also
+the join to `image_urls.image_id`, which is the link the picture arrived on.
 
 This was a CSV until now -- an append log with last-write-wins on read, because
 rewriting a 59,000-row file on every ingest would have made ingestion O(n). The
@@ -70,8 +75,6 @@ SCENE_COLUMNS = [
     *_LEGACY_COLUMNS,
     *[name for name in MODEL_FIELDS if name not in _LEGACY_COLUMNS],
     "scene_text",
-    "scene_vector_id",
-    "scene_indexed",
     "vision_model",
     # Which rung of the temperature ladder produced the row, and whether it is
     # a partial one. A row obtained the unusual way should be visible in the
@@ -82,7 +85,6 @@ SCENE_COLUMNS = [
     "vision_output_tokens",
     "vision_thought_tokens",
     "image_embed_tokens",
-    "scene_embed_tokens",
     "total_tokens",
     "cost_usd",
     "filename",
@@ -103,12 +105,11 @@ INT_COLUMNS = (
     "vision_output_tokens",
     "vision_thought_tokens",
     "image_embed_tokens",
-    "scene_embed_tokens",
     "total_tokens",
 )
 # Read back as real booleans rather than the strings "true"/"false", so a
 # caller filtering on `steel_visible` does not have to know how it is stored.
-BOOL_COLUMNS = ("scene_indexed", "scene_truncated", *FIELD_BOOLS)
+BOOL_COLUMNS = ("scene_truncated", *FIELD_BOOLS)
 # `answer_temperature` is a float -- 0.0, 0.5, 1.0, the rung of the temperature
 # ladder that produced the row. It belongs here and not in the text fall-through:
 # "how many rows needed the hot retry" is a question asked of this column with a
@@ -225,9 +226,6 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
         out[column] = _as_bool(out.get(column))
     for column in TIMESTAMP_COLUMNS:
         out[column] = _as_timestamp(out.get(column))
-    # A row written before the questionnaire existed has no value here, and
-    # "was this indexed" is a fact about our own storage: unknown reads as no.
-    out["scene_indexed"] = bool(out.get("scene_indexed"))
     return out
 
 
@@ -512,13 +510,12 @@ class SceneRecordStore:
         ]
 
     def usage_totals(self) -> Dict[str, int]:
-        """The five billable token lines, summed in the database."""
+        """The four billable token lines, summed in the database."""
         columns = (
             "vision_input_tokens",
             "vision_output_tokens",
             "vision_thought_tokens",
             "image_embed_tokens",
-            "scene_embed_tokens",
         )
         row = self.db.select_one(
             "SELECT "

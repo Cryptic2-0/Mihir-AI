@@ -1,6 +1,14 @@
-"""Vector database abstraction, backed by Pinecone."""
+"""Vector database abstraction: Pinecone, local PostgreSQL, or both at once.
+
+`VECTOR_BACKEND` picks which. `both` is the arrangement this service is meant to
+run in -- every vector written to Pinecone is written to `image_vectors` in
+`uzi_image_analysis` in the same call, so the corpus survives the index being
+deleted, the project changing hands or the free tier lapsing. See
+`DualVectorStore` below and app/core/vector_store_pg.py.
+"""
 import abc
 import logging
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -195,44 +203,164 @@ class PineconeVectorStore(VectorStore):
         return int(getattr(stats, "total_vector_count", 0) or 0)
 
 
+class MirrorWriteError(VectorStoreError):
+    """The mirror refused a write that the read backend accepted.
+
+    Only ever raised when `VECTOR_MIRROR_STRICT` is on. Its own class so a
+    caller can tell "the vector is not indexed" from "the vector is indexed but
+    is not backed up", which are different incidents with different fixes.
+    """
+
+
+class DualVectorStore(VectorStore):
+    """Two backends, written together and read from one.
+
+    The point is durability, not redundancy of reads. Pinecone is the corpus the
+    service searches; the mirror exists so that corpus can be rebuilt without
+    paying Gemini to embed 59,000 images a second time. So every write goes to
+    both and every read goes to exactly one -- `VECTOR_READ_BACKEND`, which is
+    the same one every time rather than whichever answers first, because two
+    backends that quietly disagree about a fraud threshold must show up as a
+    disagreement rather than as a coin toss.
+
+    **A failing mirror does not fail the ingest, by default.** The read backend
+    is written first and its failure is raised; the mirror is written second and
+    its failure is logged. An ingest run that has already spent money embedding
+    an image should not throw that away because the local disk is full -- the
+    image is indexed, and the mirror has a hole that
+    `python -m scripts.mirror_vectors` fills afterwards. `VECTOR_MIRROR_STRICT`
+    inverts that for an install where an un-mirrored vector is the worse
+    outcome, and then the write raises `MirrorWriteError`.
+
+    **Deletes go to both, and a failure there is loud either way.** A vector
+    deleted from one copy and left in the other is the mirror being wrong rather
+    than incomplete, and a later restore would resurrect it.
+    """
+
+    def __init__(self, read_store: VectorStore, mirror_store: VectorStore, strict: bool = False, read_name: str = "primary", mirror_name: str = "mirror"):
+        self.read_store = read_store
+        self.mirror_store = mirror_store
+        self.strict = strict
+        self.read_name = read_name
+        self.mirror_name = mirror_name
+
+    def _mirror(self, operation: str, call, *args) -> None:
+        """Run one write against the mirror, and decide what its failure means."""
+        try:
+            call(*args)
+        except Exception as exc:
+            message = (
+                f"The {self.mirror_name} vector store failed to {operation}: {exc}. "
+                f"The {self.read_name} store has the write; the mirror does not. "
+                "Backfill with `python -m scripts.mirror_vectors`."
+            )
+            if self.strict:
+                raise MirrorWriteError(message) from exc
+            logger.warning("%s", message)
+
+    def upsert(self, ids, embeddings, metadatas=None):
+        ids = list(ids)
+        embeddings = [list(embedding) for embedding in embeddings]
+        metadatas = list(metadatas) if metadatas is not None else None
+        self.read_store.upsert(ids, embeddings, metadatas)
+        self._mirror("upsert", self.mirror_store.upsert, ids, embeddings, metadatas)
+
+    def delete(self, ids):
+        ids = list(ids)
+        self.read_store.delete(ids)
+        self._mirror("delete", self.mirror_store.delete, ids)
+
+    def clear(self):
+        self.read_store.clear()
+        self._mirror("clear", self.mirror_store.clear)
+
+    def search(self, query_embedding, top_k=5, filter_metadata=None):
+        return self.read_store.search(query_embedding, top_k=top_k, filter_metadata=filter_metadata)
+
+    def get(self, doc_id):
+        return self.read_store.get(doc_id)
+
+    def exists(self, doc_id):
+        return self.read_store.exists(doc_id)
+
+    def count(self):
+        return self.read_store.count()
+
+    def mirror_count(self) -> int:
+        """How many vectors the mirror holds. Not part of `VectorStore`.
+
+        The one number that says whether the backup is keeping up, which
+        `count()` cannot report because it deliberately answers for the read
+        backend alone.
+        """
+        return self.mirror_store.count()
+
+
+# --- which backend a caller gets ----------------------------------------------
+
+PINECONE = "pinecone"
+POSTGRES = "postgres"
+BOTH = "both"
+
+
+def _build(namespace: Optional[str] = None, pinecone_client=None) -> VectorStore:
+    """One namespace's store, as `VECTOR_BACKEND` describes it.
+
+    `namespace` is None for the image corpus, which is every caller there is
+    now. It stays a parameter because the backends are per-namespace objects and
+    flattening that into the one live value would be a rewrite of both of them
+    for no gain.
+    """
+    settings = get_settings()
+    backend = settings.vector_backend
+
+    if backend == POSTGRES:
+        from app.core.vector_store_pg import PgVectorStore
+
+        return PgVectorStore(namespace=namespace, settings=settings)
+
+    pinecone = PineconeVectorStore(client=pinecone_client, namespace=namespace)
+    if backend == PINECONE:
+        return pinecone
+
+    from app.core.vector_store_pg import PgVectorStore
+
+    postgres = PgVectorStore(namespace=namespace, settings=settings)
+    reads_pinecone = settings.vector_read_backend == PINECONE
+    read_store, mirror_store = (pinecone, postgres) if reads_pinecone else (postgres, pinecone)
+    return DualVectorStore(
+        read_store=read_store,
+        mirror_store=mirror_store,
+        strict=settings.vector_mirror_strict,
+        read_name=PINECONE if reads_pinecone else POSTGRES,
+        mirror_name=POSTGRES if reads_pinecone else PINECONE,
+    )
+
+
 _vector_store: Optional[VectorStore] = None
-_scene_vector_store: Optional[VectorStore] = None
+_store_lock = threading.Lock()
 
 
 def get_vector_store() -> VectorStore:
+    """The one store there is: image vectors, in the default namespace.
+
+    There used to be a second, `get_scene_vector_store()`, holding a text
+    embedding of each scene description in a namespace of its own. Nothing
+    embeds text any more -- the image is the only thing that goes to
+    `embedContent` -- so there is one namespace, and `namespace=None` is not a
+    default among several but the only value there is. `scripts/drop_scene_vectors.py`
+    is what reaches the old namespace, once, to empty it.
+    """
     global _vector_store
     if _vector_store is None:
-        _vector_store = PineconeVectorStore()
+        with _store_lock:
+            if _vector_store is None:
+                _vector_store = _build(namespace=None)
     return _vector_store
 
 
-def get_scene_vector_store() -> VectorStore:
-    """Store for scene-description vectors, in its own namespace.
-
-    Same index and the same 3072 dimensions -- one embedding model produces
-    both -- but a separate namespace, because these vectors are text. In the
-    image namespace they would surface in every image search and be scored
-    against thresholds calibrated on image-to-image similarity.
-    """
-    global _scene_vector_store
-    if _scene_vector_store is None:
-        settings = get_settings()
-        if settings.pinecone_scene_namespace == settings.pinecone_namespace:
-            raise VectorStoreError(
-                "PINECONE_SCENE_NAMESPACE must differ from PINECONE_NAMESPACE; "
-                "sharing one puts text vectors into every image search"
-            )
-        # Reuse the image store's connection rather than opening a second one.
-        primary = get_vector_store()
-        _scene_vector_store = PineconeVectorStore(
-            client=getattr(primary, "client", None),
-            namespace=settings.pinecone_scene_namespace,
-        )
-    return _scene_vector_store
-
-
 def reset_vector_store() -> None:
-    """Drop the cached stores. Used by tests and on config change."""
-    global _vector_store, _scene_vector_store
-    _vector_store = None
-    _scene_vector_store = None
+    """Drop the cached store. Used by tests and on config change."""
+    global _vector_store
+    with _store_lock:
+        _vector_store = None

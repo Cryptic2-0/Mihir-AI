@@ -1,9 +1,8 @@
 """API 3 -- staged fraud check for a submitted visit selfie."""
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
-from app.api.v1.links import image_url_if_stored
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.models.schemas import FraudCheckResponse, FraudFinding, NeighbourRef
 from app.services.embedding_service import EmbeddingService, get_embedding_service
@@ -14,7 +13,6 @@ router = APIRouter()
 
 @router.post("/check", response_model=FraudCheckResponse, status_code=status.HTTP_200_OK, tags=["3. Fraud detection"])
 async def check_image(
-    request: Request,
     file: UploadFile = File(..., description="The visit selfie being submitted"),
     post_user: str = Form(..., description="The field user submitting the visit"),
     latitude: float = Form(..., ge=-90, le=90, description="Latitude of the visit"),
@@ -83,13 +81,14 @@ async def check_image(
         if not indexed:
             raise HTTPException(status_code=502, detail=f"Could not index the image: {result.message}")
     else:
-        from app.core.image_store import content_id
+        from app.core.image_id import content_id
         image_id = content_id(image_bytes)
 
     def to_ref(neighbour) -> NeighbourRef:
         return NeighbourRef(
             image_id=neighbour.image_id,
-            url=image_url_if_stored(request, neighbour.image_id, True),
+            # The link it was ingested from; this service keeps no bytes of its own.
+            url=(neighbour.metadata or {}).get("source_url"),
             score=neighbour.score,
             distance_m=neighbour.distance_m,
             post_user=neighbour.post_user,
@@ -100,8 +99,7 @@ async def check_image(
     return FraudCheckResponse(
         verdict=report.verdict.value,
         image_id=image_id,
-        url=image_url_if_stored(request, image_id, indexed),
-        stored=indexed,
+        url=None,
         indexed=indexed,
         findings=[
             FraudFinding(

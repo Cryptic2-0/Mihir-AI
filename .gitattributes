@@ -1,0 +1,7 @@
+# Shell scripts must reach a Linux container with LF endings. A clone made with
+# core.autocrlf=true -- the Windows default -- would otherwise give
+# docker/initdb/*.sh CRLF line endings, and the container reports that as
+# "exec /docker-entrypoint-initdb.d/10-uzi-image-analysis.sh: no such file or
+# directory": the \r is read as part of the interpreter path.
+*.sh text eol=lf
+*.sql text eol=lf

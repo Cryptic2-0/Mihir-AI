@@ -41,7 +41,7 @@ export default function CorpusPage({ baseUrl, live, revision }) {
   useEffect(load, [load, revision]);
 
   const images = report?.total_images ?? 0;
-  const gap = report ? report.total_scene_embeddings - report.total_images : 0;
+  const gap = report ? report.total_embeddings - report.total_images : 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -52,22 +52,17 @@ export default function CorpusPage({ baseUrl, live, revision }) {
         </Notice>
       )}
 
-      {/* `lg`, because this is the report rather than a run's counters: eight numbers
-          that are the point of the screen, not five that sit above a table. */}
+      {/* `lg`, because this is the report rather than a run's counters: the numbers
+          that are the point of the screen, not counters sitting above a table. */}
       <StatRow min="240px" size="lg">
         <Stat label="Image vectors" value={count(report?.total_embeddings ?? 0)} note="default namespace" />
-        <Stat
-          label="Scene vectors"
-          value={count(report?.total_scene_embeddings ?? 0)}
-          note="scene namespace"
-        />
         <Stat label="Dimension" value={count(report?.dimension ?? 0)} note="multimodal embedding" />
         <Stat
           label="Scene records"
           value={count(images)}
-          // A gap between the two means one side of the pair failed to write: a probe
-          // that never ran, or a CSV that could not be opened. That is a fault, and it
-          // is the one number on this row that takes a colour.
+          // A gap against the vectors means one side of an ingest failed to write: a
+          // probe that never answered, or a database that could not be reached. That
+          // is a fault, and it is the one number on this row that takes a colour.
           tone={gap === 0 ? "default" : "danger"}
           note={gap === 0 ? "rows in image_scenes" : `${Math.abs(gap)} out of step with the vectors`}
         />

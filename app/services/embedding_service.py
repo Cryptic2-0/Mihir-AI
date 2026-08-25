@@ -12,24 +12,17 @@ from app.config import get_settings
 from app.core import costing, scene_match
 from app.core.costing import Usage
 from app.core.gemini_client import GeminiAPIError, get_gemini_client
-from app.core.image_store import content_id, get_image_store, validate_image_id
+from app.core.image_id import content_id, validate_image_id
+from app.core.image_quality import QualityCheck, inspect_image
 from app.core.match_record import get_match_record_store
 from app.core.scene_record import get_scene_record_store
 from app.core.uploads import sanitize_metadata
 from app.core.url_record import get_url_record_store
-from app.core.vector_store import get_scene_vector_store, get_vector_store
+from app.core.vector_store import get_vector_store
 from app.core.vision_client import SceneAnalysis, get_vision_client
 from app.models.schemas import EmbedResult, SceneReport, SearchResultItem, UsageReport
 
 logger = logging.getLogger(__name__)
-
-# A validated image id can never contain ":", so a scene vector id can never
-# collide with one, in this namespace or any other.
-SCENE_ID_SUFFIX = "::scene"
-
-
-def scene_vector_id(image_id: str) -> str:
-    return f"{image_id}{SCENE_ID_SUFFIX}"
 
 
 def sql_timestamp() -> str:
@@ -56,7 +49,6 @@ def _usage_from_report(report: Optional[UsageReport]) -> Usage:
         vision_output_tokens=report.vision_output_tokens,
         vision_thought_tokens=report.vision_thought_tokens,
         image_embed_tokens=report.image_embed_tokens,
-        scene_embed_tokens=report.scene_embed_tokens,
         estimated=report.estimated,
     )
 
@@ -103,8 +95,6 @@ def scene_report_from_record(record: Optional[Dict[str, Any]]) -> Optional[Scene
         activity_level=record.get("activity_level"),
         ppe_observed=list(record.get("ppe_observed") or []),
         model=record.get("vision_model"),
-        indexed=bool(record.get("scene_indexed")),
-        scene_vector_id=record.get("scene_vector_id"),
         scene_text=record.get("scene_text"),
         recorded=True,
     )
@@ -116,10 +106,14 @@ class StoredImage:
 
     Carries the ingest's scene answers when there were any, so a /match that
     indexed its upload is not billed for a second probe of the same picture.
+
+    `indexed` is the only kind of persistence there is now. The bytes are never
+    kept -- the S3 link an image came from is the copy -- so `image_id` is what
+    the picture *would* be filed under, and is what it IS filed under when the
+    caller asked for the query to be indexed.
     """
 
     image_id: str
-    stored: bool
     indexed: bool
     scene: Optional[SceneReport] = None
     usage: Usage = field(default_factory=lambda: Usage(estimated=False))
@@ -128,20 +122,18 @@ class StoredImage:
 class EmbeddingService:
     """Coordinates the embedding provider, the vector index and the file store.
 
-    Both Pinecone's client and the local file store are synchronous, so every
-    call into them is dispatched to a worker thread; running them inline would
-    block the event loop and stall all other in-flight requests.
+    Pinecone's client and both record stores are synchronous, so every call into
+    them is dispatched to a worker thread; running them inline would block the
+    event loop and stall all other in-flight requests.
     """
 
-    def __init__(self, gemini_client=None, vector_store=None, image_store=None, vision_client=None, scene_store=None, record_store=None, url_store=None, match_store=None):
+    def __init__(self, gemini_client=None, vector_store=None, vision_client=None, record_store=None, url_store=None, match_store=None):
         self.settings = get_settings()
         self.gemini = gemini_client or get_gemini_client()
         self.store = vector_store or get_vector_store()
-        self.images = image_store or get_image_store()
         # Resolved on first use: an instance that only serves searches has no
-        # reason to open the vision endpoint or the scene namespace.
+        # reason to open the vision endpoint.
         self._vision = vision_client
-        self._scenes = scene_store
         self._records = record_store
         self._urls = url_store
         self._matches = match_store
@@ -154,13 +146,6 @@ class EmbeddingService:
         if self._vision is None:
             self._vision = get_vision_client()
         return self._vision
-
-    @property
-    def scenes(self):
-        """The scene-description vector store (its own namespace)."""
-        if self._scenes is None:
-            self._scenes = get_scene_vector_store()
-        return self._scenes
 
     @property
     def records(self):
@@ -185,18 +170,24 @@ class EmbeddingService:
 
     # --- ingestion ----------------------------------------------------------
 
-    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, store_file: bool = True, with_scene: Optional[bool] = None) -> EmbedResult:
-        """Embed an image, read its scene, index both vectors, and index it.
+    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, with_scene: Optional[bool] = None) -> EmbedResult:
+        """Embed an image, read its scene, and index the one vector.
+
+        One vector, and only one: the image. The scene answers ride along as
+        metadata on it and as a row in `image_scenes`, but nothing embeds them --
+        a second `embedContent` call per image doubled the spend against the
+        free tier's 1,000-a-day ceiling to buy a cosine between two pieces of
+        the same model's prose.
 
         Returns a per-item result rather than raising, so batch callers get a
         partial success instead of an all-or-nothing failure. Only the image
         embedding is load-bearing: a failed scene probe is reported on the
         result and the image is still indexed.
 
-        `store_file` keeps a local copy of the bytes. The main API leaves it
-        off: the image was fetched from a URL that is recorded on the vector and
-        in the URL log, so a second copy on our disk earns nothing and grows
-        without bound. A caller that uploaded bytes has no such URL and stores.
+        The bytes are not kept. Every image reaching this service came from an
+        S3 link, that link is recorded on the vector and in `image_urls`, and it
+        is where the picture actually lives -- so a second copy on this disk was
+        66 MB of duplicate that nothing read and that grew with every run.
 
         `with_scene` overrides SCENE_ANALYSIS_ENABLED for this one image. None
         follows the setting; False is the vector-only path, which is the
@@ -204,6 +195,23 @@ class EmbeddingService:
         being a per-request decision rather than a deployment-wide one. It can
         only ever switch the probe *off*: a run cannot turn on a vision client
         the install was started without.
+
+        **Nothing is ever bought twice.** `image_id` is a hash of the bytes, so
+        the same photograph arriving under a second link resolves to the same id
+        -- and in this corpus that is not an edge case, it is the thing the
+        service exists to find. `_already_held` asks the two stores what is
+        there before anything is sent, and the answer decides what runs:
+
+            vector + scene   nothing is called. The stored row comes back with
+                             `reused` set and a zero bill.
+            vector, no scene the probe runs and the embedding does NOT. Half an
+                             ingest is completed for the price of its missing
+                             half, instead of paying for both again.
+            neither          the ordinary path.
+
+        A store that cannot be asked is treated as holding nothing: an ingest
+        that runs twice costs money, but one skipped on a failed lookup loses
+        the image, and only the second is unrecoverable.
         """
         resolved_id = image_id or content_id(image_bytes)
         # Kept outside the try so the failure path can report it. Google bills
@@ -213,61 +221,67 @@ class EmbeddingService:
         usage = Usage(estimated=False)
         try:
             validate_image_id(resolved_id)
-            embedding, scene, scene_error, burned, embed_error = await self._embed_and_probe(
-                image_bytes, mime_type, with_scene=with_scene
+            want_scene = with_scene is not False and bool(self.settings.scene_analysis_enabled)
+            held, stored_scene = await self._already_held(resolved_id, want_scene)
+            if held is not None and (stored_scene is not None or not want_scene):
+                return self._reused(resolved_id, held, stored_scene, want_scene)
+
+            embedding, scene, scene_error, burned, embed_error, quality = await self._embed_and_probe(
+                image_bytes,
+                mime_type,
+                with_scene=with_scene,
+                # The vector is already here. Re-deriving it would return the
+                # same numbers for the same money.
+                skip_embed=held is not None,
             )
             # Counted before the embed's failure is raised: the probe ran
             # alongside it and is billed whether or not the embed survived.
             usage = costing.from_scene(scene) + costing.from_usage_metadata(burned)
             if embed_error is not None:
                 raise embed_error
-            usage = usage + Usage(image_embed_tokens=costing.IMAGE_EMBED_TOKENS)
-
-            filename = (
-                await run_in_threadpool(self.images.save, resolved_id, image_bytes, mime_type)
-                if store_file
-                else None
-            )
+            if embedding is not None:
+                usage = usage + Usage(image_embed_tokens=costing.IMAGE_EMBED_TOKENS)
+            else:
+                # Nothing was embedded because the vector was already here. Its
+                # values are read back so the metadata below can be refreshed
+                # with the scene that was missing; a backend that cannot return
+                # them leaves the vector alone and the scene row is written on
+                # its own, which is what every reader of the questionnaire uses.
+                embedding = await self._stored_vector(resolved_id)
 
             meta = sanitize_metadata(dict(metadata or {}))
             meta["mime_type"] = mime_type
-            if filename is not None:
-                # Absent rather than blank when nothing was written, so "is
-                # there a local copy" is answerable from the metadata alone.
-                meta["filename"] = filename
             meta["content_sha256"] = content_id(image_bytes, prefix="sha")[4:]
             meta["size_bytes"] = len(image_bytes)
-            meta["dimensions"] = len(embedding)
+            if embedding is not None:
+                meta["dimensions"] = len(embedding)
+            elif isinstance(held, dict) and held.get("dimensions"):
+                meta["dimensions"] = held["dimensions"]
             meta["ingested_at"] = sql_timestamp()
             if scene is not None:
                 # On the image vector too, so /images/{id} and every search hit
                 # carry the scene without a second lookup.
                 meta.update(sanitize_metadata(scene.to_metadata()))
 
-            # The scene vector goes in *before* the image vector, so the image
-            # vector's metadata can state whether it exists and under what id.
-            # A match hit is then answerable from Pinecone alone -- no CSV, no
-            # second query -- which is what makes the two sides interchangeable.
-            report, scene_usage = await self._index_scene(
-                resolved_id, scene, scene_error, meta, with_scene=with_scene
-            )
-            usage = usage + scene_usage
+            report = self._scene_report(scene, scene_error, with_scene=with_scene, quality=quality)
             meta.update(self._ingest_metadata(report, usage))
+            if quality is not None:
+                # Written on passes as well as skips: the thresholds are only
+                # re-fittable, and a skip only arguable, if the numbers behind
+                # the images that went through were kept too.
+                meta.update(sanitize_metadata(quality.to_metadata()))
 
-            await run_in_threadpool(
-                self.store.upsert, ids=[resolved_id], embeddings=[embedding], metadatas=[meta]
-            )
+            if embedding is not None:
+                await run_in_threadpool(
+                    self.store.upsert, ids=[resolved_id], embeddings=[embedding], metadatas=[meta]
+                )
             await self._record_scene(resolved_id, scene, report, usage, meta)
             return EmbedResult(
                 image_id=resolved_id,
                 status="success",
-                dimensions=len(embedding),
+                embedded=held is None,
+                dimensions=meta.get("dimensions"),
                 scene=report,
-                # Read off the metadata rather than off `store_file`, so a caller
-                # that saved the copy itself and passed the name in is reported
-                # as having a copy -- which it has.
-                stored=bool(meta.get("filename")),
-                filename=meta.get("filename"),
                 usage=usage_report(usage, self.settings),
             )
         except Exception as exc:
@@ -282,26 +296,111 @@ class EmbeddingService:
                 usage=usage_report(usage, self.settings),
             )
 
+    # --- what is already here -----------------------------------------------
+
+    async def _already_held(
+        self, image_id: str, want_scene: bool
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """What the corpus already holds for these bytes: the vector, the scene.
+
+        Two cheap local lookups in front of two paid remote ones. `image_id` is
+        a content hash, so this is not a cache -- it is the same photograph,
+        and re-deriving a vector or a questionnaire from identical bytes is
+        guaranteed to return what is already stored.
+
+        Returns `(vector_metadata, scene_row)`, either or both None. A lookup
+        that *fails* returns None rather than propagating: the cost of being
+        wrong that way is one duplicate ingest, and the cost of being wrong the
+        other way is an image silently never indexed.
+
+        With no `image_scenes` table to consult -- `SCENE_LOG_ENABLED` off --
+        the vector's own metadata is the only record of the probe, so
+        `scene_status` on it stands in for the row.
+        """
+        try:
+            held = await run_in_threadpool(self.store.get, image_id)
+        except Exception as exc:
+            logger.warning("Could not ask the index about image_id=%s: %s", image_id, exc)
+            return None, None
+        if held is None:
+            return None, None
+        held = dict(held)
+        if not want_scene:
+            return held, None
+        if not self.settings.scene_log_enabled:
+            # Nowhere to read a row back from. The vector says whether the probe
+            # ever answered, and that is the whole of what is knowable here.
+            return held, (held if held.get("scene_status") == "success" else None)
+        try:
+            row = await run_in_threadpool(self.records.get, image_id)
+        except Exception as exc:
+            logger.warning("Could not read the scene row for image_id=%s: %s", image_id, exc)
+            return held, None
+        return held, (dict(row) if row else None)
+
+    def _reused(
+        self,
+        image_id: str,
+        held: Dict[str, Any],
+        stored_scene: Optional[Dict[str, Any]],
+        want_scene: bool,
+    ) -> EmbedResult:
+        """The answer for an image the corpus already holds. Costs nothing.
+
+        `status` is still "success" -- the image *is* in the index, which is
+        what every caller of this method is asking for -- and `reused` is how a
+        caller tells that apart from work having been done. The usage is a
+        genuine zero, not an omission.
+        """
+        report = scene_report_from_record(stored_scene) if stored_scene else None
+        if report is not None:
+            report.status = "reused"
+        elif not want_scene:
+            report = SceneReport(status="disabled")
+        logger.info("image_id=%s is already indexed; nothing was embedded or probed", image_id)
+        return EmbedResult(
+            image_id=image_id,
+            status="success",
+            reused=True,
+            embedded=False,
+            dimensions=held.get("dimensions"),
+            scene=report,
+            usage=usage_report(Usage(estimated=False), self.settings),
+        )
+
+    async def _stored_vector(self, image_id: str) -> Optional[List[float]]:
+        """The vector already in the index, when this backend can hand it back.
+
+        Only `PgVectorStore` carries `get_vector` -- see its docstring on why
+        the interface does not. Absent, the caller skips the upsert rather than
+        paying `embedContent` to reconstruct something already stored.
+        """
+        reader = getattr(self.store, "get_vector", None)
+        if reader is None:
+            return None
+        try:
+            return await run_in_threadpool(reader, image_id)
+        except Exception as exc:
+            logger.warning("Could not read the stored vector for image_id=%s: %s", image_id, exc)
+            return None
+
     def _ingest_metadata(self, report: SceneReport, usage: Usage) -> Dict[str, Any]:
         """The rest of the ingest record, for the image vector's metadata.
 
-        Everything `scenes.csv` holds that the scene answers alone do not: what
-        happened to the scene vector, and what the whole ingest cost. Written so
-        Pinecone is a complete record of the ingest rather than a pointer to one
-        -- a match hit carries the tokens and dollars its image was indexed for,
-        with no local file involved.
+        Everything `image_scenes` holds that the scene answers alone do not:
+        whether the probe answered, what it wrote, and what the whole ingest
+        cost. Written so Pinecone is a complete record of the ingest rather than
+        a pointer to one -- a match hit carries the tokens and dollars its image
+        was indexed for, with no table lookup involved.
         """
         return sanitize_metadata(
             {
                 "scene_status": report.status,
-                "scene_indexed": report.indexed,
-                "scene_vector_id": report.scene_vector_id,
                 "scene_text": report.scene_text,
                 "vision_input_tokens": usage.vision_input_tokens,
                 "vision_output_tokens": usage.vision_output_tokens,
                 "vision_thought_tokens": usage.vision_thought_tokens,
                 "image_embed_tokens": usage.image_embed_tokens,
-                "scene_embed_tokens": usage.scene_embed_tokens,
                 "total_tokens": usage.total_tokens,
                 "cost_usd": round(usage.cost_usd(self.settings), 8),
             }
@@ -309,12 +408,19 @@ class EmbeddingService:
 
     # --- scene analysis -----------------------------------------------------
 
-    async def _embed_and_probe(self, image_bytes: bytes, mime_type: str, with_scene: Optional[bool] = None) -> Tuple[Optional[List[float]], Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[Exception]]:
+    async def _embed_and_probe(self, image_bytes: bytes, mime_type: str, with_scene: Optional[bool] = None, skip_embed: bool = False) -> Tuple[Optional[List[float]], Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[Exception], Optional[QualityCheck]]:
         """Embed the image and read its scene concurrently.
 
         Two different endpoints and neither result feeds the other, so running
         them in sequence would only add the slower one's latency to every
         ingest.
+
+        `skip_embed` is the half-ingested image: the vector is already in the
+        index and only the questionnaire is missing. The first return value is
+        then None and no `embedContent` goes out, which is the difference
+        between $0.002828 and $0.002647 for an image the corpus half-holds --
+        and, against a free tier that allows 1,000 embeddings a day, the
+        difference between one of them and none.
 
         The fourth return value is what a *failed* probe was billed for, which
         is zero on success and on a failure that never reached the model.
@@ -325,38 +431,72 @@ class EmbeddingService:
         letting the embed's exception out of the gather would discard that
         answer along with its cost. The caller raises it a moment later, once
         the probe's spend has been counted.
+
+        The sixth is the local quality gate's finding, or None when no probe was
+        going to run anyway and there was therefore nothing to gate.
         """
         # None follows the setting; False switches the probe off for this image.
         # Never the other way round -- `self.vision` is already None when the
         # install has no vision client, and a request cannot conjure one.
         vision = None if with_scene is False else self.vision
+        if skip_embed and vision is None:
+            # Nothing left to do: the vector is held and no probe was wanted.
+            # Reached only if a caller asks for work that `ingest_image` would
+            # already have answered from the store.
+            return None, None, None, {}, None, None
+        if skip_embed:
+            scene, error, burned, quality = await self._gated_probe(vision, image_bytes, mime_type)
+            return None, scene, error, burned, None, quality
+
         embed = self.gemini.embed_image(
             image_bytes=image_bytes, mime_type=mime_type, task_type="RETRIEVAL_DOCUMENT"
         )
         if vision is None:
             try:
-                return await embed, None, None, {}, None
+                return await embed, None, None, {}, None, None
             except Exception as exc:
                 # No probe ran, so nothing was spent that needs preserving --
                 # but the shape of the answer stays the same either way.
-                return None, None, None, {}, exc
+                return None, None, None, {}, exc, None
 
         embedding, probe = await asyncio.gather(
-            embed, self._probe(vision, image_bytes, mime_type), return_exceptions=True
+            embed, self._gated_probe(vision, image_bytes, mime_type), return_exceptions=True
         )
         if isinstance(probe, BaseException):
-            # _probe does not raise, so this is belt-and-braces.
-            scene, error, burned = None, str(probe), {}
+            # _gated_probe does not raise, so this is belt-and-braces.
+            scene, error, burned, quality = None, str(probe), {}, None
         else:
-            scene, error, burned = probe
+            scene, error, burned, quality = probe
 
         if isinstance(embedding, BaseException):
             if not isinstance(embedding, Exception):
                 # Cancellation is the run being torn down, not an ingest that
                 # failed; it has to keep propagating.
                 raise embedding
-            return None, scene, error, burned, embedding
-        return embedding, scene, error, burned, None
+            return None, scene, error, burned, embedding, quality
+        return embedding, scene, error, burned, None, quality
+
+    async def _gated_probe(self, vision, image_bytes: bytes, mime_type: str) -> Tuple[Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[QualityCheck]]:
+        """Look at the picture locally first, and only then pay to have it read.
+
+        The gate is the cheap half of this pair by a factor of about 50,000:
+        8.7 ms of CPU, which is $0.00000005 of the t4g.medium this runs on,
+        against $0.0026 of vision. It sits deliberately inside this coroutine
+        rather than in front of the gather -- run before the two calls are
+        launched it would add its own latency to every ingest, where here it
+        overlaps the embedding call that was going to happen regardless.
+
+        A refusal returns no scene, no error and no spend. It is not a failure:
+        `_scene_report` renders it as "skipped", which is the difference between
+        "the answers are missing and something should go and get them" and "the
+        answers were never worth buying for this image".
+        """
+        quality = await run_in_threadpool(inspect_image, image_bytes, self.settings)
+        if not quality.usable:
+            logger.info("Vision probe skipped: %s", quality.reason)
+            return None, None, {}, quality
+        scene, error, burned = await self._probe(vision, image_bytes, mime_type)
+        return scene, error, burned, quality
 
     @staticmethod
     async def _probe(vision, image_bytes: bytes, mime_type: str) -> Tuple[Optional[SceneAnalysis], Optional[str], Dict[str, Any]]:
@@ -376,48 +516,33 @@ class EmbeddingService:
             logger.warning("Scene analysis failed: %s", exc)
             return None, str(exc), {}
 
-    async def _index_scene(self, image_id: str, scene: Optional[SceneAnalysis], error: Optional[str], image_meta: Dict[str, Any], with_scene: Optional[bool] = None) -> Tuple[SceneReport, Usage]:
-        """Embed the scene description and store it in the scene namespace.
+    def _scene_report(self, scene: Optional[SceneAnalysis], error: Optional[str], with_scene: Optional[bool] = None, quality: Optional[QualityCheck] = None) -> SceneReport:
+        """The probe's outcome, in the shape the API reports it.
 
-        Returns the report and the tokens the second embed spent, which is
-        zero when SCENE_INDEX_TEXT is off or the call failed.
+        No model call and nothing stored: the answers travel as metadata on the
+        image vector and as a row in `image_scenes`, both written by the caller.
+        This used to embed the description as a vector of its own -- hence a
+        coroutine returning a `Usage` -- and no longer does.
 
         A probe that was never asked to run reports "disabled", not "error" --
         whether it was switched off by the setting or by this one request. The
         difference matters downstream: an error means a scene is missing that
         should be there, and something should go and get it.
+
+        "skipped" is that same distinction drawn one step finer: the probe was
+        enabled and was not run, because the local gate found nothing on the
+        picture worth paying to have read. The reason travels with it, so the
+        decision can be argued with afterwards.
         """
         if with_scene is False or not self.settings.scene_analysis_enabled:
-            return SceneReport(status="disabled"), Usage(estimated=False)
+            return SceneReport(status="disabled")
+        if quality is not None and not quality.usable:
+            return SceneReport(status="skipped", message=quality.reason)
         if scene is None:
-            return (
-                SceneReport(status="error", message=error or "The vision probe returned nothing"),
-                Usage(estimated=False),
+            return SceneReport(
+                status="error", message=error or "The vision probe returned nothing"
             )
-
-        report = scene_report_from_analysis(scene)
-        text = report.scene_text or ""
-        if not self.settings.scene_index_text:
-            return report, Usage(estimated=False)
-
-        scene_id = scene_vector_id(image_id)
-        try:
-            vector = await self.gemini.embed_text(text=text, task_type="RETRIEVAL_DOCUMENT")
-            # Carry the image's metadata across, so a scene search can still be
-            # filtered by user, dealer or location.
-            meta = dict(image_meta)
-            meta.update({"parent_image_id": image_id, "vector_type": "scene", "scene_text": text})
-            await run_in_threadpool(
-                self.scenes.upsert, ids=[scene_id], embeddings=[vector], metadatas=[meta]
-            )
-        except Exception as exc:
-            logger.warning("Could not index the scene description for image_id=%s: %s", image_id, exc)
-            report.message = f"The scene description was not indexed: {exc}"
-            return report, Usage(estimated=False)
-
-        report.indexed = True
-        report.scene_vector_id = scene_id
-        return report, Usage(scene_embed_tokens=costing.estimate_text_tokens(text))
+        return scene_report_from_analysis(scene)
 
     async def _record_scene(self, image_id: str, scene: Optional[SceneAnalysis], report: SceneReport, usage: Usage, image_meta: Dict[str, Any]) -> None:
         """Write the readable row that the vector is joined to.
@@ -443,8 +568,6 @@ class EmbeddingService:
             "activity_level": scene.activity_level,
             "ppe_observed": scene.ppe_observed,
             "scene_text": scene.to_text(),
-            "scene_vector_id": report.scene_vector_id,
-            "scene_indexed": report.indexed,
             "vision_model": scene.model,
             "answer_temperature": scene.answer_temperature,
             "scene_truncated": scene.truncated,
@@ -452,7 +575,6 @@ class EmbeddingService:
             "vision_output_tokens": usage.vision_output_tokens,
             "vision_thought_tokens": usage.vision_thought_tokens,
             "image_embed_tokens": usage.image_embed_tokens,
-            "scene_embed_tokens": usage.scene_embed_tokens,
             "total_tokens": usage.total_tokens,
             "cost_usd": round(usage.cost_usd(self.settings), 8),
             "filename": image_meta.get("filename"),
@@ -480,7 +602,6 @@ class EmbeddingService:
         """
         if not self.settings.url_log_enabled or not source_url:
             return
-        scene = result.scene if result is not None else None
         usage = result.usage if result is not None else None
         row = {
             "source_url": source_url,
@@ -492,7 +613,6 @@ class EmbeddingService:
             "content_sha256": (metadata or {}).get("content_sha256"),
             "size_bytes": size_bytes,
             "vector_indexed": result is not None and result.status == "success",
-            "scene_indexed": bool(scene is not None and scene.indexed),
             "dimensions": result.dimensions if result is not None else 0,
             "total_tokens": usage.total_tokens if usage is not None else 0,
             "cost_usd": usage.cost_usd if usage is not None else 0.0,
@@ -594,13 +714,20 @@ class EmbeddingService:
 
     # --- the match log ------------------------------------------------------
 
-    async def record_match(self, query_image_id: str, query_url: str, candidates: List[Dict[str, Any]], threshold: float, primary_match_found: bool, ranked_by: str = "image", message: str = "", query_scene: Optional[SceneReport] = None, usage: Optional[UsageReport] = None, metadata: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    async def record_match(self, query_image_id: str, query_url: str, candidates: List[Dict[str, Any]], threshold: float, primary_match_found: bool, primary_image_id: Optional[str] = None, ranked_by: str = "image", message: str = "", query_scene: Optional[SceneReport] = None, usage: Optional[UsageReport] = None, metadata: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """Log one match check: one row per candidate, sharing a `match_id`.
 
         `candidates` are already in rank order, each a dict of the fields this
         module needs -- image_id, url, score, the scene comparison and the
-        candidate's own scene answers. Rank 0 is the winner whether or not it
-        cleared the bar; `is_primary` is what records that it did.
+        candidate's own scene answers.
+
+        `is_primary` marks the candidate the caller reported as the match, which
+        is why `primary_image_id` is passed in rather than assumed to be rank 0.
+        Rank is *display* order, and once the scene evidence has re-ranked a list
+        the winner on the image score is somewhere else in it -- so "rank 0, if
+        anything passed" marked the wrong row on exactly the checks where it
+        mattered. Falls back to rank 0 when the caller names nobody, which is what
+        every row written before this meant.
 
         A check that returned nothing still writes one row, so an empty corpus
         or an over-tight filter leaves a trace rather than a gap.
@@ -644,15 +771,21 @@ class EmbeddingService:
                     **shared,
                     "match_row_id": row_key(match_id, rank),
                     "candidate_rank": rank,
-                    # The top row is the primary only when one was found at all.
-                    "is_primary": bool(primary_match_found and rank == 0),
+                    # The named winner, or rank 0 when nobody was named.
+                    "is_primary": bool(
+                        primary_match_found
+                        and (
+                            candidate.get("image_id") == primary_image_id
+                            if primary_image_id
+                            else rank == 0
+                        )
+                    ),
                     "candidate_image_id": candidate.get("image_id"),
                     "candidate_url": candidate.get("url"),
                     "candidate_scene": scene.get("scene"),
                     "candidate_construction_state": scene.get("construction_state"),
                     "candidate_ingested_at": candidate.get("ingested_at") or ingest.get("ingested_at"),
                     "image_score": candidate.get("score"),
-                    "scene_score": comparison.get("scene_score"),
                     "agreement": comparison.get("agreement"),
                     # Falls back to the image score, which is what the ranking
                     # used when there was no scene evidence to blend in.
@@ -772,35 +905,12 @@ class EmbeddingService:
     async def search_by_image(self, image_bytes: bytes, mime_type: str = "image/jpeg", top_k: int = 5, filter_metadata: Optional[Dict[str, Any]] = None) -> List[SearchResultItem]:
         return await self.find_similar(image_bytes, mime_type, top_k, filter_metadata)
 
-    async def search_by_text(self, text: str, top_k: int = 5, filter_metadata: Optional[Dict[str, Any]] = None) -> List[SearchResultItem]:
-        query_embedding = await self.gemini.embed_text(text=text, task_type="RETRIEVAL_QUERY")
-        return await self._search(query_embedding, top_k, filter_metadata)
-
-    async def search_scenes(self, text: str, top_k: int = 5, filter_metadata: Optional[Dict[str, Any]] = None) -> List[SearchResultItem]:
-        """Search what the vision model *said* about each image, not the pixels.
-
-        Text-against-image search works, but it is comparing two modalities.
-        This compares text against text, so a query like "brick wall, no people"
-        is matched against a description written in the same terms.
-
-        Hits are reported under the image id they describe, not the scene
-        vector's own id, so the result is interchangeable with an image search.
-        """
-        query_embedding = await self.gemini.embed_text(text=text, task_type="RETRIEVAL_QUERY")
-        results = await run_in_threadpool(
-            self.scenes.search,
-            query_embedding=query_embedding,
-            top_k=top_k,
-            filter_metadata=filter_metadata,
-        )
-        return [
-            SearchResultItem(
-                image_id=(metadata or {}).get("parent_image_id") or doc_id.removesuffix(SCENE_ID_SUFFIX),
-                score=score,
-                metadata=metadata,
-            )
-            for doc_id, score, metadata in results
-        ]
+    # An image is the only thing this service embeds, so an image is the only
+    # thing it can be searched by. `search_by_text` (words against the image
+    # vectors, across modalities) and `search_scenes` (words against a vector of
+    # each description) both went with `embed_text`. To find images by what is in
+    # them, filter `image_scenes` -- the questionnaire is columns in SQL, which
+    # answers "brick, no people" exactly rather than approximately.
 
     async def _search(self, query_embedding: List[float], top_k: int, filter_metadata: Optional[Dict[str, Any]]) -> List[SearchResultItem]:
         results = await run_in_threadpool(
@@ -861,12 +971,10 @@ class EmbeddingService:
         for name in SceneReport.model_fields:
             value = getattr(preferred, name)
             other = getattr(fallback, name, None)
-            if name in ("indexed", "recorded"):
-                # Facts about where the record was written, not about the image:
-                # either source saying yes settles `indexed`, while `recorded`
-                # means "there is a CSV row" and only the CSV row can attest it.
-                if name == "indexed":
-                    setattr(preferred, name, bool(value or other))
+            if name == "recorded":
+                # A fact about where the record was written, not about the image:
+                # it means "there is a row in `image_scenes`", and only that row
+                # can attest it.
                 continue
             if value in (None, "", [], {}) and other not in (None, "", [], {}):
                 setattr(preferred, name, other)
@@ -876,9 +984,8 @@ class EmbeddingService:
     def _scene_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[SceneReport]:
         """The scene answers as the vector itself records them.
 
-        Complete from the release that started writing `scene_text`,
-        `scene_vector_id` and `scene_indexed` onto the image vector; older
-        vectors yield whatever they carried.
+        Complete from the release that started writing `scene_text` onto the
+        image vector; older vectors yield whatever they carried.
         """
         fields = scene_match.record_from_metadata(metadata)
         if fields is None:
@@ -897,9 +1004,20 @@ class EmbeddingService:
         Used by /match to read the upload, so its answers can be compared with
         the answers already recorded for the candidates. Never raises: a match
         without scene evidence is still a match.
+
+        Gated by the same local check as ingestion, and it matters more here:
+        this call is made on every /match, and an upload with nothing on it
+        would be paid for and then produce a field-by-field comparison against
+        candidates that is noise. A skip returns no report, which is exactly
+        what both callers already do the right thing with -- the image score
+        ranks the hits on its own.
         """
         vision = self.vision
         if vision is None:
+            return None, Usage(estimated=False)
+        quality = await run_in_threadpool(inspect_image, image_bytes, self.settings)
+        if not quality.usable:
+            logger.info("Vision probe skipped for the /match upload: %s", quality.reason)
             return None, Usage(estimated=False)
         scene, _error, burned = await self._probe(vision, image_bytes, mime_type)
         if scene is None:
@@ -908,45 +1026,21 @@ class EmbeddingService:
             return None, costing.from_usage_metadata(burned)
         return scene_report_from_analysis(scene), costing.from_scene(scene)
 
-    async def scene_similarity(self, scene_text: str, image_ids: List[str]) -> Tuple[Dict[str, float], Usage]:
-        """Cosine between one description and the stored description of each id.
-
-        One filtered query rather than one query per id: the scene namespace is
-        searched with `parent_image_id $in [...]`, so every candidate that has
-        a scene vector comes back scored in a single round trip.
-        """
-        if not image_ids or not scene_text:
-            return {}, Usage(estimated=False)
-        try:
-            vector = await self.gemini.embed_text(text=scene_text, task_type="RETRIEVAL_QUERY")
-            hits = await run_in_threadpool(
-                self.scenes.search,
-                query_embedding=vector,
-                top_k=len(image_ids),
-                filter_metadata={"parent_image_id": {"$in": list(image_ids)}},
-            )
-        except Exception as exc:
-            logger.warning("Could not score the scene descriptions: %s", exc)
-            return {}, Usage(estimated=False)
-
-        scores: Dict[str, float] = {}
-        for doc_id, score, metadata in hits:
-            parent = (metadata or {}).get("parent_image_id") or doc_id.removesuffix(SCENE_ID_SUFFIX)
-            scores[parent] = score
-        return scores, Usage(scene_embed_tokens=costing.estimate_text_tokens(scene_text))
-
-    async def compare_to_scene(self, query: SceneReport, items: List[SearchResultItem]) -> Tuple[List[Tuple[SearchResultItem, scene_match.SceneComparison]], Usage]:
+    async def compare_to_scene(self, query: SceneReport, items: List[SearchResultItem]) -> List[Tuple[SearchResultItem, scene_match.SceneComparison]]:
         """Score each candidate against the query image's own scene answers.
 
         The candidates are whatever the image search returned -- the scene
         evidence re-ranks that list, it does not widen it. Widening would
         change what /match means, and the fraud thresholds are calibrated on
         image-to-image scores.
+
+        Free, and it did not used to be: this also embedded the query's
+        description and queried the scene namespace with it, which is why it
+        returned a `Usage` alongside the ranking. The comparison is now the
+        structured fields alone -- read off records already in hand -- so there
+        is no second call to bill and nothing to report.
         """
         items = await self.attach_scenes(items)
-        scores, usage = await self.scene_similarity(
-            query.scene_text or "", [item.image_id for item in items]
-        )
         query_fields = query.model_dump()
         weight = self.settings.match_scene_weight
 
@@ -955,41 +1049,37 @@ class EmbeddingService:
             candidate = item.scene.model_dump() if item.scene is not None else None
             comparison = scene_match.compare_fields(query_fields, candidate)
             comparison.image_score = item.score
-            comparison.scene_score = scores.get(item.image_id)
-            comparison.combined_score = scene_match.combined_score(item.score, comparison, weight)
+            comparison.combined_score = scene_match.combined_score(
+                item.score, comparison, weight
+            )
             compared.append((item, comparison))
 
         compared.sort(key=lambda row: row[1].combined_score, reverse=True)
-        return compared, usage
+        return compared
 
     # --- query-image persistence -------------------------------------------
 
-    async def persist_query_image(self, image_bytes: bytes, mime_type: str, store_file: bool, index_vector: bool, metadata: Optional[Dict[str, Any]] = None) -> StoredImage:
-        """Persist the image submitted to /match, per the caller's instructions.
+    async def persist_query_image(self, image_bytes: bytes, mime_type: str, index_vector: bool, metadata: Optional[Dict[str, Any]] = None) -> StoredImage:
+        """Add the image submitted to /match to the corpus, if asked to.
 
-        `store_file` gives the uploaded image a durable link; `index_vector`
-        additionally adds it to the searchable corpus.
+        The only kind of persistence left. The bytes are never kept -- see
+        `ingest_image` -- so a query that is not indexed leaves nothing behind
+        but its content id, which is what it *would* have been filed under.
         """
         image_id = content_id(image_bytes)
-        if index_vector:
-            result = await self.ingest_image(
-                image_bytes=image_bytes, mime_type=mime_type, image_id=image_id, metadata=metadata
-            )
-            indexed = result.status == "success"
-            scene = result.scene if (result.scene and result.scene.status == "success") else None
-            return StoredImage(
-                image_id=image_id,
-                stored=indexed,
-                indexed=indexed,
-                scene=scene,
-                usage=_usage_from_report(result.usage),
-            )
+        if not index_vector:
+            return StoredImage(image_id=image_id, indexed=False)
 
-        if store_file:
-            await run_in_threadpool(self.images.save, image_id, image_bytes, mime_type)
-            return StoredImage(image_id=image_id, stored=True, indexed=False)
-
-        return StoredImage(image_id=image_id, stored=False, indexed=False)
+        result = await self.ingest_image(
+            image_bytes=image_bytes, mime_type=mime_type, image_id=image_id, metadata=metadata
+        )
+        indexed = result.status == "success"
+        return StoredImage(
+            image_id=image_id,
+            indexed=indexed,
+            scene=result.scene if (result.scene and result.scene.status == "success") else None,
+            usage=_usage_from_report(result.usage),
+        )
 
     # --- management ---------------------------------------------------------
 
@@ -1037,11 +1127,11 @@ class EmbeddingService:
             return []
 
     async def scene_usage_totals(self) -> Dict[str, int]:
-        """The five billable token lines, summed in the database."""
+        """The four billable token lines, summed in the database."""
         empty = {
             "vision_input_tokens": 0, "vision_output_tokens": 0,
             "vision_thought_tokens": 0, "image_embed_tokens": 0,
-            "scene_embed_tokens": 0, "images": 0,
+            "images": 0,
         }
         if not self.settings.scene_log_enabled:
             return empty
@@ -1079,10 +1169,8 @@ class EmbeddingService:
         `clear()` does wipe it, because that is a stated wipe.
         """
         await run_in_threadpool(self.store.delete, ids=[image_id])
-        await self._delete_scene(image_id)
         await self._delete_record(image_id)
         await self._delete_urls(image_id)
-        await run_in_threadpool(self.images.delete, image_id)
 
     async def _delete_urls(self, image_id: str) -> None:
         """Drop the URL rows that pointed at this image, so the log cannot lie."""
@@ -1094,7 +1182,7 @@ class EmbeddingService:
             logger.warning("Could not delete the URL records for image_id=%s: %s", image_id, exc)
 
     async def _delete_record(self, image_id: str) -> None:
-        """Drop the CSV row alongside the vectors, so the two cannot drift."""
+        """Drop the readable row alongside the vector, so the two cannot drift."""
         if not self.settings.scene_log_enabled:
             return
         try:
@@ -1102,49 +1190,29 @@ class EmbeddingService:
         except Exception as exc:
             logger.warning("Could not delete the scene record for image_id=%s: %s", image_id, exc)
 
-    async def _delete_scene(self, image_id: str) -> None:
-        """Drop the image's scene vector, so the two namespaces cannot drift.
+    async def clear(self) -> Dict[str, int]:
+        """Empty the index and all three logs.
 
-        Best effort: the image vector is already gone by this point, and a
-        stranded scene row is a smaller problem than a delete that half-failed.
-        """
-        try:
-            await run_in_threadpool(self.scenes.delete, [scene_vector_id(image_id)])
-        except Exception as exc:
-            logger.warning("Could not delete the scene vector for image_id=%s: %s", image_id, exc)
-
-    async def clear(self, delete_files: bool = False) -> Dict[str, int]:
-        """Empty the index, and optionally the file store with it.
-
-        The two are separable on purpose: the vectors are derived data and can
-        be rebuilt by re-ingesting, but the image files may be the only copy
-        anyone has. `delete_files` therefore defaults off at every layer above
-        this one.
+        One namespace to empty, not two: the scene vectors are gone. There is no
+        file store to clear alongside them either -- the bytes were never this
+        service's copy, and the S3 links this wipes are the record of where they
+        are.
         """
         counted = await self.count()
-        scene_counted = await self.scene_count()
         await run_in_threadpool(self.store.clear)
-        try:
-            await run_in_threadpool(self.scenes.clear)
-        except Exception as exc:
-            logger.warning("Could not clear the scene namespace: %s", exc)
-            scene_counted = 0
         records_counted = await self._clear_records()
         urls_counted = await self._clear_urls()
         matches_counted = await self._clear_matches()
-        deleted_files = await run_in_threadpool(self.images.clear) if delete_files else 0
         logger.warning(
-            "Cleared the database: %d embeddings, %d scene embeddings, %d scene records, "
-            "%d URL records, %d match records, %d files",
-            counted, scene_counted, records_counted, urls_counted, matches_counted, deleted_files,
+            "Cleared the database: %d embeddings, %d scene records, "
+            "%d URL records, %d match records",
+            counted, records_counted, urls_counted, matches_counted,
         )
         return {
             "deleted_embeddings": counted,
-            "deleted_scene_embeddings": scene_counted,
             "deleted_scene_records": records_counted,
             "deleted_url_records": urls_counted,
             "deleted_match_records": matches_counted,
-            "deleted_files": deleted_files,
         }
 
     async def _clear_matches(self) -> int:
@@ -1177,30 +1245,6 @@ class EmbeddingService:
     async def exists(self, image_id: str) -> bool:
         return await run_in_threadpool(self.store.exists, image_id)
 
-    async def file_exists(self, image_id: str) -> bool:
-        return await run_in_threadpool(self.images.exists, image_id)
-
-    async def file_path(self, image_id: str):
-        return await run_in_threadpool(self.images.path_for, image_id)
-
-    async def save_file(self, image_id: str, image_bytes: bytes, mime_type: str) -> Optional[str]:
-        """Keep a local copy of some bytes. The filename, or None if it failed.
-
-        `ingest_image` already writes a copy when it is asked to, so this is for
-        the caller that wants the copy on a different schedule from the vector:
-        the batch check saves as soon as the download succeeds, because the disk
-        write has nothing to do with the search ordering and an image that was
-        fetched should survive a model call that then fell over.
-
-        A failed write is a warning, not an error, for the same reason the logs
-        are: the copy is a convenience and the source URL is the real one.
-        """
-        try:
-            return await run_in_threadpool(self.images.save, image_id, image_bytes, mime_type)
-        except Exception as exc:
-            logger.warning("Could not keep a local copy of %s: %s", image_id, exc)
-            return None
-
     async def count(self) -> int:
         return await run_in_threadpool(self.store.count)
 
@@ -1217,14 +1261,6 @@ class EmbeddingService:
         except Exception as exc:
             logger.warning("Could not read the corpus size: %s", exc)
             return None
-
-    async def scene_count(self) -> int:
-        """Scene vectors held. 0 rather than an error if the namespace is absent."""
-        try:
-            return await run_in_threadpool(self.scenes.count)
-        except Exception as exc:
-            logger.warning("Could not count the scene namespace: %s", exc)
-            return 0
 
 
 def get_embedding_service() -> EmbeddingService:

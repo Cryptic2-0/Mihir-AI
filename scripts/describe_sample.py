@@ -58,10 +58,11 @@ DEFAULT_OUT = ROOT / "image_data" / "discovery"
 # actual spend is read off usageMetadata.
 IMAGE_TOKENS = 258
 
-# Long enough that a thorough answer is never truncated, short enough that the
-# worst case stays inside the budget: 1,000 images x 1,400 tokens x $2.50/M is
-# $3.50, and output is ~90% of the bill.
-MAX_OUTPUT_TOKENS = 1400
+# Long enough that a thorough answer is never truncated. The worst case is now
+# the dear one: 1,000 images x 5,000 tokens x $2.50/M is $12.50, and output is
+# ~90% of the bill -- but a capped answer is a discarded answer, so the ceiling
+# only bills when something has already gone wrong.
+MAX_OUTPUT_TOKENS = 5000
 
 # 2.5 takes an integer thinkingBudget and 0 genuinely disables it -- measured 0
 # thought tokens across every row already in scenes.csv. Thought tokens bill at

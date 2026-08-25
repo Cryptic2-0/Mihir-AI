@@ -23,8 +23,8 @@
  *
  * Navigation is still the shell's `screen` state — no router. This component renders
  * buttons and calls `onNavigate`; it owns no navigation state of its own, which is
- * what keeps the History→Match handoff working (that path sets the screen
- * programmatically, not by a click in here).
+ * what keeps the Ingest check→Match and Fraud results→Match handoffs working (those
+ * paths set the screen programmatically, not by a click in here).
  */
 import { useEffect, useRef } from "react";
 
@@ -115,15 +115,9 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
     ),
 
     // ── This section's screens ────────────────────────────────────────────────
-    ingest: (
-      <>
-        <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" />
-        <polyline points="8 17 12 21 16 17" />
-        <line x1="12" y1="12" x2="12" y2="21" />
-      </>
-    ),
-    /* Ingest's cloud, with a tick instead of the arrow into the corpus: the same
-       window of links, checked rather than added. */
+    /* A cloud with a tick: a window of links checked against the corpus rather
+       than added to it. The arrow-into-the-cloud that this was drawn against
+       belonged to an Ingest screen this build no longer serves. */
     check: (
       <>
         <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" />
@@ -144,10 +138,34 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
         <line x1="21" y1="21" x2="16.65" y2="16.65" />
       </>
     ),
-    history: (
+    /* Two frames of equal weight. Not Match's glass: this screen's whole subject
+       is one picture next to another. */
+    side: (
       <>
-        <circle cx="12" cy="12" r="10" />
-        <polyline points="12 6 12 12 16 14" />
+        <rect x="3" y="5" width="7.5" height="14" rx="1.5" />
+        <rect x="13.5" y="5" width="7.5" height="14" rx="1.5" />
+      </>
+    ),
+    /* A clipboard with a tick: what was decided about a pair, written down. Not
+       Side by side's two frames — this screen is not the comparison, it is the
+       record of one — and not Fraud's shield, which is the service's finding
+       rather than a person's. */
+    verdict: (
+      <>
+        <path d="M9 4.5H7.5A1.5 1.5 0 0 0 6 6v13.5A1.5 1.5 0 0 0 7.5 21h9a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H15" />
+        <rect x="9" y="3" width="6" height="3" rx="1" />
+        <polyline points="9.5 13 11.5 15 15 11" />
+      </>
+    ),
+    /* A radar sweep: something that keeps looking on its own. Not Match's glass,
+       which is one deliberate look — this screen's subject is that nobody is
+       holding the instrument. */
+    watch: (
+      <>
+        <path d="M12 3a9 9 0 1 0 9 9" />
+        <path d="M12 7.5a4.5 4.5 0 1 0 4.5 4.5" />
+        <line x1="12" y1="12" x2="19.5" y2="4.5" />
+        <circle cx="12" cy="12" r="1.2" />
       </>
     ),
     corpus: (
@@ -172,6 +190,7 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
         <line x1="6" y1="6" x2="18" y2="18" />
       </>
     ),
+    collapse: <path d="M15 5 8 12l7 7" />,
     sun: (
       <>
         <circle cx="12" cy="12" r="4" />
@@ -209,20 +228,28 @@ export const CRM_SECTIONS = [
 /**
  * The screens this build actually serves, in the order the panel lists them.
  *
- * The order is what a reviewer is doing, not what the API is doing: Match and its log
- * are the daily work, Ingest and the corpus report are how the thing being searched
- * gets there. Match leads because it is the screen the app opens on.
+ * Match leads because it is the screen the app opens on. Side by side sits under it
+ * because it is a third way of asking the same question — a dealer and a radius,
+ * rather than a photograph — answered by looking rather than by a score.
  *
- * Ingest check and Fraud results are one pair and are listed as one: the first takes
- * a window of visit links and asks the corpus about each, the second reads the
- * answers back. They sit directly under Ingest because they take Ingest's own input —
- * the same window, the same single link — and a reviewer looking for "check these
- * without adding them" looks next to the screen that adds them.
+ * Auto watch follows Verdict rather than leading the rail, and that placement is
+ * an argument: it runs the same pipeline as Side by side with nobody pressing the
+ * button, so it belongs after the screens that show what that pipeline does. A
+ * reviewer who has not seen a verdict made by hand has no way to judge a hundred
+ * made without one.
+ *
+ * Ingest check and Fraud results are the last pair and are listed as one: the first
+ * takes a window of visit links and asks the corpus about each, the second reads the
+ * answers back. They sit above Corpus because they read and report on it rather than
+ * being the report itself.
  */
 export const NAV = [
   { id: "match", label: "Match", icon: "match" },
-  { id: "history", label: "Match history", icon: "history" },
-  { id: "ingest", label: "Ingest", icon: "ingest" },
+  { id: "side", label: "Side by side", icon: "side" },
+  // Directly under Side by side, because it is where that screen's decisions
+  // land and the two are read as a pair.
+  { id: "verdict", label: "Verdict", icon: "verdict" },
+  { id: "watch", label: "Auto watch", icon: "watch" },
   { id: "check", label: "Ingest check", icon: "check" },
   { id: "fraud", label: "Fraud results", icon: "fraud" },
   { id: "corpus", label: "Corpus", icon: "corpus" },
@@ -301,6 +328,8 @@ export default function Sidebar({
   onNavigate,
   open,
   onClose,
+  collapsed,
+  onToggleCollapse,
   baseUrl,
   onBaseUrl,
   connectionLabel,
@@ -358,18 +387,37 @@ export default function Sidebar({
         />
       )}
 
+      {/* Collapsed desktop rail leaves a fixed tab behind so it can be reopened — the
+          `aside` itself is off-canvas and `invisible` at that point. */}
+      {collapsed && (
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          aria-label="Open navigation"
+          title="Open navigation"
+          className="hidden md:grid fixed left-0 top-4 z-40 w-6 h-10 place-items-center
+            rounded-r-md border border-l-0 border-sidebar-border bg-sidebar
+            text-sidebar-foreground/60 cursor-pointer hover:bg-sidebar-accent
+            hover:text-sidebar-accent-foreground transition-colors"
+        >
+          <Icon name="collapse" className="w-4 h-4 rotate-180" />
+        </button>
+      )}
+
       <aside
-        // `fixed` below md so it overlays; `md:sticky` above it so it sits in flow and
-        // reserves its own 16rem column. That flip, not a margin on the content, is
-        // what makes room for it — the same mechanism the panel uses.
+        // `fixed` at every breakpoint, not just below md — a rail that reserves its
+        // own flex column can't retract, since retracting would leave the column
+        // empty rather than closing it. `App` compensates with a matching margin on
+        // the content column instead of a flex flow.
         //
-        // `invisible` when closed is not cosmetic: translating it off-canvas alone
-        // would leave every link in the tab order behind the backdrop.
-        className={`fixed md:sticky inset-y-0 left-0 top-0 z-40 w-64 shrink-0 h-screen
+        // `invisible` when closed/collapsed is not cosmetic: translating it off-canvas
+        // alone would leave every link in the tab order behind the backdrop or
+        // off-screen.
+        className={`fixed inset-y-0 left-0 top-0 z-40 w-64 h-screen
           flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border shadow-xs
           overflow-hidden transition-transform duration-200 motion-reduce:transition-none
           ${open ? "translate-x-0 visible" : "-translate-x-full invisible"}
-          md:translate-x-0 md:visible`}
+          ${collapsed ? "md:-translate-x-full md:invisible" : "md:translate-x-0 md:visible"}`}
       >
         <div className="flex items-center justify-between gap-2 p-4 shrink-0 border-b border-sidebar-border">
           <span className="flex items-center gap-2 min-w-0">
@@ -394,6 +442,15 @@ export default function Sidebar({
             className="md:hidden w-6 h-6 shrink-0 grid place-items-center rounded-md p-0 cursor-pointer text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
           >
             <Icon name="close" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label="Collapse navigation"
+            title="Collapse navigation"
+            className="hidden md:grid w-6 h-6 shrink-0 place-items-center rounded-md p-0 cursor-pointer text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
+          >
+            <Icon name="collapse" />
           </button>
         </div>
 

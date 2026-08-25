@@ -1,21 +1,21 @@
 """What a run cost, written down.
 
-Three billable calls happen per image -- `embedContent` on the picture,
-`generateContent` on the picture, `embedContent` on the answer -- and until now
-the only place their sum appeared was a field on an HTTP response that nobody
-keeps. This writes it to `costs.md` instead: the four stages with their token
-counts and their share of the bill, then every image on its own line, then what
-the same per-image figure implies at corpus scale.
+Two billable calls happen per image -- `embedContent` on the picture and
+`generateContent` on the picture -- and until now the only place their sum
+appeared was a field on an HTTP response that nobody keeps. This writes it to
+`costs.md` instead: the three stages with their token counts and their share of
+the bill, then every image on its own line, then what the same per-image figure
+implies at corpus scale.
 
 Two honesty rules the file is built around:
 
 * **The split matters more than the total.** The vision output line is ~85% of
   the bill on this pipeline, so a total on its own tells you nothing about
-  where to push. Every table breaks the four stages out.
+  where to push. Every table breaks the three stages out.
 * **Measured and estimated are never silently mixed.** `generateContent`
-  reports its own token usage and `embedContent` reports none, so the two
-  embedding lines are counted rather than billed. Each stage says which it is,
-  and the run header repeats it.
+  reports its own token usage and `embedContent` reports none, so the embedding
+  line is counted rather than billed. Each stage says which it is, and the run
+  header repeats it.
 
 Rewritten in full on every run. The file describes the last run, not a history
 -- a log that accumulates would need reconciling against the CSVs, and the CSVs
@@ -105,7 +105,7 @@ def _pct(part: float, whole: float) -> str:
 
 
 def _stage_rows(usage: Usage, settings) -> List[Dict[str, Any]]:
-    """The four billable lines, each with the rate that priced it.
+    """The three billable lines, each with the rate that priced it.
 
     Thought tokens are folded into the vision output line because they bill at
     the output rate, but they keep their own column so an unbounded thinking
@@ -133,13 +133,6 @@ def _stage_rows(usage: Usage, settings) -> List[Dict[str, Any]]:
             "tokens": usage.image_embed_tokens,
             "rate": settings.price_embed_per_m,
             "usd": usage.image_embed_tokens * settings.price_embed_per_m / 1_000_000.0,
-            "basis": "counted",
-        },
-        {
-            "stage": "Scene embed (`embedContent`)",
-            "tokens": usage.scene_embed_tokens,
-            "rate": settings.price_embed_per_m,
-            "usd": usage.scene_embed_tokens * settings.price_embed_per_m / 1_000_000.0,
             "basis": "counted",
         },
     ]
@@ -209,10 +202,9 @@ def render_report(report: CostReport) -> str:
     lines.append(
         "*Measured* means Google reported the number in `usageMetadata`. *Counted* means "
         "this service worked it out: `embedContent` returns a vector and no usage at all, so "
-        "an image is charged at a flat 258 tokens (measured once with `countTokens`, and flat "
-        "because the image is resized onto a fixed grid) and the scene answer at one token per "
-        "four characters. The two embedding lines are therefore the only estimates in the file, "
-        "and together they are a small share of the total."
+        "an image is charged at a flat 258 tokens -- measured once with `countTokens`, and flat "
+        "because the image is resized onto a fixed grid. That line is therefore the only "
+        "estimate in the file, and it is a small share of the total."
     )
     lines.append("")
 
@@ -234,9 +226,9 @@ def render_report(report: CostReport) -> str:
     lines.append("## Per image")
     lines.append("")
     lines.append(
-        "| # | Image | Status | Vision in | Vision out | Thought | Img embed | Scene embed | Tokens | Cost | Sec |"
+        "| # | Image | Status | Vision in | Vision out | Thought | Img embed | Tokens | Cost | Sec |"
     )
-    lines.append("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|")
     for row in report.rows:
         usage = row.usage
         name = row.image_id or os.path.basename(row.url.split("?", 1)[0]) or f"row-{row.index}"
@@ -248,7 +240,7 @@ def render_report(report: CostReport) -> str:
             f"| {row.index} | `{name}` | {row.status}{note} | "
             f"{usage.vision_input_tokens:,} | {usage.vision_output_tokens:,} | "
             f"{usage.vision_thought_tokens:,} | {usage.image_embed_tokens:,} | "
-            f"{usage.scene_embed_tokens:,} | {usage.total_tokens:,} | "
+            f"{usage.total_tokens:,} | "
             f"{_usd(usage.cost_usd(settings))} | {row.seconds:.1f} |"
         )
     lines.append("")

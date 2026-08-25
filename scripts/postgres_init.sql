@@ -40,7 +40,8 @@ CREATE DATABASE uzi_image_analysis
 
 -- The test database. tests/conftest.py empties every table it touches, so it
 -- refuses to run against a database whose name does not end in `_test`. Create
--- this one and the record tests run; leave it out and they fall back to SQLite.
+-- this one and the record tests run; leave it out and they SKIP -- there is no
+-- local backend behind them any more.
 --
 -- Point the suite at it with TEST_RECORD_DB_HOST, or just RECORD_DB_HOST -- the
 -- name is always the `_test` one whatever the application is configured for, so
@@ -85,7 +86,6 @@ CREATE TABLE IF NOT EXISTS image_urls (
   content_sha256  VARCHAR(64)     NOT NULL DEFAULT '',
   size_bytes      BIGINT          NOT NULL DEFAULT 0,
   vector_indexed  SMALLINT        NOT NULL DEFAULT 0,
-  scene_indexed   SMALLINT        NOT NULL DEFAULT 0,
   dimensions      BIGINT          NOT NULL DEFAULT 0,
   total_tokens    BIGINT          NOT NULL DEFAULT 0,
   cost_usd        DECIMAL(16,8)   NOT NULL DEFAULT 0,
@@ -121,7 +121,6 @@ CREATE TABLE IF NOT EXISTS image_matches (
   candidate_construction_state VARCHAR(128)   NOT NULL DEFAULT '',
   candidate_ingested_at        VARCHAR(32)    NOT NULL DEFAULT '',
   image_score                  DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  scene_score                  DECIMAL(9,6)   NOT NULL DEFAULT 0,
   agreement                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
   combined_score               DECIMAL(9,6)   NOT NULL DEFAULT 0,
   threshold                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
@@ -223,8 +222,6 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   mirrored_text_present SMALLINT NULL,
   description TEXT NOT NULL DEFAULT '',
   scene_text TEXT NOT NULL DEFAULT '',
-  scene_vector_id TEXT NOT NULL DEFAULT '',
-  scene_indexed SMALLINT NULL,
   vision_model TEXT NOT NULL DEFAULT '',
   answer_temperature DECIMAL(16,8) NULL,
   scene_truncated SMALLINT NULL,
@@ -232,7 +229,6 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   vision_output_tokens BIGINT NULL,
   vision_thought_tokens BIGINT NULL,
   image_embed_tokens BIGINT NULL,
-  scene_embed_tokens BIGINT NULL,
   total_tokens BIGINT NULL,
   cost_usd DECIMAL(16,8) NULL,
   filename TEXT NOT NULL DEFAULT '',
@@ -242,6 +238,258 @@ CREATE TABLE IF NOT EXISTS image_scenes (
 );
 CREATE INDEX IF NOT EXISTS image_scenes_idx_created_at ON image_scenes (created_at);
 CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
+
+-- --------------------------------------------------------------------------
+-- image_comparisons -- one row per PAIR of photographs a reviewer compared
+--
+-- The Side by side screen's memory. The other three logs record what the
+-- service did; this records what a person decided, which is the half an auditor
+-- actually asks about.
+--
+-- Keyed on the pair rather than on the press: `comparison_id` hashes the two
+-- link keys SORTED, so A-against-B and B-against-A are one row and pressing Save
+-- twice updates instead of duplicating one decision. `first_saved_at` is written
+-- on insert and deliberately left out of the update, so a pair re-checked later
+-- still shows when somebody first looked at it.
+--
+-- `similarity` and the three threshold columns are nullable, and that is load
+-- bearing: a pair where one photograph has never been ingested is
+-- `not_comparable` and has no similarity at all. Writing 0 would read as
+-- "different", which is the one thing it is not.
+--
+-- THE THIRD LAYER lives on this row too, from `judged` to `summary`, generated
+-- from app/core/verdict_model.py. Three things to know about reading it:
+--
+--   * `verdict` is what the MODEL decided, in the same five words it always
+--     held. `band`/`band_bar` are what the three fixed thresholds would have
+--     said, kept on every row so the two can be set against each other, and
+--     `decided_by` says which of them `verdict` came from.
+--   * `judged` is three-state. NULL means layer three never ran against this
+--     row -- every row written before it existed -- and 0 means it ran and could
+--     not answer, which has a reason in `judge_unavailable`. Only 1 is a
+--     judgement.
+--   * `indicators`, `structural_observations`, `safety_observations`,
+--     `fraud_reasons` and `judge_gaps` are lists flattened with "; " -- never a
+--     comma, because the model writes sentences containing commas. Same rule and
+--     the same separator as image_scenes.
+--   * FOUR of these columns are the ones that put a row on a reviewer's
+--     worklist, and no others do: `pair` (same_photo), `progress` (regressed or
+--     no_change), `ppe` (not_worn or partly_worn) and `quality_left` /
+--     `quality_right` (unfit). `verdict_model.FLAG_RULES` is the one definition
+--     of that; the filter the Verdict screen sends is generated from it. Every
+--     other column here explains a flag rather than raising one.
+--
+-- With JUDGE_ENABLED off, every one of those columns stays blank and this is the
+-- pre-layer-three table exactly.
+--
+-- Written by app/core/comparison_record.py, whose CREATE_TABLE_SQL this copies.
+-- tests/test_record_db.py fails when the two drift.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_comparisons (
+  comparison_id CHAR(64) NOT NULL,
+  compared_at TIMESTAMP NULL,
+  first_saved_at TIMESTAMP NULL,
+  dealer_id VARCHAR(64) NOT NULL DEFAULT '',
+  left_url VARCHAR(2048) NOT NULL DEFAULT '',
+  right_url VARCHAR(2048) NOT NULL DEFAULT '',
+  left_url_sha256 CHAR(64) NOT NULL DEFAULT '',
+  right_url_sha256 CHAR(64) NOT NULL DEFAULT '',
+  left_image_id VARCHAR(128) NOT NULL DEFAULT '',
+  right_image_id VARCHAR(128) NOT NULL DEFAULT '',
+  similarity DECIMAL(9,6) NULL,
+  verdict VARCHAR(32) NOT NULL DEFAULT '',
+  bar DECIMAL(9,6) NULL,
+  decided_by VARCHAR(16) NOT NULL DEFAULT '',
+  band VARCHAR(32) NOT NULL DEFAULT '',
+  band_bar DECIMAL(9,6) NULL,
+  same_threshold DECIMAL(9,6) NULL,
+  place_threshold DECIMAL(9,6) NULL,
+  close_threshold DECIMAL(9,6) NULL,
+  left_visit_date VARCHAR(32) NOT NULL DEFAULT '',
+  right_visit_date VARCHAR(32) NOT NULL DEFAULT '',
+  left_post_user VARCHAR(64) NOT NULL DEFAULT '',
+  right_post_user VARCHAR(64) NOT NULL DEFAULT '',
+  left_dealer_id VARCHAR(64) NOT NULL DEFAULT '',
+  right_dealer_id VARCHAR(64) NOT NULL DEFAULT '',
+  distance_m DECIMAL(12,3) NULL,
+  days_apart BIGINT NULL,
+  elapsed_ms DECIMAL(12,3) NULL,
+  cost_usd DECIMAL(16,8) NOT NULL DEFAULT 0,
+  method VARCHAR(128) NOT NULL DEFAULT '',
+  message VARCHAR(1024) NOT NULL DEFAULT '',
+  judged SMALLINT NULL,
+  judge_unavailable TEXT NOT NULL DEFAULT '',
+  judge_model VARCHAR(128) NOT NULL DEFAULT '',
+  judge_cost_usd DECIMAL(16,8) NULL,
+  judge_elapsed_ms DECIMAL(12,3) NULL,
+  judge_tokens BIGINT NULL,
+  judge_truncated SMALLINT NULL,
+  judge_gaps TEXT NOT NULL DEFAULT '',
+  judge_images_sent BIGINT NULL,
+  judge_neighbours BIGINT NULL,
+  quality_left TEXT NOT NULL DEFAULT '',
+  quality_right TEXT NOT NULL DEFAULT '',
+  quality_note TEXT NOT NULL DEFAULT '',
+  same_site TEXT NOT NULL DEFAULT '',
+  pair TEXT NOT NULL DEFAULT '',
+  pair_reason TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT '',
+  stage_basis TEXT NOT NULL DEFAULT '',
+  stage_confidence DECIMAL(16,8) NULL,
+  indicators TEXT NOT NULL DEFAULT '',
+  progress TEXT NOT NULL DEFAULT '',
+  progress_note TEXT NOT NULL DEFAULT '',
+  floor_level BIGINT NULL,
+  floor_level_note TEXT NOT NULL DEFAULT '',
+  structural_observations TEXT NOT NULL DEFAULT '',
+  safety_compliance TEXT NOT NULL DEFAULT '',
+  ppe TEXT NOT NULL DEFAULT '',
+  ppe_note TEXT NOT NULL DEFAULT '',
+  safety_observations TEXT NOT NULL DEFAULT '',
+  site_activity TEXT NOT NULL DEFAULT '',
+  workers_visible BIGINT NULL,
+  activity_note TEXT NOT NULL DEFAULT '',
+  fraud TEXT NOT NULL DEFAULT '',
+  fraud_confidence DECIMAL(16,8) NULL,
+  fraud_kind TEXT NOT NULL DEFAULT '',
+  fraud_reasons TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  reviewer VARCHAR(64) NOT NULL DEFAULT '',
+  note VARCHAR(1024) NOT NULL DEFAULT '',
+  PRIMARY KEY (comparison_id)
+);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_compared_at ON image_comparisons (compared_at);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_verdict ON image_comparisons (verdict);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_dealer_id ON image_comparisons (dealer_id);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_fraud ON image_comparisons (fraud);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_stage ON image_comparisons (stage);
+
+-- --------------------------------------------------------------------------
+-- auto_watcher_runs -- one row per upload the watcher picked up
+--
+-- The auto watcher polls `dealerhistory` for new visit selfies and runs each one
+-- through the Side by side pipeline without anybody asking: the circle round the
+-- photograph, an ingest of whatever the corpus is missing from it, a comparison
+-- against each neighbour, and a model judgement on each pair.
+--
+-- THE VERDICTS ARE NOT HERE. Every pair it judges is written to
+-- `image_comparisons` above, through the same function the manual screen uses,
+-- with `reviewer = 'auto'`. A second table of watcher verdicts would be a second
+-- answer to one question and the Verdict screen would show one of them.
+--
+-- What this holds is the thing with no other home: what happened to ONE UPLOAD.
+-- `comparison_ids` is the join back to the verdicts, and `worst_verdict` /
+-- `worst_fraud` / `top_similarity` are a summary of them copied here so a
+-- worklist can be ordered and filtered without reading every verdict of every
+-- upload back first. A summary, never the only copy.
+--
+-- Keyed on `dh_id` -- `dealerhistory`'s own primary key, already unique and
+-- already an integer, so there is nothing to hash. Re-processing an upload
+-- replaces its row, which is the rule `image_comparisons` follows on a
+-- re-compared pair and is right for the same reason.
+--
+-- THE COUNTS ARE NULLABLE AND THAT IS LOAD BEARING. A run that failed before it
+-- read the circle counted nothing, and 0 in `in_radius` would read as "looked,
+-- and found none" -- a different and much stronger claim. `status` separates
+-- them: `done` means the pipeline ran to the end WHATEVER it concluded,
+-- `no_circle` means the visit had no GPS fix or nothing is filed near it,
+-- `stopped` means the cost ceiling stopped it partway, `failed` has an `error`.
+--
+-- A row is written for every upload including the ones that failed, because an
+-- upload with no verdict leaves nothing in `image_comparisons` to look for --
+-- without a row here a failure is indistinguishable from an upload never seen.
+--
+-- Written by app/core/auto_watch_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS auto_watcher_runs (
+  -- which upload
+  dh_id             BIGINT          NOT NULL,
+  source_url        VARCHAR(2048)   NOT NULL DEFAULT '',
+  dealer_id         VARCHAR(64)     NOT NULL DEFAULT '',
+  post_user         VARCHAR(64)     NOT NULL DEFAULT '',
+  visit_date        VARCHAR(32)     NOT NULL DEFAULT '',
+  entry_timestamp   VARCHAR(32)     NOT NULL DEFAULT '',
+  latitude          DECIMAL(12,8)   NULL,
+  longitude         DECIMAL(12,8)   NULL,
+  location          TEXT            NOT NULL DEFAULT '',
+
+  -- what the watcher did about it
+  detected_at       TIMESTAMP       NULL,
+  processed_at      TIMESTAMP       NULL,
+  status            VARCHAR(32)     NOT NULL DEFAULT '',
+  radius_m          DECIMAL(14,3)   NULL,
+  in_radius         BIGINT          NULL,
+  already_indexed   BIGINT          NULL,
+  embedded          BIGINT          NULL,
+  -- Links the circle had no vector for that turned out, once downloaded, to be a
+  -- photograph the corpus already holds under another link. `image_id` is a hash
+  -- of the bytes, so this is the same picture filed twice -- the finding the
+  -- service exists for. Held apart from `embedded` because nothing was bought.
+  embed_reused      BIGINT          NULL,
+  embed_failed      BIGINT          NULL,
+  embed_skipped     BIGINT          NULL,
+
+  -- what it concluded
+  -- How many photographs were picked to set this upload against, four ways: the
+  -- account's own visits, its visits closest in time, the circle, and the closest
+  -- matches in the whole corpus. ONE judgement covers all of them, so this is the
+  -- number the bill scales with -- up to about 700 tokens of prompt each.
+  candidates        BIGINT          NULL,
+  compared          BIGINT          NULL,
+  judged            BIGINT          NULL,
+  flagged           BIGINT          NULL,
+  comparison_ids    TEXT            NOT NULL DEFAULT '',
+  worst_verdict     VARCHAR(32)     NOT NULL DEFAULT '',
+  worst_fraud       VARCHAR(32)     NOT NULL DEFAULT '',
+  top_similarity    DECIMAL(9,6)    NULL,
+  stage             VARCHAR(255)    NOT NULL DEFAULT '',
+  cost_usd          DECIMAL(16,8)   NOT NULL DEFAULT 0,
+  elapsed_ms        DECIMAL(14,3)   NULL,
+  message           TEXT            NOT NULL DEFAULT '',
+  error             TEXT            NOT NULL DEFAULT '',
+  PRIMARY KEY (dh_id)
+);
+CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_detected_at ON auto_watcher_runs (detected_at);
+CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_dealer_id ON auto_watcher_runs (dealer_id);
+CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_worst_fraud ON auto_watcher_runs (worst_fraud);
+CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_status ON auto_watcher_runs (status);
+
+-- --------------------------------------------------------------------------
+-- image_vectors -- the local copy of every embedding
+--
+-- Pinecone holds the corpus the service searches; this holds the same vectors
+-- so that corpus survives the index being deleted or the account lapsing.
+-- Re-embedding 59,000 images instead costs about $167 at the measured
+-- $0.002828 an image, which is the whole reason this table exists.
+--
+-- Keyed by (namespace, doc_id), because the image namespace and the scene
+-- namespace both hold a vector for the same image_id and they are different
+-- vectors. The default namespace is the empty string, not NULL, so that the
+-- primary key can actually compare it.
+--
+-- `embedding` is the vector as little-endian float32 -- 6,144 bytes at
+-- EMBEDDING_DIMENSION=1536, so 59,000 images are ~350 MiB per namespace.
+-- BYTEA and not pgvector: the extension is not installed on this server, and
+-- app/core/vector_store_pg.py searches by exact scan instead. Installing
+-- pgvector later is an ALTER TABLE, not a re-ingest -- the bytes decode to the
+-- same numbers either way.
+--
+-- Written by app/core/vector_store_pg.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_vectors (
+  namespace       VARCHAR(64)     NOT NULL DEFAULT '',
+  doc_id          VARCHAR(128)    NOT NULL,
+  dimension       BIGINT          NOT NULL DEFAULT 0,
+  embedding       BYTEA           NOT NULL,
+  metadata_json   TEXT            NULL,
+  updated_at      TIMESTAMP       NULL,
+  PRIMARY KEY (namespace, doc_id)
+);
+CREATE INDEX IF NOT EXISTS image_vectors_idx_doc_id ON image_vectors (doc_id);
+CREATE INDEX IF NOT EXISTS image_vectors_idx_updated_at ON image_vectors (updated_at);
 
 -- --------------------------------------------------------------------------
 -- Backfill from the existing CSVs (optional)
@@ -267,7 +515,7 @@ CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 --     ingested_at = EXCLUDED.ingested_at, status = EXCLUDED.status,
 --     message = EXCLUDED.message, mime_type = EXCLUDED.mime_type,
 --     content_sha256 = EXCLUDED.content_sha256, size_bytes = EXCLUDED.size_bytes,
---     vector_indexed = EXCLUDED.vector_indexed, scene_indexed = EXCLUDED.scene_indexed,
+--     vector_indexed = EXCLUDED.vector_indexed,
 --     dimensions = EXCLUDED.dimensions, total_tokens = EXCLUDED.total_tokens,
 --     cost_usd = EXCLUDED.cost_usd, metadata_json = EXCLUDED.metadata_json;
 
@@ -296,7 +544,7 @@ CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 --     for c in SCENE_COLUMNS))"
 
 -- CREATE TEMP TABLE scenes_in (LIKE image_scenes);
--- ALTER TABLE scenes_in ALTER COLUMN scene_indexed TYPE text;   -- and each other flag
+-- ALTER TABLE scenes_in ALTER COLUMN scene_truncated TYPE text;   -- and each other flag
 -- \copy scenes_in FROM 'image_data/scenes.csv' WITH (FORMAT csv, HEADER true)
 -- INSERT INTO image_scenes
 --   SELECT <the generated column list> FROM (
@@ -318,6 +566,44 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- schema and why it ends up owning them here without a SET ROLE.
 
 -- --------------------------------------------------------------------------
+-- Retiring the scene vectors
+--
+-- The scene descriptions used to be embedded as a second vector each, in their
+-- own Pinecone namespace, and five columns across these three tables described
+-- that vector or the tokens it cost. Nothing embeds text any more -- the image
+-- is the only thing that goes to `embedContent` -- so the columns are gone from
+-- the CREATE TABLE statements above and from the code that writes them.
+--
+-- A database created from THIS file already has the right shape and needs none
+-- of what follows. Run these five statements once against a database created
+-- from an earlier copy of it, which still has the columns. They are safe to run
+-- twice: IF EXISTS makes a second run a notice rather than an error.
+--
+-- This DISCARDS DATA and is not reversible. `scene_embed_tokens` holds the real
+-- per-image token counts of every ingest run so far, and dropping the column
+-- drops them -- so `image_scenes.total_tokens` keeps summing to the historical
+-- figure while the line that explains part of it is no longer there. Export the
+-- column first if the breakdown matters:
+--
+--     \copy (SELECT image_id, scene_embed_tokens FROM image_scenes)
+--       TO 'image_data/scene_embed_tokens.csv' WITH (FORMAT csv, HEADER true)
+--
+-- Leaving the columns in place is also a valid answer: nothing writes or reads
+-- them any more, and every one either is nullable or carries a default, so an
+-- INSERT that omits them succeeds. They are then dead weight that a reader of
+-- the schema has to be told about, which is the only reason to drop them.
+--
+-- The Pinecone side is not SQL. `python -m scripts.drop_scene_vectors` empties
+-- the retired namespace and the mirrored rows that shadow it.
+-- --------------------------------------------------------------------------
+
+-- ALTER TABLE image_urls   DROP COLUMN IF EXISTS scene_indexed;
+-- ALTER TABLE image_matches DROP COLUMN IF EXISTS scene_score;
+-- ALTER TABLE image_scenes DROP COLUMN IF EXISTS scene_vector_id;
+-- ALTER TABLE image_scenes DROP COLUMN IF EXISTS scene_indexed;
+-- ALTER TABLE image_scenes DROP COLUMN IF EXISTS scene_embed_tokens;
+
+-- --------------------------------------------------------------------------
 -- Verify
 -- --------------------------------------------------------------------------
 
@@ -328,3 +614,4 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 SELECT COUNT(*) AS image_urls_rows FROM image_urls;
 SELECT COUNT(*) AS image_matches_rows FROM image_matches;
 SELECT COUNT(*) AS image_scenes_rows FROM image_scenes;
+SELECT COUNT(*) AS auto_watcher_runs_rows FROM auto_watcher_runs;

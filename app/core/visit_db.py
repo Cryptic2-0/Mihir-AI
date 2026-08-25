@@ -1,4 +1,4 @@
-"""The visit database, read one column wide.
+"""The visit database: the selfie links, and the visits they belong to.
 
 The corpus this service indexes is the selfie a field user takes when they log
 a dealer visit. Those photographs live in S3 and the links to them live in one
@@ -7,18 +7,27 @@ reached the pipeline by way of a CSV export (`test data/Visit images 1.csv`);
 this module is the direct connection that replaces it, so a run indexes what
 the database holds *now* rather than what somebody exported in July.
 
-**One column, and only one.** The same row carries `latitude`, `longitude`,
-`dealer_id`, `post_user` and `entry_timestamp`, and none of them are selected.
-That is a deliberate boundary, not an oversight: the pipeline's job is to read
-the picture, and everything it needs is in the picture.
+**Ingestion still reads one column, and only one.** `latest_urls` selects
+`selfieimage_s3` and nothing else. The pipeline's job is to read the picture,
+and everything it needs is in the picture.
 
-Two of those columns are *named*, in ORDER BY and in WHERE: `db_order_column`
-so that "the latest 20 images" means something and so a run can be narrowed to
-a date window, and `db_user_column` so it can be narrowed to one field user.
-Naming a column in a predicate is not the same as selecting it -- the caller
-supplies the value and the database answers with links, so neither column's
-contents ever cross into this process. The boundary that matters is what comes
-back, and what comes back is still one column of URLs.
+**A match reads the whole visit.** `details_for_urls` is the second read, and it
+exists because a similarity score on its own is not a finding. Two photographs
+scoring 0.97 is either the same visit photographed once and logged twice, or one
+photograph reused across two visits three weeks and forty kilometres apart --
+and those are a filing error and a fraud respectively. The row already holds
+what separates them: `date`, `entry_timestamp`, `latitude`, `longitude`,
+`dealer_id`, `post_user` and `location`. So the match asks for them, keyed by
+the link it already has.
+
+It is a read of the same table by the same SELECT-only account, and it is
+bounded twice over. `db_detail_max_urls` caps the IN list, so no one request can
+turn into an unbounded clause; and every answer is cached, because
+`selfieimage_s3` carries no index and each lookup is therefore a ~4s full scan of
+somebody else's production MySQL. A visit row is written once and does not
+change, so scanning the table again for the same link is pure waste -- and it is
+waste paid in load on a database that is not ours. Nothing is written back, in
+either direction.
 
 **Read-only by construction, at three layers.** The account holds `SELECT` on
 this one table and nothing else, so a write cannot succeed even if one were
@@ -34,8 +43,10 @@ Pinecone; a connection held open across that would be dropped by the server's
 """
 import logging
 import re
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import get_settings
 
@@ -44,6 +55,14 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "VisitDatabaseError",
     "VisitDatabase",
+    "VisitDetail",
+    "DealerOption",
+    "DealerProfile",
+    "DealerType",
+    "MASTER_PROFILE_COLUMNS",
+    "declared_running_sites",
+    "median_fix",
+    "parse_remarks",
     "window_date",
     "get_visit_db",
     "reset_visit_db",
@@ -84,8 +103,338 @@ def window_date(value, field: str) -> date:
         raise VisitDatabaseError(f"{field} must be a date as YYYY-MM-DD; got {value!r}") from None
 
 
+def _to_float(value: Any) -> Optional[float]:
+    """A coordinate as a number, or None.
+
+    `latitude` and `longitude` are `varchar(25)` in this table, so every one of
+    them arrives as text and some of them are not numbers at all -- blank, "0",
+    "null", whatever the handset wrote when it had no fix. A row that will not
+    parse has no location, which is a fact about the visit and not an error.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    # 0,0 is in the Gulf of Guinea. It is what a device with no fix writes, and
+    # taken literally it puts thousands of Indian site visits on one spot off
+    # west Africa -- every pair of them a few metres apart.
+    if number == 0.0:
+        return None
+    return number
+
+
+def _to_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _to_int(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+# --- the remarks column ------------------------------------------------------
+#
+# `dealerhistory.remarks` is not prose. The CRM app writes a form's answers into
+# it as HTML wrapping `Key(Value)` pairs:
+#
+#   <b>Discussion:&nbsp;</b>No Of Running Sites(3), Others Discussion(Quality
+#   Rate Services ...), Probable Date Of Activation(24-09-2026)<br>
+#   <b>Action Plan:&nbsp;</b>Others Plan(follow up)
+#
+# Measured over the 20,000 most recent visits that carry a selfie, 37 distinct
+# keys appear. Two matter to this service and both are *reported* figures a field
+# user typed, which is what makes them worth reading: they can be set against
+# what the photographs show.
+#
+#   No Of Running Sites(N)   5,562 rows -- how many sites the account has going
+#   Progress Stage(...)      5,423 rows -- Visited, Order Placed, KYC Done,
+#                            Converted. This is the SALES funnel, not
+#                            construction. Never confuse the two: a site at
+#                            `Progress Stage(Converted)` has sold steel, not
+#                            finished a roof.
+_HTML_TAG = re.compile(r"<[^>]+>")
+_REMARK_PAIR = re.compile(r"([A-Za-z][A-Za-z0-9 /&'\.\-]{2,60}?)\(([^()]{0,200})\)")
+
+
+def parse_remarks(remarks: Optional[str]) -> Dict[str, str]:
+    """The `Key(Value)` pairs in one visit's remarks, keys as written.
+
+    Tags are stripped and `&nbsp;` folded to a space before matching, because
+    the keys sit immediately after a `</b>` and would otherwise carry it. A key
+    written twice keeps the first value: the form does not repeat a field, so a
+    repeat is a user typing a bracket inside free text, and the earlier pair is
+    the one the form wrote.
+
+    Returns an empty dict for prose, for blank, and for a remark whose brackets
+    do not pair up. Nothing here raises -- this is one optional column of a
+    row that is already being read for something else.
+    """
+    if not remarks:
+        return {}
+    text = _HTML_TAG.sub(" ", str(remarks)).replace("&nbsp;", " ")
+    found: Dict[str, str] = {}
+    for key, value in _REMARK_PAIR.findall(text):
+        name = " ".join(key.split())
+        if name and name not in found:
+            found[name] = " ".join(value.split())
+    return found
+
+
+def declared_running_sites(remarks: Optional[str]) -> Optional[int]:
+    """`No Of Running Sites(3)` as the number 3, or None if it was not asked.
+
+    None and 0 are different answers and both occur: the field is absent on
+    three visits in four, and a user who answered `0` said the account has no
+    site running. Values are written `3` and also `04`, so the leading zero is
+    parsed rather than matched.
+    """
+    value = parse_remarks(remarks).get("No Of Running Sites")
+    if value is None:
+        return None
+    number = _to_int(value)
+    return number if number is not None and number >= 0 else None
+
+
+def median_fix(details: Iterable["VisitDetail"]) -> Optional[Tuple[float, float]]:
+    """The middle of a dealer's visits, as (latitude, longitude), or None.
+
+    The median of each coordinate, taken independently -- not the mean, and the
+    difference is the whole reason this function exists. A dealer's visits are
+    logged by handsets, and a handset with a poor fix writes a coordinate tens
+    of kilometres out. One of those drags a mean across the district and the
+    circle drawn around it contains nothing; the median ignores it, and keeps
+    ignoring it until half the fixes are wrong.
+
+    Taken per axis rather than as a geometric median: this is a centre for a
+    radius of a few hundred metres over visits to one shop, where the two
+    coincide to well inside the radius, and the geometric median is an iterative
+    solve for no gain at that scale.
+
+    None when no visit carries a usable fix, which is a real state -- a dealer
+    whose visits were all logged without GPS has no location to search around,
+    and inventing one would draw a circle in the Gulf of Guinea.
+    """
+    fixes = [(d.latitude, d.longitude) for d in details if d.has_fix]
+    if not fixes:
+        return None
+    latitudes = sorted(float(lat) for lat, _ in fixes)
+    longitudes = sorted(float(lon) for _, lon in fixes)
+    return _median(latitudes), _median(longitudes)
+
+
+def _median(values: List[float]) -> float:
+    """The middle of a sorted list; the mean of the middle two when even."""
+    middle = len(values) // 2
+    if len(values) % 2:
+        return values[middle]
+    return (values[middle - 1] + values[middle]) / 2.0
+
+
+@dataclass
+class VisitDetail:
+    """The visit a selfie link belongs to.
+
+    One row of `dealerhistory`, narrowed to the columns that say *when and where*
+    -- which is what turns a similarity score into a finding. Every field is
+    optional because every one of them is optional in the source: a visit logged
+    without a GPS fix is a real row, and reporting it as an error rather than as
+    a visit with no location would drop it from the answer.
+    """
+
+    source_url: str
+    visit_date: Optional[str] = None
+    entry_timestamp: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    dealer_id: Optional[str] = None
+    post_user: Optional[str] = None
+    location: Optional[str] = None
+    # --- filled in only by `site_visits` ------------------------------------
+    #
+    # The four below are read by the progress reader and by nothing else, and
+    # they default to None so every existing construction of this class -- the
+    # match path, the area search, every test fixture -- is unchanged. A None
+    # here means "this row was read by a query that did not ask for the
+    # column", which is why `selfie_status` is not defaulted to 0: 0 is a real
+    # value of that column and means Pending.
+    dh_id: Optional[int] = None
+    visit_call: Optional[str] = None
+    selfie_status: Optional[int] = None
+    remarks: Optional[str] = None
+
+    @property
+    def has_fix(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
+
+    @property
+    def selfie_rejected(self) -> bool:
+        """Whether a reviewer in the CRM has already thrown this selfie out.
+
+        `selfie_status` is documented in the column comment as 1-approved,
+        2-Rejected, 0-Pending, and 677,912 of the 3.17M rows are Rejected. That
+        is the CRM's own judgement on the photograph, made by a person, and it
+        is a better reason to keep an image out of a progress reading than
+        anything this service could infer -- so `site_progress` gives a
+        rejected selfie no weight.
+        """
+        return self.selfie_status == 2
+
+    @property
+    def declared_running_sites(self) -> Optional[int]:
+        """`No Of Running Sites(N)` off this visit's remarks, or None."""
+        return declared_running_sites(self.remarks)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "source_url": self.source_url,
+            "visit_date": self.visit_date,
+            "entry_timestamp": self.entry_timestamp,
+            "latitude": self.latitude,
+            "longitude": self.longitude,
+            "dealer_id": self.dealer_id,
+            "post_user": self.post_user,
+            "location": self.location,
+        }
+
+
+@dataclass
+class DealerType:
+    """One row of `account_type_tbl`: what a dealer *is*, and how many are it.
+
+    Dealer, Sub Dealer, Mason/Contractor, IHB Owner, Petty Contractor, Engineer,
+    Distributor. Not `dealer_master.dealer_type`, which is the account's
+    standing -- Active, Dormant, Rejected -- rather than its kind.
+    """
+
+    account_type_id: int
+    account_title: str
+    short_name: Optional[str] = None
+    dealers: int = 0
+
+
+@dataclass
+class DealerOption:
+    """One dealer of a chosen type, offered as something to search around."""
+
+    dealer_id: str
+    dealer_name: Optional[str] = None
+    dealer_code: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "dealer_id": self.dealer_id,
+            "dealer_name": self.dealer_name,
+            "dealer_code": self.dealer_code,
+        }
+
+
+# The `dealer_master` columns the progress and brand readers need beyond the
+# four already configurable as DB_MASTER_*. They are literals rather than
+# settings on purpose, and the reason is worth stating: a setting exists so a
+# deployment against a differently-named column can be made to work, and there
+# is exactly one of this database. Twelve settings nobody will ever change are
+# twelve more ways for a typo to become a runtime SQL error. They still go
+# through `_identifier` before being interpolated, so the guard that makes the
+# configurable names safe covers these too.
+#
+# `latitude`/`longitude` here are the dealer's *registered* position -- where
+# the account says it is -- which is a different fact from the handset fix on a
+# visit. 318,642 of 565,689 rows carry one. For an IHB OWNER, the largest
+# account type at 351,080 rows, that registered position is the house being
+# built, which is the closest thing this database has to a site address.
+MASTER_PROFILE_COLUMNS: Tuple[str, ...] = (
+    "dealer_type",
+    "latitude",
+    "longitude",
+    "location",
+    "area",
+    "city",
+    "pin_no",
+    "state_id",
+    "region",
+    "other_brand",
+    "steel_req",
+    "d_status",
+)
+
+
+@dataclass
+class DealerProfile:
+    """What `dealer_master` says about one account.
+
+    The half of a site's identity that `dealerhistory` cannot supply. Two fields
+    earn their place beyond the name:
+
+      * `account_type_id` -- 10 is IHB OWNER, 4 is Mason/Contractor, 1 is
+        Dealer. It is what says whether a construction timeline is even the
+        right question: an IHB owner is one house being built, a mason works
+        many sites at once, and a dealer is a shop.
+      * `other_brand` -- the brand a field user recorded that this account says
+        it carries: 1,535 rows of `TATA`, 831 of `Kamdhenu`. It is a *declared*
+        answer, and setting it against the brands read off the photographs is a
+        comparison neither source can make alone.
+    """
+
+    dealer_id: str
+    dealer_name: Optional[str] = None
+    dealer_code: Optional[str] = None
+    account_type_id: Optional[int] = None
+    account_title: Optional[str] = None
+    dealer_type: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location: Optional[str] = None
+    area: Optional[str] = None
+    city: Optional[str] = None
+    pin_no: Optional[str] = None
+    state_id: Optional[int] = None
+    region: Optional[int] = None
+    other_brand: Optional[str] = None
+    steel_req: Optional[str] = None
+    d_status: Optional[int] = None
+
+    @property
+    def has_fix(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
+
+    @property
+    def deleted(self) -> bool:
+        """`d_status` is documented 0 = not deleted, 1 = deleted."""
+        return self.d_status == 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "dealer_id": self.dealer_id,
+            "dealer_name": self.dealer_name,
+            "dealer_code": self.dealer_code,
+            "account_type_id": self.account_type_id,
+            "account_title": self.account_title,
+            "dealer_type": self.dealer_type,
+            "latitude": self.latitude,
+            "longitude": self.longitude,
+            "location": self.location,
+            "area": self.area,
+            "city": self.city,
+            "pin_no": self.pin_no,
+            "state_id": self.state_id,
+            "region": self.region,
+            "other_brand": self.other_brand,
+            "steel_req": self.steel_req,
+            "deleted": self.deleted,
+        }
+
+
 class VisitDatabase:
-    """Reads selfie URLs out of the visit table. Nothing else, in either direction."""
+    """Reads the visit table. Never writes it, by construction."""
 
     def __init__(self, settings=None):
         self.settings = settings or get_settings()
@@ -98,9 +447,67 @@ class VisitDatabase:
         self.url_column = _identifier(self.settings.db_url_column, "DB_URL_COLUMN")
         self.order_column = _identifier(self.settings.db_order_column, "DB_ORDER_COLUMN")
         self.user_column = _identifier(self.settings.db_user_column, "DB_USER_COLUMN")
+        self.lat_column = _identifier(self.settings.db_lat_column, "DB_LAT_COLUMN")
+        self.lon_column = _identifier(self.settings.db_lon_column, "DB_LON_COLUMN")
+        self.date_column = _identifier(self.settings.db_date_column, "DB_DATE_COLUMN")
+        self.dealer_column = _identifier(self.settings.db_dealer_column, "DB_DEALER_COLUMN")
+        self.location_column = _identifier(self.settings.db_location_column, "DB_LOCATION_COLUMN")
         self.database = _identifier(self.settings.db_name, "DB_NAME")
+        self.master_table = _identifier(self.settings.db_master_table, "DB_MASTER_TABLE")
+        self.master_dealer_column = _identifier(
+            self.settings.db_master_dealer_column, "DB_MASTER_DEALER_COLUMN"
+        )
+        self.master_name_column = _identifier(
+            self.settings.db_master_name_column, "DB_MASTER_NAME_COLUMN"
+        )
+        self.master_code_column = _identifier(
+            self.settings.db_master_code_column, "DB_MASTER_CODE_COLUMN"
+        )
+        self.master_account_type_column = _identifier(
+            self.settings.db_master_account_type_column, "DB_MASTER_ACCOUNT_TYPE_COLUMN"
+        )
+        self.account_type_table = _identifier(
+            self.settings.db_account_type_table, "DB_ACCOUNT_TYPE_TABLE"
+        )
+        self.account_type_id_column = _identifier(
+            self.settings.db_account_type_id_column, "DB_ACCOUNT_TYPE_ID_COLUMN"
+        )
+        self.account_type_title_column = _identifier(
+            self.settings.db_account_type_title_column, "DB_ACCOUNT_TYPE_TITLE_COLUMN"
+        )
+        self.account_type_short_column = _identifier(
+            self.settings.db_account_type_short_column, "DB_ACCOUNT_TYPE_SHORT_COLUMN"
+        )
+        # Parsed at construction rather than per query, so a malformed
+        # DB_MIN_DATE is a startup failure and not a window that quietly
+        # matches everything.
+        floor = str(getattr(self.settings, "db_min_date", "") or "").strip()
+        self.min_date: Optional[date] = window_date(floor, "DB_MIN_DATE") if floor else None
+        # link -> the visit, or None for "asked, and there is no row". Insertion
+        # ordered, so eviction is oldest-first. See `details_for_urls`.
+        self._cache: "OrderedDict[str, Optional[VisitDetail]]" = OrderedDict()
 
     # --- the window ----------------------------------------------------------
+
+    def _floor(self, alias: str = "") -> Tuple[List[str], List[Any]]:
+        """The clause that keeps every selection at or after `DB_MIN_DATE`.
+
+        Held in one place and added by each of the reads below, so a new read
+        cannot forget it: the floor is a property of what this service is
+        allowed to look at, not of the ingest window that happens to name a
+        date. `dealerhistory` reaches back to 2022 and those rows are a
+        different corpus -- other handsets, other app versions, and links S3
+        no longer serves -- so they are excluded in SQL rather than left to
+        whoever fills in a date field.
+
+        `details_for_urls` deliberately does not use it. That one is a lookup
+        of links already chosen; filtering it would strip the date and distance
+        off a match rather than narrow anything.
+        """
+        if self.min_date is None:
+            return [], []
+        prefix = f"{alias}." if alias else ""
+        return [f"{prefix}`{self.order_column}` >= %s"], [self.min_date]
 
     def _window(
         self,
@@ -120,13 +527,22 @@ class VisitDatabase:
         order column is a DATE or a DATETIME. `BETWEEN` on a DATETIME silently
         drops everything after midnight on the closing day, which for a table
         of timestamps means losing almost all of it.
+
+        `DB_MIN_DATE` is the floor under all of it. A `date_from` below it is
+        *raised* to it rather than refused, because the reviewer asked for
+        "everything from here" and the honest answer is everything this service
+        looks at from here; a `date_to` below it leaves a window that matches
+        nothing, which is also the truth.
         """
         clauses = [f"`{self.url_column}` IS NOT NULL", f"`{self.url_column}` <> ''"]
         params: List[Any] = []
 
-        if date_from:
+        start = window_date(date_from, "date_from") if date_from else None
+        if self.min_date is not None and (start is None or start < self.min_date):
+            start = self.min_date
+        if start is not None:
             clauses.append(f"`{self.order_column}` >= %s")
-            params.append(window_date(date_from, "date_from"))
+            params.append(start)
         if date_to:
             clauses.append(f"`{self.order_column}` < %s")
             params.append(window_date(date_to, "date_to") + timedelta(days=1))
@@ -231,6 +647,708 @@ class VisitDatabase:
         sql = f"SELECT COUNT(*) FROM `{self.table}` WHERE {where}"
         rows = self._select(sql, tuple(params))
         return int(rows[0][0]) if rows else 0
+
+    def details_for_urls(self, urls: Iterable[str]) -> Dict[str, VisitDetail]:
+        """The visit behind each link, keyed by the link.
+
+        One `IN (...)` rather than one query per URL: a match asks about its
+        query link and every candidate at once, and against a remote MySQL the
+        round trip dominates -- twenty-one lookups would be twenty-one of them
+        for one screen.
+
+        **Cached, and that is not an optimisation.** `selfieimage_s3` carries no
+        index, so this query is a full scan of 3.3M rows -- about four seconds,
+        and four seconds of load on the CRM's production MySQL, which is not our
+        database to hammer. Uncached, every press of the button on the Match
+        screen would scan the table again to re-read rows that have not changed:
+        a visit is written once when the field user logs it, and the date and
+        coordinates of a visit that happened last March are not going to move.
+        So a link is looked up once per process and remembered, and a screen
+        being worked through candidate by candidate scans once rather than once
+        per click.
+
+        A miss is remembered too, as `None`. "This link has no row in
+        `dealerhistory`" is a stable answer as well, and not caching it would
+        mean every ingested-from-elsewhere image re-scanned the table forever --
+        which is the expensive case, not the cheap one.
+
+        Keyed by the *exact* string given, which is the same notion of "one link"
+        the URL log is keyed by and `_same_link` compares on, so all three agree
+        about what a duplicate URL is.
+
+        The list of links still to be *fetched* is capped at
+        `db_detail_max_urls`. Beyond that the extra ones are dropped rather than
+        the query refused: the distance is supporting evidence on a screen that
+        is already showing the match, and losing it on candidate 65 is not a
+        reason to fail the request.
+        """
+        wanted: List[str] = []
+        answer: Dict[str, VisitDetail] = {}
+        seen = set()
+        for url in urls:
+            link = (url or "").strip()
+            if not link or link in seen:
+                continue
+            seen.add(link)
+            if link in self._cache:
+                cached = self._cache[link]
+                if cached is not None:
+                    answer[link] = cached
+                continue
+            wanted.append(link)
+
+        cap = int(self.settings.db_detail_max_urls)
+        if cap > 0 and len(wanted) > cap:
+            logger.info(
+                "Looking up %d of %d uncached link(s) in %s; DB_DETAIL_MAX_URLS is %d",
+                cap, len(wanted), self.table, cap,
+            )
+            wanted = wanted[:cap]
+        if not wanted:
+            return answer
+
+        columns = (
+            self.url_column,
+            self.date_column,
+            self.order_column,
+            self.lat_column,
+            self.lon_column,
+            self.dealer_column,
+            self.user_column,
+            self.location_column,
+        )
+        selected = ", ".join(f"`{name}`" for name in columns)
+        placeholders = ", ".join(["%s"] * len(wanted))
+        sql = (
+            f"SELECT {selected} FROM `{self.table}` "
+            f"WHERE `{self.url_column}` IN ({placeholders})"
+        )
+        rows = self._select(sql, tuple(wanted))
+
+        found: Dict[str, VisitDetail] = {}
+        for row in rows:
+            link = _to_text(row[0])
+            if not link:
+                continue
+            detail = VisitDetail(
+                source_url=link,
+                visit_date=_to_text(row[1]),
+                entry_timestamp=_to_text(row[2]),
+                latitude=_to_float(row[3]),
+                longitude=_to_float(row[4]),
+                dealer_id=_to_text(row[5]),
+                post_user=_to_text(row[6]),
+                location=_to_text(row[7]),
+            )
+            # The same link can appear on more than one visit row. Whichever has
+            # a fix wins, because a distance is the thing being asked for and a
+            # row without one answers nothing; otherwise the first is kept, so
+            # the result does not depend on the order the server returned.
+            existing = found.get(link)
+            if existing is None or (detail.has_fix and not existing.has_fix):
+                found[link] = detail
+
+        # Every link that was asked for, including the ones with no row -- see the
+        # docstring on why a miss is worth remembering.
+        for link in wanted:
+            self._remember(link, found.get(link))
+        answer.update(found)
+        return answer
+
+    def fixes_for_dealer(self, dealer_id: str, limit: int = 0) -> List[VisitDetail]:
+        """Every visit logged against one dealer that carries a link.
+
+        The first half of the area search: a dealer number is not a place, and
+        this is what turns it into one -- the visits filed under it, each with
+        whatever coordinates the handset recorded. `median_fix` below reduces
+        them to a centre.
+
+        `dealer_id` is unindexed in `dealerhistory` exactly as `selfieimage_s3`
+        is, so this is another full scan of 3.3M rows -- one per area search,
+        taken once at the start, which is the same bargain `details_for_urls`
+        strikes. It is paid whether or not the caller typed in coordinates: a
+        centre is only half of what this returns, and the other half is the
+        dealer's own photographs, which are what the area is scored against and
+        which nothing else can supply.
+
+        Rows with no usable fix come back too. They are visits, they count
+        towards "how many has this dealer had", and dropping them here would
+        make the centre look better attested than it is; `has_fix` separates
+        them and `median_fix` ignores them.
+        """
+        wanted = str(dealer_id or "").strip()
+        if not wanted:
+            raise VisitDatabaseError("Supply a dealer number")
+
+        columns = (
+            self.url_column,
+            self.date_column,
+            self.order_column,
+            self.lat_column,
+            self.lon_column,
+            self.dealer_column,
+            self.user_column,
+            self.location_column,
+        )
+        selected = ", ".join(f"`{name}`" for name in columns)
+        floor_clauses, floor_params = self._floor()
+        sql = (
+            f"SELECT {selected} FROM `{self.table}` "
+            f"WHERE `{self.dealer_column}` = %s "
+            f"AND `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses)
+            + f" ORDER BY `{self.order_column}` DESC"
+        )
+        params: Tuple[Any, ...] = (wanted, *floor_params)
+        if limit and int(limit) > 0:
+            sql += " LIMIT %s"
+            params = params + (int(limit),)
+        return self._details(self._select(sql, params))
+
+    def visits_in_box(
+        self,
+        min_lat: float,
+        max_lat: float,
+        min_lon: float,
+        max_lon: float,
+        limit: int = 0,
+    ) -> List[VisitDetail]:
+        """Every visit whose fix falls inside a latitude/longitude box.
+
+        **The CAST is not optional.** `latitude` and `longitude` are
+        `varchar(25)` in this table, so `latitude BETWEEN 22.4 AND 22.7` is a
+        *string* comparison -- under which '8.9' is greater than '22.1' and a
+        box across a digit boundary silently returns the wrong rows. Casting to
+        `DECIMAL` compares the numbers, which is what a bounding box means.
+
+        The cost of that is an unindexed scan, and it would be one anyway:
+        neither column is indexed, and even if they were, a function on the
+        column would not use it. One ~4s scan per search, and the box is what
+        keeps the *result* small -- a 500m box over India returns a handful of
+        rows out of 3.3M, and it is those the caller then measures exactly.
+
+        A row whose coordinates are not numbers casts to 0 rather than raising,
+        which puts it at 0,0 in the Gulf of Guinea -- outside any box this
+        service is asked about, so it drops out on its own. `_to_float` refuses
+        0,0 a second time when the row is read back.
+        """
+        columns = (
+            self.url_column,
+            self.date_column,
+            self.order_column,
+            self.lat_column,
+            self.lon_column,
+            self.dealer_column,
+            self.user_column,
+            self.location_column,
+        )
+        selected = ", ".join(f"`{name}`" for name in columns)
+        floor_clauses, floor_params = self._floor()
+        sql = (
+            f"SELECT {selected} FROM `{self.table}` "
+            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
+            f"AND CAST(`{self.lat_column}` AS DECIMAL(12,8)) BETWEEN %s AND %s "
+            f"AND CAST(`{self.lon_column}` AS DECIMAL(12,8)) BETWEEN %s AND %s"
+            + "".join(f" AND {clause}" for clause in floor_clauses)
+        )
+        params: Tuple[Any, ...] = (
+            float(min_lat), float(max_lat), float(min_lon), float(max_lon), *floor_params,
+        )
+        if limit and int(limit) > 0:
+            sql += f" ORDER BY `{self.order_column}` DESC LIMIT %s"
+            params = params + (int(limit),)
+        return self._details(self._select(sql, params))
+
+    # --- the visits of one site ----------------------------------------------
+
+    def site_visits(
+        self,
+        dealer_id: str,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        limit: int = 0,
+    ) -> List["VisitDetail"]:
+        """One account's visits, with the four columns a progress reading needs.
+
+        `fixes_for_dealer` above answers the area search and reads eight
+        columns; this reads twelve, and the extra four are the ones that decide
+        whether a photograph should count towards what a site looks like:
+
+          * `selfie_status` -- the CRM's own review of the photograph. 2 is
+            Rejected, and 677,912 rows are. A reviewer already looked at that
+            picture and threw it out; reading it as evidence of a roof would be
+            overruling a person with a vision model.
+          * `remarks` -- the visit form's answers, including
+            `No Of Running Sites(N)`, which is how many sites the account says
+            it has going. A *declared* number, to set beside the photographs.
+          * `dh_id` -- the row's own key, so two visits filed on one date with
+            one link are still two visits.
+          * `visit_call` -- 2,855,092 rows are `Visit`, 242,882 are `Call`, and
+            169,940 are `Account Created`. A phone call has no site photograph
+            worth reading, and this is what lets the caller say so.
+
+        Same unindexed scan as `fixes_for_dealer` -- `dealer_id` *is* indexed on
+        `dealerhistory`, so this is an indexed lookup and the wider column list
+        costs bytes rather than another scan. Ordered newest first, which is the
+        order the timeline is built backwards from.
+
+        Rows with no link come back. A visit logged without a selfie is still a
+        visit, it still dates the account's activity, and dropping it here would
+        make a site look as though nobody had been for a month.
+        """
+        wanted = str(dealer_id or "").strip()
+        if not wanted:
+            raise VisitDatabaseError("Supply a dealer number")
+
+        columns = (
+            self.url_column,
+            self.date_column,
+            self.order_column,
+            self.lat_column,
+            self.lon_column,
+            self.dealer_column,
+            self.user_column,
+            self.location_column,
+            "dh_id",
+            "visit_call",
+            "selfie_status",
+            "remarks",
+        )
+        selected = ", ".join(f"`{_identifier(name, 'column')}`" for name in columns)
+        clauses = [f"`{self.dealer_column}` = %s"]
+        params: List[Any] = [wanted]
+
+        floor_clauses, floor_params = self._floor()
+        clauses += floor_clauses
+        params += floor_params
+
+        # The window narrows on the same column the floor uses, so a request for
+        # "this quarter" cannot reach below DB_MIN_DATE by naming an earlier
+        # date -- `_window` raises a `date_from` to the floor and this does the
+        # same by keeping both clauses.
+        if date_from:
+            start = window_date(date_from, "date_from")
+            if self.min_date is not None and start < self.min_date:
+                start = self.min_date
+            clauses.append(f"`{self.order_column}` >= %s")
+            params.append(start)
+        if date_to:
+            clauses.append(f"`{self.order_column}` < %s")
+            params.append(window_date(date_to, "date_to") + timedelta(days=1))
+
+        sql = (
+            f"SELECT {selected} FROM `{self.table}` "
+            f"WHERE {' AND '.join(clauses)} "
+            f"ORDER BY `{self.order_column}` DESC, `dh_id` DESC"
+        )
+        if limit and int(limit) > 0:
+            sql += " LIMIT %s"
+            params.append(int(limit))
+
+        found: List[VisitDetail] = []
+        for row in self._select(sql, tuple(params)):
+            found.append(
+                VisitDetail(
+                    # A row with no link is kept -- see the docstring -- so the
+                    # empty string stands in rather than the row being dropped.
+                    source_url=_to_text(row[0]) or "",
+                    visit_date=_to_text(row[1]),
+                    entry_timestamp=_to_text(row[2]),
+                    latitude=_to_float(row[3]),
+                    longitude=_to_float(row[4]),
+                    dealer_id=_to_text(row[5]),
+                    post_user=_to_text(row[6]),
+                    location=_to_text(row[7]),
+                    dh_id=_to_int(row[8]),
+                    visit_call=_to_text(row[9]),
+                    selfie_status=_to_int(row[10]),
+                    remarks=_to_text(row[11]),
+                )
+            )
+        return found
+
+    # --- watching for new rows ------------------------------------------------
+
+    def latest_dh_id(self) -> Optional[int]:
+        """The highest `dh_id` currently in the table, or None if it is empty.
+
+        Sets a watermark before the table has ever been polled: without it,
+        watching "from now on" has no *now* to start from.
+        """
+        row = self._select(f"SELECT MAX(`dh_id`) FROM `{self.table}`", ())
+        return _to_int(row[0][0]) if row else None
+
+    def newest_upload(self) -> Tuple[Optional[int], Optional[str]]:
+        """The newest row carrying a photograph, as (dh_id, entry_timestamp).
+
+        **How a watcher tells "nothing has been filed" from "I am broken".**
+        Those two look identical from inside the poll loop -- both are an empty
+        result -- and they are completely different situations: one is the CRM
+        being quiet, the other is this service having lost its way. Reading when
+        the source last received anything separates them, and lets a screen say
+        *the CRM has filed nothing since Tuesday* instead of sitting on the word
+        "idle" until somebody assumes it is stuck.
+
+        Ordered by `dh_id` and not by `entry_timestamp`: the key is the primary
+        key and the timestamp carries no index, so this is an instant read off
+        the index rather than the ~4s scan `MAX(entry_timestamp)` would be. The
+        two agree here because `dh_id` increases with insert order, which is the
+        same assumption `new_since` is built on.
+        """
+        rows = self._select(
+            f"SELECT `dh_id`, `{self.order_column}` FROM `{self.table}` "
+            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
+            f"ORDER BY `dh_id` DESC LIMIT 1",
+            (),
+        )
+        if not rows:
+            return None, None
+        return _to_int(rows[0][0]), _to_text(rows[0][1])
+
+    def dh_id_back(self, uploads: int) -> Optional[int]:
+        """A watermark `uploads` photographs back from the newest one.
+
+        What "catch up on the recent backlog" needs, and it is not a convenience.
+        A watcher can only be in one of two states otherwise: watching from now
+        -- which sees nothing at all until the next upload arrives, however long
+        that is -- or walking the whole table from the beginning, which is
+        millions of rows and a bill nobody agreed to. Neither is what somebody
+        means by *go and look at what has come in recently*.
+
+        Counted in **uploads** rather than in rows: only rows carrying a
+        photograph are work, and offsetting by 500 raw rows on a table where a
+        third of them are phone calls would hand back a watermark a third too
+        far along.
+
+        `OFFSET` on an indexed descending scan, so it walks that many index
+        entries and stops -- cheap for the hundreds this is asked for, and not
+        something to hand a million.
+        """
+        wanted = max(0, int(uploads))
+        if wanted <= 0:
+            return self.latest_dh_id()
+        rows = self._select(
+            f"SELECT `dh_id` FROM `{self.table}` "
+            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
+            f"ORDER BY `dh_id` DESC LIMIT 1 OFFSET %s",
+            (wanted,),
+        )
+        # Fewer photographs in the table than were asked for: the whole table is
+        # the backlog, and 0 is the watermark that says so.
+        return _to_int(rows[0][0]) if rows else 0
+
+    def new_since(self, dh_id: int, limit: int = 500) -> List["VisitDetail"]:
+        """Every row filed after `dh_id`, oldest of the new ones first.
+
+        `dh_id` is the table's own primary key and it *is* indexed, unlike
+        `selfieimage_s3` and the coordinates -- so `WHERE dh_id > %s` is a
+        range scan off the index rather than the ~4s scans the rest of this
+        module has to live with, which is what makes polling this cheap enough
+        to run every few seconds.
+
+        Same twelve columns as `site_visits`. The `DB_MIN_DATE` floor is not
+        applied -- a row that just arrived cannot be behind it, and this walks
+        forward from a watermark rather than opening a window. Only rows
+        carrying a selfie link count as an upload; a call or an
+        account-created row with no photograph is not one.
+        """
+        columns = (
+            self.url_column,
+            self.date_column,
+            self.order_column,
+            self.lat_column,
+            self.lon_column,
+            self.dealer_column,
+            self.user_column,
+            self.location_column,
+            "dh_id",
+            "visit_call",
+            "selfie_status",
+            "remarks",
+        )
+        selected = ", ".join(f"`{_identifier(name, 'column')}`" for name in columns)
+        sql = (
+            f"SELECT {selected} FROM `{self.table}` "
+            f"WHERE `dh_id` > %s "
+            f"AND `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
+            f"ORDER BY `dh_id` ASC "
+            f"LIMIT %s"
+        )
+        found: List[VisitDetail] = []
+        for row in self._select(sql, (int(dh_id), max(1, int(limit)))):
+            found.append(
+                VisitDetail(
+                    source_url=_to_text(row[0]) or "",
+                    visit_date=_to_text(row[1]),
+                    entry_timestamp=_to_text(row[2]),
+                    latitude=_to_float(row[3]),
+                    longitude=_to_float(row[4]),
+                    dealer_id=_to_text(row[5]),
+                    post_user=_to_text(row[6]),
+                    location=_to_text(row[7]),
+                    dh_id=_to_int(row[8]),
+                    visit_call=_to_text(row[9]),
+                    selfie_status=_to_int(row[10]),
+                    remarks=_to_text(row[11]),
+                )
+            )
+        return found
+
+    # --- the dealer master ---------------------------------------------------
+
+    def dealer_profiles(self, dealer_ids: Iterable[str]) -> Dict[str, DealerProfile]:
+        """What `dealer_master` says about several accounts, keyed by number.
+
+        One `IN (...)` against the primary key, joined to `account_type_tbl` for
+        the type's title. Cheap by the standards of this module and the only
+        read here that is: `dealer_id` is the PK and `account_type_id` is
+        indexed on both sides, so this is a lookup rather than a scan.
+
+        An id with no row is absent from the answer rather than present with
+        empty fields -- `dealerhistory` holds visits against accounts
+        `dealer_master` no longer has, and reporting one as an account with no
+        name would hide that.
+        """
+        wanted: List[str] = []
+        seen = set()
+        for value in dealer_ids:
+            number = str(value or "").strip()
+            if not number or number in seen:
+                continue
+            seen.add(number)
+            wanted.append(number)
+        if not wanted:
+            return {}
+
+        extra = tuple(_identifier(name, "MASTER_PROFILE_COLUMNS") for name in MASTER_PROFILE_COLUMNS)
+        selected = ", ".join(
+            [
+                f"m.`{self.master_dealer_column}`",
+                f"m.`{self.master_name_column}`",
+                f"m.`{self.master_code_column}`",
+                f"m.`{self.master_account_type_column}`",
+                f"a.`{self.account_type_title_column}`",
+            ]
+            + [f"m.`{name}`" for name in extra]
+        )
+        placeholders = ", ".join(["%s"] * len(wanted))
+        sql = (
+            f"SELECT {selected} FROM `{self.master_table}` m "
+            f"LEFT JOIN `{self.account_type_table}` a "
+            f"ON a.`{self.account_type_id_column}` = m.`{self.master_account_type_column}` "
+            f"WHERE m.`{self.master_dealer_column}` IN ({placeholders})"
+        )
+
+        profiles: Dict[str, DealerProfile] = {}
+        for row in self._select(sql, tuple(wanted)):
+            number = _to_text(row[0])
+            if not number:
+                continue
+            # Positional, and the position is `extra`'s own order -- both the
+            # SELECT and this decode walk MASTER_PROFILE_COLUMNS, so the two
+            # cannot disagree about which column is which.
+            values = dict(zip(extra, row[5:]))
+            profiles[number] = DealerProfile(
+                dealer_id=number,
+                dealer_name=_to_text(row[1]),
+                dealer_code=_to_text(row[2]),
+                account_type_id=_to_int(row[3]),
+                account_title=_to_text(row[4]),
+                dealer_type=_to_text(values.get("dealer_type")),
+                latitude=_to_float(values.get("latitude")),
+                longitude=_to_float(values.get("longitude")),
+                location=_to_text(values.get("location")),
+                area=_to_text(values.get("area")),
+                city=_to_text(values.get("city")),
+                pin_no=_to_text(values.get("pin_no")),
+                state_id=_to_int(values.get("state_id")),
+                region=_to_int(values.get("region")),
+                other_brand=_to_text(values.get("other_brand")),
+                steel_req=_to_text(values.get("steel_req")),
+                d_status=_to_int(values.get("d_status")),
+            )
+        return profiles
+
+    def dealer_types(self) -> List[DealerType]:
+        """What a dealer can *be*, and how many of the master are each.
+
+        The first of the two dropdowns on the area screen. A reviewer thinks
+        "the masons round here" or "the IHB owners", and until now the screen
+        asked for a dealer number, which is the answer to a question they had
+        no way to ask.
+
+        `account_type_tbl` joined to the master rather than read on its own,
+        because the table lists eighteen types and six of them have no dealers
+        at all -- offering "Macaw Contractor" as a choice that can only ever
+        return nothing is worse than not offering it. Types with no dealers are
+        dropped here; the rest come back commonest first.
+
+        Cheap by the standards of this module: `account_type_id` is indexed on
+        both sides, so it is about half a second over 564k rows.
+        """
+        sql = (
+            f"SELECT a.`{self.account_type_id_column}`, a.`{self.account_type_title_column}`, "
+            f"a.`{self.account_type_short_column}`, COUNT(m.`{self.master_dealer_column}`) "
+            f"FROM `{self.account_type_table}` a "
+            f"JOIN `{self.master_table}` m "
+            f"ON m.`{self.master_account_type_column}` = a.`{self.account_type_id_column}` "
+            f"GROUP BY a.`{self.account_type_id_column}`, a.`{self.account_type_title_column}`, "
+            f"a.`{self.account_type_short_column}` "
+            f"ORDER BY COUNT(m.`{self.master_dealer_column}`) DESC"
+        )
+        found: List[DealerType] = []
+        for row in self._select(sql, ()):
+            title = _to_text(row[1])
+            if row[0] is None or not title:
+                continue
+            found.append(
+                DealerType(
+                    account_type_id=int(row[0]),
+                    account_title=title,
+                    short_name=_to_text(row[2]),
+                    dealers=int(row[3] or 0),
+                )
+            )
+        return found
+
+    def dealers_of_type(
+        self,
+        account_type_id: int,
+        query: Optional[str] = None,
+        limit: int = 200,
+    ) -> List[DealerOption]:
+        """The dealers of one type that have a selfie worth searching.
+
+        The second dropdown, and the `EXISTS` in it is the whole point.
+        `dealer_master` holds 350,000 IHB Owners; a list of them is not a
+        dropdown, and most of the entries would answer the search with "no
+        visit is logged against this dealer". So a dealer is only offered if
+        `dealerhistory` holds a visit of theirs, carrying a selfie link, at or
+        after `DB_MIN_DATE` -- which is to say, only if pressing search on it
+        would find something.
+
+        That check is an indexed lookup per candidate (`dealerhistory.dealer_id`
+        *is* indexed, unlike `selfieimage_s3` and the coordinates), so a small
+        type answers in under a second and the largest measured takes five.
+        `limit` is what bounds it: the scan stops once enough dealers have
+        qualified, so a narrowed list is fast and only a type whose dealers
+        mostly have no visits pays for the whole type's worth of lookups.
+
+        `query` narrows by dealer number and nothing else -- a prefix, so "33"
+        offers 33, 3301, 233107804 is *not* offered. It once also matched the
+        dealer code and any part of the name, which made the box ambiguous:
+        typing digits returned dealers whose number does not contain them,
+        because the digits appeared in a code or a name instead. One field,
+        one meaning. It is what makes the dropdown usable for the types that
+        have thousands of qualifying dealers.
+        """
+        try:
+            wanted = int(account_type_id)
+        except (TypeError, ValueError):
+            raise VisitDatabaseError(
+                f"An account type is one of the ids `account_type_tbl` lists; "
+                f"got {account_type_id!r}"
+            ) from None
+
+        clauses = [f"m.`{self.master_account_type_column}` = %s"]
+        params: List[Any] = [wanted]
+
+        text = str(query or "").strip()
+        if text:
+            clauses.append(f"CAST(m.`{self.master_dealer_column}` AS CHAR) LIKE %s")
+            # A prefix on the number, and only on the number. `%` and `_` in the
+            # typed text are escaped, so a search for "50%" is a search for those
+            # three characters and not for everything.
+            escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params.append(f"{escaped}%")
+
+        floor_clauses, floor_params = self._floor("h")
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM `{self.table}` h "
+            f"WHERE h.`{self.dealer_column}` = m.`{self.master_dealer_column}` "
+            f"AND h.`{self.url_column}` IS NOT NULL AND h.`{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses)
+            + ")"
+        )
+        params += floor_params
+
+        sql = (
+            f"SELECT m.`{self.master_dealer_column}`, m.`{self.master_name_column}`, "
+            f"m.`{self.master_code_column}` FROM `{self.master_table}` m "
+            f"WHERE {' AND '.join(clauses)} "
+            f"ORDER BY m.`{self.master_dealer_column}` DESC LIMIT %s"
+        )
+        params.append(max(1, int(limit)))
+
+        found: List[DealerOption] = []
+        for row in self._select(sql, tuple(params)):
+            number = _to_text(row[0])
+            if not number:
+                continue
+            found.append(
+                DealerOption(
+                    dealer_id=number,
+                    dealer_name=_to_text(row[1]),
+                    dealer_code=_to_text(row[2]),
+                )
+            )
+        return found
+
+    def _details(self, rows: Iterable[tuple]) -> List[VisitDetail]:
+        """Rows in the standard eight-column order, as `VisitDetail`s.
+
+        Shared by the two reads above so they cannot disagree about which column
+        is which -- the order is stated once, in the SELECT each builds from the
+        same tuple, and decoded once here.
+        """
+        details: List[VisitDetail] = []
+        for row in rows:
+            link = _to_text(row[0])
+            if not link:
+                continue
+            details.append(
+                VisitDetail(
+                    source_url=link,
+                    visit_date=_to_text(row[1]),
+                    entry_timestamp=_to_text(row[2]),
+                    latitude=_to_float(row[3]),
+                    longitude=_to_float(row[4]),
+                    dealer_id=_to_text(row[5]),
+                    post_user=_to_text(row[6]),
+                    location=_to_text(row[7]),
+                )
+            )
+        return details
+
+    # --- the cache -----------------------------------------------------------
+
+    def _remember(self, link: str, detail: Optional[VisitDetail]) -> None:
+        """File one answer, evicting the oldest when the cache is full.
+
+        A plain dict in insertion order rather than `functools.lru_cache`: this
+        is filled a batch at a time, not a call at a time, and it has to be able
+        to hold a `None`. Eviction is oldest-first, which for this access pattern
+        -- a reviewer working through one window of recent visits -- keeps the
+        links being looked at and drops the ones from an hour ago.
+        """
+        cap = int(self.settings.db_detail_cache_size)
+        if cap <= 0:
+            return
+        self._cache.pop(link, None)
+        self._cache[link] = detail
+        while len(self._cache) > cap:
+            self._cache.pop(next(iter(self._cache)))
+
+    def forget_visits(self) -> int:
+        """Empty the cache. Returns how many links it was holding.
+
+        For the case the cache is wrong about: a visit row edited after this
+        process first read it. Rare -- a logged visit's date and coordinates do
+        not change -- but "restart the API" is not an acceptable answer to it.
+        """
+        held = len(self._cache)
+        self._cache.clear()
+        return held
 
     def _select(self, sql: str, params) -> List[tuple]:
         connection = self._connect()

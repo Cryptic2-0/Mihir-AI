@@ -22,7 +22,6 @@ from app.models.schemas import EmbedResult, UsageReport  # noqa: E402
 
 import ingest_from_db  # noqa: E402
 from ingest_from_db import (  # noqa: E402
-    EST_SCENE_EMBED_TOKENS,
     EST_VISION_INPUT_TOKENS,
     Budget,
     _usage_from_result,
@@ -38,7 +37,6 @@ def priced_settings(**overrides):
         "price_embed_per_m": 0.45,
         "scene_max_output_tokens": 2000,
         "scene_retry_temperatures": "0.5",
-        "store_image_files": False,
     }
     base.update(overrides)
     return get_settings().model_copy(update=base)
@@ -66,7 +64,7 @@ def test_worst_case_prices_the_output_cap_not_the_average():
     expected = (
         EST_VISION_INPUT_TOKENS * 0.30
         + 2000 * 2.50
-        + (IMAGE_EMBED_TOKENS + EST_SCENE_EMBED_TOKENS) * 0.45
+        + IMAGE_EMBED_TOKENS * 0.45
     ) / 1_000_000.0
     assert Budget(1.0, settings).worst_case_image == pytest.approx(expected)
 
@@ -154,10 +152,10 @@ class FakeService:
         self.ingested = []
         self.url_records = []
 
-    async def ingest_image(self, image_bytes, mime_type, image_id=None, metadata=None, store_file=True):
+    async def ingest_image(self, image_bytes, mime_type, image_id=None, metadata=None):
         self.ingested.append({
             "bytes": image_bytes, "mime_type": mime_type, "image_id": image_id,
-            "metadata": metadata, "store_file": store_file,
+            "metadata": metadata,
         })
         return self.result
 
@@ -176,7 +174,7 @@ def success_result(image_id="img-1") -> EmbedResult:
         dimensions=3072,
         usage=UsageReport(
             vision_input_tokens=2223, vision_output_tokens=632, vision_thought_tokens=0,
-            image_embed_tokens=258, scene_embed_tokens=134, estimated=True,
+            image_embed_tokens=258, estimated=True,
         ),
     )
 
@@ -242,10 +240,6 @@ def test_an_image_that_fails_downstream_still_carries_what_it_spent(fetches_ok):
     assert row.usage.vision_output_tokens == 2000
 
 
-def test_store_file_follows_the_setting(fetches_ok):
-    service = FakeService(result=success_result(), settings=priced_settings(store_image_files=True))
-    asyncio.run(ingest_one(service, 1, "https://example.invalid/a.png", "run-1"))
-    assert service.ingested[0]["store_file"] is True
 
 
 def test_an_unexpected_exception_becomes_an_error_row_not_a_dead_run(monkeypatch):

@@ -1,0 +1,423 @@
+"""What one upload gets compared against, and what it must never cost.
+
+Four ways of looking, each blind to what the others find. The assertions that
+matter are about money and about not losing a finding:
+
+  * `nearest_match` is the WHOLE corpus and not the circle -- a photograph reused
+    forty kilometres away is the case the geofence and the three fixed bars
+    between them cannot see, and it is the case this service exists for;
+  * a candidate the corpus has never read is dropped and counted, **never
+    ingested** -- filling a bucket would cost $0.002828 a head, more than the
+    verdict it feeds;
+  * the buckets overlap on purpose and the labels are kept by union, because a
+    photograph three ways found independently is stronger evidence than one;
+  * the upload is not a candidate for itself, by link or by id;
+  * nothing here calls Gemini at all.
+"""
+import pytest
+
+from app.config import Settings
+from app.core.candidates import BUCKETS, gather
+from app.core.dealer_area import AreaCandidate, AreaReport
+from app.core.visit_db import VisitDetail
+
+HERE = (22.5726, 88.3639)
+
+
+def settings(**overrides):
+    base = {
+        "candidate_same_dealer": 10,
+        "candidate_nearest_date": 10,
+        "candidate_nearest_place": 10,
+        "candidate_nearest_match": 5,
+        "candidate_max": 25,
+    }
+    base.update(overrides)
+    return Settings(**base)
+
+
+def visit(url, date="2025-07-01", dealer="D1", user="U1", lat=22.5726, lon=88.3639):
+    return VisitDetail(
+        source_url=url,
+        visit_date=date,
+        latitude=lat,
+        longitude=lon,
+        dealer_id=dealer,
+        post_user=user,
+    )
+
+
+class FakeVisits:
+    """`dealerhistory`, answering from a list. One indexed lookup, in reality."""
+
+    def __init__(self, rows=(), details=None):
+        self.rows = list(rows)
+        self.details = dict(details or {})
+        self.calls = []
+
+    def site_visits(self, dealer_id, limit=0, **kwargs):
+        self.calls.append(("site_visits", dealer_id, limit))
+        return list(self.rows)
+
+    def details_for_urls(self, urls):
+        self.calls.append(("details_for_urls", tuple(urls)))
+        return {url: self.details[url] for url in urls if url in self.details}
+
+
+class FakeUrls:
+    def __init__(self, mapping):
+        self.mapping = dict(mapping)
+        self.asked = []
+
+    def image_ids_for_urls(self, urls):
+        self.asked.append(list(urls))
+        return {url: self.mapping[url] for url in urls if url in self.mapping}
+
+
+class FakeVectors:
+    def __init__(self, vectors=None, hits=()):
+        self.vectors = dict(vectors or {})
+        self.hits = list(hits)
+        self.searches = 0
+
+    def get_vector(self, doc_id):
+        return self.vectors.get(doc_id)
+
+    def get_vectors(self, doc_ids):
+        return {i: self.vectors[i] for i in doc_ids if i in self.vectors}
+
+    def search(self, vector, top_k=5, filter_metadata=None):
+        self.searches += 1
+        return self.hits[:top_k]
+
+
+class FakeScenes:
+    def __init__(self, rows=None):
+        self.rows = dict(rows or {})
+        self.calls = 0
+
+    def get_many(self, image_ids):
+        self.calls += 1
+        return {i: self.rows[i] for i in image_ids if i in self.rows}
+
+
+def run(**overrides):
+    kwargs = dict(
+        upload_url="s3://upload.jpg",
+        upload_image_id="img_upload",
+        dealer_id="D1",
+        latitude=HERE[0],
+        longitude=HERE[1],
+        visit_date="2025-08-01",
+        post_user="U1",
+        settings=settings(),
+        visit_db=FakeVisits(),
+        url_store=FakeUrls({}),
+        vector_store=FakeVectors(),
+        scene_store=FakeScenes(),
+        report=None,
+    )
+    kwargs.update(overrides)
+    upload_url = kwargs.pop("upload_url")
+    upload_id = kwargs.pop("upload_image_id")
+    return gather(upload_url, upload_id, **kwargs)
+
+
+# --- the four buckets ------------------------------------------------------------
+
+
+def test_the_account_is_asked_once_for_two_buckets():
+    """The recency ordering and the date-distance ordering are two sorts of the
+    same rows, so they are one query between them."""
+    visits = FakeVisits([visit("s3://a.jpg"), visit("s3://b.jpg")])
+    found = run(
+        visit_db=visits,
+        url_store=FakeUrls({"s3://a.jpg": "img_a", "s3://b.jpg": "img_b"}),
+    )
+
+    assert [call for call in visits.calls if call[0] == "site_visits"] == [
+        ("site_visits", "D1", 60)
+    ]
+    assert {one.image_id for one in found.candidates} == {"img_a", "img_b"}
+
+
+def test_the_date_bucket_takes_the_closest_either_side():
+    visits = FakeVisits([
+        visit("s3://far.jpg", date="2024-01-01"),
+        visit("s3://near.jpg", date="2025-07-30"),
+        visit("s3://also.jpg", date="2025-08-04"),
+    ])
+    found = run(
+        visit_db=visits,
+        settings=settings(candidate_same_dealer=0, candidate_nearest_date=2),
+        url_store=FakeUrls({
+            "s3://far.jpg": "img_far", "s3://near.jpg": "img_near",
+            "s3://also.jpg": "img_also",
+        }),
+    )
+
+    picked = {one.image_id for one in found.candidates}
+    assert picked == {"img_near", "img_also"}
+
+
+def test_the_place_bucket_is_free_and_comes_from_the_ranking_already_computed():
+    """`plan_area` ran a moment earlier and ranked the circle. Re-querying it
+    here would be a second copy of a four-second unindexed scan."""
+    report = AreaReport(dealer_id="D1", radius_m=300.0, top_k=10)
+    report.matches = [
+        AreaCandidate(visit=visit("s3://upload.jpg"), distance_m=0.0,
+                      image_id="img_upload", score=1.0, is_reference=True),
+        AreaCandidate(visit=visit("s3://near.jpg"), distance_m=40.0,
+                      image_id="img_near", score=0.9),
+        AreaCandidate(visit=visit("s3://unread.jpg"), distance_m=10.0,
+                      image_id=None, score=None),
+    ]
+    visits = FakeVisits()
+    found = run(report=report, visit_db=visits)
+
+    assert [one.image_id for one in found.candidates] == ["img_near"]
+    assert "nearest_place" in found.candidates[0].buckets
+    # The reference is the upload itself, and the unindexed row has nothing to
+    # compare -- neither is a candidate.
+    assert not any(call[0] == "site_visits" for call in visits.calls if call[1] is None)
+
+
+def test_the_match_bucket_is_the_whole_corpus_and_not_the_circle():
+    """The finding this service exists for. No geofence can see a photograph
+    reused forty kilometres away."""
+    vectors = FakeVectors(
+        vectors={"img_upload": [1.0, 0.0], "img_far": [0.99, 0.01]},
+        hits=[
+            ("img_upload", 1.0, {"source_url": "s3://upload.jpg"}),
+            ("img_far", 0.97, {"source_url": "s3://faraway.jpg"}),
+        ],
+    )
+    found = run(vector_store=vectors)
+
+    assert vectors.searches == 1
+    assert [one.image_id for one in found.candidates] == ["img_far"]
+    assert found.candidates[0].buckets == ["nearest_match"]
+    # The score the search already computed is kept, not recomputed.
+    assert found.candidates[0].similarity == 0.97
+
+
+def test_the_match_bucket_skips_the_upload_finding_itself():
+    vectors = FakeVectors(
+        vectors={"img_upload": [1.0, 0.0]},
+        hits=[("img_upload", 1.0, {"source_url": "s3://upload.jpg"})],
+    )
+    found = run(vector_store=vectors)
+
+    assert found.candidates == []
+
+
+# --- the union -------------------------------------------------------------------
+
+
+def test_a_photograph_several_buckets_found_keeps_every_label():
+    """One photograph with three reasons to be here, not three candidates. The
+    reasons are evidence and the model is told all of them."""
+    report = AreaReport(dealer_id="D1", radius_m=300.0, top_k=10)
+    report.matches = [
+        AreaCandidate(visit=visit("s3://a.jpg"), distance_m=40.0,
+                      image_id="img_a", score=0.93)
+    ]
+    found = run(
+        report=report,
+        visit_db=FakeVisits([visit("s3://a.jpg", date="2025-08-02")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+        vector_store=FakeVectors(
+            vectors={"img_upload": [1.0, 0.0], "img_a": [0.9, 0.1]},
+            hits=[("img_a", 0.93, {"source_url": "s3://a.jpg"})],
+        ),
+    )
+
+    assert len(found.candidates) == 1
+    assert set(found.candidates[0].buckets) == set(BUCKETS)
+
+
+def test_two_links_onto_one_photograph_are_one_candidate():
+    """Sending both would put the same questionnaire in front of the model twice
+    at full price."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://one.jpg"), visit("s3://two.jpg")]),
+        url_store=FakeUrls({"s3://one.jpg": "img_x", "s3://two.jpg": "img_x"}),
+    )
+
+    assert len(found.candidates) == 1
+
+
+# --- what is never done ----------------------------------------------------------
+
+
+def test_a_candidate_the_corpus_has_not_read_is_dropped_and_counted():
+    """Filling a bucket by ingesting would cost $0.002828 a head -- more than the
+    verdict it feeds. A thin list is reported as thin rather than read as
+    "nothing nearby", which would be a much stronger claim than the truth."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://known.jpg"), visit("s3://unread.jpg")]),
+        url_store=FakeUrls({"s3://known.jpg": "img_known"}),
+    )
+
+    assert [one.image_id for one in found.candidates] == ["img_known"]
+    assert found.dropped_unread == 1
+    assert any("never been read into the corpus" in gap for gap in found.gaps)
+
+
+def test_the_upload_is_never_a_candidate_for_itself():
+    """It would come back at 1.0 and read as the strongest finding on the row."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://upload.jpg"), visit("s3://other.jpg")]),
+        url_store=FakeUrls({
+            "s3://upload.jpg": "img_upload", "s3://other.jpg": "img_other",
+        }),
+    )
+
+    assert [one.image_id for one in found.candidates] == ["img_other"]
+
+
+# --- reading back what was already bought ------------------------------------------
+
+
+def test_the_cosines_come_from_one_batch_read_of_stored_vectors():
+    """Nothing is embedded. Every vector involved was paid for at ingestion."""
+    vectors = FakeVectors(vectors={
+        "img_upload": [1.0, 0.0],
+        "img_a": [1.0, 0.0],
+        "img_b": [0.0, 1.0],
+    })
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg"), visit("s3://b.jpg")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a", "s3://b.jpg": "img_b"}),
+        vector_store=vectors,
+    )
+
+    scored = {one.image_id: one.similarity for one in found.candidates}
+    assert scored["img_a"] == pytest.approx(1.0)
+    assert scored["img_b"] == pytest.approx(0.0)
+
+
+def test_every_questionnaire_is_read_in_one_query():
+    scenes = FakeScenes({
+        "img_upload": {"image_usable": True, "primary_subject": "shop_exterior"},
+        "img_a": {"image_usable": True, "primary_subject": "building_under_construction"},
+    })
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+        scene_store=scenes,
+    )
+
+    assert scenes.calls == 1
+    assert found.upload.fields["primary_subject"] == "shop_exterior"
+    assert found.candidates[0].fields["primary_subject"] == "building_under_construction"
+
+
+def test_a_field_the_row_predates_is_absent_rather_than_null():
+    """A row written before a field existed must read as silent on it, never as
+    answered null -- the difference is what the whole schema exists to keep."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+        scene_store=FakeScenes({"img_a": {"image_usable": True}}),
+    )
+
+    assert "rephotograph_suspected" not in found.candidates[0].fields
+
+
+def test_a_candidate_with_no_questionnaire_is_named_as_a_gap():
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+        scene_store=FakeScenes({}),
+    )
+
+    assert any("vector but no questionnaire" in gap for gap in found.gaps)
+
+
+# --- identity ---------------------------------------------------------------------
+
+
+def test_a_byte_identical_candidate_is_marked():
+    """`image_id` is a hash of the bytes. This is the single most useful thing in
+    the whole list, and `judge_upload` answers it without opening a call."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://elsewhere.jpg", dealer="D2")]),
+        url_store=FakeUrls({"s3://elsewhere.jpg": "img_upload"}),
+    )
+
+    assert found.candidates[0].same_image is True
+    assert found.duplicates == found.candidates
+
+
+# --- the match numbers ---------------------------------------------------------------
+
+
+def test_the_match_numbers_are_derived_from_the_visit_rows():
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg", date="2025-07-11", dealer="D2", user="U2")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+    )
+    one = found.candidates[0]
+
+    assert one.days_apart == 21
+    assert one.same_dealer is False
+    assert one.same_user is False
+
+
+def test_unknown_is_not_no():
+    """A photograph reused across two dealers is a finding; a photograph whose
+    visit row could not be read is not, and three-state is what keeps them
+    apart."""
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg", dealer="", user="")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+    )
+
+    assert found.candidates[0].same_dealer is None
+    assert found.candidates[0].same_user is None
+
+
+# --- the bound ----------------------------------------------------------------------
+
+
+def test_candidate_max_bounds_the_list_and_says_what_it_dropped():
+    """The cap that actually bounds the bill. Silent truncation would read as
+    "these are all of them"."""
+    rows = [visit(f"s3://n{i}.jpg") for i in range(30)]
+    found = run(
+        visit_db=FakeVisits(rows),
+        settings=settings(candidate_same_dealer=30, candidate_max=5),
+        url_store=FakeUrls({f"s3://n{i}.jpg": f"img_{i}" for i in range(30)}),
+    )
+
+    assert len(found.candidates) == 5
+    assert any("CANDIDATE_MAX=5" in gap for gap in found.gaps)
+
+
+def test_the_indexes_are_one_based_and_contiguous():
+    """The model names one of these numbers, and `judgement._named` looks it up."""
+    found = run(
+        visit_db=FakeVisits([visit(f"s3://n{i}.jpg") for i in range(3)]),
+        url_store=FakeUrls({f"s3://n{i}.jpg": f"img_{i}" for i in range(3)}),
+    )
+
+    assert [one.index for one in found.candidates] == [1, 2, 3]
+
+
+# --- when a store will not answer ------------------------------------------------------
+
+
+def test_a_store_that_fails_is_a_named_gap_and_not_an_exception():
+    """A thin list is a reported thin list rather than a lost verdict."""
+    class Broken:
+        def site_visits(self, *args, **kwargs):
+            raise RuntimeError("dealerhistory is unreachable")
+
+        def details_for_urls(self, urls):
+            return {}
+
+    found = run(visit_db=Broken())
+
+    assert found.candidates == []
+    assert any("could not be read" in gap for gap in found.gaps)

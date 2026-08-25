@@ -1,0 +1,890 @@
+"""The four /compare routes, and the rule that decides what they may say.
+
+The load-bearing test in this file is `test_no_backend_or_scene_field_ever_reaches
+_a_response`. The Verdict screen is specified by subtraction -- it shows the
+result and the processing and *nothing else* -- and a specification of that shape
+is only real if something checks it. So the check is by name, against the
+questionnaire's own field list and against the log's own column list, and it runs
+on a fully-populated response rather than on the model definition: a field added
+to either side cannot leak in unnoticed.
+"""
+import pytest
+
+from app.core.comparison_record import COMPARISON_COLUMNS, comparison_id
+from app.core.image_fields import MODEL_FIELDS
+from app.core.visit_db import VisitDetail
+
+LEFT = "https://example.invalid/left.png"
+RIGHT = "https://example.invalid/right.png"
+THIRD = "https://example.invalid/third.png"
+
+
+class FakeUrlStore:
+    def __init__(self, mapping):
+        self._mapping = dict(mapping)
+
+    def image_ids_for_urls(self, urls):
+        return {url: self._mapping[url] for url in urls if url in self._mapping}
+
+
+class FakeVectorStore:
+    def __init__(self, vectors):
+        self._vectors = dict(vectors)
+
+    def get_vectors(self, doc_ids):
+        return {i: self._vectors[i] for i in doc_ids if i in self._vectors}
+
+
+class FakeVisitDb:
+    def __init__(self, details=None):
+        self._details = dict(details or {})
+
+    def details_for_urls(self, urls):
+        return {url: self._details[url] for url in urls if url in self._details}
+
+
+def visit(url, day="2026-08-01", lat=22.5726, lon=88.3639, dealer="D1", user="U1"):
+    return VisitDetail(
+        source_url=url, visit_date=day, entry_timestamp=f"{day} 09:00:00",
+        latitude=lat, longitude=lon, dealer_id=dealer, post_user=user,
+    )
+
+
+@pytest.fixture(autouse=True)
+def wired(monkeypatch, record_db):
+    """Both corpus lookups faked, the log real -- and bound to the TEST database.
+
+    The store is given the test handle **explicitly** rather than by patching
+    `get_record_db`, and that is not a style choice. `comparison_record` imports
+    that function at module scope, so patching `app.core.record_db.get_record_db`
+    leaves the store's own binding untouched and every write in this file lands
+    in whatever `RECORD_DB_HOST` points at. It did, once, before this fixture was
+    written this way. `tests/conftest.py` builds `scene_records` and `url_records`
+    the same way and for the same reason.
+
+    The log itself is real because what is worth testing about saving is that a
+    `DECIMAL(9,6)` gives back the similarity that went in, and that re-saving one
+    pair updates rather than colliding on the key. A fake would test the fake.
+    """
+    if record_db is None:
+        pytest.skip("No record database; see tests/conftest.py::record_tables")
+
+    from app.core import comparison_record
+    from app.core.comparison_record import (
+        CREATE_TABLE_SQL,
+        TABLE,
+        ComparisonRecordStore,
+    )
+
+    # Columns before the table, which is the order `ComparisonRecordStore.db`
+    # itself uses and the order this has to copy. A test database created before
+    # layer three has none of its columns, the CREATE is a no-op on a table that
+    # exists, and the `fraud` index inside the same script is then a hard error --
+    # which is exactly the shape of the failure a deployed install would hit.
+    ComparisonRecordStore._ensure_columns(record_db)
+    record_db.ensure_table(TABLE, CREATE_TABLE_SQL)
+    # Before, not after: a run that dies mid-test leaves the evidence behind and
+    # the next run still starts clean. `clean_record_tables` in conftest.py does
+    # the same for the other three, and does not know about this one.
+    record_db.execute(f"DELETE FROM {TABLE}")
+    comparison_record._comparison_records = ComparisonRecordStore(record_db)
+
+    monkeypatch.setattr(
+        "app.core.url_record.get_url_record_store",
+        lambda: FakeUrlStore({LEFT: "img-left", RIGHT: "img-right", THIRD: "img-third"}),
+    )
+    monkeypatch.setattr(
+        "app.core.vector_store_pg.PgVectorStore",
+        lambda *a, **k: FakeVectorStore({
+            "img-left": [1.0, 0.0, 0.0],
+            "img-right": [1.0, 0.0, 0.0],
+            "img-third": [0.0, 1.0, 0.0],
+        }),
+    )
+    monkeypatch.setattr(
+        "app.core.visit_db.get_visit_db",
+        lambda: FakeVisitDb({LEFT: visit(LEFT), RIGHT: visit(RIGHT, day="2026-08-04")}),
+    )
+
+    yield record_db
+    record_db.execute(f"DELETE FROM {TABLE}")
+    comparison_record.reset_comparison_record_store()
+
+
+def save(client, left=LEFT, right=RIGHT, **fields):
+    payload = {"left_url": left, "right_url": right, **fields}
+    response = client.post("/api/v1/compare", data=payload)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# --- the rule this whole feature is specified by --------------------------------
+
+
+def test_no_backend_or_scene_field_ever_reaches_a_response(client):
+    """The Verdict screen shows the result and the processing. Nothing else.
+
+    Checked on a real, fully-populated response rather than on the model, and by
+    name against the two lists a leak would come from: the 55-field vision
+    questionnaire, and the log's own columns. The questionnaire had no part in
+    this verdict -- it is a cosine between two stored readings -- so its presence
+    beside one would imply it voted.
+    """
+    saved = save(client, note="looks like the same wall", reviewer="soumya")
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+
+    # Every internal identifier, by name. `comparison_id` is the one handle that
+    # survives, because a row has to be removable; nothing renders it.
+    forbidden = {
+        "left_image_id", "right_image_id", "left_url_sha256", "right_url_sha256",
+        "image_id", "url_sha256", "vector", "embedding", "namespace", "dimension",
+        "metadata_json", "scene_text", "content_sha256",
+        # Stored, and deliberately not handed out: the response derives
+        # `same_dealer`/`same_user` from them instead.
+        "left_dealer_id", "right_dealer_id",
+    }
+    for body in (saved, listed, fetched):
+        leaked = forbidden.intersection(body)
+        assert not leaked, f"internal field(s) {sorted(leaked)} reached a response"
+        scene_leak = set(MODEL_FIELDS).intersection(body)
+        assert not scene_leak, f"questionnaire field(s) {sorted(scene_leak)} reached a response"
+
+
+def test_the_log_stores_more_than_the_response_hands_out():
+    """If it did not, the test above would be asserting nothing.
+
+    Enumerated rather than derived, and the enumeration is the specification:
+    every column of `image_comparisons` is either named here as something a
+    reviewer sees, or it is one of the six identifiers the response withholds.
+    A column that is neither fails this, which is the point -- a new column has to
+    be a deliberate decision about whether it reaches a screen.
+    """
+    from app.core.comparison_record import JUDGE_COLUMNS
+    from app.core.verdict_model import VERDICT_FIELDS
+
+    handed_out = {
+        "comparison_id", "compared_at", "first_saved_at", "dealer_id",
+        "left_url", "right_url", "similarity", "verdict", "bar",
+        "left_visit_date", "right_visit_date", "left_post_user", "right_post_user",
+        "distance_m", "days_apart", "elapsed_ms", "cost_usd", "method", "message",
+        "reviewer", "note", "same_threshold", "place_threshold", "close_threshold",
+        # Layer two's own answer, kept beside the verdict that replaced it.
+        "decided_by", "band", "band_bar",
+        # Layer three: its twenty-odd answers and the shape of the call that got
+        # them. Handed out *nested*, under `judgement` -- see the test above, which
+        # is why none of these appears at the top level of a response.
+        *VERDICT_FIELDS,
+        *JUDGE_COLUMNS,
+    }
+    withheld = set(COMPARISON_COLUMNS) - handed_out
+    assert withheld == {
+        "left_image_id", "right_image_id", "left_url_sha256", "right_url_sha256",
+        "left_dealer_id", "right_dealer_id",
+    }
+
+
+# --- comparing and saving --------------------------------------------------------
+
+
+def test_a_comparison_answers_with_the_finding_and_the_processing(client):
+    body = save(client)
+    # The result.
+    assert body["verdict"] == "same_photo"
+    assert body["label"] == "The same photograph"
+    assert body["tone"] == "flagged"
+    assert body["similarity"] == pytest.approx(1.0)
+    assert body["similarity_pct"] == 100
+    assert body["bar"] == 0.95
+    assert body["thresholds"] == {"same": 0.95, "place": 0.9, "close": 0.75}
+    assert body["comparable"] is True
+    # The processing.
+    assert "stored image vectors" in body["method"]
+    assert body["cost_usd"] == 0.0
+    assert body["elapsed_ms"] >= 0
+    assert body["compared_at"]
+    # And the two pictures.
+    assert body["left_url"] == LEFT
+    assert body["right_url"] == RIGHT
+
+
+def test_the_visit_context_comes_back_with_it(client):
+    body = save(client)
+    assert body["left_visit_date"] == "2026-08-01"
+    assert body["right_visit_date"] == "2026-08-04"
+    assert body["days_apart"] == 3
+    assert body["same_dealer"] is True
+    assert body["same_user"] is True
+    assert body["dealer_id"] == "D1"
+
+
+def test_a_saved_verdict_is_read_back_unchanged(client):
+    saved = save(client, note="same wall", reviewer="soumya")
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert fetched["verdict"] == saved["verdict"]
+    assert fetched["similarity"] == pytest.approx(saved["similarity"])
+    assert fetched["note"] == "same wall"
+    assert fetched["reviewer"] == "soumya"
+    assert fetched["days_apart"] == saved["days_apart"]
+    assert fetched["same_dealer"] is True
+
+
+def test_one_pair_is_one_row_whichever_way_round_it_was_pressed(client):
+    """Pressing Save twice must update, not fill the table with one decision."""
+    first = save(client, LEFT, RIGHT, note="first look")
+    second = save(client, RIGHT, LEFT, note="second look")
+    assert first["comparison_id"] == second["comparison_id"]
+
+    listing = client.get("/api/v1/compare").json()
+    assert listing["total"] == 1
+    assert listing["verdicts"][0]["note"] == "second look"
+
+
+def test_the_first_time_it_was_recorded_survives_a_re_check(client):
+    first = save(client)
+    again = save(client, note="checked again")
+    assert again["first_saved_at"] == first["first_saved_at"]
+
+
+def test_a_pair_that_cannot_be_compared_is_saved_as_such(client, monkeypatch):
+    monkeypatch.setattr(
+        "app.core.url_record.get_url_record_store",
+        lambda: FakeUrlStore({LEFT: "img-left"}),
+    )
+    body = save(client)
+    assert body["verdict"] == "not_comparable"
+    assert body["comparable"] is False
+    assert body["similarity"] is None
+    assert body["similarity_pct"] is None
+    assert any("never been added" in reason for reason in body["reasons"])
+    # And it is kept, because "we could not answer" is worth recording too.
+    assert body["saved"] is True
+    assert client.get("/api/v1/compare").json()["total"] == 1
+
+
+def test_a_different_pair_gets_the_different_verdict(client):
+    body = save(client, LEFT, THIRD)
+    assert body["verdict"] == "different"
+    assert body["similarity_pct"] == 0
+
+
+def test_save_false_answers_without_keeping_it(client):
+    body = save(client, save="false")
+    assert body["verdict"] == "same_photo"
+    assert body["saved"] is False
+    assert client.get("/api/v1/compare").json()["total"] == 0
+
+
+def test_a_blank_link_is_a_400(client):
+    response = client.post("/api/v1/compare", data={"left_url": "  ", "right_url": RIGHT})
+    assert response.status_code == 400
+
+
+def test_a_missing_link_is_a_422_from_the_signature(client):
+    assert client.post("/api/v1/compare", data={"left_url": LEFT}).status_code == 422
+
+
+# --- the list the Verdict screen reads -------------------------------------------
+
+
+def test_the_list_is_newest_first(client):
+    """A worklist, not an append log: the row wanted is the one just recorded."""
+    save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+    verdicts = client.get("/api/v1/compare").json()["verdicts"]
+    assert len(verdicts) == 2
+    # The `different` pair was saved last, so it is first.
+    assert verdicts[0]["verdict"] == "different"
+
+
+def test_the_mix_counts_every_saved_row_not_this_page(client):
+    save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+    body = client.get("/api/v1/compare", params={"limit": 1}).json()
+    assert len(body["verdicts"]) == 1
+    assert body["total"] == 2
+    assert {one["verdict"]: one["saved"] for one in body["mix"]} == {
+        "same_photo": 1, "different": 1,
+    }
+
+
+def test_the_list_filters_by_verdict(client):
+    save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+
+    same = client.get("/api/v1/compare", params={"verdict": "same_photo"}).json()
+    assert same["total"] == 1
+    assert same["verdicts"][0]["verdict"] == "same_photo"
+    assert client.get("/api/v1/compare", params={"verdict": "close"}).json()["total"] == 0
+
+
+def test_the_list_filters_by_dealer_and_a_pair_only_has_one_when_both_sides_agree(client):
+    """Only LEFT and RIGHT have visit rows, and both are filed under D1.
+
+    THIRD has none, so the LEFT-THIRD pair has no account on it at all -- and
+    that is the documented rule rather than an accident: a pair whose two visits
+    name different dealers, or where one visit could not be read, has no single
+    dealer, and picking either side's would misfile the row.
+    """
+    save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+
+    mine = client.get("/api/v1/compare", params={"dealer_id": "D1"}).json()
+    assert mine["total"] == 1
+    assert mine["verdicts"][0]["verdict"] == "same_photo"
+    assert client.get("/api/v1/compare", params={"dealer_id": "D9"}).json()["total"] == 0
+
+    # And the unfiled pair is still in the unfiltered list, not lost.
+    everything = client.get("/api/v1/compare").json()
+    assert everything["total"] == 2
+    unfiled = [one for one in everything["verdicts"] if one["dealer_id"] is None]
+    assert len(unfiled) == 1
+    assert unfiled[0]["verdict"] == "different"
+
+
+def test_paging(client):
+    save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+    page = client.get("/api/v1/compare", params={"limit": 1, "offset": 1}).json()
+    assert len(page["verdicts"]) == 1
+    assert page["offset"] == 1
+    assert page["total"] == 2
+
+
+def test_asking_for_too_many_rows_is_refused(client):
+    """Every row draws two photographs from S3."""
+    response = client.get("/api/v1/compare", params={"limit": 5000})
+    assert response.status_code == 400
+    assert "COMPARISON_PAGE_MAX" in response.json()["detail"]
+
+
+def test_an_empty_list_is_not_an_error(client):
+    body = client.get("/api/v1/compare").json()
+    assert body["verdicts"] == []
+    assert body["total"] == 0
+    assert body["saving"] is True
+
+
+# --- removing ---------------------------------------------------------------------
+
+
+def test_a_verdict_can_be_taken_off_the_list(client):
+    saved = save(client)
+    response = client.delete(f"/api/v1/compare/{saved['comparison_id']}")
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+    assert client.get("/api/v1/compare").json()["total"] == 0
+
+
+def test_removing_something_that_is_not_there_is_a_404(client):
+    assert client.delete(f"/api/v1/compare/{comparison_id('a', 'b')}").status_code == 404
+
+
+def test_fetching_something_that_is_not_there_is_a_404(client):
+    assert client.get(f"/api/v1/compare/{comparison_id('a', 'b')}").status_code == 404
+
+
+# --- layer three, through the endpoint --------------------------------------------
+#
+# `app/core/judgement.py` is tested on its own in tests/test_judgement.py. What is
+# left to check here is the round trip: a judgement written into
+# `image_comparisons` and read back out has to be the same shape it went in as --
+# and the lists are where that breaks, because a list goes into a TEXT cell and a
+# screen that gets `"a; b"` back where it sent `["a", "b"]` renders one chip.
+
+
+JUDGED = {
+    "quality_left": "fit",
+    "quality_right": "marginal",
+    "quality_note": "the second is slightly soft",
+    "same_site": "same_site",
+    "pair": "same_place",
+    "pair_reason": "the same frontage from two angles, three days apart",
+    "stage": "roofing_slab",
+    "stage_basis": "both_photographs",
+    "stage_confidence": 0.82,
+    "indicators": ["slab formwork in place", "rebar cage at column heads"],
+    "floor_level": 1,
+    "floor_level_note": "one level above the ground slab",
+    "structural_observations": ["reinforced concrete frame"],
+    "safety_compliance": "gaps_visible",
+    "safety_observations": ["no helmets on the slab"],
+    "site_activity": "active_work",
+    "workers_visible": 3,
+    "activity_note": "shuttering being tied",
+    "fraud": "suspected",
+    "fraud_confidence": 0.64,
+    "fraud_kind": "reused_photograph",
+    "fraud_reasons": [
+        "filed against two different dealers",
+        "the burned-in timestamp reads 12 March and the visit is dated 4 August",
+    ],
+    "summary": "One frontage, two accounts. Worth a look.",
+}
+
+
+@pytest.fixture
+def judging(monkeypatch):
+    """Layer three switched on, with the model call replaced by a fixed answer."""
+    from app.core.costing import Usage
+    from app.core.judgement import Judgement
+
+    answers = {"fields": dict(JUDGED)}
+
+    async def fake_judge(comparison, **kwargs):
+        return Judgement(
+            answered=True,
+            fields=dict(answers["fields"]),
+            model="fake-judge",
+            usage=Usage(vision_input_tokens=3800, vision_output_tokens=420, estimated=False),
+            cost_usd=0.00219,
+            elapsed_ms=1840.0,
+            gaps=["the nearby photographs could not be looked up"],
+            images_sent=2,
+            neighbours_read=4,
+        )
+
+    monkeypatch.setattr("app.api.v1.endpoints.compare.judge_enabled", lambda *a: True)
+    monkeypatch.setattr("app.api.v1.endpoints.compare.judge_pair", fake_judge)
+    return answers
+
+
+def test_a_judged_verdict_carries_the_whole_scope(client, judging):
+    body = save(client)
+    judgement = body["judgement"]
+
+    assert judgement["answered"] is True
+    # 1. quality, before anything is concluded.
+    assert judgement["quality_left"] == "fit"
+    assert judgement["quality_right"] == "marginal"
+    # 2. the stage, from one photograph or several.
+    assert judgement["stage"] == "roofing_slab"
+    assert judgement["stage_basis"] == "both_photographs"
+    # 3. the floor level, where the evidence supports it.
+    assert judgement["floor_level"] == 1
+    # 4. confidence, and the indicators behind it.
+    assert judgement["stage_confidence"] == pytest.approx(0.82)
+    assert judgement["indicators"] == ["slab formwork in place", "rebar cage at column heads"]
+    # 5. the structure, observed. The calculation is refused, in words.
+    assert judgement["structural_observations"] == ["reinforced concrete frame"]
+    assert "not performed" in judgement["structural_basis"]
+    # 6. safety compliance.
+    assert judgement["safety_compliance"] == "gaps_visible"
+    # 7. site activity and workforce.
+    assert judgement["site_activity"] == "active_work"
+    assert judgement["workers_visible"] == 3
+    # And the fraud determination.
+    assert judgement["fraud"] == "suspected"
+    assert judgement["fraud_kind"] == "reused_photograph"
+    assert len(judgement["fraud_reasons"]) == 2
+
+
+def test_the_model_decides_the_verdict_and_the_bars_are_kept_beside_it(client, judging):
+    """LEFT and RIGHT are the same vector here, so the bars say `same_photo` at
+    1.0. The judgement says `same_place`, and both survive on the row."""
+    body = save(client)
+    assert body["verdict"] == "same_place"
+    assert body["decided_by"] == "judgement"
+    assert body["band"] == "same_photo"
+    assert body["band_bar"] == 0.95
+    assert body["bar"] is None
+    assert body["similarity"] == pytest.approx(1.0)
+    assert "Gemini verdict" in body["method"]
+    assert body["cost_usd"] == pytest.approx(0.00219)
+
+
+def test_a_judged_verdict_survives_the_round_trip_through_the_table(client, judging):
+    """The lists are the part that breaks. They go into one TEXT cell."""
+    saved = save(client)
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+
+    for body in (fetched, listed):
+        judgement = body["judgement"]
+        assert judgement["answered"] is True
+        assert judgement["indicators"] == [
+            "slab formwork in place", "rebar cage at column heads",
+        ]
+        assert judgement["fraud_reasons"] == JUDGED["fraud_reasons"]
+        assert judgement["safety_observations"] == ["no helmets on the slab"]
+        assert judgement["gaps"] == ["the nearby photographs could not be looked up"]
+        assert judgement["stage_confidence"] == pytest.approx(0.82)
+        assert judgement["floor_level"] == 1
+        assert judgement["workers_visible"] == 3
+        assert judgement["model"] == "fake-judge"
+        assert judgement["images_sent"] == 2
+        assert judgement["neighbours_read"] == 4
+        assert body["verdict"] == "same_place"
+        assert body["band"] == "same_photo"
+        assert body["decided_by"] == "judgement"
+
+
+def test_a_reason_with_a_comma_in_it_survives_being_flattened(client, judging):
+    """Why the separator is a semicolon. A reason is a sentence, sentences carry
+    commas, and splitting a re-read cell on "," would turn one reason into two."""
+    judging["fields"]["fraud_reasons"] = ["filed against 40219, and again against 33107"]
+    saved = save(client)
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert fetched["judgement"]["fraud_reasons"] == [
+        "filed against 40219, and again against 33107"
+    ]
+
+
+def test_the_list_filters_by_the_fraud_call(client, judging):
+    save(client, LEFT, RIGHT)
+    judging["fields"] = {**JUDGED, "fraud": "no_evidence", "fraud_kind": None,
+                         "fraud_reasons": []}
+    save(client, LEFT, THIRD)
+
+    flagged = client.get("/api/v1/compare", params={"fraud": "suspected"}).json()
+    assert flagged["total"] == 1
+    assert flagged["verdicts"][0]["judgement"]["fraud"] == "suspected"
+    assert client.get("/api/v1/compare", params={"fraud": "fraud"}).json()["total"] == 0
+
+    everything = client.get("/api/v1/compare").json()
+    assert everything["total"] == 2
+    assert {one["fraud"]: one["saved"] for one in everything["fraud_mix"]} == {
+        "suspected": 1, "no_evidence": 1,
+    }
+
+
+def test_the_list_filters_by_stage(client, judging):
+    save(client, LEFT, RIGHT)
+    judging["fields"] = {**JUDGED, "stage": "plastering_finishing"}
+    save(client, LEFT, THIRD)
+
+    slab = client.get("/api/v1/compare", params={"stage": "roofing_slab"}).json()
+    assert slab["total"] == 1
+    assert slab["verdicts"][0]["judgement"]["stage"] == "roofing_slab"
+
+
+def test_the_two_filters_and_together(client, judging):
+    """"The pairs this dealer was flagged on" is one question, not two."""
+    save(client, LEFT, RIGHT)  # dealer D1
+    both = client.get(
+        "/api/v1/compare", params={"dealer_id": "D1", "fraud": "suspected"}
+    ).json()
+    assert both["total"] == 1
+    mismatched = client.get(
+        "/api/v1/compare", params={"dealer_id": "D1", "fraud": "no_evidence"}
+    ).json()
+    assert mismatched["total"] == 0
+
+
+def test_a_judgement_that_could_not_answer_leaves_the_bars_deciding(client, monkeypatch):
+    from app.core.judgement import unavailable
+
+    async def refuse(comparison, **kwargs):
+        return unavailable("Gemini API returned 503 for model 'gemini-2.5-flash'")
+
+    monkeypatch.setattr("app.api.v1.endpoints.compare.judge_enabled", lambda *a: True)
+    monkeypatch.setattr("app.api.v1.endpoints.compare.judge_pair", refuse)
+
+    body = save(client)
+    assert body["verdict"] == "same_photo"
+    assert body["decided_by"] == "thresholds"
+    assert body["band"] == "same_photo"
+    assert body["judgement"]["answered"] is False
+    assert "503" in body["judgement"]["unavailable"]
+    assert any("no model verdict" in reason for reason in body["reasons"])
+    # And that is what comes back out of the table, rather than a blank verdict.
+    fetched = client.get(f"/api/v1/compare/{body['comparison_id']}").json()
+    assert fetched["judgement"]["answered"] is False
+    assert "503" in fetched["judgement"]["unavailable"]
+    assert fetched["verdict"] == "same_photo"
+
+
+def test_judge_false_skips_the_layer_for_one_press(client, judging):
+    body = save(client, judge="false")
+    assert body["judgement"]["answered"] is False
+    assert body["verdict"] == "same_photo"
+    assert body["decided_by"] == "thresholds"
+    assert body["cost_usd"] == 0.0
+    assert any("nothing was spent" in reason for reason in body["reasons"])
+
+
+def test_a_row_written_before_layer_three_reads_back_as_never_judged(client):
+    """Every deployed row is one of these, and `answered: false` with a reason is
+    the honest shape for it -- not an empty stage and a blank fraud call."""
+    saved = save(client)
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert fetched["judgement"]["answered"] is False
+    assert "switched off" in fetched["judgement"]["unavailable"]
+    assert fetched["judgement"]["stage"] is None
+    assert fetched["judgement"]["indicators"] == []
+    assert fetched["decided_by"] == "thresholds"
+    assert fetched["band"] == "same_photo"
+
+
+def test_no_layer_three_field_leaks_to_the_top_level_of_a_response(client, judging):
+    """They are handed out nested, under `judgement`. A `stage` sitting beside
+    `verdict` at the top level would read as a column of the comparison rather
+    than as part of one conclusion -- and `summary` and `pair` are generic enough
+    at the top level to be mistaken for the comparison's own."""
+    from app.core.verdict_model import VERDICT_FIELDS
+
+    saved = save(client)
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    for body in (saved, listed, fetched):
+        leaked = set(VERDICT_FIELDS).intersection(body)
+        assert not leaked, f"{sorted(leaked)} reached the top level of a response"
+        assert set(VERDICT_FIELDS) <= set(body["judgement"])
+
+
+# --- with no record database at all -----------------------------------------------
+
+
+def test_with_no_record_database_a_comparison_still_answers(client, monkeypatch):
+    """Comparisons work and are forgotten. A screen that says so beats a 503."""
+    monkeypatch.setattr("app.api.v1.endpoints.compare.record_db_enabled", lambda *a: False)
+    body = save(client)
+    assert body["verdict"] == "same_photo"
+    assert body["saved"] is False
+
+    listing = client.get("/api/v1/compare").json()
+    assert listing["saving"] is False
+    assert listing["verdicts"] == []
+
+
+# --- the four reasons, and the filter that finds them -----------------------------
+#
+# `app/core/verdict_model.FLAG_RULES` is the one definition of what puts a row on a
+# reviewer's worklist, and it has TWO implementations: `flags_for`, which reads one
+# answer, and `comparison_record._flag_predicate`, which narrows the whole table in
+# SQL. The filter has to be SQL -- a page of twenty rows with three flagged ones in
+# it is not a page of three flagged rows, and paging over that difference skips work
+# silently -- so the second implementation is unavoidable, and the load-bearing test
+# in this section is the one asserting the two pick the same rows.
+
+
+# One triggering value per rule, with the sentence the screen prints beside it.
+TRIGGERS = [
+    ("too_similar", {"pair": "same_photo", "pair_reason": "one picture, two visits"}),
+    ("not_progressing", {"progress": "no_change", "progress_note": "the same bare frame"}),
+    ("not_progressing", {"progress": "regressed", "progress_note": "earlier than March"}),
+    ("no_ppe", {"ppe": "not_worn", "ppe_note": "no helmets on the slab"}),
+    ("no_ppe", {"ppe": "partly_worn", "ppe_note": "one of the three in a helmet"}),
+    ("blurry", {"quality_left": "unfit", "quality_note": "nothing in it to read"}),
+]
+
+# And the one that deliberately does NOT flag. `quality_right` is the REFERENCE
+# photograph -- often months old, filed by another field user against another
+# visit -- and it is here as evidence about the upload, not as a thing being
+# reviewed. Flagging on it put the wrong visit on somebody's worklist.
+NOT_TRIGGERS = [
+    ("blurry", {"quality_right": "unfit", "quality_note": "nothing in it to read"}),
+]
+
+
+def _judged(judging, **overrides):
+    """One judgement: JUDGED with these fields replaced.
+
+    JUDGED itself raises nothing -- `same_place`, two fit-enough photographs, and
+    no progress or PPE answer at all -- which is what makes it the right baseline.
+    Every flag in this section is caused by the override and by nothing else.
+    """
+    judging["fields"] = {**JUDGED, **overrides}
+    return judging
+
+
+@pytest.mark.parametrize("key, answer", TRIGGERS, ids=[f"{k}-{i}" for i, (k, _) in enumerate(TRIGGERS)])
+def test_each_of_the_four_reasons_flags_a_row(client, judging, key, answer):
+    _judged(judging, **answer)
+    body = save(client)
+
+    assert [flag["key"] for flag in body["flags"]] == [key]
+    assert body["flagged"] is True
+    # The label and the reason are the words the screen prints, so they come off
+    # the server rather than being written a second time in the browser.
+    assert body["flags"][0]["label"]
+    assert body["flags"][0]["reason"]
+    # And the detail is the model's own sentence, never a restatement of the value.
+    assert body["flags"][0]["detail"]
+
+
+def test_the_reasons_are_worst_first(client, judging):
+    """A row can raise several, and the order is `FLAG_RULES`' own -- the order a
+    reviewer would have put them in, not the order the questions are asked."""
+    _judged(
+        judging,
+        pair="same_photo",
+        pair_reason="one picture, two visits",
+        progress="regressed",
+        progress_note="earlier than March",
+        ppe="not_worn",
+        ppe_note="no helmets",
+        quality_left="unfit",
+    )
+    assert [flag["key"] for flag in save(client)["flags"]] == [
+        "too_similar", "not_progressing", "no_ppe", "blurry",
+    ]
+
+
+def test_a_judgement_that_raises_nothing_carries_no_flags(client, judging):
+    """The ordinary outcome, and it is not a pass -- see the screen's own wording.
+
+    `same_place` with a visible gap in safety practice and a *suspected* fraud
+    call is a row with plenty on it, none of which is one of the four reasons.
+    That is the point: the worklist is short because the rules are few, not
+    because the judgements are thin.
+    """
+    body = save(client)
+    assert body["flags"] == []
+    assert body["flagged"] is False
+    assert body["judgement"]["fraud"] == "suspected"
+
+
+def test_a_row_layer_three_never_judged_raises_nothing(client):
+    """An unjudged row has no answers to read, and absence is not a finding."""
+    body = save(client)
+    assert body["judgement"]["answered"] is False
+    assert body["flags"] == []
+    assert body["flagged"] is False
+
+
+@pytest.mark.parametrize("key, answer", NOT_TRIGGERS, ids=[k for k, _ in NOT_TRIGGERS])
+def test_a_defect_in_the_reference_photograph_flags_nothing(client, judging, key, answer):
+    """The verdict is about the upload. The reference is evidence about it.
+
+    A reference is very often months old, filed by another field user, against a
+    different visit -- so an unreadable one says nothing about whether *this*
+    visit is sound, and a flag raised on it is work created for the wrong row.
+    It is still derived and still stored; it is simply not grounds for work.
+    """
+    _judged(judging, **answer)
+    body = save(client)
+
+    assert body["flags"] == []
+    assert body["flagged"] is False
+    # Still recorded, so a reviewer opening the row can see it.
+    assert body["judgement"]["quality_right"] == "unfit"
+
+
+def test_the_blurry_reason_says_which_photograph(client, judging):
+    """Which photograph is the first thing a reviewer needs -- it is the one they
+    have to go and look at. Only ever the first now, since only the upload can
+    raise this flag, and the field stays because a stored row may predate that."""
+    _judged(judging, quality_left="unfit", quality_right="fit")
+    assert [flag["which"] for flag in save(client)["flags"]] == ["first"]
+
+
+def test_marginal_quality_is_not_a_flag(client, judging):
+    """`marginal` is the borderline case by construction and this table has no
+    borderline tier: a flag is work for somebody, and `unfit` is the answer that
+    means there is nothing in the photograph to read."""
+    _judged(judging, quality_left="marginal", quality_right="marginal")
+    assert save(client)["flags"] == []
+
+
+def test_the_flagged_filter_picks_exactly_the_rows_the_rules_do(client, judging):
+    """**The load-bearing test of this section.** One definition, two
+    implementations, and the whole design rests on them agreeing about every row.
+    """
+    from app.core.verdict_model import flags_for
+
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client, left=LEFT, right=RIGHT)
+    _judged(judging, ppe="not_worn", ppe_note="no helmets", quality_left="unfit")
+    save(client, left=LEFT, right=THIRD)
+    _judged(judging)  # raises nothing
+    save(client, left=RIGHT, right=THIRD)
+
+    everything = client.get("/api/v1/compare?limit=50").json()["verdicts"]
+    assert len(everything) == 3
+
+    by_rules = {row["comparison_id"] for row in everything if flags_for(row["judgement"])}
+    by_sql = {
+        row["comparison_id"]
+        for row in client.get("/api/v1/compare?limit=50&flagged=true").json()["verdicts"]
+    }
+    assert by_sql == by_rules
+    assert len(by_sql) == 2
+
+    # The other side of it, which is its own query rather than a negation the
+    # caller is left to work out.
+    unflagged = client.get("/api/v1/compare?limit=50&flagged=false").json()["verdicts"]
+    assert {row["comparison_id"] for row in unflagged} == {
+        row["comparison_id"] for row in everything
+    } - by_sql
+    assert all(row["flags"] == [] for row in unflagged)
+
+
+def test_an_empty_column_never_matches_a_rule(client):
+    """Every one of these columns is `TEXT NOT NULL DEFAULT ''`, so a row written
+    before the question was asked holds the empty string -- and a filter matching
+    it would put the whole pre-existing table on the worklist."""
+    save(client)  # unjudged: every layer-three column is ''
+    assert client.get("/api/v1/compare?flagged=true").json()["verdicts"] == []
+    assert len(client.get("/api/v1/compare?flagged=false").json()["verdicts"]) == 1
+
+
+def test_the_counters_carry_every_reason_including_the_zeroes(client, judging):
+    """"0 rows where the equipment was not worn" is a fact about the table, and an
+    absent key is not. So all four come back, in rule order, always."""
+    from app.core.verdict_model import FLAG_RULES
+
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client)
+
+    body = client.get("/api/v1/compare").json()
+    assert [one["key"] for one in body["flag_mix"]] == [rule["key"] for rule in FLAG_RULES]
+    assert all(one["label"] for one in body["flag_mix"])
+    counted = {one["key"]: one["rows"] for one in body["flag_mix"]}
+    assert counted["too_similar"] == 1
+    assert counted["no_ppe"] == 0
+    assert counted["blurry"] == 0
+
+
+def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judging):
+    """One row raising three reasons is one piece of work. Summing `flag_mix`
+    would report three, which is a screen telling a reviewer there is more to do
+    than there is."""
+    _judged(
+        judging,
+        pair="same_photo", pair_reason="one picture twice",
+        ppe="not_worn", ppe_note="no helmets",
+        quality_left="unfit",
+    )
+    save(client)
+
+    body = client.get("/api/v1/compare").json()
+    assert sum(one["rows"] for one in body["flag_mix"]) == 3
+    assert body["flagged_total"] == 1
+
+
+def test_the_counters_do_not_move_with_the_filter(client, judging):
+    """They answer "how much work is there". Narrowed by the filter they would
+    only ever tell a reviewer what they had just selected."""
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client, left=LEFT, right=RIGHT)
+    _judged(judging)
+    save(client, left=RIGHT, right=THIRD)
+
+    plain = client.get("/api/v1/compare").json()
+    filtered = client.get("/api/v1/compare?flagged=true").json()
+    assert filtered["flag_mix"] == plain["flag_mix"]
+    assert filtered["flagged_total"] == plain["flagged_total"] == 1
+    # `total` IS the filter's own count, because that is what the paging is over.
+    assert plain["total"] == 2
+    assert filtered["total"] == 1
+    assert filtered["flagged"] is True
+
+
+def test_the_two_new_readings_survive_the_round_trip(client, judging):
+    """`progress` and `ppe` are two of the four reasons, so a value that changed
+    shape between the write and the read would change a verdict."""
+    _judged(
+        judging,
+        progress="regressed",
+        progress_note="the March photograph showed a poured slab; this shows starters",
+        ppe="partly_worn",
+        ppe_note="one of the three in a helmet",
+    )
+    saved = save(client)
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    for body in (saved, fetched):
+        assert body["judgement"]["progress"] == "regressed"
+        assert body["judgement"]["progress_note"].startswith("the March photograph")
+        assert body["judgement"]["ppe"] == "partly_worn"
+        assert body["judgement"]["ppe_note"] == "one of the three in a helmet"

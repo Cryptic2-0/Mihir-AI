@@ -107,110 +107,6 @@ def test_index_false_is_a_pure_read(client, visit_db, served, fake_store):
     assert "Nothing was indexed" in body["message"]
 
 
-# --- the local copy -----------------------------------------------------------
-#
-# The second save, on its own schedule: the file is written the moment the link
-# downloads, the vector only after that image's own search. The S3 links these
-# come from expire, so the copy is what a reviewer opens a month later.
-
-
-def test_store_files_keeps_a_copy_of_every_checked_image(
-    client, visit_db, served, image_store
-):
-    body = client.post(
-        CHECK, data={"limit": 4, "max_cost": "0", "store_files": "true"}
-    ).json()
-
-    assert body["stored_files"] is True
-    assert body["total_stored"] == 4
-    for row in body["results"]:
-        assert row["stored_locally"] is True
-        assert row["stored_filename"]
-        assert row["local_url"]
-        # Filed under a hash of its own bytes -- the same id the vector uses, so
-        # the file and the vector are reachable from each other.
-        assert image_store.exists(row["query_image_id"])
-    assert "copy/copies kept on disk" in body["message"]
-
-
-def test_no_copy_is_kept_unless_it_is_asked_for(client, visit_db, served, image_store):
-    body = client.post(
-        CHECK, data={"limit": 4, "max_cost": "0", "store_files": "false"}
-    ).json()
-
-    assert body["stored_files"] is False
-    assert body["total_stored"] == 0
-    assert all(row["stored_locally"] is False for row in body["results"])
-    assert all(not image_store.exists(row["query_image_id"]) for row in body["results"])
-
-
-def test_the_copy_and_the_vector_are_independent_saves(
-    client, visit_db, served, fake_store, image_store
-):
-    """A pure read can still keep the evidence it looked at."""
-    before = fake_store.count()
-    body = client.post(
-        CHECK,
-        data={"limit": 4, "max_cost": "0", "index": "false", "store_files": "true"},
-    ).json()
-
-    assert fake_store.count() == before, "index=false must still write no vector"
-    assert body["total_indexed"] == 0
-    assert body["total_stored"] == 4
-    for row in body["results"]:
-        assert row["indexed"] is False
-        assert row["stored_locally"] is True
-
-
-def test_the_copy_survives_a_check_that_then_failed(
-    client, visit_db, served, image_store, monkeypatch
-):
-    """The file is written before the search, so a model failure cannot lose it."""
-    async def explode(*_args, **_kwargs):
-        raise RuntimeError("Gemini said no")
-
-    monkeypatch.setattr("app.api.v1.main_api._examine_link", explode)
-
-    body = client.post(
-        CHECK, data={"limit": 2, "max_cost": "0", "store_files": "true"}
-    ).json()
-
-    assert body["total_checked"] == 0
-    assert body["total_failed"] == 2
-    assert body["total_stored"] == 2
-    for row in body["results"]:
-        assert row["status"] == "error"
-        assert row["stored_locally"] is True
-
-
-def test_a_dead_link_stores_nothing(client, visit_db, fake_fetch, image_store):
-    """Nothing downloaded, so there is nothing to keep."""
-    for link in visit_db.urls[1:]:
-        fake_fetch.served[link] = make_image(colour=(60, 60, 60))
-
-    body = client.post(
-        CHECK, data={"limit": 4, "max_cost": "0", "store_files": "true"}
-    ).json()
-
-    assert body["total_stored"] == 3
-    dead = next(r for r in body["results"] if r["source_url"] == visit_db.urls[0])
-    assert dead["status"] == "error"
-    assert dead["stored_locally"] is False
-    assert dead["local_url"] is None
-
-
-def test_the_vector_records_where_the_local_copy_is(
-    client, visit_db, served, fake_store, image_store
-):
-    """So a later match hit can say the picture is on this disk without looking."""
-    body = client.post(
-        CHECK, data={"limit": 2, "max_cost": "0", "store_files": "true"}
-    ).json()
-
-    for row in body["results"]:
-        _, metadata = fake_store.records[row["indexed_image_id"]]
-        assert metadata.get("filename") == row["stored_filename"]
-
 
 def test_the_urls_it_indexes_are_logged(client, visit_db, served, record_tables):
     client.post(CHECK, data={"limit": 3, "max_cost": "0"})
@@ -392,15 +288,15 @@ def test_one_photograph_on_two_links_in_the_same_window_is_caught(client, visit_
 
 
 def test_the_run_is_compared_against_itself_after_it_has_been_saved(
-    client, visit_db, fake_fetch, fake_store, image_store
+    client, visit_db, fake_fetch, fake_store
 ):
     """The order the screen promises, pinned end to end.
 
-    Both images are written -- to disk and to Pinecone -- during the run, and the
-    same-window reuse is still named `batch` rather than `corpus`. That is only
-    true if the sibling pass runs after the saves AND a run's own output is kept
-    out of the rest of its own searches; either one alone would report the newer
-    link as a corpus hit against a vector written seconds earlier.
+    Both images are written to Pinecone during the run, and the same-window reuse
+    is still named `batch` rather than `corpus`. That is only true if the sibling
+    pass runs after the writes AND a run's own output is kept out of the rest of
+    its own searches; either one alone would report the newer link as a corpus hit
+    against a vector written seconds earlier.
     """
     reused = make_image(colour=(140, 20, 220))
     newer, older = url(21), url(22)
@@ -411,13 +307,12 @@ def test_the_run_is_compared_against_itself_after_it_has_been_saved(
 
     body = client.post(
         CHECK,
-        data={"limit": 2, "max_cost": "0", "threshold": "0.9", "store_files": "true"},
+        data={"limit": 2, "max_cost": "0", "threshold": "0.9"},
     ).json()
 
-    # Saved: both halves, both links.
+    # Written: both links.
     assert body["total_indexed"] == 2
-    assert body["total_stored"] == 2
-    assert all(r["indexed"] and r["stored_locally"] for r in body["results"])
+    assert all(r["indexed"] for r in body["results"])
 
     # And still found as what it is.
     assert body["total_batch_duplicates"] == 1

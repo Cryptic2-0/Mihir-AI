@@ -63,7 +63,6 @@ MATCH_COLUMNS = [
     "candidate_construction_state",
     "candidate_ingested_at",
     "image_score",
-    "scene_score",
     "agreement",
     "combined_score",
     "threshold",
@@ -83,7 +82,7 @@ INT_COLUMNS = ("candidate_rank", "total_candidates", "total_tokens")
 BOOL_COLUMNS = ("is_primary", "primary_match_found")
 # Scores keep six decimals: cosine differences in the fourth place are what the
 # fraud thresholds turn on.
-SCORE_COLUMNS = ("image_score", "scene_score", "agreement", "combined_score", "threshold")
+SCORE_COLUMNS = ("image_score", "agreement", "combined_score", "threshold")
 FLOAT_COLUMNS = ("cost_usd",)
 
 MAX_URL_LENGTH = 2048
@@ -138,7 +137,6 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   candidate_construction_state VARCHAR(128)   NOT NULL DEFAULT '',
   candidate_ingested_at        VARCHAR(32)    NOT NULL DEFAULT '',
   image_score                  DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  scene_score                  DECIMAL(9,6)   NOT NULL DEFAULT 0,
   agreement                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
   combined_score               DECIMAL(9,6)   NOT NULL DEFAULT 0,
   threshold                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
@@ -406,7 +404,8 @@ class MatchRecordStore:
                     f"WHERE query_url <> '' AND query_url_sha256 = ''"
                 )
             except RecordDatabaseError as exc:
-                # SQLite has no sha256(), so the backfill is done in Python there.
+                # `sha256()` is built in from PostgreSQL 11. Kept for a server
+                # older than that, where the backfill is done in Python instead.
                 logger.info("Backfilling %s.query_url_sha256 row by row: %s", TABLE, exc)
                 try:
                     rows = db.select(

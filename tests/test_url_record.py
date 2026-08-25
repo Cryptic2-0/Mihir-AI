@@ -29,7 +29,6 @@ def row(**overrides):
         "content_sha256": "a" * 64,
         "size_bytes": 23074,
         "vector_indexed": True,
-        "scene_indexed": True,
         "dimensions": 3072,
         "total_tokens": 1168,
         "cost_usd": 0.00027435,
@@ -112,7 +111,7 @@ def test_clear_reports_what_it_removed(store):
 def test_totals_count_what_landed(store):
     store.put(row())
     store.put(row(source_url="https://example.com/dead.png", status="error", image_id="",
-                  vector_indexed=False, scene_indexed=False, total_tokens=0, cost_usd=0))
+                  vector_indexed=False, total_tokens=0, cost_usd=0))
 
     totals = store.totals()
     assert totals["urls"] == 2
@@ -302,3 +301,46 @@ def test_a_link_that_failed_is_still_a_link_that_was_seen(store):
     re-submitting the same dead link is the repeat this is meant to catch."""
     store.put(row(source_url="https://example.com/dead.png", status="error", image_id=""))
     assert store.known(["https://example.com/dead.png"]) == {"https://example.com/dead.png"}
+
+
+# --- the join the area search runs -------------------------------------------
+
+
+def test_image_ids_for_urls_maps_each_link_to_what_it_became(store):
+    """`known` the other way round: not "have I seen this link" but "what is it
+    in the corpus". It is the lookup that lets a search read a stored vector
+    instead of embedding the image again."""
+    store.put(row())
+    store.put(row(source_url="https://example.com/b.png", image_id="img-b"))
+    found = store.image_ids_for_urls([URL, "https://example.com/b.png"])
+    assert found == {URL: "img-abc", "https://example.com/b.png": "img-b"}
+
+
+def test_image_ids_for_urls_omits_a_link_that_was_never_ingested(store):
+    store.put(row())
+    assert store.image_ids_for_urls([URL, "https://example.com/never.png"]) == {URL: "img-abc"}
+
+
+def test_a_failed_ingest_carries_no_image_id_and_is_omitted(store):
+    """`known` counts a dead link, because the fetch was attempted. This does
+    not, because there is no vector behind it to compare -- and the caller must
+    report it as unindexed rather than embed it."""
+    dead = "https://example.com/dead.png"
+    store.put(row(source_url=dead, status="error", image_id=""))
+    assert store.known([dead]) == {dead}
+    assert store.image_ids_for_urls([dead]) == {}
+
+
+def test_image_ids_for_urls_of_nothing_is_empty(store):
+    assert store.image_ids_for_urls([]) == {}
+    assert store.image_ids_for_urls(["", None]) == {}
+
+
+def test_two_links_to_one_image_both_resolve_to_it(store):
+    """The same picture reaching the corpus from two links is two rows sharing
+    one `image_id` -- and inside a geofence, the finding."""
+    store.put(row())
+    store.put(row(source_url="https://example.com/copy.png"))
+    found = store.image_ids_for_urls([URL, "https://example.com/copy.png"])
+    assert set(found.values()) == {"img-abc"}
+    assert len(found) == 2

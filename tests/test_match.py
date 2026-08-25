@@ -19,8 +19,14 @@ def match(client, image_bytes, **form):
     return response
 
 
-def test_match_returns_both_links(client):
-    """The core contract: a link for the upload and a link for the match."""
+def test_match_names_the_hit_and_offers_no_link_it_cannot_serve(client):
+    """The core contract, minus the links this service can no longer honour.
+
+    Nothing keeps the bytes. Both of these images were uploaded, so neither has a
+    source URL either -- and a link that would 404 is worse than no link, so both
+    are null. A candidate ingested BY URL does carry one: that is the case
+    `test_a_match_links_to_the_source_image_not_to_this_server` covers.
+    """
     stored = make_image(colour=RED)
     ingest(client, stored, image_id="red-1")
 
@@ -28,12 +34,9 @@ def test_match_returns_both_links(client):
     assert response.status_code == 200
     body = response.json()
 
-    assert body["uploaded_image"]["url"].endswith("/file")
-    assert body["uploaded_image"]["stored"] is True
     assert body["uploaded_image"]["indexed"] is False
-
     assert body["match"]["image_id"] == "red-1"
-    assert body["match"]["url"].endswith("/api/v1/images/red-1/file")
+    assert body["match"]["url"] is None
     assert body["match"]["score"] == 1.0
 
 
@@ -47,27 +50,13 @@ def test_match_picks_the_closest_of_several(client):
     assert body["match"]["score"] == pytest.approx(1.0)
 
 
-def test_both_links_actually_resolve(client):
-    """A link that 404s is not a link -- follow both and check the bytes."""
-    stored = make_image(colour=RED)
-    ingest(client, stored, image_id="red-1")
-
-    body = match(client, stored).json()
-
-    for url in (body["uploaded_image"]["url"], body["match"]["url"]):
-        path = url.split("testserver", 1)[-1]
-        fetched = client.get(path)
-        assert fetched.status_code == 200, url
-        assert fetched.headers["content-type"] == "image/png"
-        assert len(fetched.content) > 0
-
 
 def test_match_on_empty_database_returns_null_match(client):
     body = match(client, make_image()).json()
     assert body["match"] is None
     assert body["alternatives"] == []
     # The upload is still stored and still gets a link.
-    assert body["uploaded_image"]["url"] is not None
+    assert body["uploaded_image"]["image_id"]
 
 
 def test_match_alternatives(client):
@@ -89,20 +78,17 @@ def test_alternatives_defaults_to_none(client):
     assert body["alternatives"] == []
 
 
-# --- store_query / index_query: the caller's call ---------------------------
+# --- index_query: the caller's call -----------------------------------------
 
 
-def test_store_query_false_yields_no_upload_link(client, image_store, fake_store):
-    body = match(client, make_image(colour=RED), store_query=False).json()
-    assert body["uploaded_image"]["stored"] is False
-    assert body["uploaded_image"]["url"] is None
-    assert not image_store.exists(body["uploaded_image"]["image_id"])
-    assert fake_store.count() == 0
+def test_a_match_keeps_nothing_by_default(client, fake_store):
+    """A match is a read. The upload is embedded, compared and dropped.
 
-
-def test_store_query_true_does_not_index(client, fake_store):
-    """Default: the query image is saved for its link but stays out of the corpus."""
-    match(client, make_image(colour=RED))
+    There is no `stored` any more, in either sense: the bytes are never written,
+    and the vector is only written when `index_query` asks for it.
+    """
+    body = match(client, make_image(colour=RED)).json()
+    assert body["uploaded_image"]["indexed"] is False
     assert fake_store.count() == 0
 
 
@@ -168,7 +154,7 @@ def test_a_copy_is_still_a_match_when_it_is_all_there_is(client):
     body = match(client, stored).json()
     assert body["match"]["image_id"] == "red-1"
     assert body["match"]["score"] == pytest.approx(1.0)
-    assert body["uploaded_image"]["url"] is not None
+    assert body["uploaded_image"]["image_id"]
 
 
 def test_the_upload_then_match_sequence_finds_the_upload(client):

@@ -6,8 +6,7 @@ Everything the service does is reachable through two calls:
   or many), downloads each one, embeds it, reads its scene with the vision
   probe, embeds that description too, and stores both vectors in Pinecone.
   The image bytes are *not* kept: the URL is the copy, recorded on the vector
-  and as a row in `image_urls`. Set STORE_IMAGE_FILES to keep a local copy as
-  well.
+  and as a row in `image_urls`. The bytes themselves are never kept.
 * **POST /api/v1/main/match** -- ask what the database already holds that looks
   like the image at this URL. Same input. Nothing is added to the corpus: the
   image is downloaded, embedded, compared and dropped. The *check* is recorded
@@ -43,18 +42,20 @@ The upload path still exists on the older, finer-grained routes
 import asyncio
 import json
 import logging
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from starlette.concurrency import run_in_threadpool
 
-from app.api.v1.links import image_url, viewable_url
+from app.api.v1.links import viewable_url
 from app.config import get_settings
 from app.core.budget import Budget
 from app.core.costing import IMAGE_EMBED_TOKENS, Usage
 from app.core.image_fetch import ImageFetchError, fetch_image, parse_urls
+from app.core.geo import haversine_m
 from app.core.image_fields import FIELDS
-from app.core.image_store import InvalidImageIdError, content_id, validate_image_id
+from app.core.image_id import InvalidImageIdError, content_id, validate_image_id
 from app.core.match_record import SELF_MATCH_MIN_SCORE
 from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.uploads import UploadValidationError, validate_image
@@ -77,6 +78,7 @@ from app.models.schemas import (
     UrlRecordsResponse,
     UsageReport,
     VisitCheckCandidate,
+    VisitRef,
     VisitCheckResponse,
     VisitCheckResult,
     VisitLinksResponse,
@@ -112,10 +114,10 @@ def ingest_record(metadata: Optional[Dict[str, Any]]) -> Optional[IngestRecord]:
     """The ingest, as the vector's own metadata records it.
 
     Ingestion writes the whole record onto the vector -- where the image came
-    from, when it was indexed, what happened to its scene vector and what the
-    two model calls cost -- so this is a rename, not a lookup. A match hit is
-    therefore complete on its own: nothing here needs the CSV, a local file, or
-    a second query.
+    from, when it was indexed, what the probe made of it and what the two model
+    calls cost -- so this is a rename, not a lookup. A match hit is therefore
+    complete on its own: nothing here needs a table, a local file, or a second
+    query.
 
     None when the metadata carries no trace of an ingest, which is a vector
     written by something other than this service.
@@ -129,13 +131,11 @@ def ingest_record(metadata: Optional[Dict[str, Any]]) -> Optional[IngestRecord]:
             "vision_output_tokens",
             "vision_thought_tokens",
             "image_embed_tokens",
-            "scene_embed_tokens",
             "total_tokens",
             "cost_usd",
         )
         if metadata.get(name) is not None
     }
-    filename = metadata.get("filename")
     return IngestRecord(
         ingested_at=metadata.get("ingested_at"),
         source_url=metadata.get("source_url"),
@@ -143,13 +143,7 @@ def ingest_record(metadata: Optional[Dict[str, Any]]) -> Optional[IngestRecord]:
         content_sha256=metadata.get("content_sha256"),
         size_bytes=int(metadata.get("size_bytes") or 0),
         dimensions=int(metadata.get("dimensions") or 0),
-        # The presence of a filename *is* the answer: ingestion omits the key
-        # rather than blanking it when no copy was written.
-        stored_locally=bool(filename),
-        filename=filename,
         scene_status=metadata.get("scene_status"),
-        scene_indexed=bool(metadata.get("scene_indexed")),
-        scene_vector_id=metadata.get("scene_vector_id"),
         vision_model=metadata.get("scene_model"),
         # `estimated` is always true for these: embedContent reports no usage,
         # so the embedding half is counted rather than billed.
@@ -166,7 +160,6 @@ def _as_usage(report: Optional[UsageReport]) -> Usage:
         vision_output_tokens=report.vision_output_tokens,
         vision_thought_tokens=report.vision_thought_tokens,
         image_embed_tokens=report.image_embed_tokens,
-        scene_embed_tokens=report.scene_embed_tokens,
         estimated=report.estimated,
     )
 
@@ -191,7 +184,6 @@ def _batch_usage(results: List[Any]) -> UsageReport:
             vision_output_tokens=totals.vision_output_tokens + usage.vision_output_tokens,
             vision_thought_tokens=totals.vision_thought_tokens + usage.vision_thought_tokens,
             image_embed_tokens=totals.image_embed_tokens + usage.image_embed_tokens,
-            scene_embed_tokens=totals.scene_embed_tokens + usage.scene_embed_tokens,
             total_tokens=totals.total_tokens + usage.total_tokens,
             cost_usd=round(totals.cost_usd + usage.cost_usd, 8),
             estimated=totals.estimated or usage.estimated,
@@ -234,12 +226,6 @@ async def ingest(
                     "SCENE_ANALYSIS_ENABLED. False is the vector-only path, about "
                     "one fifteenth of the cost. It can only switch the probe off.",
     ),
-    store_files: Optional[bool] = Form(
-        default=None,
-        json_schema_extra={"default": get_settings().store_image_files},
-        description="Keep a local copy of the bytes as well as the link; "
-                    "defaults to STORE_IMAGE_FILES",
-    ),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
     """Download images from URLs and store them in the vector database.
@@ -254,10 +240,8 @@ async def ingest(
 
     **The downloaded bytes are not kept.** The URL they came from is the copy,
     and it is recorded twice: on the vector as `source_url`, and as a row in the
-    URL CSV. So `url` on each result is that same link -- where the image
-    actually lives -- rather than a route on this server. Set
-    `STORE_IMAGE_FILES=true` to keep a local copy too, and `url` becomes the
-    local one.
+    URL log. So `url` on each result is that same link -- where the image
+    actually lives -- and this server has no file route to offer instead.
 
     One bad item does not fail the request. Every URL gets its own entry in
     `results` with `status` "success" or "error", in the order it was
@@ -266,7 +250,6 @@ async def ingest(
     """
     settings = get_settings()
     base_metadata = _parse_json_object(metadata, "metadata")
-    keep_files = settings.store_image_files if store_files is None else store_files
 
     try:
         links = parse_urls(urls)
@@ -305,50 +288,49 @@ async def ingest(
         # signed S3 links; the whole URL is on the result anyway.
         return links[index].split("?", 1)[0].rsplit("/", 1)[-1] or f"url-{index}"
 
-    semaphore = asyncio.Semaphore(settings.batch_concurrency)
-
-    async def process(index: int) -> Tuple[int, EmbedResult]:
-        async with semaphore:
-            url = links[index]
-            item_metadata = dict(base_metadata)
-            item_metadata["source_url"] = url
-            try:
-                image_bytes, mime_type = await _load_url(url)
-            except UploadValidationError as exc:
-                # ImageFetchError is a subclass, so a dead link lands here too.
-                failed = EmbedResult(
-                    image_id=label(index), status="error", source_url=url, message=str(exc)
-                )
-                await service.record_url(url, failed, metadata=item_metadata)
-                return index, failed
-
-            result = await service.ingest_image(
-                image_bytes=image_bytes,
-                mime_type=mime_type,
-                image_id=ids[index],
-                metadata=item_metadata,
-                # The URL is the copy. Nothing is written to our disk unless
-                # STORE_IMAGE_FILES -- or this request -- says otherwise.
-                store_file=keep_files,
-                with_scene=scene,
+    async def process(index: int) -> EmbedResult:
+        url = links[index]
+        item_metadata = dict(base_metadata)
+        item_metadata["source_url"] = url
+        try:
+            image_bytes, mime_type = await _load_url(url)
+        except UploadValidationError as exc:
+            # ImageFetchError is a subclass, so a dead link lands here too.
+            failed = EmbedResult(
+                image_id=label(index), status="error", source_url=url, message=str(exc)
             )
-            result.source_url = url
-            if result.status == "success":
-                result.url = image_url(request, result.image_id) if keep_files else url
-            await service.record_url(
-                url,
-                result,
-                size_bytes=len(image_bytes),
-                mime_type=mime_type,
-                metadata={
-                    **item_metadata,
-                    "content_sha256": content_id(image_bytes, prefix="sha")[4:],
-                },
-            )
-            return index, result
+            await service.record_url(url, failed, metadata=item_metadata)
+            return failed
 
-    done = await asyncio.gather(*(process(i) for i in range(total)))
-    ordered = [result for _, result in sorted(done, key=lambda row: row[0])]
+        result = await service.ingest_image(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            image_id=ids[index],
+            metadata=item_metadata,
+            with_scene=scene,
+        )
+        result.source_url = url
+        if result.status == "success":
+            # The URL is the copy. There is nothing else to point at.
+            result.url = url
+        await service.record_url(
+            url,
+            result,
+            size_bytes=len(image_bytes),
+            mime_type=mime_type,
+            metadata={
+                **item_metadata,
+                "content_sha256": content_id(image_bytes, prefix="sha")[4:],
+            },
+        )
+        return result
+
+    # One image at a time, in the order they were given. Every image is a vision
+    # call and two embed calls against one rate-limited Gemini account, so running
+    # several at once did not make the run faster -- it moved the queue from here
+    # into the API and turned a clean 429 into a run that failed in the middle.
+    # In order, so `results[i]` is `urls[i]` with no sort to get wrong.
+    ordered = [await process(index) for index in range(total)]
 
     succeeded = sum(1 for r in ordered if r.status == "success")
     return EmbedResponse(
@@ -377,15 +359,101 @@ class _Examined:
     other without paying `embedContent` twice for the same bytes.
     """
 
-    __slots__ = ("query", "refs", "query_scene", "ranked_by", "usage", "embedding")
+    __slots__ = ("query", "refs", "query_scene", "query_visit", "ranked_by", "usage", "embedding")
 
-    def __init__(self, query, refs, query_scene, ranked_by, usage, embedding):
+    def __init__(self, query, refs, query_scene, query_visit, ranked_by, usage, embedding):
         self.query = query
         self.refs: List[MatchedImageRef] = refs
         self.query_scene = query_scene
+        self.query_visit: Optional[VisitRef] = query_visit
         self.ranked_by = ranked_by
         self.usage = usage
         self.embedding: List[float] = embedding
+
+
+def _visit_ref(detail) -> Optional[VisitRef]:
+    return VisitRef(**detail.to_dict()) if detail is not None else None
+
+
+def _days_apart(left: Optional[str], right: Optional[str]) -> Optional[int]:
+    """Whole days between two visit dates, unsigned. None if either is missing.
+
+    Both come out of the database as `YYYY-MM-DD` (or a timestamp that starts
+    that way), so the first ten characters are the day and parsing further would
+    only invent precision the comparison does not use.
+    """
+    try:
+        a = datetime.strptime(str(left).strip()[:10], "%Y-%m-%d").date()
+        b = datetime.strptime(str(right).strip()[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return abs((a - b).days)
+
+
+async def _attach_visits(
+    link: str, refs: List[MatchedImageRef]
+) -> Optional[VisitRef]:
+    """Join the query and every candidate back to `dealerhistory`, in one query.
+
+    This is what turns a similarity into a finding. The score says two selfies
+    are the same photograph; the visit says whether that is one site logged twice
+    on one afternoon or the same picture filed for two visits a month and forty
+    kilometres apart. The screen was reporting the first half and leaving the
+    reader to assume the second.
+
+    Joined at match time on the S3 link rather than copied onto the vector at
+    ingest, because the corpus already holds tens of thousands of vectors written
+    without any of this and re-embedding them to add it would cost about $167.
+    The link is on every vector already, and it is the key.
+
+    **One query, and it is not a cheap one.** `dealerhistory.selfieimage_s3`
+    carries no index, so this is a scan -- about four seconds against 3.3M rows,
+    whether it is asked about one link or sixty. That is affordable once per match
+    beside a vision call, and it is why the batch check does not do it at all: a
+    250-link run would spend a quarter of an hour scanning. An index on that
+    column would make it immediate, and is worth asking the database owner for.
+
+    Never raises. A firewall between here and the visit database, or credentials
+    that have lapsed, must not turn a working match into a 500 -- the match is the
+    answer and the visit is context, so a failure is logged and the fields stay
+    null.
+
+    Returns the query's own visit; the candidates are annotated in place.
+    """
+    def source_of(ref: MatchedImageRef) -> Optional[str]:
+        # `url` is the source link now that nothing is served from this disk, and
+        # it is also what the match log stores as `candidate_url` -- so one
+        # accessor covers a live check and one read back from the log.
+        return ref.url or (ref.ingest.source_url if ref.ingest else None)
+
+    links = [link] + [url for url in (source_of(ref) for ref in refs) if url]
+    try:
+        details = await run_in_threadpool(get_visit_db().details_for_urls, links)
+    except VisitDatabaseError as exc:
+        logger.warning("Could not read the visits behind this match: %s", exc)
+        return None
+    except Exception as exc:  # pragma: no cover - driver or network
+        logger.warning("Unexpected failure reading the visit rows: %s", exc)
+        return None
+
+    query_detail = details.get(link.strip())
+    for ref in refs:
+        detail = details.get((source_of(ref) or "").strip())
+        ref.visit = _visit_ref(detail)
+        if detail is None or query_detail is None:
+            continue
+        if detail.has_fix and query_detail.has_fix:
+            ref.distance_m = round(
+                haversine_m(
+                    query_detail.latitude,
+                    query_detail.longitude,
+                    detail.latitude,
+                    detail.longitude,
+                ),
+                1,
+            )
+        ref.days_apart = _days_apart(query_detail.visit_date, detail.visit_date)
+    return _visit_ref(query_detail)
 
 
 async def _examine_link(
@@ -399,6 +467,7 @@ async def _examine_link(
     alternatives: int,
     filter_dict: Optional[Dict[str, Any]],
     with_scene: bool,
+    with_visit: bool = False,
     exclude_ids: Optional[List[str]] = None,
 ) -> _Examined:
     """Embed one image, search the corpus, and read its scene. No verdict, no log.
@@ -412,6 +481,10 @@ async def _examine_link(
     corpus and the answer reads as "already indexed" when what actually happened
     is "submitted twice in this window". The batch pass is what should report
     that, and it names the pair properly.
+
+    `with_visit` joins each link back to the visit it was logged for -- see
+    `_attach_visits`, and note the cost there. On for the single check, off for
+    the batch.
     """
     query = QueryImageRef(
         image_id=content_id(image_bytes),
@@ -438,26 +511,25 @@ async def _examine_link(
         query_scene, probe_usage = await service.analyse(image_bytes, mime_type)
         usage = usage + probe_usage
         if query_scene is not None and hits:
-            compared, compare_usage = await service.compare_to_scene(query_scene, hits)
-            usage = usage + compare_usage
+            # No usage to add: the comparison is the structured fields, read off
+            # records already in hand, and costs no model call.
+            compared = await service.compare_to_scene(query_scene, hits)
             hits = [item for item, _ in compared]
             comparisons = {item.image_id: comparison for item, comparison in compared}
             ranked_by = "combined"
 
-    async def to_ref(hit) -> MatchedImageRef:
+    def to_ref(hit) -> MatchedImageRef:
         # The link the candidate was ingested from, which is where its bytes
-        # still live; the local file route only if a copy was ever kept.
+        # still live -- this service keeps none of its own.
         candidate_url = (hit.metadata or {}).get("source_url")
-        stored = False if candidate_url else await service.file_exists(hit.image_id)
         comparison = comparisons.get(hit.image_id)
         return MatchedImageRef(
             image_id=hit.image_id,
-            url=viewable_url(request, hit.image_id, candidate_url, stored),
+            url=viewable_url(hit.metadata),
             score=hit.score,
             metadata=hit.metadata,
             # The ingest that put this image here, read off the same metadata
-            # the search already returned: no extra query, and nothing that
-            # depends on a local file still existing.
+            # the search already returned: no extra query.
             ingest=ingest_record(hit.metadata),
             scene=hit.scene,
             comparison=SceneComparison(**comparison.to_dict()) if comparison else None,
@@ -468,8 +540,9 @@ async def _examine_link(
             same_url=_same_link((hit.metadata or {}).get("source_url"), link, hit.score),
         )
 
-    refs = [await to_ref(hit) for hit in hits]
-    return _Examined(query, refs, query_scene, ranked_by, usage, embedding)
+    refs = [to_ref(hit) for hit in hits]
+    query_visit = await _attach_visits(link, refs) if with_visit else None
+    return _Examined(query, refs, query_scene, query_visit, ranked_by, usage, embedding)
 
 
 def _same_link(candidate_url: Optional[str], query_url: str, score: Optional[float]) -> bool:
@@ -492,36 +565,118 @@ def _same_link(candidate_url: Optional[str], query_url: str, score: Optional[flo
     return candidate_url.strip() == (query_url or "").strip()
 
 
-def _decide(refs: List[MatchedImageRef], bar: float):
-    """Apply the threshold. Returns the primary, the rest, whether it passed, why.
+def _best_by_image_score(
+    refs: List[MatchedImageRef], *, skip_self: bool = False
+) -> Optional[MatchedImageRef]:
+    """The strongest image-vector hit in the list -- which is not `refs[0]`.
 
-    The threshold is read against the image-vector score, not the blended one:
-    that is the number the corpus was calibrated on, and it is the one that
-    answers "is this the same photograph".
+    `refs` arrives in *display* order, and once the scene evidence has re-ranked
+    it that order is by `combined_score`. The threshold is calibrated on the
+    image score alone, so the candidate it applies to has to be asked for rather
+    than read off the front of the list. A genuine 0.93 photograph-to-photograph
+    match that a weak scene agreement pushed to rank 2 is still a 0.93 match, and
+    testing rank 0's 0.86 against a 0.90 bar reports that picture as clean.
 
-    `refs` must already be in ranked order, best first.
+    `skip_self` drops the query's own copy of itself -- see `_same_link`.
     """
-    best_score = refs[0].score if refs else None
-    passed = best_score is not None and best_score >= bar
+    pool = [
+        ref
+        for ref in refs
+        if ref.score is not None and not (skip_self and ref.same_url)
+    ]
+    if not pool:
+        return None
+    return max(pool, key=lambda ref: float(ref.score))
 
+
+class _Verdict:
+    """What the threshold decided, and the numbers it was decided from."""
+
+    __slots__ = ("primary", "rest", "passed", "message", "best_score", "other_best", "self_hit")
+
+    def __init__(self, primary, rest, passed, message, best_score, other_best, self_hit):
+        self.primary: Optional[MatchedImageRef] = primary
+        self.rest: List[MatchedImageRef] = rest
+        self.passed: bool = passed
+        self.message: str = message
+        # Highest image score in the list, the self-hit included. The headline.
+        self.best_score: Optional[float] = best_score
+        # Highest image score that is NOT this link's own copy. The figure that
+        # answers "has this picture been submitted before".
+        self.other_best: Optional[float] = other_best
+        self.self_hit: Optional[MatchedImageRef] = self_hit
+
+    @property
+    def self_match(self) -> bool:
+        return self.self_hit is not None
+
+
+def _decide(refs: List[MatchedImageRef], bar: float) -> _Verdict:
+    """Apply the threshold, and say what it was applied to.
+
+    Three questions, which one number used to answer and got wrong whenever the
+    scene evidence had re-ordered the list:
+
+    * **What is the closest image?** The maximum image score, self-hit included.
+      `best_score`, and the headline the screen prints.
+    * **Is this picture already in the corpus under some other link?** The
+      maximum image score among candidates that are *not* this link's own copy,
+      tested against the bar. That is the duplicate finding, and it is what
+      `primary_match_found` now reports.
+    * **Did this link find itself?** True when ANY candidate is the same link at
+      identity strength -- at any rank, and whether or not the bar was cleared.
+      It used to be read off `primary`, which is null on a no-match, so a link
+      already in the corpus went unreported in exactly the case where the
+      reviewer most needed telling.
+
+    A self-hit no longer clears the bar on its own. It never was a duplicate --
+    the batch check and the screen both already said so -- but it used to be
+    recorded as `primary_match_found`, which made "the corpus holds this picture
+    twice" and "the corpus holds this picture once, and you asked about it"
+    indistinguishable in the log.
+
+    `refs` keeps the order it came in. The ranking is what the caller is shown,
+    and re-sorting it here would hide what the scene evidence did to it.
+    """
     if not refs:
-        return None, [], False, "The database is empty, or nothing matched the filter."
-    if passed:
-        return (
-            refs[0],
-            refs[1:],
-            True,
-            f"Matched {refs[0].image_id} at {best_score:.4f}, at or above the "
-            f"threshold of {bar:.2f}.",
+        return _Verdict(
+            None, [], False,
+            "The database is empty, or nothing matched the filter.",
+            None, None, None,
         )
+
+    self_hit = next((ref for ref in refs if ref.same_url), None)
+    top = _best_by_image_score(refs)
+    contender = _best_by_image_score(refs, skip_self=True)
+    best_score = float(top.score) if top is not None else None
+    other_best = float(contender.score) if contender is not None else None
+
+    if other_best is not None and other_best >= bar:
+        primary = contender
+        rest = [ref for ref in refs if ref is not primary]
+        return _Verdict(
+            primary,
+            rest,
+            True,
+            f"Matched {primary.image_id} at {other_best:.4f}, at or above the "
+            f"threshold of {bar:.2f}.",
+            best_score,
+            other_best,
+            self_hit,
+        )
+
     # Deliberately no primary. Every candidate stays visible underneath.
-    return (
+    closest = f"{other_best:.4f}" if other_best is not None else "nothing at all"
+    return _Verdict(
         None,
-        refs,
+        list(refs),
         False,
-        f"No highly similar image in the database: the closest scored "
-        f"{best_score:.4f}, below the threshold of {bar:.2f}. "
+        f"No highly similar image in the database: the closest other image scored "
+        f"{closest}, below the threshold of {bar:.2f}. "
         f"{len(refs)} nearest candidate(s) listed as alternatives.",
+        best_score,
+        other_best,
+        self_hit,
     )
 
 
@@ -537,6 +692,7 @@ async def _check_link(
     bar: float,
     filter_dict: Optional[Dict[str, Any]],
     with_scene: bool,
+    with_visit: bool = True,
     index_query: bool = False,
     log_metadata: Optional[Dict[str, Any]] = None,
 ) -> MainMatchResponse:
@@ -561,6 +717,7 @@ async def _check_link(
         alternatives=alternatives,
         filter_dict=filter_dict,
         with_scene=with_scene,
+        with_visit=with_visit,
     )
     refs, usage = examined.refs, examined.usage
 
@@ -573,7 +730,6 @@ async def _check_link(
             image_bytes=image_bytes,
             mime_type=mime_type,
             metadata={"source_url": link, "source": "match"},
-            store_file=settings.store_image_files,
         )
         ingested.source_url = link
         await service.record_url(
@@ -590,11 +746,12 @@ async def _check_link(
         usage = usage + _as_usage(ingested.usage)
         indexed_as = ingested.image_id if ingested.status == "success" else None
 
-    primary, rest, passed, message = _decide(refs, bar)
-    best_score = refs[0].score if refs else None
+    verdict = _decide(refs, bar)
+    primary, rest, passed, message = verdict.primary, verdict.rest, verdict.passed, verdict.message
+    best_score = verdict.best_score
 
     # The search is left exactly as it was, and the question is asked afterwards:
-    # is the thing it came back with this same link?
+    # is one of the things it came back with this same link?
     #
     # It has to be asked on the URL and not on the id. An image is filed under a
     # hash of its own bytes, so a link already ingested finds *itself* at 1.0000
@@ -606,18 +763,22 @@ async def _check_link(
     # Nothing is dropped or re-ranked. The candidate is reported as what it is and
     # the caller decides -- the alternative would be withholding a 1.0000 hit on
     # the strength of a URL comparison, which is a verdict this function has no
-    # business reaching on its own.
-    # Read off the candidate's own flag, not from `primary.url`: that field is the
-    # *viewable* link and becomes this server's file route whenever a local copy
-    # was kept, so comparing it to the query URL would quietly never match. The
-    # flag was set against the vector's `source_url`, which is where the image
-    # actually came from.
-    self_match = primary is not None and primary.same_url
+    # business reaching on its own. What the self-hit no longer does is satisfy
+    # the threshold; see `_decide`.
+    #
+    # Read off the candidates' own flags, not from `primary.url`: that field is
+    # the *viewable* link, and the flag was set against the vector's
+    # `source_url`, which is where the image actually came from.
+    self_match = verdict.self_match
     if self_match:
         message += (
-            " That candidate is this very link, already in the corpus: the image has "
-            "found itself, which is not a duplicate. The closest OTHER image scored "
-            + (f"{rest[0].score:.4f}." if rest else "nothing -- it was the only candidate.")
+            f" {verdict.self_hit.image_id} is this very link, already in the corpus: the "
+            "image has found itself, which is not a duplicate. The closest OTHER image "
+            + (
+                f"scored {verdict.other_best:.4f}."
+                if verdict.other_best is not None
+                else "was not returned -- it was the only candidate."
+            )
         )
 
     if index_query:
@@ -641,6 +802,8 @@ async def _check_link(
         report=report,
         filter_dict=filter_dict,
         alternatives=alternatives,
+        primary=primary,
+        with_scene=with_scene,
         log_metadata=log_metadata,
     )
 
@@ -653,6 +816,7 @@ async def _check_link(
         threshold=bar,
         message=message,
         query_scene=examined.query_scene,
+        query_visit=examined.query_visit,
         ranked_by=examined.ranked_by,
         total_candidates=len(refs),
         match_id=match_id,
@@ -676,6 +840,8 @@ async def _log_check(
     report: UsageReport,
     filter_dict: Optional[Dict[str, Any]],
     alternatives: int,
+    primary: Optional[MatchedImageRef] = None,
+    with_scene: bool = False,
     log_metadata: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Write one check to the match log, and hand back its `match_id`.
@@ -685,6 +851,16 @@ async def _log_check(
     the outcome most worth being able to prove later. That ordering is why the
     batch cannot log until it has compared the run against itself: a row written
     before that merge would record a verdict that was then overturned.
+
+    `primary` is named rather than inferred. `is_primary` used to be "rank 0, if
+    anything passed", which is only the winner while the display order and the
+    image order are the same one -- and the whole point of the scene re-rank is
+    that they are not.
+
+    `with_scene` goes into the metadata because it decides what the ranking
+    *means*. A check run image-only and a check run with the scene probe answer
+    different questions, and without this recorded the reuse test could not tell
+    them apart and served one for the other.
     """
     return await service.record_match(
         query_image_id=query.image_id,
@@ -692,6 +868,7 @@ async def _log_check(
         candidates=[ref.model_dump() for ref in refs],
         threshold=bar,
         primary_match_found=passed,
+        primary_image_id=primary.image_id if primary is not None else None,
         ranked_by=ranked_by,
         message=message,
         query_scene=query_scene,
@@ -699,9 +876,34 @@ async def _log_check(
         metadata={
             "filter": filter_dict or {},
             "alternatives_requested": alternatives,
+            "compare_scene": bool(with_scene),
             **(log_metadata or {}),
         },
     )
+
+
+def _recorded_metadata(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The JSON blob the check was logged with, or an empty dict."""
+    try:
+        return json.loads(rows[0].get("metadata_json") or "{}") or {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _primary_row(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The candidate row the recorded check reported as its match.
+
+    `is_primary`, where the row carries it. Rows written before the primary was
+    named explicitly fall back to rank 0, which is what they meant at the time --
+    so an old check reads back exactly as it was given, right or wrong, rather
+    than being silently re-decided under the new rule.
+    """
+    if not any(row.get("primary_match_found") for row in rows[:1]):
+        return None
+    for row in rows:
+        if row.get("is_primary"):
+            return row
+    return rows[0] if rows else None
 
 
 def _answers_the_same_question(
@@ -710,23 +912,46 @@ def _answers_the_same_question(
     bar: float,
     alternatives: int,
     filter_dict: Optional[Dict[str, Any]],
+    with_scene: bool,
 ) -> bool:
     """The half of reusability that can be decided from the log alone.
 
     Split from the corpus-size test so the cheap conditions are checked first and
     the expensive one -- a round trip to the index -- is only made when it can
     still change the outcome. Everything here is a property of the recorded row.
+
+    `with_scene` is one of them, and it was missing. A check run without the
+    vision probe ranks on the image vectors alone; one run with it ranks on the
+    blend, and can put a different candidate in front. Serving the first as an
+    answer to the second returned `ranked_by: "image"` to a caller who had asked
+    for the scene comparison and paid nothing to be told so.
+
+    A check that *did* run the probe still answers an image-only request: it
+    considered strictly more evidence, and the image scores on every row are the
+    same numbers either way. So the test is one-directional, like the candidate
+    count beside it.
+
+    **A row that does not say either way is reused.** `compare_scene` is only
+    written from this release on, and the obvious stand-in -- `ranked_by`, which
+    is "combined" when the scene evidence re-ranked the list -- is wrong in the
+    two cases that matter: a probe that ran and failed, and a probe that ran
+    against an empty candidate list, both record "image" having been paid for in
+    full. Treating those as "no probe" would re-run every one of them, at a
+    generateContent and an embedContent each, to reach the answer already on the
+    row. So an absent flag means reusable, exactly as it did before this test
+    existed, and the ambiguity ages out as new checks are written.
     """
     head = rows[0]
     if abs(float(head.get("threshold") or 0.0) - float(bar)) > 1e-9:
         return False
-    try:
-        recorded = json.loads(head.get("metadata_json") or "{}")
-    except (TypeError, ValueError):
-        recorded = {}
+    recorded = _recorded_metadata(rows)
     if (recorded.get("filter") or {}) != (filter_dict or {}):
         return False
-    return int(recorded.get("alternatives_requested") or 0) >= int(alternatives)
+    if int(recorded.get("alternatives_requested") or 0) < int(alternatives):
+        return False
+    if with_scene and recorded.get("compare_scene") is False:
+        return False
+    return True
 
 
 def _stable_finding(rows: List[Dict[str, Any]]) -> bool:
@@ -739,12 +964,17 @@ def _stable_finding(rows: List[Dict[str, Any]]) -> bool:
     False for a no-match, and false for a self-match -- the image finding itself
     is not a finding, and the question still outstanding is what ELSE the picture
     resembles, which is exactly what a growing corpus answers differently.
+
+    Read off the row that was actually the primary, not off rank 0. Once the
+    scene evidence re-ranks a list those are two different rows, and testing the
+    wrong one meant a real duplicate at rank 2 could be re-checked forever while
+    a self-hit at rank 0 was cached as a stable finding.
     """
-    head = rows[0]
-    if not bool(head.get("primary_match_found")):
+    primary = _primary_row(rows)
+    if primary is None:
         return False
     return not _same_link(
-        head.get("candidate_url"), head.get("query_url") or "", head.get("image_score")
+        primary.get("candidate_url"), primary.get("query_url") or "", primary.get("image_score")
     )
 
 
@@ -754,6 +984,7 @@ def _reusable(
     bar: float,
     alternatives: int,
     filter_dict: Optional[Dict[str, Any]],
+    with_scene: bool,
     corpus_size: int,
 ) -> bool:
     """Whether a logged check still answers the question being asked now.
@@ -768,6 +999,9 @@ def _reusable(
       slice searched a different corpus.
     * **At least as many candidates.** A check that considered 5 cannot answer a
       request for 20 -- the extra 15 were never ranked.
+    * **The same evidence.** A check run without the vision probe ranked on the
+      image vectors alone and cannot answer a request that asked for the scene
+      comparison.
     * **The corpus has not grown since.** This is the load-bearing one. A check
       that found nothing found nothing *in the corpus as it stood*, and the whole
       point of this service is that the corpus keeps growing. Serving a stale
@@ -783,20 +1017,22 @@ def _reusable(
     reusable unless it found a match.
     """
     if not _answers_the_same_question(
-        rows, bar=bar, alternatives=alternatives, filter_dict=filter_dict
+        rows,
+        bar=bar,
+        alternatives=alternatives,
+        filter_dict=filter_dict,
+        with_scene=with_scene,
     ):
         return False
     if _stable_finding(rows):
         return True
-    try:
-        recorded = json.loads(rows[0].get("metadata_json") or "{}")
-    except (TypeError, ValueError):
-        recorded = {}
-    was = recorded.get("corpus_size")
+    was = _recorded_metadata(rows).get("corpus_size")
     return was is not None and int(was) == int(corpus_size)
 
 
-def _recorded_response(rows: List[Dict[str, Any]]) -> MainMatchResponse:
+async def _recorded_response(
+    rows: List[Dict[str, Any]], *, with_visit: bool = True
+) -> MainMatchResponse:
     """One logged check, rebuilt as the answer it was when it was given.
 
     Read out of `image_matches`, which stores one row per candidate carrying its
@@ -834,13 +1070,12 @@ def _recorded_response(rows: List[Dict[str, Any]]) -> MainMatchResponse:
                 scene=None,
                 comparison=SceneComparison(
                     image_score=float(row.get("image_score") or 0.0),
-                    scene_score=float(row["scene_score"]) if row.get("scene_score") else None,
                     agreement=float(row["agreement"]) if row.get("agreement") else None,
                     combined_score=float(row.get("combined_score") or row.get("image_score") or 0.0),
                     matched_fields=row.get("matched_fields") or [],
                     differing_fields=row.get("differing_fields") or [],
                 )
-                if row.get("scene_score") or row.get("agreement")
+                if row.get("agreement")
                 else None,
                 # The same after-the-fact URL comparison the live path makes, and
                 # it works here for free because the log stores `candidate_url`
@@ -852,8 +1087,21 @@ def _recorded_response(rows: List[Dict[str, Any]]) -> MainMatchResponse:
             )
         )
 
-    primary = refs[0] if (passed and refs) else None
-    alternatives = refs[1:] if primary is not None else refs
+    # Which row was the match, as the log recorded it -- not whichever row the
+    # rank order left in front. The two differ on any check the scene evidence
+    # re-ranked, and reading the wrong one put a runner-up in `primary_match`.
+    primary_id = (_primary_row(rows) or {}).get("candidate_image_id") if passed else None
+    primary = next((ref for ref in refs if ref.image_id == primary_id), None)
+    if passed and primary is None:
+        primary = refs[0] if refs else None
+    alternatives = [ref for ref in refs if ref is not primary]
+
+    top = _best_by_image_score(refs)
+
+    # Re-joined rather than replayed. The log stores the links, and the visit
+    # behind a link does not change -- so a recorded answer can carry the same
+    # distances a fresh one does, without the model calls it saved.
+    query_visit = await _attach_visits(query_url, refs) if with_visit else None
 
     return MainMatchResponse(
         query=QueryImageRef(
@@ -861,14 +1109,16 @@ def _recorded_response(rows: List[Dict[str, Any]]) -> MainMatchResponse:
             source="url",
             source_url=head.get("query_url") or None,
         ),
-        self_match=primary is not None and primary.same_url,
+        # At any rank, exactly as the live path decides it.
+        self_match=any(ref.same_url for ref in refs),
         primary_match_found=passed,
         primary_match=primary,
         alternatives=alternatives,
-        best_score=refs[0].score if refs else None,
+        best_score=float(top.score) if top is not None else None,
         threshold=bar,
         message=head.get("message") or "",
         query_scene=None,
+        query_visit=query_visit,
         ranked_by=head.get("ranked_by") or "image",
         # The number the check itself recorded, not len(refs): a check that
         # considered nothing recorded 0 and has one placeholder row.
@@ -915,6 +1165,13 @@ async def match(
         json_schema_extra={"default": get_settings().match_compare_scene},
         description="Also compare what the vision model reads in each image; "
                     "defaults to MATCH_COMPARE_SCENE. Costs one extra model call.",
+    ),
+    compare_location: bool = Form(
+        default=True,
+        description="Also look up the visit each link was logged for, and report how far "
+                    "apart and how many days apart the two visits were. One indexed-free "
+                    "scan of `dealerhistory` -- about four seconds, and no model calls. Turn "
+                    "it off for a pure image answer.",
     ),
     index_query: bool = Form(
         default=False,
@@ -981,6 +1238,17 @@ async def match(
     work, same equipment, same number of people). The image search chooses the
     candidates; the scene evidence only re-ranks them.
 
+    **And the visit each photograph belongs to.** Every link -- the query's and
+    every candidate's -- is looked up in `dealerhistory`, and each candidate comes
+    back with `visit` (date, time, dealer, field user, location), `distance_m`
+    from the query's visit and `days_apart` from its date. That is what makes a
+    score actionable: 0.97 between two selfies logged at the same dealer on the
+    same afternoon is one visit filed twice, and 0.97 between two logged three
+    weeks and forty kilometres apart is one photograph reused. The similarity is
+    identical in both cases and only the visit separates them. `distance_m` is
+    null unless *both* rows carry a usable fix -- an unknown distance is not a
+    short one. Pass `compare_location=false` to skip the lookup.
+
     **The threshold is the point of this endpoint.** If the top candidate's
     image score is below `threshold` (0.90 by default), no `primary_match` is
     returned at all -- `primary_match_found` is false and `message` says the
@@ -993,6 +1261,7 @@ async def match(
     settings = get_settings()
     bar = settings.match_primary_threshold if threshold is None else threshold
     with_scene = settings.match_compare_scene if compare_scene is None else compare_scene
+    with_visit = bool(compare_location)
     filter_dict = _parse_json_object(filter_metadata, "filter_metadata") or None
 
     link = (url or "").strip()
@@ -1016,12 +1285,16 @@ async def match(
     if reuse_recorded and not index_query:
         recorded = await service.recorded_match(link)
         if recorded and _answers_the_same_question(
-            recorded, bar=bar, alternatives=alternatives, filter_dict=filter_dict
+            recorded,
+            bar=bar,
+            alternatives=alternatives,
+            filter_dict=filter_dict,
+            with_scene=with_scene,
         ):
             if _stable_finding(recorded):
                 # A match against another link. Nothing a later ingest does can
                 # unmake it, so there is nothing to ask the index about.
-                return _recorded_response(recorded)
+                return await _recorded_response(recorded, with_visit=with_visit)
             # A no-match or a self-match: only still true if nothing has been
             # added since, which is the one question the index has to answer.
             corpus_size = await service.corpus_size()
@@ -1030,9 +1303,10 @@ async def match(
                 bar=bar,
                 alternatives=alternatives,
                 filter_dict=filter_dict,
+                with_scene=with_scene,
                 corpus_size=corpus_size,
             ):
-                return _recorded_response(recorded)
+                return await _recorded_response(recorded, with_visit=with_visit)
 
     # A real check from here on, which is remote work regardless -- so taking the
     # size now is proportionate, and it is what lets THIS check's verdict be
@@ -1057,6 +1331,7 @@ async def match(
         bar=bar,
         filter_dict=filter_dict,
         with_scene=with_scene,
+        with_visit=with_visit,
         index_query=index_query,
         # What the corpus held at the moment this was decided. It is what makes a
         # recorded "no match" reusable later -- and only while it is still true.
@@ -1096,30 +1371,9 @@ async def list_urls(
     )
     total = await service.url_count(status=url_status, image_id=image_id)
 
-    # Checked once per image rather than once per row -- several links can share
-    # an image_id, and each check is a hop into the thread pool -- and not at
-    # all when the main API is not keeping copies, which is the default.
-    on_disk = (
-        {
-            image_id: await service.file_exists(image_id)
-            for image_id in {row.get("image_id") for row in window if row.get("image_id")}
-        }
-        if get_settings().store_image_files
-        else {}
-    )
-    records = [
-        UrlRecord(
-            **{
-                **row,
-                # The local copy, where one was kept. `source_url` is the image
-                # itself and is already a column of its own.
-                "url": image_url(request, row["image_id"])
-                if on_disk.get(row.get("image_id"))
-                else None,
-            }
-        )
-        for row in window
-    ]
+    # `source_url` is the image itself and is already a column of its own, so
+    # there is no second link to build: this service keeps no copy of the bytes.
+    records = [UrlRecord(**row) for row in window]
     return UrlRecordsResponse(
         records=records,
         total=total,
@@ -1291,14 +1545,8 @@ async def db_ingest(
                     "before it is dispatched, so the run stops with budget to spare rather "
                     "than discovering the overrun afterwards. 0 means no ceiling.",
     ),
-    concurrency: Optional[int] = Form(
-        default=None, ge=1, le=64, description="Images in flight at once; defaults to BATCH_CONCURRENCY"
-    ),
     scene: Optional[bool] = Form(
         default=None, description="Run the vision probe; defaults to SCENE_ANALYSIS_ENABLED"
-    ),
-    store_files: Optional[bool] = Form(
-        default=None, description="Keep a local copy too; defaults to STORE_IMAGE_FILES"
     ),
     dry_run: bool = Form(
         default=False, description="Read the links and price them. No model calls, no writes."
@@ -1334,8 +1582,6 @@ async def db_ingest(
     _checked_dates(date_from, date_to)
     base_metadata = _parse_json_object(metadata, "metadata")
     with_scene = settings.scene_analysis_enabled if scene is None else scene
-    keep_files = settings.store_image_files if store_files is None else store_files
-    lanes = concurrency or settings.batch_concurrency
 
     if reset and reset_confirm != "DELETE":
         raise HTTPException(
@@ -1391,80 +1637,82 @@ async def db_ingest(
 
     reset_done = False
     if reset:
-        from app.core.vector_store import get_scene_vector_store, get_vector_store
+        from app.core.vector_store import get_vector_store
 
-        # The CSV logs are deliberately left alone. Wiping the index is a
-        # decision about what the matcher can see; the logs are the record of
-        # what was done, and a record deleted whenever the thing it describes is
-        # rebuilt is not a record.
+        # The logs are deliberately left alone. Wiping the index is a decision
+        # about what the matcher can see; the logs are the record of what was
+        # done, and a record deleted whenever the thing it describes is rebuilt
+        # is not a record.
         await run_in_threadpool(get_vector_store().clear)
-        await run_in_threadpool(get_scene_vector_store().clear)
         reset_done = True
 
-    semaphore = asyncio.Semaphore(lanes)
     skipped = 0
     results: List[EmbedResult] = []
-    lock = asyncio.Lock()
 
-    async def process(index: int, url: str) -> Optional[Tuple[int, EmbedResult]]:
+    async def process(index: int, url: str) -> Optional[EmbedResult]:
         nonlocal skipped
-        async with semaphore:
-            # Claimed inside the lane, not before it: a reservation taken while
-            # the coroutine is still queued would hold budget that nothing is
-            # spending, and the ceiling would admit fewer images than it can
-            # afford.
-            async with lock:
-                if budget.stopped or not budget.reserve():
-                    budget.stopped = True
-                    skipped += 1
-                    return None
+        # No lock around the budget any more: one image runs at a time, so there
+        # is no second lane to race with. Reserve, spend, record -- in that order,
+        # for one image, which is what the ceiling was always trying to express.
+        if budget.stopped or not budget.reserve():
+            budget.stopped = True
+            skipped += 1
+            return None
 
-            item_metadata = dict(base_metadata)
-            item_metadata["source_url"] = url
-            item_metadata.setdefault("source", "visit_db")
+        item_metadata = dict(base_metadata)
+        item_metadata["source_url"] = url
+        item_metadata.setdefault("source", "visit_db")
 
-            try:
-                image_bytes, mime_type = await _load_url(url)
-            except UploadValidationError as exc:
-                async with lock:
-                    budget.release()
-                failed = EmbedResult(
-                    image_id=url.split("?", 1)[0].rsplit("/", 1)[-1] or f"url-{index}",
-                    status="error",
-                    source_url=url,
-                    message=str(exc),
-                )
-                await service.record_url(url, failed, metadata=item_metadata)
-                return index, failed
-
-            result = await service.ingest_image(
-                image_bytes=image_bytes,
-                mime_type=mime_type,
-                metadata=item_metadata,
-                store_file=keep_files,
-                with_scene=with_scene,
+        try:
+            image_bytes, mime_type = await _load_url(url)
+        except UploadValidationError as exc:
+            budget.release()
+            failed = EmbedResult(
+                image_id=url.split("?", 1)[0].rsplit("/", 1)[-1] or f"url-{index}",
+                status="error",
+                source_url=url,
+                message=str(exc),
             )
-            result.source_url = url
-            if result.status == "success":
-                result.url = image_url(request, result.image_id) if keep_files else url
+            await service.record_url(url, failed, metadata=item_metadata)
+            return failed
 
-            async with lock:
-                budget.record(_as_usage(result.usage))
+        result = await service.ingest_image(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            metadata=item_metadata,
+            with_scene=with_scene,
+        )
+        result.source_url = url
+        if result.status == "success":
+            result.url = url
 
-            await service.record_url(
-                url,
-                result,
-                size_bytes=len(image_bytes),
-                mime_type=mime_type,
-                metadata={
-                    **item_metadata,
-                    "content_sha256": content_id(image_bytes, prefix="sha")[4:],
-                },
-            )
-            return index, result
+        budget.record(_as_usage(result.usage))
 
-    done = await asyncio.gather(*(process(i, url) for i, url in enumerate(links)))
-    results = [result for _, result in sorted((d for d in done if d), key=lambda row: row[0])]
+        await service.record_url(
+            url,
+            result,
+            size_bytes=len(image_bytes),
+            mime_type=mime_type,
+            metadata={
+                **item_metadata,
+                "content_sha256": content_id(image_bytes, prefix="sha")[4:],
+            },
+        )
+        return result
+
+    # One at a time, newest link first. The ceiling now stops the run at the image
+    # it actually could not afford, rather than wherever the last few lanes
+    # happened to be -- and a run stopped early has ingested a prefix of the
+    # window, which is a thing you can resume from.
+    for index, url in enumerate(links):
+        outcome = await process(index, url)
+        if outcome is not None:
+            results.append(outcome)
+        elif budget.stopped:
+            # Every remaining link is unaffordable for the same reason; counting
+            # them one reserve() at a time would only repeat the same answer.
+            skipped = len(links) - len(results)
+            break
 
     succeeded = sum(1 for r in results if r.status == "success")
     spent = _batch_usage(results)
@@ -1560,8 +1808,8 @@ def _batch_siblings(
 
     Deterministic, and deliberately not dependent on completion order: the pass
     runs after every image has been embedded, over the list as the database
-    returned it, so a run at concurrency 8 and the same run at concurrency 1
-    produce the same verdicts.
+    returned it, so its verdicts do not depend on the order the embeddings
+    arrived in -- which is now the order they were asked for.
 
     O(n^2) in pure Python -- ~270us per pair, so ~1.4s at the default limit of
     100 and ~8.5s at 250, against model calls that take minutes for the same
@@ -1645,7 +1893,6 @@ def _candidate(rank: int, ref: MatchedImageRef, primary: Optional[MatchedImageRe
         is_primary=primary is not None and ref is primary,
         in_corpus=bool(metadata.get("in_corpus", True)),
         ingested_at=ref.ingest.ingested_at if ref.ingest else None,
-        scene_score=comparison.scene_score if comparison else None,
         agreement=comparison.agreement if comparison else None,
         combined_score=comparison.combined_score if comparison else None,
     )
@@ -1663,9 +1910,6 @@ async def db_check(
         ge=0.0,
         description="Dollar ceiling for this run, reserved per image before it is dispatched. "
                     "0 means no ceiling.",
-    ),
-    concurrency: Optional[int] = Form(
-        default=None, ge=1, le=64, description="Images in flight at once; defaults to BATCH_CONCURRENCY"
     ),
     alternatives: int = Form(
         default=5, ge=0, le=20, description="Runner-up candidates to consider per check"
@@ -1695,14 +1939,6 @@ async def db_check(
                     "a same-window reuse is reported as one rather than as a corpus hit. "
                     "Costs a second reading of the image -- see `Budget.readings`.",
     ),
-    store_files: Optional[bool] = Form(
-        default=None,
-        description="Keep a local copy of every image this run downloads, under "
-                    "IMAGE_STORAGE_PATH; defaults to STORE_IMAGE_FILES. Independent of "
-                    "`index`: the file is written as soon as the download succeeds, so a "
-                    "run whose model calls then failed still has the picture, and a pure "
-                    "read (`index=false`) can still keep the evidence it looked at.",
-    ),
     skip_seen: bool = Form(
         default=True,
         description="Skip a link the URL log has already seen. On by default: the same URL is "
@@ -1728,14 +1964,12 @@ async def db_check(
     doing it *after* the search is what stops an image being its own match at
     1.0. Pass `index=false` for a pure read that adds nothing.
 
-    **Three things are saved, on two different schedules.** The local copy of the
-    bytes (`store_files`) is written the moment the download succeeds, because
-    the disk has no bearing on what the search returns and an image that was
-    fetched should survive a model call that then falls over. The Pinecone
-    vectors and the URL-log row are written *after* the image's own search, for
-    the reason above. The match log is written last of all -- after the run has
-    been compared against itself -- so the row records the verdict the caller was
-    actually given rather than one that was then overturned.
+    **Two things are saved, on two different schedules.** The Pinecone vectors
+    and the URL-log row are written *after* the image's own search, for the
+    reason above. The match log is written last of all -- after the run has been
+    compared against itself -- so the row records the verdict the caller was
+    actually given rather than one that was then overturned. The image bytes are
+    saved nowhere: the S3 link they came from is the copy.
 
     **Two comparisons, not one.** Each image is checked against the corpus, and
     then the run is checked against itself. The second is not an extra: the images
@@ -1778,8 +2012,6 @@ async def db_check(
     with_scene = settings.match_compare_scene if compare_scene is None else compare_scene
     filter_dict = _parse_json_object(filter_metadata, "filter_metadata") or None
     base_metadata = _parse_json_object(metadata, "metadata")
-    lanes = concurrency or settings.batch_concurrency
-    keep_files = settings.store_image_files if store_files is None else store_files
     # Two readings per image when the run also indexes: the query is embedded as a
     # RETRIEVAL_QUERY and the stored copy as a RETRIEVAL_DOCUMENT, which are
     # different vectors -- so the image is genuinely read twice.
@@ -1830,7 +2062,6 @@ async def db_check(
             results=ignored,
             threshold=bar,
             indexed=index,
-            stored_files=keep_files,
             duplicates_ignored=len(ignored),
             usage=UsageReport(estimated=False),
             message=(
@@ -1850,7 +2081,6 @@ async def db_check(
             results=ignored,
             threshold=bar,
             indexed=index,
-            stored_files=keep_files,
             duplicates_ignored=len(ignored),
             skipped=len(pending) - admits,
             stopped_early=admits < len(pending),
@@ -1860,7 +2090,7 @@ async def db_check(
                 f"${budget.expected_image * len(pending):.4f} "
                 f"(${budget.expected_image:.6f}/image); worst case "
                 f"${budget.worst_case_image * len(pending):.4f}. Nothing would be "
-                "indexed, stored or logged."
+                "indexed or logged."
                 + (
                     f" {len(ignored)} repeated link(s) would be ignored."
                     if ignored
@@ -1875,151 +2105,129 @@ async def db_check(
             ),
         )
 
-    semaphore = asyncio.Semaphore(lanes)
     skipped = 0
-    lock = asyncio.Lock()
 
-    # Phase 1's output, keyed by position in `pending` so phase 2 can work in
-    # the order the database returned -- newest first -- rather than in whatever
-    # order the lanes happened to finish.
+    # Phase 1's output, keyed by position in `pending`. Still a dict rather than a
+    # list: phase 1 runs in order now, but a link that failed to download leaves
+    # no entry, and phase 2 has to be able to tell a gap from a result.
     examined: Dict[int, _Examined] = {}
     failures: Dict[int, str] = {}
     indexed_as: Dict[int, str] = {}
     index_errors: Dict[int, str] = {}
-    # The local copies, by position. Filled before the search rather than after
-    # it -- see the docstring -- so this holds images whose check then failed.
-    stored_as: Dict[int, Tuple[str, str]] = {}
     # Every image this run has put into the corpus, excluded from the searches of
     # the images still to come. A run that indexes as it goes would otherwise find
     # its own earlier images and call them corpus hits.
     own: List[str] = []
 
-    async def process(position: int, link: str) -> None:
-        """Phase 1: save the bytes, search the corpus, read the scene, then index.
+    async def process(position: int, link: str) -> bool:
+        """Phase 1: search the corpus, read the scene, then index. One link.
 
         No verdict: a run has to be compared against itself before one can be
-        taken, and that cannot happen until every lane has finished.
+        taken, and that cannot happen until every link has been examined.
+
+        Returns False when the cost ceiling refused this link, which is the
+        signal to stop the run -- it will refuse every remaining one too.
         """
-        nonlocal skipped
-        async with semaphore:
-            # Claimed inside the lane for the same reason as the ingest run: a
-            # reservation taken while the coroutine is still queued would hold
-            # budget nothing is spending.
-            async with lock:
-                if budget.stopped or not budget.reserve():
-                    budget.stopped = True
-                    skipped += 1
-                    return
+        if budget.stopped or not budget.reserve():
+            budget.stopped = True
+            return False
 
-            # One reservation was taken, so exactly one `record` gives it back --
-            # whatever happens in between. Two `record` calls would release twice
-            # and hand another lane's budget away.
-            spent = Usage(estimated=False)
+        # One reservation was taken, so exactly one `record` gives it back --
+        # whatever happens in between.
+        spent = Usage(estimated=False)
+        try:
             try:
-                try:
-                    image_bytes, mime_type = await _load_url(link)
-                except UploadValidationError as exc:
-                    failures[position] = str(exc)
-                    return
+                image_bytes, mime_type = await _load_url(link)
+            except UploadValidationError as exc:
+                failures[position] = str(exc)
+                return True
 
-                # The local copy, and it is deliberately the FIRST thing written.
-                # Nothing about the disk affects what the search returns, so
-                # there is no reason to make the picture wait on a model call
-                # that might not answer -- and the id is a hash of the bytes, so
-                # the file is already under the name the vector will use.
-                local_id = content_id(image_bytes)
-                if keep_files:
-                    filename = await service.save_file(local_id, image_bytes, mime_type)
-                    if filename:
-                        async with lock:
-                            stored_as[position] = (local_id, filename)
+            # `own` holds every image this run has already indexed, and running in
+            # order is what finally makes that list mean what it says. It used to
+            # be snapshotted mid-lane and still raced: another lane could upsert
+            # between the snapshot and the search, so image 40 found image 12 of
+            # the same run in the corpus and reported it as a corpus hit -- a
+            # stale-looking finding for a picture submitted seconds earlier in
+            # this very window. In sequence there is no in-between.
+            try:
+                found = await _examine_link(
+                    request,
+                    service,
+                    settings,
+                    link=link,
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    alternatives=alternatives,
+                    filter_dict=filter_dict,
+                    with_scene=with_scene,
+                    exclude_ids=list(own),
+                )
+            except Exception as exc:  # a model or index failure, not a bad link
+                logger.warning("Check failed for %s: %s", link, exc)
+                failures[position] = str(exc)
+                return True
 
-                # Read here, not at the reservation: this is the last moment
-                # before the search, so it holds every image the run has indexed
-                # by now. Snapshotting it earlier -- across a download -- would
-                # let a sibling indexed in the meantime come back as a corpus hit.
-                async with lock:
-                    exclude = list(own)
+            spent = spent + found.usage
+            examined[position] = found
 
-                try:
-                    found = await _examine_link(
-                        request,
-                        service,
-                        settings,
-                        link=link,
-                        image_bytes=image_bytes,
-                        mime_type=mime_type,
-                        alternatives=alternatives,
-                        filter_dict=filter_dict,
-                        with_scene=with_scene,
-                        exclude_ids=exclude,
-                    )
-                except Exception as exc:  # a model or index failure, not a bad link
-                    logger.warning("Check failed for %s: %s", link, exc)
-                    failures[position] = str(exc)
-                    return
+            if not index:
+                return True
 
-                spent = spent + found.usage
-                async with lock:
-                    examined[position] = found
+            # After its own search, never before: an image indexed first would
+            # be returned as its own nearest neighbour at 1.0.
+            item_metadata = {
+                **base_metadata,
+                "source_url": link,
+                "source": "visit_db_check",
+            }
+            try:
+                ingested = await service.ingest_image(
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    metadata=item_metadata,
+                    with_scene=with_scene,
+                )
+                ingested.source_url = link
+                if ingested.status == "success":
+                    ingested.url = link
+                await service.record_url(
+                    link,
+                    ingested,
+                    size_bytes=len(image_bytes),
+                    mime_type=mime_type,
+                    metadata={
+                        **item_metadata,
+                        "content_sha256": content_id(image_bytes, prefix="sha")[4:],
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Indexing failed for %s: %s", link, exc)
+                index_errors[position] = str(exc)
+                return True
 
-                if not index:
-                    return
+            spent = spent + _as_usage(ingested.usage)
+            if ingested.status == "success":
+                indexed_as[position] = ingested.image_id
+                own.append(ingested.image_id)
+            else:
+                # Not fatal to the check: the answer was already given, and a
+                # failed index is reported per row rather than raised.
+                index_errors[position] = ingested.message or "indexing failed"
+            return True
+        finally:
+            budget.record(spent)
 
-                # After its own search, never before: an image indexed first would
-                # be returned as its own nearest neighbour at 1.0.
-                item_metadata = {
-                    **base_metadata,
-                    "source_url": link,
-                    "source": "visit_db_check",
-                }
-                saved = stored_as.get(position)
-                if saved:
-                    # Named on the vector, so a later match hit can say the
-                    # picture is on this disk without going to look. The copy
-                    # itself was written before the search, which is why
-                    # `store_file` below is False: one save, not two.
-                    item_metadata["filename"] = saved[1]
-                try:
-                    ingested = await service.ingest_image(
-                        image_bytes=image_bytes,
-                        mime_type=mime_type,
-                        metadata=item_metadata,
-                        store_file=False,
-                        with_scene=with_scene,
-                    )
-                    ingested.source_url = link
-                    if ingested.status == "success":
-                        ingested.url = image_url(request, ingested.image_id) if saved else link
-                    await service.record_url(
-                        link,
-                        ingested,
-                        size_bytes=len(image_bytes),
-                        mime_type=mime_type,
-                        metadata={
-                            **item_metadata,
-                            "content_sha256": content_id(image_bytes, prefix="sha")[4:],
-                        },
-                    )
-                except Exception as exc:
-                    logger.warning("Indexing failed for %s: %s", link, exc)
-                    index_errors[position] = str(exc)
-                    return
-
-                spent = spent + _as_usage(ingested.usage)
-                async with lock:
-                    if ingested.status == "success":
-                        indexed_as[position] = ingested.image_id
-                        own.append(ingested.image_id)
-                    else:
-                        # Not fatal to the check: the answer was already given, and
-                        # a failed index is reported per row rather than raised.
-                        index_errors[position] = ingested.message or "indexing failed"
-            finally:
-                async with lock:
-                    budget.record(spent)
-
-    await asyncio.gather(*(process(i, link) for i, link in enumerate(pending)))
+    # One link at a time, newest first. Every image here is a vision call and two
+    # embed calls against one rate-limited Gemini account, so lanes never bought
+    # throughput -- they moved the queue into the API, and made which image saw
+    # which depend on who finished first.
+    for position, link in enumerate(pending):
+        if not await process(position, link):
+            # The ceiling refused this one and will refuse the rest for the same
+            # reason. A run stopped here has checked a prefix of the window, which
+            # is a point it can be resumed from.
+            skipped = len(pending) - position
+            break
 
     # --- phase 2: the run against itself ------------------------------------
     #
@@ -2052,18 +2260,12 @@ async def db_check(
     # each image into the corpus, and shadowing it here would silently turn
     # indexing on for every row after the first.
     for position, link in enumerate(pending):
-        saved = stored_as.get(position)
         if position in failures:
             checked.append(
                 VisitCheckResult(
                     source_url=link,
                     status="error",
                     threshold=bar,
-                    # An error row can still have a copy: the download is what
-                    # writes the file, and what failed after it was the check.
-                    stored_locally=saved is not None,
-                    stored_filename=saved[1] if saved else "",
-                    local_url=image_url(request, saved[0]) if saved else None,
                     message=failures[position],
                 )
             )
@@ -2085,7 +2287,13 @@ async def db_check(
             # whichever actually came closest.
             refs.sort(key=lambda ref: ref.score, reverse=True)
 
-        primary, rest, passed, message = _decide(refs, bar)
+        verdict = _decide(refs, bar)
+        primary, rest, passed, message = (
+            verdict.primary,
+            verdict.rest,
+            verdict.passed,
+            verdict.message,
+        )
 
         # The same after-the-fact URL comparison the single check makes. This is
         # where 53 of the first 66 self-matches in the log came from: a link whose
@@ -2093,19 +2301,20 @@ async def db_check(
         # while the URL log was switched off, so `skip_seen` had nothing to skip on
         # -- found itself at 1.0000 and was recorded as `matched_in: corpus`, which
         # reads as "already submitted" on the Fraud results screen.
-        self_match = primary is not None and primary.same_url
+        #
+        # Appended, not substituted. A link can be in the corpus already AND be a
+        # duplicate of some other visit's photograph, and those are two separate
+        # findings -- overwriting the message with the first used to lose the
+        # second, which is the one a reviewer acts on.
+        self_match = verdict.self_match
         if self_match:
-            message = (
-                f"This link is already in the corpus: it found its own copy, "
-                f"{primary.image_id}, at {primary.score:.4f}. That is the image itself, "
-                f"not a duplicate of it."
-            ) + (
-                f" The closest other image scored {rest[0].score:.4f}."
-                if rest
-                else " Nothing else was returned to compare against."
+            message += (
+                f" This link is also already in the corpus: it found its own copy, "
+                f"{verdict.self_hit.image_id}, at {verdict.self_hit.score:.4f}. That is the "
+                f"image itself, not a duplicate of it."
             )
 
-        if passed and primary is not None and not self_match:
+        if passed and primary is not None:
             # Attributed by the candidate's own source URL against this run's list
             # of links -- not by the batch marker, and not by "was this id indexed
             # by this run".
@@ -2150,12 +2359,15 @@ async def db_check(
             report=report,
             filter_dict=filter_dict,
             alternatives=alternatives,
+            primary=primary,
+            with_scene=with_scene,
             log_metadata={
                 "source": "visit_db_check",
-                # "self" rather than "corpus": the log is what the Fraud results
-                # screen reads, and calling this a corpus hit is what put 53
-                # self-matches in there labelled "already submitted".
-                "matched_in": "self" if self_match else (matched_in or "none"),
+                # A real duplicate outranks the self-hit here. "self" is what a
+                # link that found only its own copy is called -- the log is what
+                # the Fraud results screen reads, and calling that a corpus hit is
+                # what put 53 self-matches in there labelled "already submitted".
+                "matched_in": matched_in or ("self" if self_match else "none"),
             },
         )
 
@@ -2168,14 +2380,13 @@ async def db_check(
                 query_image_id=found.query.image_id,
                 verdict="match" if passed else "no_match",
                 primary_match_found=passed,
-                matched_in="self" if self_match else matched_in,
+                matched_in=matched_in or ("self" if self_match else ""),
                 self_match=self_match,
-                best_score=refs[0].score if refs else None,
+                best_score=verdict.best_score,
                 threshold=bar,
                 closest_image_id=closest.image_id if closest else "",
                 closest_url=closest.url if closest else None,
                 closest_ingested_at=(closest.ingest.ingested_at if closest and closest.ingest else None),
-                scene_score=comparison.scene_score if comparison else None,
                 agreement=comparison.agreement if comparison else None,
                 combined_score=comparison.combined_score if comparison else None,
                 total_candidates=len(refs),
@@ -2188,9 +2399,6 @@ async def db_check(
                 indexed=index_id is not None,
                 indexed_image_id=index_id or "",
                 index_message=index_errors.get(position, ""),
-                stored_locally=saved is not None,
-                stored_filename=saved[1] if saved else "",
-                local_url=image_url(request, saved[0]) if saved else None,
                 match_id=match_id,
                 usage=report,
                 message=message,
@@ -2199,12 +2407,15 @@ async def db_check(
 
     results = checked + ignored
 
-    # A self-match is not a finding, so it is not flagged. `primary_match_found`
-    # stays true on the row -- the search really did clear the bar and the log
-    # records what happened -- but the run's headline counts are what a reviewer
-    # acts on, and "already submitted" must mean a different picture.
+    # A self-match is not a finding, and it no longer clears the bar either --
+    # `_decide` takes the best image score among candidates that are NOT this
+    # link's own copy, so `primary_match_found` is already the duplicate finding
+    # and needs no second subtraction here. Subtracting again is what would go
+    # wrong now: a link that is both in the corpus already and a duplicate of a
+    # different visit is one of each, and the old `and not r.self_match` dropped
+    # the finding a reviewer acts on.
     self_matched = sum(1 for r in checked if r.self_match)
-    flagged = sum(1 for r in checked if r.primary_match_found and not r.self_match)
+    flagged = sum(1 for r in checked if r.primary_match_found)
     failed = sum(1 for r in checked if r.status == "error")
     ran = sum(1 for r in checked if r.status == "checked")
     in_corpus = flagged - batch_flagged
@@ -2226,8 +2437,6 @@ async def db_check(
             message += f" {len(index_errors)} could not be indexed."
     else:
         message += " Nothing was indexed."
-    if keep_files:
-        message += f" {len(stored_as)} copy/copies kept on disk."
     if ignored:
         message += f" {len(ignored)} repeated link(s) ignored."
     if failed:
@@ -2259,8 +2468,6 @@ async def db_check(
         total_indexed=len(indexed_as),
         total_index_failed=len(index_errors),
         indexed=index,
-        stored_files=keep_files,
-        total_stored=len(stored_as),
         batch_compared=compared,
         stopped_early=skipped > 0,
         skipped=skipped,
@@ -2279,7 +2486,7 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
     """What the index holds, and what putting it there cost.
 
     Two questions the Corpus screen asks: what are these pictures *of*
-    (`primary_subject`, most common first) and where did the money go (the four
+    (`primary_subject`, most common first) and where did the money go (the three
     billable lines, largest first). Both are read off `image_scenes`, the
     readable copy of every vector; Pinecone cannot answer either without
     downloading the corpus.
@@ -2299,7 +2506,6 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
         vision_output_tokens=usage["vision_output_tokens"],
         vision_thought_tokens=usage["vision_thought_tokens"],
         image_embed_tokens=usage["image_embed_tokens"],
-        scene_embed_tokens=usage["scene_embed_tokens"],
     )
 
     images = usage["images"]
@@ -2322,7 +2528,6 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
         ("vision_output_tokens", "Vision output", output_tokens, settings.price_vision_output_per_m),
         ("vision_input_tokens", "Vision input", totals.vision_input_tokens, settings.price_vision_input_per_m),
         ("image_embed_tokens", "Image embed", totals.image_embed_tokens, settings.price_embed_per_m),
-        ("scene_embed_tokens", "Scene embed", totals.scene_embed_tokens, settings.price_embed_per_m),
     ]
     priced = [(key, label, tokens, tokens * rate / 1_000_000.0) for key, label, tokens, rate in lines]
     spend = sum(usd for _, _, _, usd in priced) or 0.0
@@ -2335,7 +2540,6 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
     return CorpusReport(
         total_images=images,
         total_embeddings=await service.count(),
-        total_scene_embeddings=await service.scene_count(),
         dimension=settings.embedding_dimension,
         index=settings.pinecone_index,
         total_tokens=totals.total_tokens,

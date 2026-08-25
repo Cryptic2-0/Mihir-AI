@@ -14,11 +14,18 @@ export function humanize(value) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** An ISO timestamp as `YYYY-MM-DD HH:MM`, or whatever it already was. */
+/**
+ * A timestamp as `YYYY-MM-DD HH:MM`, or whatever it already was.
+ *
+ * Two separators, because two sources. An ISO timestamp written by this service
+ * uses `T`; `entry_timestamp` comes straight out of MySQL as
+ * `2026-07-14 09:41:22` and used to fall through untrimmed, printing seconds no
+ * decision on these screens is taken at.
+ */
 export function shortDate(value) {
   if (!value) return EMPTY;
   const text = String(value);
-  if (text.length >= 16 && text.includes("T")) {
+  if (text.length >= 16 && (text[10] === "T" || text[10] === " ")) {
     return `${text.slice(0, 10)} ${text.slice(11, 16)}`;
   }
   return text;
@@ -27,6 +34,36 @@ export function shortDate(value) {
 export function dayOnly(value) {
   const text = shortDate(value);
   return text === EMPTY ? text : text.slice(0, 10);
+}
+
+/**
+ * A distance in metres, at the precision a reviewer can act on.
+ *
+ * Under a kilometre reads in metres, above it in kilometres — "43,180 m" is a
+ * number you have to divide before it means anything, and the decision the
+ * column exists for ("same site, or two different towns?") is made at that
+ * scale. Below 10 m is "same spot": a consumer GPS fix is not accurate enough
+ * to distinguish 3 m from 7 m, and printing either invites a conclusion the
+ * data cannot support.
+ */
+export function metres(value) {
+  if (value === null || value === undefined || value === "") return EMPTY;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return EMPTY;
+  if (number < 10) return "same spot";
+  if (number < 1000) return `${Math.round(number)} m`;
+  if (number < 100000) return `${(number / 1000).toFixed(1)} km`;
+  return `${Math.round(number / 1000).toLocaleString("en-US")} km`;
+}
+
+/** A gap in days, worded rather than numbered at the two ends that matter. */
+export function days(value) {
+  if (value === null || value === undefined || value === "") return EMPTY;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return EMPTY;
+  if (number === 0) return "same day";
+  if (number === 1) return "1 day";
+  return `${Math.round(number).toLocaleString("en-US")} days`;
 }
 
 export function fmt(value, kind) {
@@ -38,6 +75,8 @@ export function fmt(value, kind) {
   }
   if (kind === "score") return typeof value === "number" ? value.toFixed(4) : String(value);
   if (kind === "date") return shortDate(value);
+  if (kind === "distance") return metres(value);
+  if (kind === "days") return days(value);
   if (kind === "rank") return `#${value}`;
   if (kind === "enum") return humanize(value);
   if (kind === "num") {
@@ -73,4 +112,23 @@ export function shortUrl(value) {
   const path = String(value).split("?", 1)[0];
   const tail = path.slice(path.lastIndexOf("/image/"));
   return tail && tail !== path ? `…${tail}` : path;
+}
+
+/**
+ * The earliest visit this service looks at, in the spelling a `<input type=date>`
+ * wants.
+ *
+ * The server is the enforcer — `DB_MIN_DATE` is applied in SQL to every read that
+ * selects rows, so a window reaching further back is silently raised to it rather
+ * than honoured. This is the same date on the near side of the wire, so the date
+ * pickers refuse what the server would have ignored: a reviewer who picks January
+ * and gets June's rows back has been answered a question they did not ask.
+ *
+ * Keep it equal to `DB_MIN_DATE` in the API's .env.
+ */
+export const MIN_DATE = "2025-06-01";
+
+/** A date clamped to `MIN_DATE`, for the case a stale value gets in. */
+export function notBefore(value) {
+  return value && value < MIN_DATE ? MIN_DATE : value;
 }

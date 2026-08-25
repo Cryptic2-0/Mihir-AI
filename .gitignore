@@ -21,6 +21,9 @@ frontend/dist/
 test data/
 image_data/
 
+# Local mirror written by scripts/watch_new_uploads.py
+data/
+
 # The exported design project, worked from but not source: it is a binary that
 # diffs as one blob and would sit in history forever. See design/README.md.
 *.zip

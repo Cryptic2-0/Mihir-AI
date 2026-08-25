@@ -50,11 +50,6 @@ class ScriptedGemini:
     async def embed_image(self, image_bytes: bytes, mime_type: str = "image/jpeg", task_type: str = "RETRIEVAL_DOCUMENT"):
         return self.vectors[image_bytes]
 
-    async def embed_text(self, text: str, task_type: str = "RETRIEVAL_QUERY"):
-        # Only the scene description reaches this path; the fraud stages all
-        # run off the image vector.
-        return [float(len(text) % 7)] + [0.0] * (EMBED_DIM - 1)
-
     async def close(self):
         pass
 
@@ -65,13 +60,11 @@ def scripted_gemini():
 
 
 @pytest.fixture
-def fraud_service(scripted_gemini, fake_store, image_store, fake_vision, fake_scene_store):
+def fraud_service(scripted_gemini, fake_store, fake_vision):
     embeddings = EmbeddingService(
         gemini_client=scripted_gemini,
         vector_store=fake_store,
-        image_store=image_store,
         vision_client=fake_vision,
-        scene_store=fake_scene_store,
     )
     return FraudDetectionService(embedding_service=embeddings), embeddings
 
@@ -151,7 +144,7 @@ def test_duplicate_in_same_area_is_flagged_and_still_stored(fraud_client, script
     assert payload["verdict"] == "duplicate"
     assert codes(payload)[0] == "duplicate_same_area"
     # The verdict reports it; storage is no longer gated on the verdict.
-    assert payload["stored"] is True and payload["indexed"] is True
+    assert payload["indexed"] is True
     assert fake_store.count() == before + 1
 
 
@@ -162,7 +155,7 @@ def test_high_similarity_below_the_duplicate_cutoff_alerts_but_still_stores(frau
 
     assert payload["verdict"] == "alert"
     assert "reused_same_area" in codes(payload)
-    assert payload["stored"] is True, "evidence of reuse still has to be kept"
+    assert payload["indexed"] is True, "evidence of reuse still has to be kept"
 
 
 def test_prior_visit_that_looks_nothing_alike_is_a_scene_mismatch(fraud_client, scripted_gemini, fake_store):
@@ -249,7 +242,7 @@ def test_near_duplicate_far_away_and_by_another_user_is_caught_by_the_last_stage
 
     assert "global_near_duplicate" in codes(payload)
     assert payload["verdict"] == "alert"
-    assert payload["stored"] is True
+    assert payload["indexed"] is True
 
 
 def test_stage_four_does_not_repeat_a_neighbour_an_earlier_stage_already_named(fraud_client, scripted_gemini, fake_store):
@@ -273,7 +266,7 @@ def test_a_novel_image_is_clean_and_gets_indexed(fraud_client, scripted_gemini, 
 
     assert payload["verdict"] == "clean"
     assert payload["findings"] == []
-    assert payload["stored"] is True and payload["indexed"] is True
+    assert payload["indexed"] is True
     assert fake_store.count() == before + 1
     assert payload["stages_run"] == [
         "same_user_same_area", "same_user_elsewhere", "cross_user_same_area", "global_near_duplicate",

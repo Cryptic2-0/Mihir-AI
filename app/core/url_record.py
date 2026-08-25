@@ -49,7 +49,6 @@ URL_COLUMNS = [
     "content_sha256",
     "size_bytes",
     "vector_indexed",
-    "scene_indexed",
     "dimensions",
     "total_tokens",
     "cost_usd",
@@ -57,7 +56,7 @@ URL_COLUMNS = [
 ]
 
 INT_COLUMNS = ("size_bytes", "dimensions", "total_tokens")
-BOOL_COLUMNS = ("vector_indexed", "scene_indexed")
+BOOL_COLUMNS = ("vector_indexed",)
 FLOAT_COLUMNS = ("cost_usd",)
 
 # Long enough for a signed S3 link; the column below is sized to match.
@@ -91,7 +90,6 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   content_sha256  VARCHAR(64)     NOT NULL DEFAULT '',
   size_bytes      BIGINT          NOT NULL DEFAULT 0,
   vector_indexed  SMALLINT        NOT NULL DEFAULT 0,
-  scene_indexed   SMALLINT        NOT NULL DEFAULT 0,
   dimensions      BIGINT          NOT NULL DEFAULT 0,
   total_tokens    BIGINT          NOT NULL DEFAULT 0,
   cost_usd        DECIMAL(16,8)   NOT NULL DEFAULT 0,
@@ -356,6 +354,42 @@ class UrlRecordStore:
             list(by_key),
         )
         return {by_key[row["url_sha256"]] for row in rows if row.get("url_sha256") in by_key}
+
+    def image_ids_for_urls(self, urls: Iterable[str]) -> Dict[str, str]:
+        """The image each of these links was indexed as, keyed by the link.
+
+        `known` the other way round: not "have I seen this link" but "what is it
+        in the corpus". That is the lookup the area search runs, because a
+        candidate arrives from `dealerhistory` as an S3 link and the vector it
+        needs is filed under an `image_id`.
+
+        **It is what keeps the search from re-embedding anything.** A link with
+        a row here is already embedded, and its vector can be read straight out
+        of `image_vectors`; a link with no row, or one whose ingest failed and
+        left `image_id` empty, is simply absent from the answer and is reported
+        as not indexed. Neither case downloads an image or calls Gemini.
+
+        One query, keyed on `url_sha256` exactly as `known` is, so both agree
+        about what one link is.
+        """
+        wanted = {_text(url, MAX_URL_LENGTH) for url in urls if url}
+        wanted.discard("")
+        if not wanted:
+            return {}
+        by_key = {url_key(url): url for url in wanted}
+        placeholders = ", ".join(["%s"] * len(by_key))
+        rows = self.db.select(
+            f"SELECT url_sha256, image_id FROM {TABLE} "
+            f"WHERE url_sha256 IN ({placeholders}) AND image_id <> ''",
+            list(by_key),
+        )
+        found: Dict[str, str] = {}
+        for row in rows:
+            link = by_key.get(row.get("url_sha256"))
+            image_id = (row.get("image_id") or "").strip()
+            if link and image_id:
+                found[link] = image_id
+        return found
 
     @staticmethod
     def _where(status: Optional[str] = None, image_id: Optional[str] = None):

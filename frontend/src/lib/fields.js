@@ -26,7 +26,6 @@ export const GROUPS = [
     "Similarity",
     [
       ["image_score", "score", "Image similarity"],
-      ["scene_score", "score", "Scene similarity"],
       ["agreement", "score", "Field agreement"],
       ["combined_score", "score", "Combined"],
     ],
@@ -127,6 +126,29 @@ export const GROUPS = [
       ["mirrored_text_present", "bool", "Mirrored text"],
     ],
   ],
+  [
+    // The visit each photograph was logged for, joined out of `dealerhistory` on
+    // the S3 link at match time. This group is the argument: a similarity score
+    // says two selfies are the same photograph, and only these columns say
+    // whether that is one visit filed twice or one picture reused for two.
+    "visit",
+    "The visit",
+    [
+      ["distance_m", "distance", "Distance apart"],
+      ["days_apart", "days", "Days apart"],
+      ["visit_date", "date", "Visit date"],
+      // When the selfie was actually uploaded, to the minute. `visit_date` is
+      // the day the visit is filed under and is often just a date; this is the
+      // clock time, and two photographs uploaded four minutes apart are a
+      // different finding from two uploaded on the same day.
+      ["visit_entry_timestamp", "date", "Uploaded at"],
+      ["visit_dealer_id", "id", "Dealer"],
+      ["visit_post_user", "id", "Field user"],
+      ["visit_location", "text", "Location"],
+      ["visit_latitude", "num", "Latitude"],
+      ["visit_longitude", "num", "Longitude"],
+    ],
+  ],
   ["prose", "Description", [["description", "text", "Description"]]],
   [
     "record",
@@ -143,7 +165,6 @@ export const GROUPS = [
       ["size_bytes", "num", "Size"],
       ["dimensions", "num", "Dimensions"],
       ["scene_status", "enum", "Scene status"],
-      ["scene_indexed", "bool", "Scene indexed"],
       ["vision_model", "id", "Vision model"],
       ["total_tokens", "num", "Tokens"],
       ["cost_usd", "num", "Cost"],
@@ -153,6 +174,86 @@ export const GROUPS = [
 
 /** Every metafield column, flat, in group order. */
 export const ALL_COLUMNS = GROUPS.flatMap((group) => group[2]);
+
+/**
+ * The groups that describe the *photograph* — what the vision probe read off it.
+ *
+ * Filtered out of `GROUPS` rather than written again, so the questionnaire has
+ * one definition and the two screens showing it cannot drift apart. What is left
+ * out is everything about the comparison — identity, scores, the visit, the
+ * ingest record — because those differ between a match and an area search and
+ * each screen names its own.
+ */
+const SCENE_GROUP_IDS = [
+  "subject",
+  "construction",
+  "materials",
+  "signage",
+  "people",
+  "capture",
+  "technical",
+  "prose",
+];
+export const SCENE_GROUPS = GROUPS.filter(([id]) => SCENE_GROUP_IDS.includes(id));
+
+/**
+ * The Side by side table: one row per photograph in the circle.
+ *
+ * The same 55-field questionnaire as the match screen, over a different pair of
+ * leading groups. An area search has no query image, so there is no `agreement`
+ * and no `combined_score`; and every row's *own* visit is the fact being read
+ * rather than its distance from somebody else's, so `visit_date` is a date here
+ * and not a `days_apart`.
+ */
+export const AREA_GROUPS = [
+  [
+    "photo",
+    "This photograph",
+    [
+      ["score", "score", "How alike"],
+      ["distance_m", "distance", "Distance from centre"],
+      ["note", "text", "Note"],
+      ["image_id", "id", "Image"],
+      ["indexed", "bool", "In the corpus"],
+    ],
+  ],
+  [
+    "visit",
+    "The visit",
+    [
+      ["visit_date", "date", "Visit date"],
+      ["visit_entry_timestamp", "date", "Logged at"],
+      ["visit_post_user", "id", "Field user"],
+      ["visit_dealer_id", "id", "Dealer"],
+      ["visit_location", "text", "Place"],
+      ["visit_latitude", "num", "Latitude"],
+      ["visit_longitude", "num", "Longitude"],
+      ["source_url", "id", "Source URL"],
+    ],
+  ],
+  ...SCENE_GROUPS,
+];
+
+/** Every column the Side by side table can show, flat. */
+export const AREA_ALL_COLUMNS = AREA_GROUPS.flatMap((group) => group[2]);
+
+/**
+ * What that table shows before anyone touches the picker: the columns it had
+ * when it was a fixed table, plus the two scene fields that answer "is this even
+ * the same kind of place" — which is the question asked before any of the other
+ * fifty-three.
+ */
+export const AREA_DEFAULT_COLUMNS = [
+  "score",
+  "distance_m",
+  "visit_date",
+  "visit_entry_timestamp",
+  "visit_post_user",
+  "visit_dealer_id",
+  "primary_subject",
+  "setting",
+  "note",
+];
 
 /**
  * What the candidate table shows before anyone touches the column picker.
@@ -166,11 +267,21 @@ export const DEFAULT_COLUMNS = [
   "candidate_rank",
   "image_score",
   "combined_score",
+  // Ahead of the scene fields, because they are what turns a score into a
+  // finding. 0.97 between two selfies logged at one dealer on one afternoon is
+  // a filing error; 0.97 between two logged three weeks and forty kilometres
+  // apart is a reused photograph. The similarity is the same number in both.
+  "distance_m",
+  "days_apart",
+  "visit_date",
+  // The clock time, beside the day. `days_apart` is whole days, so two uploads
+  // on one afternoon and two uploads twelve hours apart both read "same day";
+  // this is the column that separates them, and it is on by default because it
+  // is asked on every row rather than looked up on one.
+  "visit_entry_timestamp",
   "primary_subject",
-  "secondary_subject",
   "setting",
   "locale",
-  "subject_confidence",
 ];
 
 /** Columns that stay visible under "only fields that differ" — the query has
@@ -180,7 +291,6 @@ export const IDENTITY_COLUMNS = [
   "candidate_image_id",
   "candidate_rank",
   "image_score",
-  "scene_score",
   "agreement",
   "combined_score",
 ];
@@ -194,7 +304,6 @@ export const URL_COLUMNS = [
   ["mime_type", "id", "MIME type"],
   ["size_bytes", "num", "Size"],
   ["vector_indexed", "bool", "Vector"],
-  ["scene_indexed", "bool", "Scene"],
   ["dimensions", "num", "Dimensions"],
   ["total_tokens", "num", "Tokens"],
   ["cost_usd", "num", "Cost"],
@@ -223,14 +332,9 @@ export const CHECK_COLUMNS = [
   ["closest_image_id", "id", "Closest image"],
   ["closest_url", "id", "Closest URL"],
   ["closest_ingested_at", "date", "Ingested"],
-  ["scene_score", "score", "Scene"],
   ["agreement", "score", "Agreement"],
   ["total_candidates", "num", "Candidates"],
-  // The two saves, and they are two columns because they happen at two
-  // different moments: the file when the download succeeds, the vector only
-  // after the image's own search. A row can be saved and not indexed.
   ["indexed", "bool", "Indexed"],
-  ["stored_locally", "bool", "Saved"],
   ["query_image_id", "id", "Query image"],
   ["message", "text", "Message"],
 ];
@@ -257,6 +361,40 @@ export const FRAUD_COLUMNS = [
   ["query_image_id", "id", "Query image"],
   ["candidate_image_id", "id", "Closest image"],
   ["match_id", "id", "Match"],
+  ["cost_usd", "num", "Cost"],
+];
+
+/**
+ * The auto-watch table: one row per **upload the watcher picked up**.
+ *
+ * Not one row per verdict, and that is the difference from every other table
+ * here. The verdicts are ordinary saved comparisons and appear on the Verdict
+ * screen; this answers the question that has no other home — *what happened to
+ * the photograph that just came in*. So the fraud call leads, the counts that
+ * say how hard it looked come next, and what it cost is last.
+ *
+ * `status` is beside the finding rather than buried, because on this screen the
+ * two are read together: `no_circle` means the watcher looked and could not
+ * check — no GPS fix on the visit, or nothing else filed near it — and a blank
+ * finding on such a row is honest rather than reassuring.
+ */
+export const AUTO_COLUMNS = [
+  ["worst_fraud", "badge", "Finding"],
+  ["status", "badge", "Outcome"],
+  ["stage", "id", "Stage"],
+  ["flagged", "num", "Flagged"],
+  ["top_similarity", "score", "Closest"],
+  ["worst_verdict", "badge", "Pair"],
+  ["dealer_id", "id", "Dealer"],
+  ["visit_date", "date", "Visited"],
+  ["detected_at", "date", "Picked up"],
+  ["in_radius", "num", "In the circle"],
+  ["compared", "num", "Compared"],
+  ["judged", "num", "Judged"],
+  ["embedded", "num", "Added"],
+  ["post_user", "id", "Logged by"],
+  ["location", "id", "Where"],
+  ["radius_m", "num", "Radius (m)"],
   ["cost_usd", "num", "Cost"],
 ];
 

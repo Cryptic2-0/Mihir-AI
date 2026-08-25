@@ -9,11 +9,13 @@ fake would test the fake -- what is worth testing is that a `DECIMAL(9,6)` gives
 back the score that went in, that an over-long URL is cut to the column width
 rather than rejected, and that re-submitting a link updates its row instead of
 colliding on the primary key. None of that exists without a server, so the
-record tests run against a real one and fall back to SQLite when there is none.
+record tests run against a real one and SKIP when there is none. There is no
+SQLite fallback any more, in the suite or in the application.
 
 Point them at a database with TEST_RECORD_DB_HOST (falling back to
 RECORD_DB_HOST), and see `_test_settings` below for the guard rail on which
-database they are willing to write to.
+database they are willing to write to. With no server the log assertions do not
+run at all -- so `docker compose up -d` before a run that is meant to cover them.
 """
 import hashlib
 import io
@@ -27,10 +29,26 @@ from PIL import Image
 os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key-not-real")
 os.environ.setdefault("PINECONE_API_KEY", "test-pinecone-key-not-real")
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
+# Every image in this suite comes out of `make_image` below: a 64x64 rectangle
+# of one flat colour. That is precisely what the local quality gate exists to
+# refuse -- no edge detail at all, and under its size floor -- so left on it
+# would withhold the vision probe from every test that has nothing to do with
+# it. Off by default here, and turned on explicitly by the tests that are about
+# it (tests/test_image_quality.py). `setdefault`, so a deliberate
+# QUALITY_GATE_ENABLED=true in the environment still wins.
+os.environ.setdefault("QUALITY_GATE_ENABLED", "false")
+# Layer three off for the whole suite, and NOT `setdefault`. Every other switch
+# here defers to a deliberate value in the environment; this one overrides it,
+# because the environment that matters is `.env` and a developer who has turned
+# the judge on to use the app would otherwise have the test suite make a live
+# `generateContent` call per comparison -- real money, real latency, and a
+# different answer every run. Layer three is exercised against a fake client in
+# tests/test_judgement.py and a fake `judge_pair` in tests/test_comparison_api.py,
+# which is where a judgement's behaviour is actually pinned down.
+os.environ["JUDGE_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
-from app.core.image_store import LocalImageStore  # noqa: E402
 from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL  # noqa: E402
 from app.core.match_record import TABLE as MATCH_TABLE  # noqa: E402
 from app.core.match_record import MatchRecordStore  # noqa: E402
@@ -64,9 +82,8 @@ def _test_settings():
     `RECORD_DB_*` in the environment, then whatever the application itself
     resolved -- which is what picks the server up out of `.env`. That last step
     matters: a developer who configures the server the normal way, in `.env`,
-    and then runs a bare `pytest` would otherwise be silently tested against
-    SQLite, and would see a green run that never sent a single statement to
-    PostgreSQL.
+    and then runs a bare `pytest` would otherwise see every record test skip
+    while believing they had been covered.
 
     Never the application's `RECORD_DB_NAME`, though. The database is always the
     `_test` one, whatever the application is pointed at, because every record
@@ -107,43 +124,39 @@ def _test_settings():
 
 
 @pytest.fixture(scope="session")
-def record_db(tmp_path_factory):
-    """A record database on the test tables: MySQL if there is one, else SQLite.
+def record_db():
+    """A PostgreSQL record database on the test tables, or None when there is none.
 
-    The SQLite fallback is the same one the application takes when
-    `RECORD_DB_HOST` is blank -- see app/core/record_db_local.py -- so the log
-    tests run on a laptop with no server instead of skipping. They used to skip,
-    which meant "one row per candidate, each carrying its link" was asserted
-    nowhere that actually ran, and a nearly-empty match log looked like a bug in
-    the writer rather than what it was: an empty corpus.
+    None rather than a skip: most of the suite does not care, and `service`
+    below switches the logs off rather than dragging every fraud and scene test
+    down with them. The tests that DO care take `record_tables`, which skips.
 
-    Still None, and still not a skip, if even that cannot be opened: most of the
-    suite does not care, and `service` below switches the logs off rather than
-    dragging every fraud and scene test down with them.
+    There was a SQLite fallback here so the log tests ran on a laptop with no
+    server. It went with the application's -- the suite cannot keep exercising a
+    backend the service no longer has, or it proves the translation rather than
+    the statements. The cost is real and is the point: with no server, "one row
+    per candidate, each carrying its link" is asserted nowhere that runs. Start
+    the container before a run that is meant to cover the logs.
     """
     settings = _test_settings()
     database = None
     if settings is not None:
         try:
             database = RecordDatabase(settings)
+            # `RecordDatabase.__init__` opens no socket -- it validates the
+            # settings and builds an empty pool. So the unreachable-server case
+            # only surfaces on the first statement, and creating the tables
+            # below used to raise straight out of the fixture and ERROR every
+            # test in the session rather than leaving them to skip. Probe here,
+            # inside the `except`, so "configured but not running" degrades the
+            # same way "not configured" does.
+            database.ensure_table(URL_TABLE, URL_DDL)
+            database.ensure_table(MATCH_TABLE, MATCH_DDL)
+            database.ensure_table(SCENE_TABLE, SCENE_DDL)
         except RecordDatabaseError:
+            if database is not None:
+                database.close()
             database = None
-    if database is None:
-        from app.core.record_db_local import LocalRecordDatabase
-
-        path = tmp_path_factory.mktemp("records") / "records.sqlite3"
-        try:
-            database = LocalRecordDatabase(
-                get_settings().model_copy(
-                    update={"record_db_host": None, "record_db_path": str(path)}
-                )
-            )
-        except RecordDatabaseError:
-            database = None
-    if database is not None:
-        database.ensure_table(URL_TABLE, URL_DDL)
-        database.ensure_table(MATCH_TABLE, MATCH_DDL)
-        database.ensure_table(SCENE_TABLE, SCENE_DDL)
     # Always a yield, never a return: a generator fixture that returns yields
     # nothing at all, and pytest reports that as an error rather than as None.
     yield database
@@ -151,12 +164,35 @@ def record_db(tmp_path_factory):
         database.close()
 
 
-@pytest.fixture
-def record_tables(record_db):
-    """An empty pair of tables, or a skip.
+@pytest.fixture(autouse=True)
+def clean_record_tables(record_db):
+    """Empty the three logs before **every** test that has a database at all.
 
-    Emptied before rather than after, so a run that died mid-test leaves
+    Autouse, and that is the whole point. It used to run only for tests that
+    asked for `record_tables` — but the logs are written by `url_log_enabled` and
+    `match_log_enabled`, not by whether a test declared an interest in them, so
+    every test using `client` was writing rows into the same real tables and
+    every test that did not truncate inherited them. That made assertions on
+    counts and totals depend on which tests had run before, and the suite failed
+    a different two to ten tests on each run. Reproduced on an unmodified
+    checkout, so it long predates the visit join.
+
+    Emptied before rather than after, so a run that died mid-test leaves the
     evidence behind and the next run still starts clean.
+    """
+    if record_db is None:
+        return
+    record_db.execute(f"DELETE FROM {URL_TABLE}")
+    record_db.execute(f"DELETE FROM {MATCH_TABLE}")
+    record_db.execute(f"DELETE FROM {SCENE_TABLE}")
+
+
+@pytest.fixture
+def record_tables(record_db, clean_record_tables):
+    """The record database, already emptied — or a skip when there is none.
+
+    The emptying is `clean_record_tables`'s job now; this is the handle, and the
+    skip for the tests that genuinely cannot run without a server.
     """
     if record_db is None:
         pytest.skip(
@@ -164,9 +200,6 @@ def record_tables(record_db):
             "RECORD_DB_PASSWORD), and create the databases with "
             "scripts/postgres_init.sql."
         )
-    record_db.execute(f"DELETE FROM {URL_TABLE}")
-    record_db.execute(f"DELETE FROM {MATCH_TABLE}")
-    record_db.execute(f"DELETE FROM {SCENE_TABLE}")
     return record_db
 
 
@@ -182,15 +215,17 @@ class FakeGeminiClient:
 
     Embeddings are derived from a hash of the input, so identical input always
     yields an identical vector and different input yields a different one.
+
+    `embed_image` is the whole surface, because it is the whole surface of the
+    real client: `embed_text` is gone, and this fake deliberately does not keep
+    it. A fake that still answered text would let a caller reintroduce a text
+    embed and pass here while failing against the live client with an
+    AttributeError.
     """
 
     def __init__(self):
         self.image_calls: List[Tuple[bytes, str, str]] = []
-        self.text_calls: List[Tuple[str, str]] = []
         self.fail_with: Optional[Exception] = None
-        # Set alone to fail only the scene-description embed, leaving the image
-        # embed working -- the case where the second call hits the daily cap.
-        self.fail_text_with: Optional[Exception] = None
 
     @staticmethod
     def _vector(payload: bytes) -> List[float]:
@@ -202,12 +237,6 @@ class FakeGeminiClient:
             raise self.fail_with
         self.image_calls.append((image_bytes, mime_type, task_type))
         return self._vector(image_bytes)
-
-    async def embed_text(self, text: str, task_type: str = "RETRIEVAL_QUERY") -> List[float]:
-        if self.fail_with or self.fail_text_with:
-            raise self.fail_with or self.fail_text_with
-        self.text_calls.append((text, task_type))
-        return self._vector(text.encode())
 
     async def close(self):
         pass
@@ -331,6 +360,17 @@ class InMemoryVectorStore(VectorStore):
         record = self.records.get(doc_id)
         return dict(record[1]) if record else None
 
+    def get_vector(self, doc_id):
+        """The stored values. Not part of `VectorStore` -- `PgVectorStore` has it.
+
+        Here so the half-ingested path is exercised: an image whose vector is
+        already stored but whose scene is missing must have its metadata
+        refreshed without a second `embedContent`, and that upsert needs the
+        values back.
+        """
+        record = self.records.get(doc_id)
+        return list(record[0]) if record else None
+
     def exists(self, doc_id):
         return doc_id in self.records
 
@@ -338,14 +378,39 @@ class InMemoryVectorStore(VectorStore):
         return len(self.records)
 
 
+class _NoVisits:
+    """The visit database, answering nothing.
+
+    Stands in for `dealerhistory` in every test that does not deliberately fake
+    it. It has to be *something* rather than nothing, because `/main/match` now
+    joins each link back to the visit it was logged for -- and the real one is a
+    remote MySQL over the corporate network, four seconds a call because the
+    column has no index. Left live, that made a unit test's timing depend on a
+    VPN, which is how a suite starts failing for reasons that have nothing to do
+    with the code.
+
+    Tests that care about the join install their own fake -- see
+    `tests/test_match_visit.py`.
+    """
+
+    def details_for_urls(self, urls):
+        return {}
+
+
 @pytest.fixture(autouse=True)
 def no_live_clients(monkeypatch):
     """Stop a service built without fakes from reaching the real APIs.
 
-    The vision probe, the scene namespace and the CSV record store are all
-    resolved lazily, so a fixture that forgets to inject them would otherwise
-    make live calls -- or write into the real ./image_data -- and still pass,
-    because those failures are swallowed by design.
+    The vision probe and the three record stores are all resolved lazily, so a
+    fixture that forgets to inject them would otherwise make live calls -- or
+    write into the real database -- and still pass, because those failures are
+    swallowed by design.
+
+    The visit database is the same hazard arriving by a different door: it is
+    reached through a module-level `get_visit_db()` rather than through the
+    service, and a failure there is swallowed on purpose so a match survives the
+    CRM being unreachable. Both halves of that are correct in production and
+    wrong in a test, so it is stubbed here too.
     """
 
     def blocked(*_args, **_kwargs):
@@ -354,10 +419,10 @@ def no_live_clients(monkeypatch):
         )
 
     monkeypatch.setattr("app.services.embedding_service.get_vision_client", blocked)
-    monkeypatch.setattr("app.services.embedding_service.get_scene_vector_store", blocked)
     monkeypatch.setattr("app.services.embedding_service.get_scene_record_store", blocked)
     monkeypatch.setattr("app.services.embedding_service.get_url_record_store", blocked)
     monkeypatch.setattr("app.services.embedding_service.get_match_record_store", blocked)
+    monkeypatch.setattr("app.api.v1.main_api.get_visit_db", lambda: _NoVisits())
 
 
 @pytest.fixture
@@ -371,19 +436,8 @@ def fake_store():
 
 
 @pytest.fixture
-def fake_scene_store():
-    """The scene namespace. Separate object, mirroring the separate namespace."""
-    return InMemoryVectorStore()
-
-
-@pytest.fixture
 def fake_vision():
     return FakeVisionClient()
-
-
-@pytest.fixture
-def image_store(tmp_path):
-    return LocalImageStore(root=str(tmp_path / "images"))
 
 
 @pytest.fixture
@@ -410,14 +464,14 @@ def match_records(record_tables):
 
 
 @pytest.fixture
-def service(monkeypatch, fake_gemini, fake_store, image_store, fake_vision, fake_scene_store, record_db):
+def service(monkeypatch, fake_gemini, fake_store, fake_vision, record_db):
     """The service, wired to fakes -- and to the record tables when there are any.
 
     Without a record database the three logs are switched *off* rather than
     faked. That is a configuration the application genuinely supports (blank
-    RECORD_DB_HOST and blank RECORD_DB_PATH), every reader already returns an
-    empty answer for it, and it keeps the fraud and match tests running on a
-    machine with no database at all. Tests that assert on a log take
+    RECORD_DB_HOST), every reader already returns an empty answer for it, and it
+    keeps the fraud and match tests running on a machine with no database at
+    all. Tests that assert on a log take
     `url_records`/`match_records`/`scene_records` instead, and those skip.
 
     Resolved from `record_db` rather than from those fixtures so that a skip in
@@ -442,9 +496,7 @@ def service(monkeypatch, fake_gemini, fake_store, image_store, fake_vision, fake
     return EmbeddingService(
         gemini_client=fake_gemini,
         vector_store=fake_store,
-        image_store=image_store,
         vision_client=fake_vision,
-        scene_store=fake_scene_store,
         record_store=scene_store,
         url_store=url_store,
         match_store=match_store,

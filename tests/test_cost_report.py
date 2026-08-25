@@ -28,7 +28,6 @@ def usage(**kwargs) -> Usage:
         vision_output_tokens=632,
         vision_thought_tokens=0,
         image_embed_tokens=258,
-        scene_embed_tokens=134,
         estimated=True,
     )
     defaults.update(kwargs)
@@ -64,7 +63,7 @@ def ok_row(index: int = 1, **kwargs) -> ImageCost:
 # --- the arithmetic -----------------------------------------------------------
 
 
-def test_the_four_stage_lines_add_up_to_the_reported_total():
+def test_the_three_stage_lines_add_up_to_the_reported_total():
     report = report_of([ok_row(1), ok_row(2)])
     settings = report.settings
     total = report.total_usage
@@ -72,7 +71,7 @@ def test_the_four_stage_lines_add_up_to_the_reported_total():
     stage_sum = (
         total.vision_input_tokens * settings.price_vision_input_per_m
         + (total.vision_output_tokens + total.vision_thought_tokens) * settings.price_vision_output_per_m
-        + (total.image_embed_tokens + total.scene_embed_tokens) * settings.price_embed_per_m
+        + total.image_embed_tokens * settings.price_embed_per_m
     ) / 1_000_000.0
     assert stage_sum == pytest.approx(total.cost_usd(settings))
 
@@ -123,14 +122,14 @@ def test_an_empty_run_does_not_claim_to_be_an_estimate_of_nothing():
 # --- what it says about itself -------------------------------------------------
 
 
-def test_the_two_embedding_lines_are_labelled_counted_not_measured():
+def test_the_embedding_line_is_labelled_counted_not_measured():
     text = render_report(report_of([ok_row(1)]))
     image_line = next(line for line in text.splitlines() if "Image embed" in line)
-    scene_line = next(line for line in text.splitlines() if "Scene embed" in line)
     vision_line = next(line for line in text.splitlines() if "Vision input" in line)
     assert image_line.rstrip().endswith("counted |")
-    assert scene_line.rstrip().endswith("counted |")
     assert vision_line.rstrip().endswith("measured |")
+    # And it is the only embedding line: nothing but the image is embedded.
+    assert "Scene embed" not in text
 
 
 def test_the_rates_actually_used_are_written_down():
@@ -142,7 +141,7 @@ def test_a_cost_under_a_cent_is_not_rounded_to_zero():
     """Every stage of one image is worth well under a cent, and none may show as $0."""
     text = render_report(report_of([ok_row(1)]))
     assert "| $0.0000 |" not in text
-    assert "$0.000060" in text  # the scene embed line, 134 tokens at $0.45/M
+    assert "$0.000116" in text  # the image embed line, 258 tokens at $0.45/M
 
 
 # --- the projection ------------------------------------------------------------

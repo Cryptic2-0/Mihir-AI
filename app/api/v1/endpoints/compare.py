@@ -1,0 +1,534 @@
+"""Side by side, saved: two photographs, one verdict, kept.
+
+    POST   /compare              compare two links, judge them, save it, return it
+    GET    /compare              the saved verdicts, newest first
+    GET    /compare/{id}         one of them
+    DELETE /compare/{id}         remove one
+
+The Side by side screen could not answer its own question until now. What it
+showed was each photograph's similarity to the **reference** -- and two numbers
+against a third picture say nothing about each other. Two photographs both
+scoring 0.88 against the dealer's own selfie can be the same picture or two
+different walls of the same building. `POST /compare` scores the two against each
+other, which is the comparison a reviewer is actually making.
+
+**Three layers answer it, and the third is the one that decides.**
+
+  1. `app/core/image_quality.py` -- the free local look at the bytes: decode,
+     blur, exposure. Sub-millisecond and it costs nothing.
+  2. `app/core/comparison.py` -- the cosine between the two stored vectors, and
+     the three configured bars read against it. Both vectors were paid for at
+     ingestion, so this is one local query and a dot product.
+  3. `app/core/judgement.py` -- one `generateContent` over the two stored
+     questionnaires and the match numbers between them. **No pictures are sent.**
+     It answers six things -- the pair verdict, the fraud call, its kind, a
+     confidence, one sentence, and which candidate drove it -- and the other
+     eighteen fields on the row are derived from those same stored
+     questionnaires by `app/core/scene_verdict.py` for nothing.
+
+Layer two's band is no longer the verdict. It is still computed and still on
+every row -- `band`, `band_bar` -- because it is the arithmetic baseline the
+judgement is checked against, and `decided_by` says which of the two produced
+`verdict`. With `JUDGE_ENABLED` off, the band decides and this endpoint behaves
+exactly as it did before layer three: no download, no `generateContent`, and
+`cost_usd` of zero.
+
+**With it on, `POST /compare` spends** -- about $0.0009 for one pair, which is
+two rendered questionnaires and a small answer. It used to be $0.0025, because
+it re-billed both photographs as input at 258 tokens each and asked for
+twenty-four fields including four free-text paragraphs. `JUDGE_MAX_COST` refuses
+a call before it is made, and `judge=false` on the request skips the layer for
+one press.
+
+**And a pair of identical files costs nothing at all.** `image_id` is a hash of
+the bytes, so two links resolving to one id are one photograph filed twice. That
+is decided by identity, in Python, and no call is opened.
+
+**These responses carry the finding and the processing, and nothing else.** No
+image ids, no URL hashes, no vector widths, and none of the 55-field vision
+questionnaire. That last exclusion changed its reason and not its rule when layer
+three arrived: the questionnaire is now read in full by the model that decides,
+but what belongs here is the conclusion rather than the evidence, and those
+readings are already on screen in the Side by side table. See the note above
+`ComparisonVerdict` in app/models/schemas.py; a test asserts it by name against
+the questionnaire's own field list.
+"""
+import logging
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Form, HTTPException, Query, status
+from starlette.concurrency import run_in_threadpool
+
+from app.config import get_settings
+from app.core.comparison import (
+    Comparison,
+    ComparisonError,
+    apply_judgement,
+    compare_pair,
+    save_comparison,
+)
+from app.core.comparison_record import get_comparison_record_store
+from app.core.judgement import judge_enabled, judge_pair
+from app.core.record_db import RecordDatabaseError, record_db_enabled
+from app.core.verdict_model import VERDICT_FIELDS, flags_for
+from app.models.schemas import (
+    ComparisonJudgement,
+    ComparisonThresholds,
+    ComparisonVerdict,
+    ComparisonVerdictsResponse,
+    VerdictFlag,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def _pct(similarity: Optional[float]) -> Optional[int]:
+    return None if similarity is None else round(similarity * 100)
+
+
+def _judgement_model(judgement) -> ComparisonJudgement:
+    """A fresh `Judgement` as the response model.
+
+    Built from `to_dict` rather than field by field, because that method is
+    generated from `verdict_model.VERDICT_FIELDS` -- so a field added to the
+    layer-three questionnaire reaches the response without an edit here, and a
+    field removed from it fails loudly at the model rather than quietly at a
+    screen.
+    """
+    if judgement is None:
+        return ComparisonJudgement(
+            answered=False,
+            unavailable="layer three did not run for this comparison",
+        )
+    return ComparisonJudgement(**judgement.to_dict())
+
+
+def _judgement_from_row(row: Dict[str, Any]) -> ComparisonJudgement:
+    """The stored judgement, back as the response model.
+
+    `judged` is three-state in the table and two-state here, and the mapping is
+    the interesting part: NULL means layer three never ran against this row --
+    every row saved before it existed -- and 0 means it ran and could not answer.
+    Both are `answered: false`, and only the second has a reason to print.
+    """
+    judged = row.get("judged")
+    if judged is None:
+        return ComparisonJudgement(
+            answered=False,
+            unavailable="this verdict was recorded before layer three, or with it switched off",
+        )
+    return ComparisonJudgement(
+        answered=bool(judged),
+        unavailable=row.get("judge_unavailable") or "",
+        **{name: row.get(name) for name in VERDICT_FIELDS},
+        structural_basis=_structural_basis(),
+        model=row.get("judge_model") or "",
+        cost_usd=float(row.get("judge_cost_usd") or 0.0),
+        elapsed_ms=float(row.get("judge_elapsed_ms") or 0.0),
+        truncated=bool(row.get("judge_truncated")),
+        gaps=list(row.get("judge_gaps") or []),
+        images_sent=int(row.get("judge_images_sent") or 0),
+        neighbours_read=int(row.get("judge_neighbours") or 0),
+        total_tokens=int(row.get("judge_tokens") or 0),
+    )
+
+
+def _flags(judgement: ComparisonJudgement) -> list:
+    """The four reasons, read off whichever judgement is in hand.
+
+    Off the response model rather than the row or the dataclass, so a fresh
+    comparison and a stored one are flagged by one call over one shape. A
+    judgement that did not answer raises nothing — which is right, and is not the
+    same as raising nothing after looking.
+    """
+    if not judgement.answered:
+        return []
+    return [VerdictFlag(**flag) for flag in flags_for(judgement.model_dump())]
+
+
+def _structural_basis() -> str:
+    """The refusal, read from the one place it is written.
+
+    Not stored per row: it is a property of what this service will and will not
+    do, and a copy on ten thousand rows is ten thousand chances for the stored
+    sentence to be the old one.
+    """
+    from app.core.verdict_model import STRUCTURAL_CALCULATION_BASIS
+
+    return STRUCTURAL_CALCULATION_BASIS
+
+
+def _from_comparison(result: Comparison, *, saved: bool, record: Optional[Dict[str, Any]] = None) -> ComparisonVerdict:
+    """A fresh comparison as the response model.
+
+    `record` is the row as written, when it was written, so the answer carries
+    the same `comparison_id` and `first_saved_at` a later `GET` will return
+    rather than a value the caller has to go and look up.
+    """
+    row = record or {}
+    judgement = _judgement_model(result.judgement)
+    flags = _flags(judgement)
+    return ComparisonVerdict(
+        comparison_id=row.get("comparison_id") or "",
+        compared_at=result.compared_at,
+        first_saved_at=row.get("first_saved_at"),
+        saved=saved,
+        flags=flags,
+        flagged=bool(flags),
+        verdict=result.verdict,
+        label=result.label,
+        tone=result.tone,
+        comparable=result.comparable,
+        decided_by=result.decided_by,
+        band=result.band,
+        band_bar=result.band_bar,
+        similarity=result.similarity,
+        similarity_pct=_pct(result.similarity),
+        bar=result.bar,
+        thresholds=ComparisonThresholds(**result.thresholds),
+        judgement=judgement,
+        message=result.message,
+        reasons=list(result.reasons),
+        left_url=result.left_url,
+        right_url=result.right_url,
+        dealer_id=result.dealer_id,
+        left_visit_date=result.left_visit_date,
+        right_visit_date=result.right_visit_date,
+        left_post_user=result.left_post_user,
+        right_post_user=result.right_post_user,
+        distance_m=result.distance_m,
+        days_apart=result.days_apart,
+        same_dealer=result.same_dealer,
+        same_user=result.same_user,
+        method=result.method,
+        elapsed_ms=result.elapsed_ms,
+        cost_usd=result.cost_usd,
+        reviewer=row.get("reviewer") or None,
+        note=row.get("note") or None,
+    )
+
+
+def _from_row(row: Dict[str, Any]) -> ComparisonVerdict:
+    """A stored row as the response model.
+
+    Built field by field rather than by spreading the row, and that is the point:
+    `left_image_id`, `right_image_id` and the two URL hashes are columns of that
+    row and must not reach a screen. Spreading it would carry them the first time
+    somebody added a column.
+    """
+    from app.core.comparison import _LABEL, _TONE
+
+    verdict = (row.get("verdict") or "not_comparable").strip()
+    similarity = row.get("similarity")
+    same_dealer = _pair_agrees(row.get("left_dealer_id"), row.get("right_dealer_id"))
+    same_user = _pair_agrees(row.get("left_post_user"), row.get("right_post_user"))
+    judgement = _judgement_from_row(row)
+    flags = _flags(judgement)
+    return ComparisonVerdict(
+        comparison_id=row.get("comparison_id") or "",
+        compared_at=row.get("compared_at"),
+        first_saved_at=row.get("first_saved_at"),
+        saved=True,
+        flags=flags,
+        flagged=bool(flags),
+        verdict=verdict,
+        label=_LABEL.get(verdict, verdict),
+        tone=_TONE.get(verdict, "none"),
+        comparable=verdict != "not_comparable",
+        # A row written before layer three has neither column, and `thresholds`
+        # is the truth about it: the bars did decide it.
+        decided_by=(row.get("decided_by") or "thresholds").strip(),
+        band=(row.get("band") or verdict).strip(),
+        band_bar=row.get("band_bar"),
+        similarity=similarity,
+        similarity_pct=_pct(similarity),
+        bar=row.get("bar"),
+        thresholds=ComparisonThresholds(
+            same=row.get("same_threshold") or 0.0,
+            place=row.get("place_threshold") or 0.0,
+            close=row.get("close_threshold") or 0.0,
+        ),
+        judgement=judgement,
+        message=row.get("message") or "",
+        left_url=row.get("left_url") or "",
+        right_url=row.get("right_url") or "",
+        dealer_id=row.get("dealer_id") or None,
+        left_visit_date=row.get("left_visit_date") or None,
+        right_visit_date=row.get("right_visit_date") or None,
+        left_post_user=row.get("left_post_user") or None,
+        right_post_user=row.get("right_post_user") or None,
+        distance_m=row.get("distance_m"),
+        days_apart=row.get("days_apart"),
+        same_dealer=same_dealer,
+        same_user=same_user,
+        method=row.get("method") or "",
+        elapsed_ms=float(row.get("elapsed_ms") or 0.0),
+        cost_usd=float(row.get("cost_usd") or 0.0),
+        reviewer=row.get("reviewer") or None,
+        note=row.get("note") or None,
+    )
+
+
+def _pair_agrees(left: Any, right: Any) -> Optional[bool]:
+    """Whether two stored values match, with None for "one of them is blank".
+
+    Blank is not disagreement: a visit row that could not be read is a different
+    state from two visits genuinely filed against different accounts, and only
+    the second is a finding.
+    """
+    a, b = (str(left or "").strip(), str(right or "").strip())
+    if not a or not b:
+        return None
+    return a == b
+
+
+@router.post(
+    "",
+    response_model=ComparisonVerdict,
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def compare(
+    left_url: str = Form(..., description="The first photograph's link"),
+    right_url: str = Form(..., description="The second photograph's link"),
+    dealer_id: Optional[str] = Form(
+        None, description="The account the comparison was made under. Filled in from the two "
+                          "visits when they agree, so it is only needed to override that."
+    ),
+    reviewer: Optional[str] = Form(None, description="Who decided, if anyone is signed in"),
+    note: Optional[str] = Form(None, description="The reviewer's own words about this pair"),
+    save: bool = Form(True, description="False answers without keeping the verdict"),
+    judge: bool = Form(
+        True,
+        description="False skips layer three for this one press, so the three fixed bars "
+                    "decide and nothing is spent. Has no effect when JUDGE_ENABLED is off.",
+    ),
+    max_cost: Optional[float] = Form(
+        None,
+        description="A ceiling on this one judgement, in dollars, checked before the call is "
+                    "made. Overrides JUDGE_MAX_COST; 0 means no ceiling.",
+    ),
+):
+    """Compare two photographs, have the pair judged, and keep the verdict.
+
+    **Layer two costs nothing.** The similarity is a cosine between the two
+    stored readings: one local query and a dot product, repeatable as often as
+    anyone likes.
+
+    **Layer three costs about $0.0009**: one `generateContent` over the two
+    stored questionnaires and the match numbers, with no photographs attached. It
+    answers the pair verdict and the fraud determination, and it is what sets
+    `verdict` when it does. Everything else on `judgement` -- the quality
+    assessment, the construction stage, the floor level, the confidence and its
+    indicators, the safety and activity readings -- is derived from the same
+    stored questionnaires, which were paid for when each image was ingested. `judge=false`, `JUDGE_ENABLED=false` or a
+    `max_cost` the call cannot fit under all leave the bars deciding, and the
+    response says so in `decided_by` and in `judgement.unavailable`.
+
+    **A pair is one row.** The key hashes the two links *sorted*, so putting the
+    same photographs in the opposite slots is the same comparison, and pressing
+    Save twice updates rather than filling the table with copies of one decision.
+    Pressing it again also re-judges: the pictures have not changed but the
+    corpus around them has, and a pair whose neighbour was ingested last week is
+    a pair with new evidence.
+
+    **`not_comparable` is not a low score.** A photograph nobody has ingested has
+    no stored reading to compare, and `reasons` says which of the two it was.
+    Reporting that as "different" would be a finding where there is none.
+
+    Saving is best-effort. A verdict that could not be written comes back with
+    `saved: false` and the answer intact -- the record database being down is not
+    a reason to withhold a comparison that has already been made, still less one
+    that has just been paid for.
+    """
+    try:
+        result = await run_in_threadpool(
+            compare_pair,
+            left_url,
+            right_url,
+            dealer_id=dealer_id,
+        )
+    except ComparisonError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    # Layer three. Awaited rather than backgrounded: the verdict IS the judgement
+    # when it answers, and returning the band first and the real answer later
+    # would put a word on screen that a refresh then contradicts.
+    if judge and judge_enabled():
+        judgement = await judge_pair(result, max_cost=max_cost)
+        apply_judgement(result, judgement)
+    elif judge_enabled():
+        result.reasons.append(
+            "this press asked for the fixed bars rather than a model verdict, so nothing "
+            "was spent on it"
+        )
+
+    if not save or not record_db_enabled():
+        return _from_comparison(result, saved=False)
+
+    try:
+        row = await run_in_threadpool(save_comparison, result, reviewer, note)
+        return _from_comparison(result, saved=True, record=row)
+    except (RecordDatabaseError, ValueError) as exc:
+        # The comparison happened. Losing the log must not lose the answer.
+        logger.warning("Could not save the comparison: %s", exc)
+        return _from_comparison(result, saved=False)
+
+
+@router.get(
+    "",
+    response_model=ComparisonVerdictsResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def list_verdicts(
+    limit: int = Query(50, ge=1),
+    offset: int = Query(0, ge=0),
+    verdict: Optional[str] = Query(
+        None, description="Only one kind: same_photo, same_place, close, different, not_comparable"
+    ),
+    dealer_id: Optional[str] = Query(None, description="Only comparisons filed under one account"),
+    fraud: Optional[str] = Query(
+        None,
+        description="Layer three's fraud call: fraud, suspected, no_evidence or "
+                    "indeterminate. This is the worklist filter -- it is why anyone opens "
+                    "the Verdict screen.",
+    ),
+    stage: Optional[str] = Query(
+        None, description="Only pairs judged to be at one construction stage"
+    ),
+    flagged: Optional[bool] = Query(
+        None,
+        description="The worklist filter, and the Verdict screen's default. True is only "
+                    "the rows raising one of the four reasons -- the same photograph filed "
+                    "twice, a site that has not moved on, protective equipment not worn, a "
+                    "photograph with nothing in it to read. False is only the rows raising "
+                    "none; omit it for everything. Applied in SQL over the whole table, "
+                    "because a page of twenty with three flagged rows in it is not a page "
+                    "of three flagged rows.",
+    ),
+):
+    """Every saved verdict, newest first.
+
+    The opposite order to the other three logs, and deliberately: they are append
+    logs read forward, and this is a worklist -- the row a reviewer wants is the
+    one they just saved.
+
+    Every row carries `flags`: the reasons it is work, worst first, out of the
+    four there are. An empty list is the ordinary outcome and it means nothing on
+    that row said otherwise -- never that the visit was sound.
+
+    `mix`, `fraud_mix` and `flag_mix` count across every saved row rather than
+    across this page, so the headers do not change as somebody pages through.
+    They are separate tallies rather than one cross-tab, because five verdicts by
+    four fraud calls is twenty numbers to read two headers off. `flagged_total`
+    is not the sum of `flag_mix`: one row can raise three reasons.
+
+    The five filters AND together. "The pairs this dealer's photographs were
+    called fraudulent on" is one question, not two.
+
+    With no record database configured this answers `saving: false` and an empty
+    list, rather than a 503: comparisons still work, they are simply not kept,
+    and a screen that says so is more use than one that fails.
+    """
+    settings = get_settings()
+    if not record_db_enabled(settings):
+        return ComparisonVerdictsResponse(
+            limit=limit, offset=offset, verdict=verdict, dealer_id=dealer_id,
+            fraud=fraud, stage=stage, flagged=flagged, saving=False,
+        )
+
+    cap = int(settings.comparison_page_max)
+    if limit > cap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{limit} rows asked for; COMPARISON_PAGE_MAX is {cap}. "
+                   f"Every row draws two photographs, so ask for fewer.",
+        )
+
+    try:
+        store = get_comparison_record_store()
+        rows = await run_in_threadpool(
+            store.all, limit, offset, verdict, dealer_id, fraud, stage, flagged
+        )
+        total = await run_in_threadpool(store.count, verdict, dealer_id, fraud, stage, flagged)
+        mix = await run_in_threadpool(store.verdict_mix)
+        fraud_mix = await run_in_threadpool(store.fraud_mix)
+        flag_mix = await run_in_threadpool(store.flag_mix, dealer_id)
+        # Narrowed by the dealer and by nothing else, to match `flag_mix`. The
+        # counters answer "how much work is there", and a count that moved with
+        # the filter would only ever tell a reviewer what they already selected.
+        flagged_total = await run_in_threadpool(
+            store.count, None, dealer_id, None, None, True
+        )
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    return ComparisonVerdictsResponse(
+        verdicts=[_from_row(row) for row in rows],
+        total=total,
+        mix=mix,
+        fraud_mix=fraud_mix,
+        flag_mix=flag_mix,
+        flagged_total=flagged_total,
+        limit=limit,
+        offset=offset,
+        verdict=verdict,
+        dealer_id=dealer_id,
+        fraud=fraud,
+        stage=stage,
+        flagged=flagged,
+        saving=True,
+    )
+
+
+@router.get(
+    "/{comparison_id}",
+    response_model=ComparisonVerdict,
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def get_verdict(comparison_id: str):
+    """One saved verdict."""
+    if not record_db_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail="No record database is configured, so no verdict was kept.",
+        )
+    try:
+        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if row is None:
+        raise HTTPException(status_code=404, detail="No saved verdict with that id.")
+    return _from_row(row)
+
+
+@router.delete(
+    "/{comparison_id}",
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def delete_verdict(comparison_id: str):
+    """Remove one saved verdict.
+
+    A decision withdrawn rather than a decision overwritten: re-comparing the
+    same pair updates the row, and this is how a reviewer takes one off the list
+    entirely.
+    """
+    if not record_db_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail="No record database is configured, so there is nothing to remove.",
+        )
+    try:
+        removed = await run_in_threadpool(
+            get_comparison_record_store().delete, comparison_id
+        )
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if not removed:
+        raise HTTPException(status_code=404, detail="No saved verdict with that id.")
+    return {"deleted": True, "comparison_id": comparison_id}

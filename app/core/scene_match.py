@@ -5,19 +5,22 @@ nothing about whether they are the *same kind of site at the same stage of
 work*, and two different sites photographed in the same light can score higher
 against each other than one site photographed twice in different light.
 
-The scene answers give a second, independent opinion, and it arrives in two
-forms that are worth keeping apart:
+The scene answers give a second, independent opinion, as `agreement`: how many
+of the structured questionnaire fields the two images answer the same way. It
+comes off the stored record, costs nothing to compute, and is the one a person
+can check by eye.
 
-  * `scene_score`   -- cosine between the two scene descriptions. Semantic, so
-                       "laying brick" and "bricklaying" agree. Comes from
-                       Pinecone, and only exists if the match has a scene
-                       vector.
-  * `agreement`     -- how many of the structured fields are literally equal.
-                       Comes from the CSV record, is cheap, and is the one a
-                       person can check by eye.
+There used to be a second signal beside it -- `scene_score`, a cosine between
+the two scene descriptions, which meant embedding every description as its own
+vector. It is gone. It bought semantic tolerance ("laying brick" agreeing with
+"bricklaying") at the price of an `embedContent` call per ingest and another per
+match, and it spent that on a number that sat in a 0.6-0.7 band whether the two
+pictures were the same site or two unrelated ones -- the whole reason it needed
+a configurable floor to be rescaled off before it could be blended at all. The
+structured fields answer the same question for free.
 
-Neither replaces the image score. They are blended with it, and the weight is
-configurable, so the existing image-only behaviour is one setting away.
+`agreement` does not replace the image score. It is blended with it, and the
+weight is configurable, so the image-only behaviour is one setting away.
 """
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -36,7 +39,6 @@ LIST_FIELDS = ("equipment", "materials", "ppe_observed")
 class SceneComparison:
     """How alike two images' scene answers are."""
 
-    scene_score: Optional[float] = None
     agreement: Optional[float] = None
     combined_score: float = 0.0
     image_score: float = 0.0
@@ -45,7 +47,6 @@ class SceneComparison:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "scene_score": _round(self.scene_score),
             "agreement": _round(self.agreement),
             "combined_score": _round(self.combined_score) or 0.0,
             "image_score": _round(self.image_score) or 0.0,
@@ -61,17 +62,24 @@ def _round(value: Optional[float]) -> Optional[float]:
 def jaccard(left, right) -> Optional[float]:
     """Overlap of two item lists, case-insensitively.
 
-    Two empty lists are *not* 0.0 -- "neither picture has machinery in it" is
-    agreement, not disagreement, and scoring it zero would push every pair of
-    people-only photos down the ranking.
+    `None` when both lists are empty, which is *no evidence* rather than perfect
+    agreement. It used to score 1.0, on the reasoning that "neither picture has
+    machinery in it" is something the two have in common. It is -- but it is
+    something almost every pair has in common, and three of these fields are
+    empty on most site photographs. So the average was being pulled towards 1.0
+    by three fields that had not distinguished anything, and `agreement` stopped
+    separating a real duplicate from an unrelated picture of the same kind of
+    wall. A field neither image has an answer for is skipped, like every other
+    field neither image has an answer for.
+
+    A one-sided empty list is still a real disagreement and still scores 0.0:
+    one photograph has a cement mixer in it and the other does not.
     """
     a = {str(item).strip().lower() for item in (left or []) if str(item).strip()}
     b = {str(item).strip().lower() for item in (right or []) if str(item).strip()}
-    if not a and not b:
-        return 1.0
     union = a | b
     if not union:
-        return 1.0
+        return None
     return len(a & b) / len(union)
 
 
@@ -108,6 +116,10 @@ def compare_fields(query: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -
         if name not in candidate:
             continue
         overlap = jaccard(query.get(name), candidate.get(name))
+        # None when both are empty: neither picture answered, so there is nothing
+        # to agree or disagree about and the field is left out of the average.
+        if overlap is None:
+            continue
         scored.append(overlap)
         # Half or more of the union in common reads as "the same things are
         # here"; below that the two lists are describing different sites.
@@ -117,21 +129,25 @@ def compare_fields(query: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -
     return result
 
 
-def combined_score(image_score: float, comparison: SceneComparison, scene_weight: float) -> float:
-    """Blend the image score with whatever scene evidence exists.
+def combined_score(
+    image_score: float,
+    comparison: SceneComparison,
+    scene_weight: float,
+) -> float:
+    """Blend the image score with the field agreement, where there is any.
 
-    The two scene signals are averaged into one before being weighted, so a
-    match with both does not get counted twice, and a match with only one is
-    not penalised for the missing other. With no scene evidence at all the
-    result is exactly the image score -- an un-probed image ranks the way it
-    always did.
+    With no scene evidence at all -- an un-probed image, or a candidate whose
+    record answers none of the fields the query does -- the result is exactly
+    the image score, which is how an image nothing was ever asked about ranks.
+
+    The blend is what re-orders the list the reviewer reads; it is *not* what the
+    threshold is applied to. See `_decide` in the main API, which asks for the
+    best image score rather than reading the top of this ranking.
     """
-    signals = [s for s in (comparison.scene_score, comparison.agreement) if s is not None]
-    if not signals or scene_weight <= 0:
+    if comparison.agreement is None or scene_weight <= 0:
         return float(image_score)
     weight = min(max(float(scene_weight), 0.0), 1.0)
-    scene_signal = sum(signals) / len(signals)
-    return (1.0 - weight) * float(image_score) + weight * scene_signal
+    return (1.0 - weight) * float(image_score) + weight * float(comparison.agreement)
 
 
 def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -175,7 +191,5 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
         # Written by ingestion from the same release onwards. Older vectors
         # simply have None here, which is what they had before.
         "scene_text": metadata.get("scene_text"),
-        "scene_vector_id": metadata.get("scene_vector_id"),
-        "scene_indexed": metadata.get("scene_indexed"),
         "created_at": metadata.get("ingested_at"),
     }

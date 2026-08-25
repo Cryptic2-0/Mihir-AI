@@ -54,9 +54,10 @@ def test_ingest_a_single_url(client, fake_fetch):
     assert result["source_url"] == SAMPLE_URL
     # No local copy is kept, so the link is the one the image came from.
     assert result["url"] == SAMPLE_URL
-    # Both halves ran: the image was embedded and the scene was read and indexed.
+    # Both halves ran: the image was embedded and the scene was read. Only the
+    # image is embedded -- the answers are metadata and a row, not a vector.
     assert result["scene"]["status"] == "success"
-    assert result["scene"]["indexed"] is True
+    assert result["scene"]["scene_text"]
     assert fake_fetch.requested == [SAMPLE_URL]
 
     # The link it came from is kept on the vector too.
@@ -115,7 +116,7 @@ def test_the_main_api_advertises_no_upload_field_at_all(client):
     ]["properties"]
     # Every field the ingest body may carry, listed exhaustively so that adding
     # one is a deliberate edit here rather than a silent widening of the surface.
-    assert set(ingest_fields) == {"urls", "image_ids", "metadata", "scene", "store_files"}
+    assert set(ingest_fields) == {"urls", "image_ids", "metadata", "scene"}
     assert "file" not in spec["components"]["schemas"][
         "Body_match_api_v1_main_match_post"
     ]["properties"]
@@ -221,21 +222,25 @@ def test_ingest_rejects_a_batch_over_the_limit(client):
     assert "exceeds the maximum batch" in response.json()["detail"]
 
 
-def test_ingest_writes_no_image_file(client, fake_fetch, image_store):
+def test_ingest_writes_no_image_file(client, fake_fetch, tmp_path):
     """The URL is the copy. Nothing lands on our disk.
 
     This is what keeps the disk flat across 59,000 selfies: the bytes are
-    fetched, embedded and dropped, and the link is what is kept.
+    fetched, embedded and dropped, and the link is what is kept. There is no
+    setting that turns this off any more, which is the point of the test -- it
+    used to pass while a switch one line away made it false.
     """
     fake_fetch.served[SAMPLE_URL] = make_image(colour=(41, 41, 41))
     ingested = client.post(INGEST, data={"urls": SAMPLE_URL}).json()["results"][0]
 
     assert ingested["status"] == "success"
-    assert not image_store.exists(ingested["image_id"])
-    # Nor a filename claiming there is one.
+    # The response points at the source, not at a route on this server.
+    assert ingested["url"] == SAMPLE_URL
     detail = client.get(f"/api/v1/images/{ingested['image_id']}").json()
+    # No filename claiming a copy exists, and the link is the one it came from.
     assert "filename" not in detail["metadata"]
     assert detail["metadata"]["source_url"] == SAMPLE_URL
+    assert detail["url"] == SAMPLE_URL
 
 
 def test_a_match_links_to_the_source_image_not_to_this_server(client, fake_fetch):
@@ -246,18 +251,6 @@ def test_a_match_links_to_the_source_image_not_to_this_server(client, fake_fetch
     fake_fetch.served[OTHER_URL] = image
     body = client.post(MATCH, data={"url": OTHER_URL}).json()
     assert body["primary_match"]["url"] == SAMPLE_URL
-
-
-def test_storing_files_can_be_switched_back_on(client, fake_fetch, image_store, monkeypatch):
-    """`STORE_IMAGE_FILES=true` for a corpus that must outlive its links."""
-    from app.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "store_image_files", True)
-    fake_fetch.served[SAMPLE_URL] = make_image(colour=(43, 43, 43))
-    ingested = client.post(INGEST, data={"urls": SAMPLE_URL}).json()["results"][0]
-
-    assert image_store.exists(ingested["image_id"])
-    assert ingested["url"].endswith(f"/api/v1/images/{ingested['image_id']}/file")
 
 
 # --- API 1: the URL log ------------------------------------------------------
@@ -274,7 +267,6 @@ def test_ingest_logs_every_url_it_was_given(client, fake_fetch, url_records):
     assert good["status"] == "success"
     assert good["image_id"] == ingested_id
     assert good["vector_indexed"] is True
-    assert good["scene_indexed"] is True
     assert good["size_bytes"] > 0
     assert good["mime_type"] == "image/png"
     assert good["total_tokens"] > 0
@@ -425,7 +417,7 @@ def test_match_alternatives_hold_every_candidate_when_no_primary(client, fake_fe
     assert scores == sorted(scores, reverse=True) or body["ranked_by"] == "combined"
 
 
-def test_match_stores_nothing(client, fake_fetch, image_store, url_records):
+def test_match_stores_nothing(client, fake_fetch, url_records):
     fake_fetch.served[SAMPLE_URL] = make_image(colour=(99, 12, 12))
     before = client.get("/api/v1/stats").json()["total_embeddings"]
 
@@ -434,7 +426,7 @@ def test_match_stores_nothing(client, fake_fetch, image_store, url_records):
     body = response.json()
 
     assert client.get("/api/v1/stats").json()["total_embeddings"] == before
-    assert not image_store.exists(body["query"]["image_id"])
+    assert body["query"]["image_id"]
     # Not even the URL: nothing was ingested from it, so nothing is claimed.
     assert url_records.count() == 0
 
@@ -495,12 +487,12 @@ def test_the_vector_carries_the_whole_ingest_record(client, fake_fetch, fake_sto
     assert metadata["dimensions"] > 0
     # When -- in the one spelling MySQL's DATETIME accepts.
     assert metadata["ingested_at"][4] == "-" and "T" not in metadata["ingested_at"]
-    # What the probe said, and what became of the description.
+    # What the probe said. The description rides here and in `image_scenes`; it
+    # is not embedded, so there is no second vector for the metadata to name.
     assert metadata["scene"] == "Building Construction"
     assert metadata["scene_status"] == "success"
-    assert metadata["scene_indexed"] is True
-    assert metadata["scene_vector_id"] == f"{ingested['image_id']}::scene"
     assert metadata["scene_text"]
+    assert "scene_vector_id" not in metadata
     # What it cost.
     assert metadata["total_tokens"] > 0
     assert metadata["cost_usd"] > 0
@@ -521,14 +513,12 @@ def test_a_match_returns_the_ingest_that_put_the_candidate_there(client, fake_fe
     assert ingest["size_bytes"] > 0
     assert ingest["dimensions"] > 0
     assert ingest["ingested_at"]
-    assert ingest["scene_indexed"] is True
-    assert ingest["scene_vector_id"] == f"{ingested['image_id']}::scene"
+    assert ingest["scene_status"] == "success"
     assert ingest["vision_model"] == "fake-vision"
     assert ingest["usage"]["total_tokens"] > 0
     assert ingest["usage"]["cost_usd"] > 0
-    # No bytes were kept, so there is nothing local to point at.
-    assert ingest["stored_locally"] is False
-    assert ingest["filename"] is None
+    # The link it came from is the only place the picture exists.
+    assert ingest["source_url"] == SAMPLE_URL
 
 
 def test_a_match_is_complete_without_the_scene_csv(client, fake_fetch, scene_records):
@@ -553,9 +543,9 @@ def test_a_match_is_complete_without_the_scene_csv(client, fake_fetch, scene_rec
     assert scene["equipment"] == ["concrete mixer"]
     assert scene["summary"]
     assert scene["scene_text"]
-    assert scene["indexed"] is True
     assert scene["model"] == "fake-vision"
-    # Honest about which copy answered: there is no CSV row any more.
+    # Honest about which copy answered: the row in `image_scenes` is gone, and
+    # everything above came off the vector's own metadata.
     assert scene["recorded"] is False
     assert body["primary_match"]["ingest"]["source_url"] == SAMPLE_URL
 

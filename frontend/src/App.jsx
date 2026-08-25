@@ -1,20 +1,21 @@
 /**
- * The shell: the CRM admin panel's rail, six screens, a footer.
+ * The shell: the CRM admin panel's rail, seven screens, a footer.
  *
- * The rail is `md:sticky` and in flow, so it reserves its own 16rem column and the
- * content is a flex sibling rather than something offset by a margin — the same
- * mechanism the panel uses. Below `md` the rail flips to `fixed` and becomes a
- * drawer, which is why the content column carries a `md:hidden` bar with the toggle.
+ * The rail is `fixed` at every breakpoint, so it never sits in flow — the content
+ * column reserves its 16rem with a matching `md:ml-64` instead of a flex sibling.
+ * That margin is what makes the rail collapsible: retracting it is a transform on the
+ * `aside` plus `md:ml-0` here, not a flex-flow change. Below `md` the rail is a
+ * drawer instead, which is why the content column carries a `md:hidden` bar with the
+ * toggle.
  *
- * `min-w-0` on the content column is load-bearing, not tidiness. The column is a
- * ROW-flex item now, so its automatic minimum size resolves to its min-content — and
- * History's twelve-column table has a min-content of ~1,900px. Without it that table
- * widens the whole page instead of scrolling inside its own box, and the rail gets
- * squeezed off screen. It is the one line that has to be right.
+ * `min-w-0` on the content column guards the same failure either layout has: Match's
+ * metafield table can be widened to all 55 fields, and without it a wide table can
+ * still force the column past its margin-constrained width instead of scrolling
+ * inside its own box.
  *
  * The heading is drawn here rather than by each screen, which is the panel's shape:
  * one title row per page, with the section's status on the right of it. A screen that
- * drew its own would put the pill in four places and let the four drift apart.
+ * drew its own would put the pill in seven places and let the seven drift apart.
  *
  * The API base lives here rather than in a module constant because it is editable in
  * the rail — a reviewer pointing this at a staging box should not have to rebuild
@@ -22,26 +23,34 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import AutoWatchPage from "./pages/AutoWatchPage.jsx";
 import CorpusPage from "./pages/CorpusPage.jsx";
 import FraudResultsPage from "./pages/FraudResultsPage.jsx";
-import HistoryPage from "./pages/HistoryPage.jsx";
 import IngestCheckPage from "./pages/IngestCheckPage.jsx";
-import IngestPage from "./pages/IngestPage.jsx";
 import MatchPage from "./pages/MatchPage.jsx";
+import SideBySidePage from "./pages/SideBySidePage.jsx";
+import VerdictPage from "./pages/VerdictPage.jsx";
 import Sidebar, { Icon } from "./components/Sidebar.jsx";
 import { PageHeading } from "./components/ui.jsx";
 import { DEFAULT_BASE, getStats } from "./api.js";
 
 const STORAGE_KEY = "vv.prefs";
 
-/** Each screen's name and its one line. Held together so the six read as one set. */
+/** Each screen's name and its one line. Held together so the five read as one set. */
 const SCREENS = {
   match: ["Match", "The closest images the corpus already holds, nearest first."],
-  history: [
-    "Match history",
-    "Every check that has run. A match writes nothing to the index, so this log is the only record it happened.",
+  side: [
+    "Side by side",
+    "A dealer number and a distance in metres, answered by looking. Any two of the photographs it finds, next to each other, and everything the visit table knows about them underneath.",
   ],
-  ingest: ["Ingest", "Embed images and write them to the corpus."],
+  verdict: [
+    "Verdict",
+    "The worklist. One row per pair that has been checked, and four things it can be flagged for: the same photograph filed twice, a site that has not moved on, protective equipment not worn, a photograph with nothing in it to read. Click a row for the pictures and the rest.",
+  ],
+  watch: [
+    "Auto watch",
+    "The same work as Side by side, with nobody pressing the button: every new visit photograph is picked up as it is filed, compared against everything nearby, and judged. It spends while it runs.",
+  ],
   check: [
     "Ingest check",
     "Take what Ingest takes — a window of visit links, or one link — and ask the corpus what it already holds for it. Nothing is indexed, and a repeated URL is not re-checked.",
@@ -92,6 +101,9 @@ export default function App() {
   const [baseUrl, setBaseUrl] = useState(saved.baseUrl || DEFAULT_BASE);
   const [connection, setConnection] = useState("checking");
   const [navOpen, setNavOpen] = useState(false);
+  // Desktop-only: the rail is `fixed` at every breakpoint now, so retracting it is a
+  // transform, not a flex-flow change — see the note on the `aside` in Sidebar.jsx.
+  const [railCollapsed, setRailCollapsed] = useState(Boolean(saved.railCollapsed));
 
   // A match run on one screen has to show up in the history on another, and a fresh
   // ingest has to move the corpus counters. Bumping this is how a screen says "the
@@ -99,8 +111,9 @@ export default function App() {
   const [revision, setRevision] = useState(0);
   const changed = useCallback(() => setRevision((n) => n + 1), []);
 
-  // Carried between screens: clicking a row in the history reopens that check on the
-  // Match screen, which means handing it a URL to start from.
+  // Carried between screens: opening a row from Ingest check or Fraud results
+  // reopens that check on the Match screen, which means handing it a URL to start
+  // from.
   const [handoff, setHandoff] = useState(null);
 
   // The last check run, as its own screen reported it. Fraud results scopes itself to
@@ -113,8 +126,8 @@ export default function App() {
     // Spread what was loaded rather than replacing it. This key is shared, and
     // stringifying `{ baseUrl }` alone would silently drop anything else stored under
     // it the next time a keystroke fired this.
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, baseUrl }));
-  }, [baseUrl, saved]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, baseUrl, railCollapsed }));
+  }, [baseUrl, railCollapsed, saved]);
 
   useEffect(() => {
     // Debounced, because this fires on every keystroke in the base-URL box and each
@@ -137,6 +150,7 @@ export default function App() {
   const connectionLabel = connection === "checking" ? "checking…" : live ? "live" : "no API";
 
   const closeNav = useCallback(() => setNavOpen(false), []);
+  const toggleRail = useCallback(() => setRailCollapsed((v) => !v), []);
 
   const navigate = useCallback((next) => {
     setScreen(next);
@@ -154,12 +168,14 @@ export default function App() {
   const [title, blurb] = SCREENS[screen];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground">
       <Sidebar
         screen={screen}
         onNavigate={navigate}
         open={navOpen}
         onClose={closeNav}
+        collapsed={railCollapsed}
+        onToggleCollapse={toggleRail}
         baseUrl={baseUrl}
         onBaseUrl={setBaseUrl}
         connectionLabel={connectionLabel}
@@ -167,8 +183,14 @@ export default function App() {
         live={live}
       />
 
-      {/* min-w-0 — see the note at the top of this file. */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      {/* The rail is `fixed`, not in flow, so this margin is what reserves its 16rem —
+          collapsing the rail collapses this margin with it. min-w-0 — see the note at
+          the top of this file. */}
+      <div
+        className={`min-w-0 flex flex-col transition-[margin] duration-200 motion-reduce:transition-none ${
+          railCollapsed ? "md:ml-0" : "md:ml-64"
+        }`}
+      >
         {/* Only below md, where the rail is off-canvas. Above it the rail holds
             everything this bar would, so there is no desktop top bar at all. */}
         <div className="md:hidden sticky top-0 z-20 flex items-center gap-3 h-13 px-4 bg-card border-b border-border">
@@ -211,7 +233,6 @@ export default function App() {
             {blurb}
           </PageHeading>
 
-          {screen === "ingest" && <IngestPage {...shared} />}
           {screen === "check" && (
             <IngestCheckPage {...shared} onCheckRun={setCheckRun} onOpenMatch={openMatch} />
           )}
@@ -219,7 +240,9 @@ export default function App() {
             <FraudResultsPage {...shared} checkRun={checkRun} onOpenMatch={openMatch} />
           )}
           {screen === "match" && <MatchPage {...shared} handoff={handoff} />}
-          {screen === "history" && <HistoryPage {...shared} onOpenMatch={openMatch} />}
+          {screen === "side" && <SideBySidePage {...shared} />}
+          {screen === "verdict" && <VerdictPage {...shared} />}
+          {screen === "watch" && <AutoWatchPage {...shared} />}
           {screen === "corpus" && <CorpusPage {...shared} />}
         </main>
 

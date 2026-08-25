@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import logging
+import math
 from typing import Any, Dict, List
 
 import httpx
@@ -12,6 +13,27 @@ logger = logging.getLogger(__name__)
 
 # Transient upstream conditions worth retrying.
 RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
+
+# The model's full, untruncated output width. Anything shorter is a Matryoshka
+# (MRL) prefix of this vector, requested through `outputDimensionality`.
+EMBEDDING_NATIVE_DIMENSION = 3072
+
+
+def _l2_normalize(values: List[float]) -> List[float]:
+    """Scale a vector to unit length.
+
+    Only the full-width output comes back normalised. A truncated one is a
+    prefix of it, and a prefix of a unit vector is shorter than unit -- the
+    dropped tail carried some of the norm. Cosine similarity divides by the
+    norms, so an unnormalised vector still *ranks* correctly against others,
+    but its scores are compressed by an amount that varies per image. This
+    pipeline compares those scores against fixed duplicate thresholds, so the
+    norm has to be put back before the vector is stored or queried.
+    """
+    norm = math.sqrt(sum(value * value for value in values))
+    if norm == 0.0:
+        raise GeminiAPIError("Gemini API returned a zero-length embedding")
+    return [value / norm for value in values]
 
 
 def _tls_verification(settings):
@@ -147,14 +169,30 @@ class GeminiEmbeddingClient(GeminiHTTPClient):
     """Client for Gemini multimodal embedding API."""
 
     def __init__(self):
-        super().__init__(get_settings().gemini_embedding_model)
+        settings = get_settings()
+        super().__init__(settings.gemini_embedding_model)
+        self.dimension = settings.embedding_dimension
 
     async def _embed(self, content: Dict[str, Any], task_type: str) -> List[float]:
-        body = await self.post("embedContent", {"content": content, "taskType": task_type})
+        payload: Dict[str, Any] = {"content": content, "taskType": task_type}
+        truncated = self.dimension != EMBEDDING_NATIVE_DIMENSION
+        if truncated:
+            # MRL front-loads the signal, so the leading `dimension` floats are
+            # the useful ones and the model can hand back just those.
+            payload["outputDimensionality"] = self.dimension
+
+        body = await self.post("embedContent", payload)
         embedding = body.get("embedding", {}).get("values")
         if not embedding:
             raise GeminiAPIError(f"Gemini API returned no embedding for model '{self.model}'")
-        return embedding
+        if len(embedding) != self.dimension:
+            raise GeminiAPIError(
+                f"Gemini API returned {len(embedding)} floats for model '{self.model}', "
+                f"but EMBEDDING_DIMENSION is {self.dimension}. Either the model does not "
+                "support this output width or the setting is wrong -- storing the vector "
+                "would corrupt the index."
+            )
+        return _l2_normalize(embedding) if truncated else embedding
 
     async def embed_image(self, image_bytes: bytes, mime_type: str = "image/jpeg", task_type: str = "RETRIEVAL_DOCUMENT") -> List[float]:
         """Embed an image. The image part must be the only part.
@@ -167,10 +205,6 @@ class GeminiEmbeddingClient(GeminiHTTPClient):
         """
         encoded = base64.b64encode(image_bytes).decode("utf-8")
         content = {"parts": [{"inlineData": {"mimeType": mime_type, "data": encoded}}]}
-        return await self._embed(content, task_type)
-
-    async def embed_text(self, text: str, task_type: str = "RETRIEVAL_QUERY") -> List[float]:
-        content = {"parts": [{"text": text}]}
         return await self._embed(content, task_type)
 
 

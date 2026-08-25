@@ -1,14 +1,12 @@
-"""API 1 -- image ingestion, plus the routes that serve and manage stored images."""
-import asyncio
+"""API 1 -- image ingestion, plus the routes that read and manage indexed images."""
 import json
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
-from app.api.v1.links import image_url, viewable_url
+from app.api.v1.links import viewable_url
 from app.config import get_settings
-from app.core.image_store import InvalidImageIdError, validate_image_id
+from app.core.image_id import InvalidImageIdError, validate_image_id
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.models.schemas import (
     ClearResponse,
@@ -41,7 +39,6 @@ def _batch_usage(results: List[EmbedResult]) -> UsageReport:
             vision_output_tokens=totals.vision_output_tokens + usage.vision_output_tokens,
             vision_thought_tokens=totals.vision_thought_tokens + usage.vision_thought_tokens,
             image_embed_tokens=totals.image_embed_tokens + usage.image_embed_tokens,
-            scene_embed_tokens=totals.scene_embed_tokens + usage.scene_embed_tokens,
             total_tokens=totals.total_tokens + usage.total_tokens,
             cost_usd=round(totals.cost_usd + usage.cost_usd, 8),
             estimated=totals.estimated or usage.estimated,
@@ -59,15 +56,8 @@ def _parse_metadata(raw: str) -> dict:
     return parsed
 
 
-def _with_url(request: Request, result: EmbedResult) -> EmbedResult:
-    if result.status == "success":
-        result.url = image_url(request, result.image_id)
-    return result
-
-
 @router.post("", response_model=EmbedResponse, status_code=status.HTTP_200_OK, tags=["1. Ingestion"])
 async def ingest_image(
-    request: Request,
     file: UploadFile = File(..., description="The image to embed and store"),
     image_id: Optional[str] = Form(None, description="Optional id; defaults to a content hash so re-uploads deduplicate"),
     metadata: str = Form("{}", description="Optional JSON object"),
@@ -96,7 +86,6 @@ async def ingest_image(
     result = await service.ingest_image(
         image_bytes=image_bytes, mime_type=file.content_type, image_id=image_id, metadata=meta_dict
     )
-    _with_url(request, result)
     success = 1 if result.status == "success" else 0
     return EmbedResponse(
         results=[result],
@@ -108,7 +97,6 @@ async def ingest_image(
 
 @router.post("/batch", response_model=EmbedResponse, status_code=status.HTTP_200_OK, tags=["1. Ingestion"])
 async def ingest_batch(
-    request: Request,
     files: List[UploadFile] = File(...),
     image_ids: Optional[str] = Form(None, description="Optional comma-separated ids, one per file"),
     service: EmbeddingService = Depends(get_embedding_service),
@@ -144,17 +132,15 @@ async def ingest_batch(
             continue
         prepared[index] = (image_bytes, file.content_type)
 
-    semaphore = asyncio.Semaphore(settings.batch_concurrency)
-
-    async def run(index: int):
+    # One at a time. Each image is a vision call and two embed calls against the
+    # same rate-limited account, so running several at once only moves where the
+    # queueing happens -- and it made a partial failure depend on which lane got
+    # there first.
+    for index in prepared:
         image_bytes, mime_type = prepared[index]
-        async with semaphore:
-            return index, await service.ingest_image(
-                image_bytes=image_bytes, mime_type=mime_type, image_id=ids[index]
-            )
-
-    for index, result in await asyncio.gather(*(run(i) for i in prepared)):
-        results[index] = _with_url(request, result)
+        results[index] = await service.ingest_image(
+            image_bytes=image_bytes, mime_type=mime_type, image_id=ids[index]
+        )
 
     ordered = [results[i] for i in range(len(files))]
     success = sum(1 for r in ordered if r.status == "success")
@@ -166,21 +152,8 @@ async def ingest_batch(
     )
 
 
-@router.get("/{image_id}/file", name="get_image_file", tags=["Images"])
-async def get_image_file(
-    image_id: str,
-    service: EmbeddingService = Depends(get_embedding_service),
-):
-    """Serve the stored image bytes. This is what the returned links point at."""
-    path = await service.file_path(image_id)
-    if path is None or not path.exists():
-        raise HTTPException(status_code=404, detail=f"No stored file for image_id '{image_id}'")
-    return FileResponse(path)
-
-
 @router.get("/{image_id}", response_model=ImageDetail, tags=["Images"])
 async def get_image(
-    request: Request,
     image_id: str,
     service: EmbeddingService = Depends(get_embedding_service),
 ):
@@ -188,16 +161,8 @@ async def get_image(
     metadata = await service.get_metadata(image_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail=f"No embedding stored for image_id '{image_id}'")
-    # An image ingested by URL has no bytes here; the link it came from is where
-    # it lives, and answering with null when that URL is one field away is no
-    # use to the caller.
-    source_url = metadata.get("source_url")
-    url = viewable_url(
-        request,
-        image_id,
-        source_url,
-        False if source_url else await service.file_exists(image_id),
-    )
+    # The link it came from is where it lives; this service keeps no bytes.
+    url = viewable_url(metadata)
     # The CSV row is the fuller record -- untruncated summary, token counts and
     # cost -- so it is preferred over what fits in the vector's metadata.
     record = await service.scene_record(image_id)
@@ -207,22 +172,21 @@ async def get_image(
 @router.delete("", response_model=ClearResponse, tags=["Images"])
 async def clear_database(
     confirm: str = Query(..., description='Type the literal word DELETE to proceed'),
-    delete_files: bool = Query(False, description="Also delete the stored image files from disk"),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
-    """Empty the vector database.
+    """Empty the vector database and the three logs.
 
     Unrecoverable, so it will not run on a bare call: `confirm=DELETE` has to
-    be spelled out. `delete_files` is a second, separate switch because the
-    image files may be the only copy in existence, while the vectors can
-    always be rebuilt by re-ingesting them.
+    be spelled out. The vectors can be rebuilt by re-ingesting the links -- at
+    roughly $0.0028 an image -- but the links themselves are in `image_urls`,
+    which this wipes too.
     """
     if confirm != "DELETE":
         raise HTTPException(
             status_code=400,
             detail="Refusing to clear the database. Pass confirm=DELETE to proceed.",
         )
-    outcome = await service.clear(delete_files=delete_files)
+    outcome = await service.clear()
     return ClearResponse(index=get_settings().pinecone_index, **outcome)
 
 
@@ -231,8 +195,8 @@ async def delete_image(
     image_id: str,
     service: EmbeddingService = Depends(get_embedding_service),
 ):
-    """Remove an image's vector and its stored file."""
-    if not await service.exists(image_id) and not await service.file_exists(image_id):
+    """Remove an image's vectors and every log row that pointed at it."""
+    if not await service.exists(image_id):
         raise HTTPException(status_code=404, detail=f"No embedding stored for image_id '{image_id}'")
     await service.delete(image_id)
     return DeleteResponse(image_id=image_id, deleted=True)
@@ -245,9 +209,9 @@ stats_router = APIRouter()
 async def stats(service: EmbeddingService = Depends(get_embedding_service)):
     """How many vectors the index holds, and what putting them there cost.
 
-    `total_scene_records` should track `total_scene_embeddings`. A gap between
-    them means one side of the pair failed to write -- a probe that never ran,
-    or a CSV that could not be opened.
+    `total_scene_records` should track `total_embeddings`. A gap between them
+    means one side of an ingest failed to write -- a probe that never answered,
+    or a database that could not be reached.
     """
     settings = get_settings()
     totals = await service.scene_totals()
@@ -255,7 +219,6 @@ async def stats(service: EmbeddingService = Depends(get_embedding_service)):
         total_embeddings=await service.count(),
         index=settings.pinecone_index,
         dimension=settings.embedding_dimension,
-        total_scene_embeddings=await service.scene_count(),
         total_scene_records=totals["images"],
         total_tokens=totals["total_tokens"],
         total_cost_usd=totals["total_cost_usd"],

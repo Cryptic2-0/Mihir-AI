@@ -25,6 +25,14 @@ list, the CSV header and the scene text are all generated from it, so they
 cannot drift apart. `scripts/extract_fields.py` reads the same list, which is
 why a row produced by the batch script and a row produced by the live API are
 the same row.
+
+**The machinery is generic; only `FIELDS` is about images.** `schema_for`,
+`render_fields`, `validate_against` and `coerce_with` all take a field list, and
+the four functions named after this questionnaire are one-line wrappers that pass
+`FIELDS` to them. That is what `app/core/verdict_model.py` -- the third layer's
+own questionnaire -- is built on: a second structured ask against the same model
+has exactly the same failure modes (off-enum strings, a null in a boolean, an
+array that repeats until the token cap) and they are worth solving once.
 """
 import json
 import re
@@ -45,11 +53,12 @@ MAX_LIST_ITEMS = 6
 # --- field constructors ------------------------------------------------------
 #
 # kind:
-#   "enum"  closed string enum
-#   "bool"  true/false, never null
-#   "int"   integer
-#   "text"  free string, verbatim transcription only
-#   "list"  array of enum (when `values` given) or of free strings
+#   "enum"    closed string enum
+#   "bool"    true/false, never null
+#   "int"     integer
+#   "number"  a real number, optionally clamped to [low, high]
+#   "text"    free string, verbatim transcription only
+#   "list"    array of enum (when `values` given) or of free strings
 # null: True  -> nullable; the model must emit null when the field does not apply
 #       False -> the model must commit to a value
 
@@ -62,8 +71,28 @@ def flag(name, *, note=""):
     return {"name": name, "kind": "bool", "values": None, "null": False, "note": note}
 
 
-def count(name, *, null=False, note=""):
-    return {"name": name, "kind": "int", "values": None, "null": null, "note": note}
+def count(name, *, null=False, low=0, high=None, note=""):
+    """A whole number, clamped to [low, high].
+
+    `low` defaults to 0 because every count in this questionnaire is one -- you
+    cannot see minus two people -- and clamping is what stops a stray negative
+    reading as a real tally. It is a parameter because not every integer is a
+    count: a basement is floor -1, and `max(0, ...)` would file it as the
+    ground floor.
+    """
+    return {"name": name, "kind": "int", "values": None, "null": null,
+            "low": low, "high": high, "note": note}
+
+
+def number(name, *, low=None, high=None, null=False, note=""):
+    """A real number, clamped rather than rejected when it lands outside.
+
+    The third layer's confidences are these. Clamped and not refused because a
+    model answering 1.2 for a 0-to-1 confidence has said "as sure as it gets",
+    and discarding the field over the arithmetic loses that.
+    """
+    return {"name": name, "kind": "number", "values": None, "null": null,
+            "low": low, "high": high, "note": note}
 
 
 def text(name, *, max_len, note=""):
@@ -78,9 +107,31 @@ def text(name, *, max_len, note=""):
             "max_len": max_len, "note": note}
 
 
-def items(name, values=None, *, max_len=None, note=""):
+def items(name, values=None, *, max_len=None, max_items=None, note=""):
     return {"name": name, "kind": "list", "values": values, "null": False,
-            "max_len": max_len, "note": note}
+            "max_len": max_len, "max_items": max_items, "note": note}
+
+
+def objects(name, fields, *, max_items=8, note=""):
+    """A bounded array of objects, each one its own little field list.
+
+    The one shape a flat questionnaire cannot express, and a room schedule needs
+    it: "Bedroom 1, 12 by 10, feet, read off a dimension string" is four values
+    that only mean anything together. Flattening them into parallel lists, or
+    into one string per room for the caller to split, puts the join back on
+    every consumer and loses it the first time a room name contains the
+    separator.
+
+    `max_items` is not optional and defaults low for the same reason
+    `MAX_LIST_ITEMS` exists: an array of objects is the richest possible ground
+    for a repetition loop, because every repeat is schema-legal and the token
+    cost per repeat is high enough to hit the cap quickly.
+
+    Never nullable. An empty array is the answer when there is no schedule to
+    read, exactly as it is for `items`.
+    """
+    return {"name": name, "kind": "objects", "values": None, "null": False,
+            "fields": fields, "max_items": max_items, "note": note}
 
 
 SUBJECTS = [
@@ -247,15 +298,16 @@ ENUM_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "enum"]
 # --- schema and prompt, both generated from FIELDS ---------------------------
 
 
-def build_schema() -> Dict[str, Any]:
-    """The responseSchema. Every field is required; nullability does the rest.
+def schema_for(fields: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The responseSchema for one field list. Every field is required.
 
     `required` is what forces the key onto every answer -- that is the whole
     mechanism for killing presence bias. `nullable` is what lets a field that
     does not apply say so explicitly instead of going missing.
     """
+    names = [spec["name"] for spec in fields]
     properties: Dict[str, Any] = {}
-    for spec in FIELDS:
+    for spec in fields:
         kind = spec["kind"]
         if kind == "enum":
             node: Dict[str, Any] = {"type": "STRING", "enum": list(spec["values"])}
@@ -263,6 +315,8 @@ def build_schema() -> Dict[str, Any]:
             node = {"type": "BOOLEAN"}
         elif kind == "int":
             node = {"type": "INTEGER"}
+        elif kind == "number":
+            node = {"type": "NUMBER"}
         elif kind == "list":
             item: Dict[str, Any] = {"type": "STRING"}
             if spec["values"]:
@@ -276,7 +330,15 @@ def build_schema() -> Dict[str, Any]:
             # every item is in the allowed set -- so nothing but the token cap
             # ever stopped it. Bounding the strings closed six doors and left
             # this one open, which is why maxLength alone recovered 3 of 5.
-            node = {"type": "ARRAY", "items": item, "maxItems": MAX_LIST_ITEMS}
+            node = {"type": "ARRAY", "items": item,
+                    "maxItems": spec.get("max_items") or MAX_LIST_ITEMS}
+        elif kind == "objects":
+            # The nested object is this same function over the sub-list, so a
+            # room's own fields get the same `required` and `propertyOrdering`
+            # treatment the top level gets -- which is what stops a schedule
+            # entry from silently omitting the dimension it was asked for.
+            node = {"type": "ARRAY", "items": schema_for(spec["fields"]),
+                    "maxItems": spec.get("max_items") or MAX_LIST_ITEMS}
         else:
             node = {"type": "STRING"}
             if spec.get("max_len"):
@@ -290,17 +352,22 @@ def build_schema() -> Dict[str, Any]:
     return {
         "type": "OBJECT",
         "properties": properties,
-        "required": list(MODEL_FIELDS),
+        "required": names,
         # Without this the model is free to reorder, and the questionnaire reads
         # in the order the answers were asked for.
-        "propertyOrdering": list(MODEL_FIELDS),
+        "propertyOrdering": names,
     }
 
 
-def render_field_list() -> str:
-    """The field list as the prompt sees it, so the two cannot disagree."""
+def build_schema() -> Dict[str, Any]:
+    """`schema_for` over this module's own questionnaire."""
+    return schema_for(FIELDS)
+
+
+def render_fields(fields: List[Dict[str, Any]]) -> str:
+    """One field list as a prompt sees it, so the two cannot disagree."""
     lines = []
-    for spec in FIELDS:
+    for spec in fields:
         kind = spec["kind"]
         if kind == "enum":
             shape = "one of: " + ", ".join(spec["values"])
@@ -308,15 +375,33 @@ def render_field_list() -> str:
             shape = "true or false"
         elif kind == "int":
             shape = "a whole number"
+        elif kind == "number":
+            low, high = spec.get("low"), spec.get("high")
+            shape = (
+                f"a number between {low:g} and {high:g}"
+                if low is not None and high is not None else "a number"
+            )
         elif kind == "list":
             shape = ("a list, each item one of: " + ", ".join(spec["values"])) \
                 if spec["values"] else "a list of short strings"
+        elif kind == "objects":
+            shape = f"a list of at most {spec.get('max_items') or MAX_LIST_ITEMS} entries, each with these fields"
         else:
             shape = f"a string, at most {spec['max_len']} characters"
         nullable = "  [null allowed]" if spec["null"] else ""
         note = f" -- {spec['note']}" if spec["note"] else ""
         lines.append(f"- {spec['name']}: {shape}{nullable}{note}")
+        if kind == "objects":
+            # Indented under their parent so the prompt reads as the nesting it
+            # describes; the model is being shown one table, not two lists.
+            for line in render_fields(spec["fields"]).split("\n"):
+                lines.append(f"    {line}")
     return "\n".join(lines)
+
+
+def render_field_list() -> str:
+    """`render_fields` over this module's own questionnaire."""
+    return render_fields(FIELDS)
 
 
 PROMPT_HEADER = """You are reading one photograph and filling in a fixed set of database fields about it. This is data entry, not description: tens of thousands of photographs are being read the same way, and the answers will be counted and compared, so the same picture must always produce the same answer.
@@ -381,13 +466,24 @@ def scrub(value: str) -> str:
     return PHONE.sub("[phone]", GSTIN.sub("[gst]", value))
 
 
-def scrub_answer(answer: Dict[str, Any]) -> Dict[str, Any]:
-    """Apply `scrub` to every free-text field of one answer, in place."""
-    for name in TEXT_FIELDS:
+def scrub_fields(answer: Dict[str, Any], names) -> Dict[str, Any]:
+    """Apply `scrub` to the named free-text fields of one answer, in place."""
+    for name in names:
         current = answer.get(name)
         if isinstance(current, str):
             answer[name] = scrub(current)
+        elif isinstance(current, list):
+            # A list of free strings is a transcription channel too. The third
+            # layer's `indicators` and `fraud_reasons` are exactly that, and a
+            # signboard's phone number quoted back as an indicator would have
+            # walked straight past a scrub that only looked at strings.
+            answer[name] = [scrub(item) if isinstance(item, str) else item for item in current]
     return answer
+
+
+def scrub_answer(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """`scrub_fields` over this questionnaire's own free-text fields."""
+    return scrub_fields(answer, TEXT_FIELDS)
 
 
 # --- salvage -------------------------------------------------------------------
@@ -449,14 +545,14 @@ def salvage_json(text: str) -> Optional[Dict[str, Any]]:
 # --- validation ---------------------------------------------------------------
 
 
-def validate(answer: Dict[str, Any]) -> List[str]:
+def validate_against(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> List[str]:
     """Complaints about one answer. An empty list means it is well formed.
 
     Recorded rather than raised: one field of the fifty-odd coming back off-enum
     is worth knowing about and is not worth throwing the other fifty away for.
     """
     problems: List[str] = []
-    for spec in FIELDS:
+    for spec in fields:
         name = spec["name"]
         if name not in answer:
             problems.append(f"{name}: missing")
@@ -480,13 +576,34 @@ def validate(answer: Dict[str, Any]) -> List[str]:
                 for entry in value:
                     if entry not in spec["values"]:
                         problems.append(f"{name}: off-enum item {entry!r}")
+        elif kind == "objects":
+            if not isinstance(value, list):
+                problems.append(f"{name}: not a list {value!r}")
+            else:
+                for position, entry in enumerate(value):
+                    if not isinstance(entry, dict):
+                        problems.append(f"{name}[{position}]: not an object {entry!r}")
+                        continue
+                    # Prefixed with the index so a complaint about a schedule of
+                    # eight rooms says which room.
+                    problems.extend(
+                        f"{name}[{position}].{complaint}"
+                        for complaint in validate_against(spec["fields"], entry)
+                    )
+        elif kind == "number" and not isinstance(value, (int, float)):
+            problems.append(f"{name}: not a number {value!r}")
     return problems
+
+
+def validate(answer: Dict[str, Any]) -> List[str]:
+    """`validate_against` over this module's own questionnaire."""
+    return validate_against(FIELDS, answer)
 
 
 # --- coercion ------------------------------------------------------------------
 
 
-def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
+def coerce_with(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> Dict[str, Any]:
     """Force one raw answer into the declared shape, field by field.
 
     Structured output should make most of this unnecessary. It is here because
@@ -495,21 +612,43 @@ def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
     never matches, and a `null` in a boolean is a presence bias reintroduced.
     """
     out: Dict[str, Any] = {}
-    for spec in FIELDS:
+    for spec in fields:
         name, kind = spec["name"], spec["kind"]
         value = answer.get(name)
 
         if kind == "bool":
             out[name] = _as_bool(value)
         elif kind == "int":
-            out[name] = _as_int(value, nullable=spec["null"])
+            out[name] = _as_int(value, nullable=spec["null"],
+                                low=spec.get("low", 0), high=spec.get("high"))
+        elif kind == "number":
+            out[name] = _as_number(value, spec.get("low"), spec.get("high"), spec["null"])
         elif kind == "list":
-            out[name] = _as_list(value, spec.get("values"), spec.get("max_len"))
+            out[name] = _as_list(value, spec.get("values"), spec.get("max_len"),
+                                 max_items=spec.get("max_items"))
+        elif kind == "objects":
+            # Recursion, so every guarantee the top level has -- coerced types,
+            # clamped numbers, snapped enums, scrubbed text -- holds inside a
+            # schedule entry too. Non-objects are dropped rather than repaired:
+            # a room that came back as a bare string has no dimensions in it.
+            cap = int(spec.get("max_items") or MAX_LIST_ITEMS)
+            entries = value if isinstance(value, list) else []
+            out[name] = [
+                coerce_with(spec["fields"], entry)
+                for entry in entries[:cap] if isinstance(entry, dict)
+            ]
         elif kind == "enum":
             out[name] = _as_enum(value, spec["values"], spec["null"])
         else:
             out[name] = _as_text(value, spec.get("max_len"))
-    return scrub_answer(out)
+    text_names = [spec["name"] for spec in fields
+                  if spec["kind"] == "text" or (spec["kind"] == "list" and not spec["values"])]
+    return scrub_fields(out, text_names)
+
+
+def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """`coerce_with` over this module's own questionnaire."""
+    return coerce_with(FIELDS, answer)
 
 
 _FALSE_WORDS = {"false", "no", "0", "none", "null", ""}
@@ -524,22 +663,47 @@ def _as_bool(value: Any) -> bool:
     return str(value).strip().lower() not in _FALSE_WORDS
 
 
-def _as_int(value: Any, nullable: bool):
+def _as_int(value: Any, nullable: bool, low=0, high=None):
     if isinstance(value, bool):
         # A JSON true would otherwise coerce to 1 and read as a real count.
         return None if nullable else 0
     try:
-        return max(0, int(value))
+        found = int(round(float(value)))
     except (TypeError, ValueError):
-        return None if nullable else 0
+        return None if nullable else (low if low is not None else 0)
+    if low is not None:
+        found = max(low, found)
+    if high is not None:
+        found = min(high, found)
+    return found
 
 
-def _as_list(value: Any, allowed, max_len) -> List[str]:
+def _as_number(value: Any, low, high, nullable: bool):
+    """A real number, clamped to [low, high]. See the `number` constructor."""
+    if isinstance(value, bool):
+        return None if nullable else 0.0
+    try:
+        found = float(value)
+    except (TypeError, ValueError):
+        return None if nullable else 0.0
+    if found != found or found in (float("inf"), float("-inf")):
+        # NaN and the infinities are JSON-illegal and arrive as strings when
+        # they arrive at all; either way they are not a confidence.
+        return None if nullable else 0.0
+    if low is not None:
+        found = max(low, found)
+    if high is not None:
+        found = min(high, found)
+    return found
+
+
+def _as_list(value: Any, allowed, max_len, max_items=None) -> List[str]:
     if not isinstance(value, list):
         return []
+    cap = int(max_items or MAX_LIST_ITEMS)
     seen: List[str] = []
     for entry in value:
-        item = str(entry).strip()
+        item = " ".join(str(entry).split())
         if max_len:
             item = item[:max_len]
         if allowed:
@@ -548,7 +712,7 @@ def _as_list(value: Any, allowed, max_len) -> List[str]:
             item = {v.lower(): v for v in allowed}.get(item.lower(), "")
         if item and item not in seen:
             seen.append(item)
-        if len(seen) >= MAX_LIST_ITEMS:
+        if len(seen) >= cap:
             break
     return seen
 

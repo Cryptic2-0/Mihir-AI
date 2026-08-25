@@ -21,7 +21,6 @@ class UsageReport(BaseModel):
         default=0, description="Billed at the output rate; separated so it can be seen"
     )
     image_embed_tokens: int = 0
-    scene_embed_tokens: int = 0
     total_tokens: int = 0
     cost_usd: float = 0.0
     estimated: bool = True
@@ -35,9 +34,18 @@ class SceneReport(BaseModel):
 
     Never fatal: `status` is "error" when the probe failed, and the image is
     still embedded, stored and indexed.
+
+    "skipped" means the probe was enabled and deliberately not run: the free
+    local check in app/core/image_quality.py found nothing on the picture worth
+    a paid call, and `message` says which measurement decided that.
     """
 
-    status: str = Field(..., description="success, disabled or error")
+    status: str = Field(
+        ...,
+        description="success, reused, skipped, disabled or error. \"reused\" means the "
+                    "answers were already on `image_scenes` from an earlier ingest of "
+                    "these same bytes and were read back rather than bought again.",
+    )
     people_count: Optional[int] = Field(default=None, description="People visible in the image")
     scene: Optional[str] = Field(default=None, description="Primary scene, e.g. Building Construction")
     construction_state: Optional[str] = Field(
@@ -55,13 +63,11 @@ class SceneReport(BaseModel):
                     "Empty when nobody is wearing any.",
     )
     model: Optional[str] = Field(default=None, description="Vision model that answered")
-    indexed: bool = Field(default=False, description="Whether the description was embedded and stored")
-    scene_vector_id: Optional[str] = Field(default=None, description="Id of the scene vector")
     scene_text: Optional[str] = Field(
-        default=None, description="The sentence that was embedded as the scene vector"
+        default=None, description="The answers as one sentence, for reading and export"
     )
     recorded: bool = Field(
-        default=False, description="Whether the answers were written to the scene CSV"
+        default=False, description="Whether the answers were written to `image_scenes`"
     )
     fields: Dict[str, Any] = Field(
         default_factory=dict,
@@ -76,20 +82,26 @@ class EmbedResult(BaseModel):
     image_id: str
     status: str = Field(..., description="success or error")
     message: Optional[str] = None
+    reused: bool = Field(
+        default=False,
+        description="Whether nothing was bought for this image because the corpus already "
+                    "held it. `image_id` is the content hash, so the same photograph "
+                    "arriving under a second link resolves to the same id and is answered "
+                    "from what is already stored. `usage` is zero on a reused result.",
+    )
+    embedded: bool = Field(
+        default=True,
+        description="Whether an `embedContent` call was actually made. False when the "
+                    "vector was already held and only the missing scene was filled in.",
+    )
     dimensions: Optional[int] = None
     source_url: Optional[str] = Field(
         default=None, description="The URL this image was downloaded from"
     )
     url: Optional[str] = Field(
         default=None,
-        description="Where the image can be fetched: the source URL when no local copy "
-                    "was kept (the default for the main API), otherwise this server's file route",
-    )
-    stored: bool = Field(
-        default=False, description="A copy of the bytes was written to this server's disk"
-    )
-    filename: Optional[str] = Field(
-        default=None, description="What that copy is called, under IMAGE_STORAGE_PATH"
+        description="Where the image can be fetched -- the URL it was ingested from. This "
+                    "service keeps no copy of the bytes, so there is no other answer.",
     )
     scene: Optional[SceneReport] = None
     usage: Optional[UsageReport] = Field(default=None, description="Tokens and cost for this image")
@@ -108,24 +120,25 @@ class EmbedResponse(BaseModel):
 class UploadedImageRef(BaseModel):
     """The image that was just submitted to /match."""
 
-    image_id: str
-    url: Optional[str] = Field(default=None, description="Link to the uploaded image, if it was stored")
-    stored: bool = Field(..., description="Whether the uploaded file was persisted")
-    indexed: bool = Field(..., description="Whether it was also added to the searchable index")
+    image_id: str = Field(
+        ...,
+        description="Content hash of the upload. The id it would be filed under -- and is, "
+                    "when `indexed`. The bytes themselves are not kept either way.",
+    )
+    indexed: bool = Field(..., description="Whether it was added to the searchable index")
 
 
 class SceneComparison(BaseModel):
     """How the uploaded image's scene answers line up with a match's.
 
-    Two independent readings, deliberately not merged into one number here:
-    `scene_score` is semantic (cosine between the two descriptions) and
-    `agreement` is literal (how many structured fields are equal).
+    `agreement` is literal -- how many of the structured questionnaire fields the
+    two images answer the same way -- and it is reported beside the image score
+    rather than folded into it. There was a second, semantic reading here
+    (`scene_score`, a cosine between the two descriptions); it went with the
+    scene vectors it needed.
     """
 
     image_score: float = Field(..., description="Image-vector similarity (0-1)")
-    scene_score: Optional[float] = Field(
-        default=None, description="Cosine between the two scene descriptions, if the match has one"
-    )
     agreement: Optional[float] = Field(
         default=None, description="Fraction of the structured fields that agree (0-1)"
     )
@@ -155,21 +168,45 @@ class IngestRecord(BaseModel):
     )
     size_bytes: int = 0
     dimensions: int = Field(default=0, description="Length of the stored image vector")
-    stored_locally: bool = Field(
-        default=False, description="Whether a copy of the bytes was kept on this server"
-    )
-    filename: Optional[str] = Field(default=None, description="That copy's name, when there is one")
     scene_status: Optional[str] = Field(
         default=None, description="Outcome of the vision probe at ingest time"
     )
-    scene_indexed: bool = Field(
-        default=False, description="Whether the description was embedded as its own vector"
-    )
-    scene_vector_id: Optional[str] = None
     vision_model: Optional[str] = None
     usage: Optional[UsageReport] = Field(
         default=None, description="Tokens and dollars this image cost to ingest"
     )
+
+
+class VisitRef(BaseModel):
+    """The visit a photograph was taken for, read out of `dealerhistory`.
+
+    A similarity score is not a finding on its own. Two selfies scoring 0.97 are
+    either one visit logged twice or one photograph reused for two visits, and
+    only the visit tells you which: same dealer on the same afternoon is a filing
+    error, forty kilometres and three weeks apart is the thing this service
+    exists to catch.
+
+    Joined on the S3 link at match time rather than copied onto the vector at
+    ingest, so it works on the corpus as it already stands and reports what the
+    visit table says *now*. Every field is optional because every one of them is
+    optional at the source -- a visit logged with no GPS fix is a real visit.
+    """
+
+    source_url: Optional[str] = Field(default=None, description="The link this row was found by")
+    visit_date: Optional[str] = Field(default=None, description="`date` -- the day of the visit")
+    entry_timestamp: Optional[str] = Field(
+        default=None, description="`entry_timestamp` -- when the visit was logged"
+    )
+    latitude: Optional[float] = Field(
+        default=None,
+        description="Parsed from the varchar column. Null when the row holds no usable "
+                    "fix -- blank, unparseable, or exactly 0,0, which is what a handset "
+                    "with no signal writes and is a point in the Gulf of Guinea.",
+    )
+    longitude: Optional[float] = None
+    dealer_id: Optional[str] = None
+    post_user: Optional[str] = Field(default=None, description="The field user who logged it")
+    location: Optional[str] = Field(default=None, description="`location`, as typed by the app")
 
 
 class MatchedImageRef(BaseModel):
@@ -189,6 +226,25 @@ class MatchedImageRef(BaseModel):
     )
     comparison: Optional[SceneComparison] = Field(
         default=None, description="Scene-level comparison against the upload"
+    )
+    visit: Optional[VisitRef] = Field(
+        default=None,
+        description="The visit this candidate's photograph was taken for. Null when its "
+                    "link has no row in `dealerhistory` -- an image ingested from somewhere "
+                    "else, or a link since edited.",
+    )
+    distance_m: Optional[float] = Field(
+        default=None,
+        description="Great-circle metres between this candidate's visit and the query's. "
+                    "Null unless BOTH rows carry a usable fix -- an unknown distance is not "
+                    "a short one, and a 0 here would read as 'same spot'.",
+    )
+    days_apart: Optional[int] = Field(
+        default=None,
+        description="Whole days between the two visit dates, always positive. Null when "
+                    "either date is missing. Read beside `distance_m`: same place on the "
+                    "same day is one visit logged twice, and the same photograph weeks and "
+                    "kilometres apart is a reused selfie.",
     )
     same_url: bool = Field(
         default=False,
@@ -245,23 +301,39 @@ class MainMatchResponse(BaseModel):
 
     query: QueryImageRef
     primary_match_found: bool = Field(
-        ..., description="Whether any candidate cleared the threshold"
+        ...,
+        description="Whether a DIFFERENT image cleared the threshold. Measured on the "
+                    "best image-vector score in the list, not on whatever the scene "
+                    "evidence left at rank 0, and with this link's own copy of itself "
+                    "excluded -- an image finding itself is not a duplicate. See "
+                    "`self_match`, which reports that separately.",
     )
     primary_match: Optional[MatchedImageRef] = Field(
         default=None, description="The match, when one cleared the threshold; otherwise null"
     )
     alternatives: List[MatchedImageRef] = Field(
         default_factory=list,
-        description="Remaining candidates. When no primary was found, every candidate "
-                    "is listed here, best first.",
+        description="Every other candidate, in ranked order. When no primary was found, "
+                    "that is all of them.",
     )
     best_score: Optional[float] = Field(
-        default=None, description="Image-vector score of the top-ranked candidate, whether or not it passed"
+        default=None,
+        description="The highest image-vector score among the candidates, whether or not "
+                    "it passed and including a self-hit. This is the closest thing in the "
+                    "corpus; it is not necessarily `alternatives[0]`, whose position is "
+                    "decided by the combined score once the scene evidence has re-ranked "
+                    "the list.",
     )
     threshold: float = Field(..., description="The bar that had to be cleared")
     message: str = Field(..., description="Plain-language statement of the outcome")
     query_scene: Optional[SceneReport] = Field(
         default=None, description="What the vision model read off the submitted image"
+    )
+    query_visit: Optional[VisitRef] = Field(
+        default=None,
+        description="The visit the queried link was logged for, from `dealerhistory`. This "
+                    "is what every candidate's `distance_m` and `days_apart` are measured "
+                    "against, so when it is null those are null too.",
     )
     ranked_by: str = Field(
         default="image",
@@ -280,11 +352,12 @@ class MainMatchResponse(BaseModel):
     )
     self_match: bool = Field(
         default=False,
-        description="The reported match is this same link, already in the corpus -- the "
-                    "image found itself, which is not a duplicate. Nothing was dropped or "
-                    "re-ranked to establish this: the search ran as it always does and the "
-                    "URLs were compared afterwards. `alternatives[0]` is the closest OTHER "
-                    "image, which is the number that actually answers the question.",
+        description="One of the candidates is this same link, already in the corpus -- the "
+                    "image found itself, which is not a duplicate. Checked at every rank "
+                    "and independently of the threshold, so a link already in the corpus "
+                    "is reported as such even on a check that found nothing else. Nothing "
+                    "was dropped or re-ranked to establish it: the search ran as it always "
+                    "does and the URLs were compared afterwards.",
     )
     from_record: bool = Field(
         default=False,
@@ -347,7 +420,6 @@ class FraudCheckResponse(BaseModel):
     verdict: str = Field(..., description="clean, alert or duplicate")
     image_id: str
     url: Optional[str] = None
-    stored: bool = Field(..., description="Whether this call actually persisted the image")
     indexed: bool = Field(..., description="Whether it was added to the searchable index")
     findings: List[FraudFinding] = Field(default_factory=list)
     stages_run: List[str] = Field(default_factory=list)
@@ -378,8 +450,6 @@ class ClearResponse(BaseModel):
     """Outcome of wiping the database."""
 
     deleted_embeddings: int
-    deleted_files: int
-    deleted_scene_embeddings: int = 0
     deleted_scene_records: int = 0
     deleted_url_records: int = 0
     deleted_match_records: int = 0
@@ -390,11 +460,8 @@ class StatsResponse(BaseModel):
     total_embeddings: int
     index: str
     dimension: int
-    total_scene_embeddings: int = Field(
-        default=0, description="Scene-description vectors, held in their own namespace"
-    )
     total_scene_records: int = Field(
-        default=0, description="Rows in the scene CSV; should track the scene vectors"
+        default=0, description="Rows in `image_scenes`; should track the image vectors"
     )
     total_tokens: int = Field(default=0, description="Tokens spent on everything ingested so far")
     total_cost_usd: float = Field(default=0.0, description="Dollars spent on everything ingested so far")
@@ -424,9 +491,8 @@ class CorpusReport(BaseModel):
     cannot answer either without downloading every vector.
     """
 
-    total_images: int = Field(default=0, description="Rows in the scene CSV")
+    total_images: int = Field(default=0, description="Rows in `image_scenes`")
     total_embeddings: int = Field(default=0, description="Image vectors in the index")
-    total_scene_embeddings: int = Field(default=0, description="Scene vectors in the index")
     dimension: int = 0
     index: str = ""
     total_tokens: int = 0
@@ -481,7 +547,9 @@ class VisitCheckCandidate(BaseModel):
 
     rank: int = Field(..., description="Position in the ranking, 0 is closest")
     image_id: str
-    url: Optional[str] = Field(default=None, description="Where this candidate's bytes are")
+    url: Optional[str] = Field(
+        default=None, description="The link this candidate was ingested from"
+    )
     score: float = Field(..., description="Image-vector similarity (0-1)")
     is_primary: bool = Field(
         default=False, description="This is the candidate that cleared the threshold"
@@ -492,7 +560,6 @@ class VisitCheckCandidate(BaseModel):
                     "an indexed image -- it has no ingest record because it was never ingested",
     )
     ingested_at: Optional[str] = None
-    scene_score: Optional[float] = None
     agreement: Optional[float] = None
     combined_score: Optional[float] = None
 
@@ -530,13 +597,17 @@ class VisitCheckResult(BaseModel):
     )
     self_match: bool = Field(
         default=False,
-        description="This link found its own already-indexed copy. Not counted as flagged: "
-                    "the search really did clear the bar, and the row says so, but "
-                    '"already submitted" has to mean a different picture. The closest '
-                    "genuine candidate is the next one down in `candidates`.",
+        description="This link found its own already-indexed copy, at any rank. Not a "
+                    "duplicate and not counted as flagged -- the threshold is applied to the "
+                    "best score among candidates that are NOT this link's own copy, so a "
+                    "self-hit no longer clears it. A link can be both: already in the corpus "
+                    "AND a duplicate of some other visit, and those are reported separately.",
     )
     best_score: Optional[float] = Field(
-        default=None, description="Image-vector score of the closest candidate, pass or fail"
+        default=None,
+        description="The highest image-vector score among the candidates, pass or fail and "
+                    "including a self-hit. Not necessarily `candidates[0]`, whose position is "
+                    "set by the combined score once the scene evidence has re-ranked them.",
     )
     threshold: float = Field(default=0.0, description="The bar this check was decided at")
     closest_image_id: str = Field(default="", description="The closest candidate in the corpus")
@@ -544,7 +615,6 @@ class VisitCheckResult(BaseModel):
         default=None, description="Where that candidate's bytes still live"
     )
     closest_ingested_at: Optional[str] = None
-    scene_score: Optional[float] = None
     agreement: Optional[float] = None
     combined_score: Optional[float] = None
     total_candidates: int = 0
@@ -564,18 +634,6 @@ class VisitCheckResult(BaseModel):
         default="",
         description="Why indexing failed, when it did. The check itself still stands: the "
                     "answer was given before the write was attempted.",
-    )
-    stored_locally: bool = Field(
-        default=False,
-        description="A copy of the bytes was kept on this server's disk. Written as soon as "
-                    "the download succeeded -- before the search, unlike the vector -- so a "
-                    "run whose model calls then failed still has the picture.",
-    )
-    stored_filename: str = Field(
-        default="", description="What that copy is called, under IMAGE_STORAGE_PATH"
-    )
-    local_url: Optional[str] = Field(
-        default=None, description="This server's route to that copy; null when none was kept"
     )
     match_id: Optional[str] = Field(
         default=None, description="Key of this check in the match log; null when logging is off"
@@ -620,10 +678,12 @@ class VisitCheckResponse(BaseModel):
     )
     total_self_matches: int = Field(
         default=0,
-        description="Links that found their own already-indexed copy. Excluded from "
-                    "`total_flagged` and `total_in_corpus`: the image finding itself is not "
-                    "a duplicate. Usually means an earlier run indexed the link while the "
-                    "URL log was off, so `skip_seen` had nothing to skip on.",
+        description="Links that found their own already-indexed copy. A self-hit does not "
+                    "clear the threshold, so these are not in `total_flagged` unless the same "
+                    "link ALSO matched a different picture -- in which case it is counted "
+                    "here and flagged there, because both are true. Usually means an earlier "
+                    "run indexed the link while the URL log was off, so `skip_seen` had "
+                    "nothing to skip on.",
     )
     batch_compared: bool = Field(
         default=True,
@@ -644,15 +704,6 @@ class VisitCheckResponse(BaseModel):
         default=0,
         description="Checked, but could not be written. The check still stands: the answer "
                     "was given before the write was attempted.",
-    )
-    stored_files: bool = Field(
-        default=False, description="Whether this run was asked to keep a local copy of each image"
-    )
-    total_stored: int = Field(
-        default=0,
-        description="Local copies written, under IMAGE_STORAGE_PATH. Counted separately from "
-                    "`total_indexed` because the two saves are independent: the file is "
-                    "written when the download succeeds, the vector only after the search.",
     )
     total_clear: int = Field(default=0, description="Checks that found nothing above it")
     total_failed: int = Field(default=0, description="Links that would not download")
@@ -721,8 +772,6 @@ class SceneRecord(BaseModel):
     activity_level: Optional[str] = None
     ppe_observed: List[str] = Field(default_factory=list)
     scene_text: Optional[str] = None
-    scene_vector_id: Optional[str] = None
-    scene_indexed: bool = False
     vision_model: Optional[str] = None
     total_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
@@ -760,7 +809,6 @@ class UrlRecord(BaseModel):
     content_sha256: str = ""
     size_bytes: int = 0
     vector_indexed: bool = False
-    scene_indexed: bool = False
     dimensions: int = 0
     total_tokens: int = 0
     cost_usd: float = 0.0
@@ -826,7 +874,6 @@ class MatchRecord(BaseModel):
     candidate_construction_state: str = ""
     candidate_ingested_at: str = ""
     image_score: float = 0.0
-    scene_score: float = 0.0
     agreement: float = 0.0
     combined_score: float = 0.0
     threshold: float = 0.0
@@ -852,3 +899,1532 @@ class MatchRecordsResponse(BaseModel):
     table: Optional[str] = Field(
         default=None, description="The MySQL table these rows were read from"
     )
+
+
+# --- The area search ---------------------------------------------------------
+
+
+class AreaMatch(BaseModel):
+    """One selfie inside the circle, with how far out and how alike it is."""
+
+    source_url: Optional[str] = Field(
+        default=None, description="The S3 link the photograph lives at -- this service keeps no copy"
+    )
+    image_id: Optional[str] = Field(
+        default=None,
+        description="What the corpus filed this photograph as. Null when the link has never "
+                    "been ingested, in which case it carries no score and was not ranked.",
+    )
+    indexed: bool = Field(
+        default=False, description="Whether a stored vector was found for this link"
+    )
+    score: Optional[float] = Field(
+        default=None,
+        description="Cosine similarity against the dealer's reference photograph, on the same "
+                    "0-1 scale every other score in this API uses. Computed from the stored "
+                    "vectors -- nothing was embedded to produce it.",
+    )
+    distance_m: Optional[float] = Field(
+        default=None, description="Exact great-circle metres from the centre of the search"
+    )
+    is_reference: bool = Field(
+        default=False,
+        description="This row is the reference photograph itself, found inside its own circle. "
+                    "Reported rather than dropped, so a score of 1.0000 at 0 m is explained.",
+    )
+    same_image: bool = Field(
+        default=False,
+        description="A DIFFERENT link carrying the same bytes as the reference. `image_id` is a "
+                    "hash of the image, so this is identity of the photograph, not resemblance "
+                    "to it -- the same selfie filed for two visits.",
+    )
+    visit: Optional[VisitRef] = Field(
+        default=None, description="The visit row this link was logged on"
+    )
+    fields: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="What the vision probe read off this photograph when it was ingested: the "
+                    "full 55-field questionnaire -- subject, construction state, materials, "
+                    "signage, brands, people and PPE, capture conditions and tamper signals. "
+                    "See docs/image_fields.md. Read from `image_scenes` in one local query over "
+                    "the ranked rows, so it costs no model call and nothing is re-derived. "
+                    "Empty for a photograph ingested before the probe existed, or one whose "
+                    "probe failed -- which is a fact about that row, not an error.",
+    )
+
+
+class DealerTypeOption(BaseModel):
+    """One row of `account_type_tbl`: what a dealer is, and how many are it.
+
+    Dealer, Sub Dealer, Mason/Contractor, IHB Owner, Petty Contractor, Engineer,
+    Distributor. Not the account's *standing* -- Active, Dormant, Rejected --
+    which is a different column and a different question.
+    """
+
+    account_type_id: int = Field(description="What to send back as `account_type_id`")
+    account_title: str
+    short_name: Optional[str] = None
+    dealers: int = Field(
+        default=0,
+        description="Dealers of this type in the master, before any check that they have a "
+                    "visit worth searching -- so it is larger, often much larger, than the "
+                    "list `GET /area/dealers` returns for the same type",
+    )
+
+
+class DealerTypesResponse(BaseModel):
+    """The dealer types the area search can be narrowed to, commonest first.
+
+    Only types that some dealer actually is: `account_type_tbl` lists eighteen
+    and six of them have no dealers at all, and offering a choice that can only
+    return nothing is worse than not offering it.
+    """
+
+    types: List[DealerTypeOption] = Field(default_factory=list)
+    timings_ms: Dict[str, float] = Field(default_factory=dict)
+    message: str = ""
+
+
+class DealerOption(BaseModel):
+    """One dealer of a chosen type, offered as something to search around."""
+
+    dealer_id: str = Field(description="The dealer number -- what `POST /area/search` takes")
+    dealer_name: Optional[str] = None
+    dealer_code: Optional[str] = None
+
+
+class DealerOptionsResponse(BaseModel):
+    """The dealers of one type that have a visit worth searching.
+
+    Only dealers `dealerhistory` holds a selfie for, at or after `DB_MIN_DATE`,
+    are listed: the master holds hundreds of thousands of dealers with no
+    visits, and offering one of those means the search answers "no visit is
+    logged against this dealer" for a choice the screen suggested.
+    """
+
+    account_type_id: int
+    query: Optional[str] = Field(
+        default=None, description="What the list was narrowed by, echoed back"
+    )
+    dealers: List[DealerOption] = Field(default_factory=list)
+    truncated: bool = Field(
+        default=False,
+        description="`limit` was reached, so there are more. Type into `q` to narrow it.",
+    )
+    timings_ms: Dict[str, float] = Field(default_factory=dict)
+    message: str = ""
+
+
+class AreaReferenceOption(BaseModel):
+    """One of a dealer's own photographs, offered as the thing to compare against."""
+
+    source_url: Optional[str] = Field(
+        default=None, description="The S3 link -- what to send back as `reference_url`"
+    )
+    image_id: Optional[str] = Field(
+        default=None, description="What the corpus filed it as, or null if it never has"
+    )
+    indexed: bool = Field(
+        default=False,
+        description="A vector for it is in the local mirror, so comparing against it costs "
+                    "nothing. False does not mean unusable: the search will ingest it first "
+                    "and quote that before it spends.",
+    )
+    is_default: bool = Field(
+        default=False,
+        description="The one the search uses when `reference_url` is omitted -- the newest of "
+                    "this dealer's photographs that the corpus already holds",
+    )
+    visit: Optional[VisitRef] = Field(
+        default=None, description="The visit row this photograph was logged on"
+    )
+
+
+class AreaReferencesResponse(BaseModel):
+    """What a dealer's area can be compared against.
+
+    The area search scores every selfie in the circle against **one** of this
+    dealer's own photographs. This is the list to choose it from, so the choice
+    can be made by looking at the pictures rather than by typing an S3 link from
+    memory.
+
+    Nothing here embeds, downloads or ranks: one unindexed scan of
+    `dealerhistory` for the dealer's rows, then two local queries for what the
+    corpus holds of them.
+    """
+
+    dealer_id: str
+    options: List[AreaReferenceOption] = Field(default_factory=list)
+    dealer_visits: int = Field(
+        default=0, description="Distinct photographs filed under this dealer, after deduplication"
+    )
+    indexed: int = Field(
+        default=0, description="Of those, how many carry a stored vector and so are free to use"
+    )
+    truncated: bool = Field(
+        default=False,
+        description="More visits exist than `limit` returned. The list is the most recent ones.",
+    )
+    timings_ms: Dict[str, float] = Field(default_factory=dict)
+    message: str = ""
+
+
+class AreaSearchResponse(BaseModel):
+    """What one dealer-area search found.
+
+    The counts are the honest part of it: `in_box` is what the bounding box
+    selected, `in_radius` what survived the exact distance, `scored` how many of
+    those the corpus actually holds and `not_indexed` how many it does not. A
+    screen that showed only the matches would read as "these are the images near
+    this dealer" when what it means is "these are the ones already ingested".
+    """
+
+    dealer_id: str
+    radius_m: float
+    top_k: int
+    latitude: Optional[float] = Field(default=None, description="Centre of the search")
+    longitude: Optional[float] = None
+    centre_source: str = Field(
+        default="median",
+        description='"median" -- the middle of this dealer\'s own visit fixes -- or "manual" '
+                    "when a latitude and longitude were typed in",
+    )
+    reference_url: Optional[str] = Field(
+        default=None, description="The dealer photograph every candidate was scored against"
+    )
+    reference_image_id: Optional[str] = None
+    sort_by: str = Field(
+        default="score",
+        description='What ordered `matches`: "score" -- similarity to the reference, nearest '
+                    'first within a tie -- or "distance", nearest the centre first, or '
+                    '"recent", newest visit first. Echoed because `top_k` is applied after the '
+                    "ordering, so it says which rows the answer is a top K *of*.",
+    )
+    matches: List[AreaMatch] = Field(default_factory=list)
+    dealer_visits: int = Field(default=0, description="Visits logged against this dealer")
+    dealer_fixes: int = Field(default=0, description="How many of them carry a usable GPS fix")
+    in_box: int = Field(default=0, description="Rows the bounding box selected")
+    in_radius: int = Field(default=0, description="Of those, how many are truly inside the circle")
+    scored: int = Field(default=0, description="Of those, how many the corpus holds a vector for")
+    not_indexed: int = Field(
+        default=0, description="In the circle but not in the corpus; not ranked, not embedded"
+    )
+    planned: bool = Field(
+        default=False,
+        description="True when this is a quotation rather than an answer: the search stopped "
+                    "after counting the circle and spent nothing. `matches` is still the ranking "
+                    "over whatever the corpus already held, so a plan is a usable partial result "
+                    "and not an empty one.",
+    )
+    need_embed: int = Field(
+        default=0,
+        description="How many links in the circle have no stored vector, and so would have to be "
+                    "embedded before they could be ranked. This is the number being approved "
+                    "when `embed_missing` is sent.",
+    )
+    estimated_cost_usd: float = Field(
+        default=0.0,
+        description="What ingesting those would cost: about $0.002828 an image, the full-ingest "
+                    "rate, because `embed_missing` runs the vision probe and writes a scene "
+                    "record rather than leaving a vector with nothing behind it. An estimate at "
+                    "the expected rate, not the ceiling -- `max_cost` reserves each image's "
+                    "worst case, which is several times this. Priced from SCENE_ANALYSIS_ENABLED, "
+                    "so an install running without the probe is quoted the $0.0001161 it will "
+                    "actually pay.",
+    )
+    embedded: int = Field(
+        default=0, description="How many were actually embedded and stored by this request"
+    )
+    embed_reused: int = Field(
+        default=0,
+        description="How many turned out, once downloaded, to be a photograph the corpus "
+                    "already holds under a different link -- so the vector and the scene "
+                    "were read back and nothing was bought. The link is still recorded, so "
+                    "the duplicate itself is now on file.",
+    )
+    embed_failed: int = Field(
+        default=0, description="How many could not be downloaded or embedded, and were skipped"
+    )
+    embed_skipped: int = Field(
+        default=0,
+        description="How many the `max_cost` ceiling refused to start. A run stopped here has "
+                    "embedded a prefix of the circle, which is a thing you can resume from by "
+                    "sending the same search again.",
+    )
+    concurrency: int = Field(
+        default=1,
+        description="How many images the ingest step ran at the same time. What actually ran, "
+                    "not what was asked for: it is capped by the length of the list, so eight "
+                    "lanes over three links is three.",
+    )
+    spent_usd: float = Field(
+        default=0.0, description="What this request actually spent. Zero unless `embed_missing`."
+    )
+    timings_ms: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Milliseconds per step: dealer_scan, reference, box_scan, vectors, rank, and "
+                    "`embed` when anything was derived. The two scans are unindexed reads of "
+                    "dealerhistory and dominate everything else by three orders of magnitude -- "
+                    "except `embed`, which dominates them by another two.",
+    )
+    sort: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="The ranking step, measured: `radix_ms` is what the LSD radix sort actually "
+                    "cost, `heapq_ms` what selecting the same top K with a heap would have, and "
+                    "`agrees_with_heapq` that the two produced the same order. `sort_by` is the "
+                    "ordering that was applied and `tiebreak` what separated two rows it tied -- "
+                    "every ordering states one, because a circle is full of visits filed on the "
+                    "same day at the same metre.",
+    )
+    message: str = ""
+
+
+# --- Construction progress ----------------------------------------------------
+
+
+class StageMasterRow(BaseModel):
+    """One rung of the construction-stage ladder.
+
+    `completion_pct` is null until `STAGE_COMPLETION_PCT` is configured, and
+    that is the shipped state. See app/core/stage_model.py for why no default
+    was invented to fill it.
+    """
+
+    stage: str
+    label: str
+    index: int
+    completion_pct: Optional[float] = None
+
+
+class StageMasterResponse(BaseModel):
+    """The configurable stage list, and whether the completion model is set.
+
+    The answer to "what stages can this service report", asked before anything
+    is read -- and the place a caller finds out that `completion_pct` will come
+    back null, rather than discovering it a hundred sites later.
+    """
+
+    stages: List[StageMasterRow] = Field(default_factory=list)
+    stage_count: int = 0
+    off_ladder: List[str] = Field(
+        default_factory=list,
+        description="Answers the questionnaire can give that carry no position: `renovation` "
+                    "is work on a building that already stands, `indeterminate` is the model "
+                    "saying it cannot tell. Neither is reported as a percentage.",
+    )
+    completion_configured: bool = False
+    completion_basis: str = "unconfigured"
+    problems: List[str] = Field(
+        default_factory=list,
+        description="Complaints about STAGE_COMPLETION_PCT: a stage that is not on the ladder, "
+                    "a value that is not a number, or percentages that run backwards along it. "
+                    "Reported rather than raised -- a bad setting should not take the route down.",
+    )
+    confidence_weights: Dict[str, float] = Field(
+        default_factory=dict,
+        description="What `subject_confidence` is worth in the vote, so the weighting behind "
+                    "every reading is visible rather than implied",
+    )
+    quality_weights: Dict[str, float] = Field(default_factory=dict)
+    drop_reasons: List[str] = Field(
+        default_factory=list,
+        description="Every reason a photograph is read but not counted. Each appears on every "
+                    "reading with its count, zeroes included.",
+    )
+
+
+class StageIndicators(BaseModel):
+    """The corroborating answers behind a stage, counted over the images that voted.
+
+    Observations, not inferences. There is deliberately no rule saying formwork
+    implies a slab: the questionnaire's standing instruction is to report only
+    what is visible, and what 6-of-9 images showing formwork means is the
+    reader's call.
+    """
+
+    images: int = 0
+    formwork_images: int = 0
+    scaffolding_images: int = 0
+    storeys_max: Optional[int] = None
+    work_activity: Dict[str, int] = Field(default_factory=dict)
+    equipment: Dict[str, int] = Field(default_factory=dict)
+    materials: Dict[str, int] = Field(default_factory=dict)
+
+
+class StageReadingModel(BaseModel):
+    """One site's consolidated stage, and the arithmetic that produced it."""
+
+    stage: Optional[str] = None
+    label: str = ""
+    confidence: float = Field(
+        default=0.0,
+        description="The winning stage's share of all the weight cast: 1.0 when every "
+                    "photograph agreed, ~0.34 when three stages split it evenly. A measure of "
+                    "agreement between photographs, not a probability that the building is "
+                    "at that stage.",
+    )
+    stage_index: Optional[int] = None
+    stage_count: int = 0
+    completion_pct: Optional[float] = None
+    completion_basis: str = "unconfigured"
+    images_read: int = 0
+    images_counted: int = Field(
+        default=0, description="How many of them actually voted; the rest are in `dropped`"
+    )
+    votes: Dict[str, float] = Field(
+        default_factory=dict, description="Weight cast for each stage, winner included"
+    )
+    dropped: Dict[str, int] = Field(
+        default_factory=dict,
+        description="Why the others did not vote, every reason present with its count. "
+                    "`selfie_rejected` is the CRM's own review of the photograph and outranks "
+                    "anything the vision model said about it. `not_ingested` and "
+                    "`no_scene_record` are deliberately separate: the first has never been "
+                    "read, the second is already embedded and paid for and is missing only its "
+                    "questionnaire, which is a different job to finish.",
+    )
+    indicators: StageIndicators = Field(default_factory=StageIndicators)
+    recency_half_life_days: Optional[float] = None
+    message: str = ""
+
+
+class TimelinePointModel(BaseModel):
+    """One day of a site's history."""
+
+    day: str
+    stage: Optional[str] = None
+    label: str = ""
+    confidence: float = 0.0
+    images_counted: int = 0
+    images_read: int = 0
+    stage_index: Optional[int] = None
+    reached: Optional[str] = Field(
+        default=None,
+        description="The furthest stage any day up to and including this one showed -- the "
+                    "monotonic curve a progress chart plots, because a building does not "
+                    "un-build itself",
+    )
+    reached_index: Optional[int] = None
+    regressed: bool = Field(
+        default=False,
+        description="True when this day read earlier than what had already been reached. A "
+                    "fact, not a delay: the usual causes are a photograph taken from a "
+                    "different corner of the site, or one of something else filed against "
+                    "the visit.",
+    )
+    completion_pct: Optional[float] = None
+
+
+class SiteProgressModel(BaseModel):
+    """One site: an account, a place, and everything photographed there.
+
+    `site_id` is derived, not read. Nothing in the CRM database identifies a
+    construction site -- `lead_id` is 0 on all but a handful of 3.17M rows,
+    `project_priority_status` is null on 95% of them, and the account type named
+    `Project` is disabled with no accounts of it -- so a site here is one
+    `dealer_id` plus one cluster of visit coordinates, and the id says so:
+    `<dealer_id>-1`, or `<dealer_id>-unlocated` for the visits whose handset had
+    no fix.
+    """
+
+    site_id: str
+    dealer_id: str
+    index: int = Field(
+        default=0,
+        description="1 for the account's busiest cluster, counting up; 0 for the unlocated "
+                    "bucket, which is not a place and is not one site",
+    )
+    latitude: Optional[float] = Field(
+        default=None, description="The median of this cluster's visit fixes, not the mean"
+    )
+    longitude: Optional[float] = None
+    radius_m: float = Field(
+        default=0.0,
+        description="The widest distance from the centre to any member. Single-linkage "
+                    "clustering can chain neighbouring plots together, and this is how that "
+                    "shows: a cluster reported 800 m wide has done it.",
+    )
+    visits: int = 0
+    visits_with_photo: int = 0
+    first_visit: Optional[str] = None
+    last_visit: Optional[str] = None
+    days_in_stage: Optional[int] = Field(
+        default=None,
+        description="Days between the first sighting of the current stage and the last visit. "
+                    "Measured against the last visit rather than today, so it is how long the "
+                    "site has been *observed* at this stage -- not how overdue it is, which "
+                    "would need an expected duration nobody has supplied.",
+    )
+    declared_running_sites: Optional[int] = Field(
+        default=None,
+        description="`No Of Running Sites(N)` off the most recent visit's remarks -- how many "
+                    "sites a field user recorded this account as having going. A declared "
+                    "number to set beside the photographs, present on about a quarter of "
+                    "visits. Null means the form did not ask; 0 means it was answered none.",
+    )
+    reading: StageReadingModel = Field(default_factory=StageReadingModel)
+    timeline: List[TimelinePointModel] = Field(default_factory=list)
+
+
+class DealerProfileModel(BaseModel):
+    """What `dealer_master` says about the account, as context for its sites."""
+
+    dealer_id: str
+    dealer_name: Optional[str] = None
+    dealer_code: Optional[str] = None
+    account_type_id: Optional[int] = None
+    account_title: Optional[str] = Field(
+        default=None,
+        description="IHB OWNER, Mason/Contractor, Dealer. It is what says whether a "
+                    "construction timeline is the right question at all: an IHB owner is one "
+                    "house, a mason works several sites at once, a dealer is a shop.",
+    )
+    dealer_type: Optional[str] = Field(
+        default=None,
+        description="The account's standing -- Active SSIL, Prospective, Inactive -- not its "
+                    "kind. `account_title` is the kind.",
+    )
+    latitude: Optional[float] = Field(
+        default=None,
+        description="Where the account is registered, which is a different fact from where a "
+                    "handset was standing on a visit. Present on 318,642 of 565,689 accounts.",
+    )
+    longitude: Optional[float] = None
+    location: Optional[str] = None
+    area: Optional[str] = None
+    city: Optional[str] = None
+    pin_no: Optional[str] = None
+    state_id: Optional[int] = None
+    region: Optional[int] = None
+    other_brand: Optional[str] = Field(
+        default=None, description="The brand a field user recorded this account as carrying"
+    )
+    steel_req: Optional[str] = None
+    deleted: bool = False
+
+
+class DealerProgressResponse(BaseModel):
+    """One account's sites, each with a stage and a timeline.
+
+    Nothing in this response cost anything: every vision answer behind it was
+    paid for once at ingestion and is read back out of `image_scenes`. What the
+    call costs is two indexed MySQL lookups and two local queries, so it can be
+    re-run as often as anyone likes.
+    """
+
+    dealer_id: str
+    profile: Optional[DealerProfileModel] = None
+    sites: List[SiteProgressModel] = Field(default_factory=list)
+    unlocated: Optional[SiteProgressModel] = Field(
+        default=None,
+        description="The visits whose handset recorded no usable fix, read together. Not a "
+                    "site -- they cannot be said to be in the same place as each other "
+                    "either -- and kept out of every located site's numbers.",
+    )
+    visits_read: int = 0
+    images_read: int = Field(
+        default=0, description="How many of the account's photographs the corpus holds answers for"
+    )
+    cluster_radius_m: float = 0.0
+    truncated: bool = Field(
+        default=False,
+        description="True when the account had more located visits than SITE_CLUSTER_MAX_VISITS "
+                    "and only the most recent were placed",
+    )
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    timings_ms: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Milliseconds per step: `visits` and `profile` are the two MySQL lookups, "
+                    "`records` the two local queries",
+    )
+    message: str = ""
+
+
+class StageSummaryRow(BaseModel):
+    stage: str
+    label: str
+    index: int
+    images: int = 0
+    share: float = Field(
+        default=0.0,
+        description="Against the images that carry a ladder stage, not against every image. "
+                    "The other denominator halves every share, because half this corpus is "
+                    "shopfronts and offices with no construction in them at all.",
+    )
+    completion_pct: Optional[float] = None
+
+
+class StageSummaryResponse(BaseModel):
+    """The stage mix across the whole corpus, and month by month.
+
+    **This counts images, not sites.** An account photographed forty times
+    contributes forty rows. It is the right shape for "how much of what we
+    photograph is at the frame stage" and the wrong shape for "how many sites
+    are"; `counts` says which, and answering the second question means asking
+    `GET /progress/dealer` per account, which is a MySQL lookup each.
+    """
+
+    images: int = 0
+    construction_images: int = 0
+    on_ladder_images: int = Field(
+        default=0, description="Those whose stage has a position in the sequence of works"
+    )
+    indeterminate_images: int = 0
+    renovation_images: int = 0
+    counts: str = "images"
+    stages: List[StageSummaryRow] = Field(default_factory=list)
+    by_month: List[Dict[str, Any]] = Field(default_factory=list)
+    completion_basis: str = "unconfigured"
+    completion_configured: bool = False
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+
+
+# --- Brands -------------------------------------------------------------------
+
+
+class BrandCatalogueRow(BaseModel):
+    key: str
+    display: str
+    category: str = Field(
+        default="",
+        description="own, steel, cement, building, or incidental. `incidental` is a handset "
+                    "watermark or an object in the frame -- motorola, REDMI, Skybags -- and is "
+                    "never counted as a competitor.",
+    )
+    source: str = Field(
+        default="",
+        description="Where the catalogue got this entry: `corpus` read off an image already "
+                    "held, `declared` written into dealer_master.other_brand by a field user, "
+                    "`questionnaire` named in the competitor list in image_fields.py, or "
+                    "`trade` added on general knowledge and never yet seen here. A row of "
+                    "zeroes against a `trade` entry is not a market finding.",
+    )
+    phrases: List[str] = Field(default_factory=list)
+    tokens: List[str] = Field(default_factory=list)
+
+
+class BrandCatalogueResponse(BaseModel):
+    brands: List[BrandCatalogueRow] = Field(default_factory=list)
+    categories: List[str] = Field(default_factory=list)
+    sources: Dict[str, int] = Field(
+        default_factory=dict,
+        description="How many entries came from each source -- the answer to how much of this "
+                    "catalogue is evidence and how much is trade knowledge",
+    )
+    generic_words: List[str] = Field(
+        default_factory=list,
+        description="Words that carry no brand alone. `TMT` has been read by itself off a "
+                    "board whose name was illegible; it is a process, not a company.",
+    )
+
+
+class BrandCountModel(BaseModel):
+    key: str
+    display: str
+    category: str = ""
+    source: str = ""
+    images: int = 0
+    share: float = 0.0
+
+
+class BrandRollupResponse(BaseModel):
+    """Every brand the corpus has read, over a window.
+
+    The unmatched tail is reported as a first-class number rather than dropped:
+    the honest headline for this data is "31% Shyam Steel, 5% we could not
+    place", not a share-of-voice figure computed as though the tail were not
+    there.
+    """
+
+    images: int = 0
+    images_with_brand: int = 0
+    images_with_text: int = Field(
+        default=0, description="How many carried any writing at all, legible or not"
+    )
+    brands: List[BrandCountModel] = Field(default_factory=list)
+    categories: Dict[str, int] = Field(
+        default_factory=dict,
+        description="Images per category. An image showing two steel brands counts once here "
+                    "and twice in `brands`.",
+    )
+    unmatched_images: int = 0
+    unmatched: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The commonest transcriptions the catalogue could not place, with counts. "
+                    "This is the work list for extending it.",
+    )
+    own_flag_images: int = Field(
+        default=0,
+        description="Images where `own_brand_visible` -- the questionnaire's dedicated "
+                    "'is Shyam Steel anywhere in this picture' boolean -- is true",
+    )
+    competitor_flag_images: int = 0
+    own_flag_without_name: int = Field(
+        default=0,
+        description="The flag says ours, the transcription never read it. A logo on a shutter "
+                    "with no legible wordmark is exactly this case -- not an error.",
+    )
+    name_without_own_flag: int = Field(
+        default=0, description="The transcription read ours, the flag says no. The same "
+                               "disagreement the other way round."
+    )
+    by_month: List[Dict[str, Any]] = Field(default_factory=list)
+    catalogue_sources: Dict[str, int] = Field(default_factory=dict)
+    groups_read: int = Field(
+        default=0,
+        description="Distinct answers the GROUP BY returned. The catalogue runs once per "
+                    "distinct answer, not once per image.",
+    )
+    truncated: bool = False
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    scene: Optional[str] = None
+    message: str = ""
+
+
+class DealerBrandsResponse(BaseModel):
+    """What one account says it carries, beside what its photographs show.
+
+    None of the three comparison lists is a finding on its own. A dealer whose
+    board carries a competitor's hoarding is ordinary in this trade, and
+    `other_brand` is one free-text field a field user filled in once. What the
+    lists are is the accounts worth asking about.
+    """
+
+    dealer_id: str
+    dealer_name: Optional[str] = None
+    account_title: Optional[str] = None
+    declared_text: Optional[str] = Field(
+        default=None, description="`dealer_master.other_brand`, verbatim"
+    )
+    declared: List[Dict[str, Any]] = Field(default_factory=list)
+    declared_unmatched: List[str] = Field(
+        default_factory=list,
+        description="Fragments of the declared text the catalogue could not place. `Durgapur` "
+                    "appears 471 times and is either a brand this catalogue is missing or a "
+                    "steel town; only a person can say which.",
+    )
+    observed: List[BrandCountModel] = Field(default_factory=list)
+    images: int = 0
+    images_with_brand: int = 0
+    visits_read: int = 0
+    agreed: List[str] = Field(default_factory=list)
+    declared_not_seen: List[str] = Field(default_factory=list)
+    seen_not_declared: List[str] = Field(default_factory=list)
+    message: str = ""
+
+
+# --- Side by side: the saved verdicts -----------------------------------------
+#
+# **This model is deliberately narrow, and the narrowness is the specification.**
+# What it carries is the *result* of a comparison and the *processing* behind it,
+# and nothing else. Three groups of fields are absent on purpose:
+#
+#   * every internal identifier -- `left_image_id`, `right_image_id`,
+#     `left_url_sha256`, `right_url_sha256`. They are stored, because the log is
+#     keyed and joined on them; they are not part of the answer to "are these two
+#     the same photograph", and a screen that printed them would be showing the
+#     machinery instead of the finding.
+#   * every vision-questionnaire field. This one changed its reason when layer
+#     three arrived and did not change its rule. The questionnaire is no longer
+#     irrelevant to the verdict -- `app/core/judgement.Brief` puts all fifty-five
+#     fields of every photograph involved in front of the model that decides, and
+#     they are now the ONLY thing in front of it -- but what belongs on this
+#     response is the *conclusion*, not the evidence that reached it. Those readings are already on screen, in the Side by side
+#     table under the two pictures, where they are the subject rather than the
+#     footnote; repeating them here would put fifty-five observations beside a
+#     verdict as though each were a field of it.
+#   * the vectors themselves, their width, and the namespace they live in.
+#
+# `tests/test_comparison_api.py` asserts this by name against the questionnaire's
+# own field list, so a field added to either side cannot leak in unnoticed. That
+# is also what keeps `ComparisonJudgement`'s names honest: every one of them is
+# distinct from every questionnaire name, so "what the picture showed" and "what
+# we concluded" can never be confused for one another.
+
+
+class ComparisonThresholds(BaseModel):
+    """The three bars a similarity is read against, so a band can be checked."""
+
+    same: float = Field(default=0.0, description="At or above this, the same photograph")
+    place: float = Field(default=0.0, description="At or above this, the same place")
+    close: float = Field(default=0.0, description="At or above this, worth a second look")
+
+
+class ComparisonJudgement(BaseModel):
+    """Layer three's answer: the seven-part scope, and the fraud determination.
+
+    `answered` false is a first-class outcome, not an error. The layer may be
+    switched off, the ceiling may have refused the call, Gemini may have been
+    unreachable, or the pair may have had nothing to judge -- and in every one of
+    those the comparison still has its cosine and its band. `unavailable` says
+    which happened, so a screen prints "no model verdict, and here is why" rather
+    than an empty finding.
+
+    **`gaps` is not decoration.** It lists what the dossier could not include --
+    an unreadable visit table, a photograph that would not download, a corpus with
+    no other picture within the radius. A `no_evidence` reached without the visit
+    rows is a weaker finding than one reached with them, and a reviewer has to be
+    able to tell the two apart.
+    """
+
+    answered: bool = Field(
+        default=False,
+        description="False when layer three did not run or could not answer. The comparison "
+                    "is still valid: the three fixed bars decided it, and `decided_by` on "
+                    "the verdict says so.",
+    )
+    unavailable: str = Field(
+        default="", description="Why there is no model verdict. Empty when there is one."
+    )
+
+    # --- 1. quality, assessed before anything is concluded -------------------
+    quality_left: Optional[str] = Field(default=None, description="fit, marginal, unfit or indeterminate")
+    quality_right: Optional[str] = None
+    quality_note: Optional[str] = None
+
+    # --- 2. the pair ---------------------------------------------------------
+    same_site: Optional[str] = Field(
+        default=None, description="same_site, different_sites or indeterminate. Asked before "
+                                  "the stage, because a stage read across two different "
+                                  "buildings is not a reading of anything."
+    )
+    pair: Optional[str] = Field(
+        default=None,
+        description="The model's own word for the pair, in the same vocabulary `verdict` "
+                    "uses -- plus `indeterminate`, which `verdict` records as "
+                    "`not_comparable`.",
+    )
+    pair_reason: Optional[str] = None
+
+    # --- 3. the stage, from one photograph or several ------------------------
+    stage: Optional[str] = Field(
+        default=None,
+        description="The most probable stage of structural construction, on "
+                    "`app/core/stage_model.LADDER` plus renovation, indeterminate and "
+                    "not_a_construction_site.",
+    )
+    stage_basis: Optional[str] = Field(
+        default=None,
+        description="What the stage was read off: both_photographs, first_photograph, "
+                    "second_photograph, with_nearby_photographs, or no_visual_evidence.",
+    )
+    stage_confidence: Optional[float] = Field(
+        default=None,
+        description="0 to 1. Confidence in the stage -- not, as on the progress screens, "
+                    "the share of photographs that agreed.",
+    )
+    indicators: List[str] = Field(
+        default_factory=list,
+        description="The visual indicators the stage rests on, each a short phrase.",
+    )
+
+    # --- 3b. has it moved on since the earlier photographs ------------------
+    progress: Optional[str] = Field(
+        default=None,
+        description="progressed, no_change, regressed, no_earlier_photograph, "
+                    "not_a_construction_site or indeterminate. **`no_earlier_photograph` is "
+                    "not `no_change`** -- nothing to compare against is a different state "
+                    "from compared and unchanged, and only the second is a finding. This is "
+                    "not a delay judgement: no expected duration for any stage exists "
+                    "anywhere in this service.",
+    )
+    progress_note: Optional[str] = Field(
+        default=None,
+        description="What changed, or what is the same, in one sentence a reviewer can check.",
+    )
+
+    # --- 4. the floor level, where the evidence supports it -----------------
+    floor_level: Optional[int] = Field(
+        default=None,
+        description="0 is ground, 1 the floor above it, -1 a basement. **Null is the "
+                    "common answer** and it is a real one: a photograph from the road shows "
+                    "a building's height and says nothing about which floor work is on.",
+    )
+    floor_level_note: Optional[str] = None
+
+    # --- 5. the structure, observed and never calculated --------------------
+    structural_observations: List[str] = Field(
+        default_factory=list,
+        description="What the structure visibly is -- 'reinforced concrete frame', "
+                    "'load-bearing brick'. Observations only.",
+    )
+    structural_basis: str = Field(
+        default="",
+        description="Why no structural design or safety calculation was performed. Written "
+                    "by this service, not by the model: a refusal generated by the thing "
+                    "being refused is not a refusal.",
+    )
+
+    # --- 6. safety compliance ------------------------------------------------
+    safety_compliance: Optional[str] = Field(
+        default=None,
+        description="no_gaps_visible, gaps_visible, nobody_at_work, not_visible or "
+                    "indeterminate.",
+    )
+    ppe: Optional[str] = Field(
+        default=None,
+        description="Whether the people at work are wearing protective equipment: worn, "
+                    "partly_worn, not_worn, nobody_at_work, not_visible or indeterminate. "
+                    "Held apart from `safety_compliance`, which is the wider question -- "
+                    "this is the one a reviewer is asked to act on per photograph.",
+    )
+    ppe_note: Optional[str] = Field(
+        default=None,
+        description="What is worn and what is missing, about the practice and never about "
+                    "who. Null when nobody was at work or the picture does not show enough.",
+    )
+    safety_observations: List[str] = Field(
+        default_factory=list,
+        description="Each gap or positive as a short phrase, describing practice and never "
+                    "a person.",
+    )
+
+    # --- 7. site activity and workforce -------------------------------------
+    site_activity: Optional[str] = Field(
+        default=None, description="active_work, idle, no_workers, not_a_site or indeterminate"
+    )
+    workers_visible: Optional[int] = None
+    activity_note: Optional[str] = None
+
+    # --- the fraud determination --------------------------------------------
+    fraud: Optional[str] = Field(
+        default=None,
+        description="fraud, suspected, no_evidence or indeterminate. **`no_evidence` is not "
+                    "a finding that the visit was genuine** -- it means nothing in front of "
+                    "the model said otherwise, which is the honest ceiling on two "
+                    "photographs and their neighbours.",
+    )
+    fraud_confidence: Optional[float] = None
+    fraud_kind: Optional[str] = Field(
+        default=None,
+        description="reused_photograph, photographed_off_a_screen, wrong_place, wrong_time, "
+                    "staged_or_unrelated or several. Null when nothing was found.",
+    )
+    fraud_reasons: List[str] = Field(
+        default_factory=list,
+        description="The evidence, each one short sentence a reviewer can go and check.",
+    )
+
+    summary: Optional[str] = Field(
+        default=None, description="Two to four sentences for a reviewer who reads nothing else."
+    )
+
+    # --- how the call went ---------------------------------------------------
+    model: str = ""
+    cost_usd: float = Field(
+        default=0.0,
+        description="What this judgement cost. The only spend on the /compare path -- both "
+                    "vectors were paid for at ingestion -- so it is the price of the press.",
+    )
+    elapsed_ms: float = 0.0
+    truncated: bool = Field(
+        default=False,
+        description="The answer hit the output cap and the complete fields were recovered "
+                    "from it. The row is real but short: what follows the cut is blank "
+                    "because it was never written, not because it was answered blank.",
+    )
+    schema_problems: List[str] = Field(default_factory=list)
+    gaps: List[str] = Field(
+        default_factory=list,
+        description="What the dossier could not include. See the class docstring.",
+    )
+    images_sent: int = Field(
+        default=0,
+        description="Always 0. This layer sends no photographs -- it judges the stored "
+                    "questionnaires and the match numbers. Kept so a reader can tell that "
+                    "apart from a column that was never written.",
+    )
+    neighbours_read: int = Field(
+        default=0,
+        description="How many candidates were in front of the model. One call covers the "
+                    "whole list.",
+    )
+    candidate: Optional[int] = Field(
+        default=None,
+        description="Which candidate, 1-based, drove this verdict. Null when the model "
+                    "named none -- which is the ordinary outcome and is NOT a finding that "
+                    "the visit was sound. Every candidate it did not name keeps the band "
+                    "its own cosine reached.",
+    )
+    dropped_unread: int = Field(
+        default=0,
+        description="Candidates picked out of the visit table that the corpus has never "
+                    "read, so they carry no vector and no questionnaire and were left out "
+                    "rather than paid for. A gap in the evidence, reported rather than "
+                    "hidden.",
+    )
+    by_identity: bool = Field(
+        default=False,
+        description="Whether this verdict was settled without a model call, because a "
+                    "candidate's image_id -- a hash of the bytes -- equals the upload's. "
+                    "That is one photograph filed twice, decided by identity, and it costs "
+                    "nothing.",
+    )
+    total_tokens: int = 0
+
+
+class VerdictFlag(BaseModel):
+    """One reason this row is on somebody's worklist.
+
+    There are exactly four of these in the whole service and
+    `app/core/verdict_model.FLAG_RULES` is the list. It is computed here rather
+    than in the browser so the words in the verdict column, the SQL that narrows
+    the log to the flagged rows and the counters above it cannot drift apart.
+
+    `detail` is the model's own sentence about it -- `pair_reason`,
+    `progress_note`, `ppe_note`, `quality_note` -- and never a sentence assembled
+    from the value and its threshold. A restatement of the field is not a reason
+    for it.
+    """
+
+    key: str = Field(
+        default="",
+        description="too_similar, not_progressing, no_ppe or blurry. Stable; safe to switch on.",
+    )
+    label: str = Field(default="", description="The reason in the words the screen prints")
+    reason: str = Field(default="", description="One sentence on what the flag means")
+    detail: str = Field(
+        default="", description="The model's own words about this row. Empty when it gave none."
+    )
+    which: str = Field(
+        default="",
+        description="Which photograph, on the one rule that reads both: `first`, `second`, "
+                    "or empty for a rule about the pair.",
+    )
+    value: str = Field(default="", description="The stored answer that triggered it")
+
+
+class ComparisonVerdict(BaseModel):
+    """One saved verdict: two photographs, one finding, and how it was reached."""
+
+    # An opaque handle so a row can be re-read or removed. Never rendered.
+    comparison_id: str = ""
+    compared_at: Optional[str] = None
+    first_saved_at: Optional[str] = Field(
+        default=None,
+        description="When this pair was first saved. A re-check updates everything else and "
+                    "leaves this alone, so a pair looked at twice still shows the first time.",
+    )
+    saved: bool = Field(
+        default=False, description="False when the record database is switched off, so the "
+                                   "verdict was answered and not kept"
+    )
+
+    # --- what puts this row in front of a reviewer ---------------------------
+    #
+    # First on the model because it is first on the screen. Everything below —
+    # the verdict word, the band, the similarity, the whole judgement — explains
+    # a flag rather than raising one.
+    flags: List[VerdictFlag] = Field(
+        default_factory=list,
+        description="The reasons this row is work, worst first. Empty is the ordinary "
+                    "outcome and it means nothing on this row said otherwise — **not** that "
+                    "the visit was sound. There are only ever four possible entries; see "
+                    "`app/core/verdict_model.FLAG_RULES`.",
+    )
+    flagged: bool = Field(
+        default=False,
+        description="Whether `flags` is non-empty. On the response so a caller filtering a "
+                    "list does not have to know the rules to ask the question.",
+    )
+
+    # --- the end result ------------------------------------------------------
+    verdict: str = Field(
+        default="not_comparable",
+        description="same_photo, same_place, close, different, or not_comparable. "
+                    "`not_comparable` is never a low score -- it means one of the two has no "
+                    "stored reading, which is a different answer from 'different'.",
+    )
+    label: str = Field(default="", description="The verdict in the words the screen prints")
+    tone: str = Field(default="none", description="The badge weight: flagged, near, clear, none")
+    comparable: bool = True
+    decided_by: str = Field(
+        default="thresholds",
+        description="Which layer produced `verdict`: `judgement` when the model decided, "
+                    "`thresholds` when the three fixed bars did -- because layer three is "
+                    "switched off, or ran and could not answer.",
+    )
+    band: str = Field(
+        default="",
+        description="What the three fixed bars would have said, on every row and beside the "
+                    "verdict that replaced them. Equal to `verdict` when the bars decided; "
+                    "a disagreement is the whole reason both are kept.",
+    )
+    band_bar: Optional[float] = Field(
+        default=None, description="The threshold the band turned on"
+    )
+    similarity: Optional[float] = None
+    similarity_pct: Optional[int] = Field(
+        default=None,
+        description="The similarity as a whole percentage. 0.9412 is a figure to argue about; "
+                    "94% is a figure to act on, and the band beside it carries the meaning.",
+    )
+    bar: Optional[float] = Field(
+        default=None,
+        description="The threshold this verdict turned on. Null when the model decided it: a "
+                    "judgement cleared no bar to reach its word, and printing one beside it "
+                    "would imply it did.",
+    )
+    thresholds: ComparisonThresholds = Field(default_factory=ComparisonThresholds)
+    judgement: ComparisonJudgement = Field(
+        default_factory=ComparisonJudgement,
+        description="Layer three: the seven-part assessment and the fraud determination. "
+                    "`answered: false` with a reason when it did not run.",
+    )
+    message: str = ""
+    reasons: List[str] = Field(
+        default_factory=list,
+        description="Why a pair could not be compared, in a reviewer's terms -- and, when "
+                    "layer three was asked and could not answer, that reason too.",
+    )
+
+    # --- the two photographs -------------------------------------------------
+    left_url: str = ""
+    right_url: str = ""
+
+    # --- what the visit table says, which is what makes the result legible ----
+    dealer_id: Optional[str] = None
+    left_visit_date: Optional[str] = None
+    right_visit_date: Optional[str] = None
+    left_post_user: Optional[str] = None
+    right_post_user: Optional[str] = None
+    distance_m: Optional[float] = Field(
+        default=None, description="How far apart the two visits were logged, in metres"
+    )
+    days_apart: Optional[int] = None
+    same_dealer: Optional[bool] = Field(
+        default=None,
+        description="Null when either visit has no account on it -- which is not the same as "
+                    "'two different accounts', and the difference matters: one photograph "
+                    "filed against two dealers is a finding, an unreadable visit row is not.",
+    )
+    same_user: Optional[bool] = None
+
+    # --- the processing ------------------------------------------------------
+    method: str = Field(
+        default="",
+        description="How the answer was reached, in one phrase. Either the cosine against "
+                    "three fixed bars, or that plus a model verdict over the full dossier.",
+    )
+    elapsed_ms: float = 0.0
+    cost_usd: float = Field(
+        default=0.0,
+        description="0 when the bars decided: both readings were paid for once at ingestion, "
+                    "so that comparison can be re-run as often as anyone likes. With layer "
+                    "three on it is what the one judgement cost -- about $0.0025 -- because "
+                    "the two photographs are re-billed as input to it.",
+    )
+
+    # --- the person ----------------------------------------------------------
+    reviewer: Optional[str] = None
+    note: Optional[str] = None
+
+
+class ComparisonVerdictsResponse(BaseModel):
+    """A page of saved verdicts, newest first."""
+
+    verdicts: List[ComparisonVerdict] = Field(default_factory=list)
+    total: int = Field(default=0, description="Saved verdicts matching the filter, not on this page")
+    mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="How many saved verdicts of each kind, commonest first. Counted across "
+                    "every saved row, not across this page.",
+    )
+    fraud_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The same tally over layer three's fraud call. Rows it never judged "
+                    "group under `unknown`, which is not the same as `no_evidence`.",
+    )
+    flag_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="How many rows raise each of the four reasons — `{key, label, rows}`, in "
+                    "rule order, zeroes included. Counted across the whole table, narrowed "
+                    "only by `dealer_id`, so the counters do not move while paging.",
+    )
+    flagged_total: int = Field(
+        default=0,
+        description="Rows raising **at least one** reason. Deliberately not the sum of "
+                    "`flag_mix`: one row can raise three, and the sum would report more "
+                    "work than exists.",
+    )
+    limit: int = 0
+    offset: int = 0
+    verdict: Optional[str] = None
+    dealer_id: Optional[str] = None
+    fraud: Optional[str] = Field(
+        default=None, description="The fraud filter this page was read with, echoed back"
+    )
+    stage: Optional[str] = None
+    flagged: Optional[bool] = Field(
+        default=None,
+        description="The worklist filter this page was read with. True is only the rows "
+                    "raising a reason, false only the rows raising none, null everything.",
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether the record database is configured at all. False means comparisons "
+                    "are answered and forgotten, and this list will always be empty.",
+    )
+
+
+# --- The auto watcher -----------------------------------------------------------
+#
+# One background loop that runs the Side by side pipeline on every new upload
+# without anybody asking. The verdicts it reaches are ordinary rows of
+# `image_comparisons` and come back through `ComparisonVerdict` above -- these
+# models are about the *watching*: what the loop is doing, and what became of
+# each upload it picked up.
+
+
+class WatcherStatus(BaseModel):
+    """What the watcher is doing right now.
+
+    Polled by the screen while it runs. Every counter is for the current
+    watching session and resets when it is started again, because "how many has
+    it found" is asked about the session somebody is watching, not about the
+    lifetime of the process.
+    """
+
+    running: bool = Field(
+        default=False, description="Whether the loop is polling. False after a stop, and after a "
+                                   "failure -- `error` says which."
+    )
+    started_at: Optional[str] = None
+    stopped_at: Optional[str] = None
+    watermark: Optional[int] = Field(
+        default=None,
+        description="The highest `dealerhistory.dh_id` accounted for. It only advances past an "
+                    "upload once a row has been written for it, so a restart re-does an "
+                    "interrupted upload rather than skipping it.",
+    )
+    polls: int = 0
+    detected: int = Field(default=0, description="New uploads seen this session")
+    processed: int = Field(default=0, description="Uploads run through the pipeline, failures included")
+    flagged: int = Field(default=0, description="Comparisons the model called fraud or suspected")
+    failed: int = 0
+    spent_usd: float = Field(
+        default=0.0, description="What this session has spent -- embeddings and judgements together"
+    )
+    doing: str = Field(
+        default="", description="What it is on right now, in plain words. `idle` between polls."
+    )
+    current_dh_id: Optional[int] = None
+    last_poll_at: Optional[str] = None
+    last_upload_at: Optional[str] = None
+    error: str = Field(
+        default="",
+        description="Why it stopped or why the last poll failed. Empty when a person stopped it, "
+                    "and empty again as soon as a poll succeeds.",
+    )
+
+    # --- where the source itself has got to ----------------------------------
+    #
+    # Read from `dealerhistory` rather than inferred from what the loop has seen,
+    # because from inside the loop "the CRM has filed nothing" and "this watcher
+    # is broken" are the same empty result -- and a screen that cannot tell them
+    # apart shows a working watcher as a stuck one.
+    source_newest_at: Optional[str] = Field(
+        default=None,
+        description="When the CRM last filed a visit photograph. If this is hours old, the "
+                    "watcher having found nothing is the table being quiet and not a fault.",
+    )
+    source_dh_id: Optional[int] = Field(
+        default=None, description="The `dh_id` of that newest upload"
+    )
+    behind: int = Field(
+        default=0,
+        description="How many uploads the source is ahead of the watermark. 0 is keeping up; "
+                    "anything else is a backlog being worked through.",
+    )
+
+    radius_m: float = Field(default=300.0, description="The circle this session draws round each upload")
+    poll_interval_s: float = 5.0
+    max_neighbours: int = Field(
+        default=15, description="The most photographs one upload is judged against"
+    )
+    max_embeds: int = Field(
+        default=10,
+        description="The most photographs one upload may add to the corpus before it is "
+                    "judged. A bound on time rather than on money: filling a circle runs one "
+                    "image at a time at 20-60 seconds each, so without this a single upload "
+                    "can hold the watcher for half an hour.",
+    )
+    max_cost_per_upload: float = Field(
+        default=1.0, description="The ceiling on one upload's whole pipeline. 0 means no ceiling."
+    )
+    judging: bool = Field(
+        default=False,
+        description="Whether layer three is being asked. False runs the three fixed bars only "
+                    "and spends nothing on judgements -- either because AUTO_WATCHER_JUDGE is "
+                    "off, or because JUDGE_ENABLED is.",
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. False means the watcher still "
+                    "works and keeps nothing, so the results list will always be empty.",
+    )
+    message: str = ""
+
+
+class WatcherRun(BaseModel):
+    """What became of one upload the watcher picked up.
+
+    The verdicts themselves are not here -- they are rows of `image_comparisons`,
+    and `comparison_ids` is the join to them. This is the account of the upload:
+    the circle drawn round it, what filling that circle cost, how many pairs were
+    judged, and the strongest thing found.
+    """
+
+    # --- which upload ---------------------------------------------------------
+    dh_id: int
+    source_url: str = ""
+    dealer_id: Optional[str] = None
+    post_user: Optional[str] = None
+    visit_date: Optional[str] = None
+    entry_timestamp: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location: Optional[str] = None
+
+    # --- what the watcher did -------------------------------------------------
+    detected_at: Optional[str] = None
+    processed_at: Optional[str] = None
+    status: str = Field(
+        default="",
+        description="`done` -- the pipeline ran to the end, whatever it concluded. `no_circle` -- "
+                    "no GPS fix on the visit, or nothing else filed near it. `stopped` -- the "
+                    "cost ceiling stopped it partway. `failed` -- see `error`.",
+    )
+    radius_m: Optional[float] = None
+    in_radius: Optional[int] = Field(
+        default=None, description="Visits inside the circle. Null means it never got that far."
+    )
+    already_indexed: Optional[int] = None
+    embedded: Optional[int] = Field(
+        default=None, description="Photographs added to the corpus so this upload could be compared"
+    )
+    embed_reused: Optional[int] = Field(
+        default=None,
+        description="Links the circle had no vector for that turned out, once downloaded, "
+                    "to be a photograph the corpus already holds under another link. "
+                    "Nothing was bought for these.",
+    )
+    embed_failed: Optional[int] = None
+    embed_skipped: Optional[int] = None
+
+    # --- what it concluded ----------------------------------------------------
+    candidates: Optional[int] = Field(
+        default=None,
+        description="How many photographs were picked to set this upload against, four "
+                    "ways: the account's own visits, its visits closest in time, the "
+                    "circle, and the closest matches in the whole corpus. One judgement "
+                    "covers all of them.",
+    )
+    compared: Optional[int] = None
+    judged: Optional[int] = Field(
+        default=None, description="How many of those the model answered on"
+    )
+    flagged: Optional[int] = None
+    comparison_ids: List[str] = Field(
+        default_factory=list,
+        description="The saved verdicts for this upload, as `comparison_id`s. Fetch them from "
+                    "`GET /compare/{id}` -- they are ordinary rows of the same table the Side by "
+                    "side screen writes.",
+    )
+    worst_verdict: Optional[str] = Field(
+        default=None, description="The strongest pair verdict found for this upload"
+    )
+    worst_fraud: Optional[str] = Field(
+        default=None,
+        description="The strongest fraud call found. Null means nothing was judged, which is "
+                    "not the same as `no_evidence`.",
+    )
+    top_similarity: Optional[float] = None
+    stage: Optional[str] = Field(
+        default=None, description="The construction stage the model read off this site"
+    )
+    cost_usd: float = 0.0
+    elapsed_ms: Optional[float] = None
+    message: str = ""
+    error: Optional[str] = None
+
+
+class WatcherRunsResponse(BaseModel):
+    """A page of uploads the watcher has been through, newest first."""
+
+    runs: List[WatcherRun] = Field(default_factory=list)
+    total: int = 0
+    fraud_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="How many uploads reached each fraud call. Uploads nothing was judged on "
+                    "group under `unknown`.",
+    )
+    limit: int = 0
+    offset: int = 0
+    status: Optional[str] = None
+    fraud: Optional[str] = None
+    dealer_id: Optional[str] = None
+    since: Optional[str] = Field(
+        default=None,
+        description="The filter that scopes this list to one watching session, echoed back. The "
+                    "watcher is continuous, so 'this run's results' is a time span rather than a "
+                    "set of ids -- the span starts when somebody pressed start.",
+    )
+    saving: bool = True
+    watcher: Optional[WatcherStatus] = Field(
+        default=None,
+        description="The live status, so a screen polling this list does not need a second "
+                    "request to keep its header current.",
+    )
+
+
+# --- Quantity take-off from a drawing ----------------------------------------
+#
+# The one part of this API that answers a question about a *drawing* rather than
+# a photograph, and the models say so in their own shapes: almost everything
+# here is Optional, because a plan that does not dimension a room produces a
+# null area and that null is the finding. A default of 0.0 anywhere in this
+# section would read as "measured, and it is nothing".
+
+
+class TakeOffRoom(BaseModel):
+    """One space off the plan, measured or explicitly not."""
+
+    name: str
+    length_m: Optional[float] = None
+    width_m: Optional[float] = None
+    area_m2: Optional[float] = None
+    area_sqft: Optional[float] = None
+    source: str = Field(
+        description="Where the dimensions came from: dimension_string is a number "
+                    "transcribed off the sheet, scaled_from_drawing is an estimate against a "
+                    "scale, not_measurable means the room carries no dimension at all."
+    )
+    method: str = Field(description="The arithmetic, so the area can be checked")
+    wet_area: bool = False
+
+
+class TakeOffAreas(BaseModel):
+    """Every area, and how each was arrived at."""
+
+    rooms: List[TakeOffRoom] = Field(default_factory=list)
+    carpet_m2: Optional[float] = None
+    carpet_sqft: Optional[float] = None
+    builtup_m2: Optional[float] = None
+    builtup_sqft: Optional[float] = None
+    builtup_basis: str = ""
+    builtup_measured: bool = Field(
+        default=False,
+        description="True when the built-up area came off a printed area or a printed overall "
+                    "dimension. False means it was grossed up from the rooms, and every "
+                    "quantity below it drops a confidence band.",
+    )
+    total_builtup_m2: Optional[float] = None
+    total_builtup_sqft: Optional[float] = None
+    storeys: int = 1
+    storeys_measured: bool = False
+    floor_height_m: Optional[float] = None
+    floor_height_measured: bool = False
+    wet_rooms: int = 0
+    reconciliation: Optional[str] = Field(
+        default=None,
+        description="The room areas and the built-up area set against each other. A "
+                    "disagreement here means something on the sheet was misread, and it is "
+                    "reported rather than resolved.",
+    )
+    notes: List[str] = Field(default_factory=list)
+
+
+class TakeOffQuantity(BaseModel):
+    """One row of the estimate, with the formula behind it."""
+
+    item: str
+    group: str = "general"
+    quantity: Optional[float] = None
+    unit: str = ""
+    wastage_pct: float = 0.0
+    final_quantity: Optional[float] = None
+    method: str = Field(description="The formula, with its numbers substituted in")
+    basis: str = Field(description="Which assumptions were used, each naming its source")
+    confidence: str = Field(
+        description="high: printed dimensions and code-standard constants. medium: an ordinary "
+                    "trade convention stood in for a specification. low: an indicative rate that "
+                    "needs a drawing this sheet is not."
+    )
+
+
+class TakeOffResponse(BaseModel):
+    """A drawing read, and the estimate that could be made from it.
+
+    `estimable` false is a normal outcome, not an error: a photograph, an
+    illegible scan or a plan with no dimensions anywhere all land there, with
+    `refusal` saying which. The alternative -- a full table of numbers standing
+    on assumptions alone -- is the failure this endpoint is built to avoid.
+    """
+
+    estimable: bool
+    refusal: Optional[str] = None
+    not_a_boq: str = Field(
+        description="Stated on every response, including the ones that produced numbers."
+    )
+    reading: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="The take-off questionnaire as answered -- what was read off the sheet, "
+                    "before any arithmetic.",
+    )
+    areas: TakeOffAreas
+    quantities: List[TakeOffQuantity] = Field(default_factory=list)
+    totals: Dict[str, Any] = Field(default_factory=dict)
+    confidence: Dict[str, List[str]] = Field(
+        default_factory=dict, description="Which quantities landed in each band"
+    )
+    missing_for_boq: List[str] = Field(default_factory=list)
+    report_markdown: Optional[str] = Field(
+        default=None,
+        description="The eight-section estimate as markdown. Rendered from the same object "
+                    "these fields come from, so the prose and the JSON cannot disagree. Omitted "
+                    "when report=false.",
+    )
+    model: str = ""
+    schema_problems: List[str] = Field(default_factory=list)
+    truncated: bool = False
+    usage: Optional[UsageReport] = None
+    cost_usd: float = 0.0
+    elapsed_ms: Optional[float] = None
+
+
+class TakeOffRate(BaseModel):
+    """One constant the take-off multiplies by, and where it came from."""
+
+    key: str
+    value: float
+    unit: str
+    weight: str = Field(
+        description="standard: a published code or a legal definition. convention: ordinary "
+                    "trade practice. indicative: a typical value from a real range, and the "
+                    "reason anything derived from it is low confidence."
+    )
+    basis: str
+    configured: bool = Field(
+        default=False, description="True when TAKEOFF_RATES overrode the default"
+    )
+
+
+class TakeOffRatesResponse(BaseModel):
+    """Every rate in force, and any complaint about how they were configured."""
+
+    rates: List[TakeOffRate] = Field(default_factory=list)
+    mixes: Dict[str, List[float]] = Field(
+        default_factory=dict,
+        description="Nominal concrete mixes, cement:sand:aggregate by volume, IS 456 Table 9",
+    )
+    problems: List[str] = Field(
+        default_factory=list,
+        description="Bad entries in TAKEOFF_RATES. Named rather than ignored: a misspelt rate "
+                    "name is a rate that stayed at its default while somebody believed "
+                    "otherwise.",
+    )
+    configured: bool = False

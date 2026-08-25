@@ -1,8 +1,31 @@
-"""Tests for retry behaviour and error sanitisation in the Gemini client."""
+"""Tests for retry behaviour and error sanitisation in the Gemini client.
+
+Every call here is `embed_image`, because that is the client's whole surface:
+`embed_text` is gone, and an image is the only thing this service sends to
+`embedContent`. The transport is faked, so the bytes only have to be bytes --
+what is under test is the retry ladder, the width handling and the error
+sanitisation, none of which reads the payload.
+"""
+import math
+
 import httpx
 import pytest
 
+from app.config import get_settings
 from app.core.gemini_client import GeminiAPIError, GeminiEmbeddingClient
+
+PNG = b"\x89PNG\r\n\x1a\n-not-a-real-image"
+
+
+def unit_vector():
+    """A correctly sized, already unit-length embedding body.
+
+    The client rejects any vector that is not `EMBEDDING_DIMENSION` long, so a
+    stub cannot hand back two floats and expect to be believed. Unit length
+    keeps the re-normalisation step an identity, which lets a test that is
+    about retries assert on the exact values it sent.
+    """
+    return [1.0] + [0.0] * (get_settings().embedding_dimension - 1)
 
 
 @pytest.fixture(autouse=True)
@@ -31,11 +54,11 @@ async def test_retries_then_succeeds():
         calls["n"] += 1
         if calls["n"] < 3:
             return httpx.Response(503, json={"error": {"message": "overloaded"}})
-        return httpx.Response(200, json={"embedding": {"values": [0.1, 0.2]}})
+        return httpx.Response(200, json={"embedding": {"values": unit_vector()}})
 
     client = build_client(handler)
     try:
-        assert await client.embed_text("hi") == [0.1, 0.2]
+        assert await client.embed_image(PNG) == unit_vector()
         assert calls["n"] == 3
     finally:
         await client.close()
@@ -52,7 +75,7 @@ async def test_gives_up_after_max_retries():
     client = build_client(handler, max_retries=2)
     try:
         with pytest.raises(GeminiAPIError) as exc:
-            await client.embed_text("hi")
+            await client.embed_image(PNG)
         assert exc.value.status_code == 429
         assert calls["n"] == 3  # initial attempt + 2 retries
     finally:
@@ -66,12 +89,12 @@ async def test_does_not_retry_client_errors():
 
     def handler(request):
         calls["n"] += 1
-        return httpx.Response(400, json={"error": {"message": "The text content is empty."}})
+        return httpx.Response(400, json={"error": {"message": "The image content is empty."}})
 
     client = build_client(handler)
     try:
-        with pytest.raises(GeminiAPIError, match="The text content is empty"):
-            await client.embed_text("hi")
+        with pytest.raises(GeminiAPIError, match="The image content is empty"):
+            await client.embed_image(PNG)
         assert calls["n"] == 1
     finally:
         await client.close()
@@ -88,7 +111,7 @@ async def test_error_message_never_contains_the_api_key():
     client = build_client(handler)
     try:
         with pytest.raises(GeminiAPIError) as exc:
-            await client.embed_text("hi")
+            await client.embed_image(PNG)
         message = str(exc.value)
         assert "SECRET-KEY-VALUE" not in message
         assert "googleapis.com" not in message
@@ -105,7 +128,7 @@ async def test_network_error_is_wrapped():
     client = build_client(handler, max_retries=1)
     try:
         with pytest.raises(GeminiAPIError, match="Could not reach the Gemini API"):
-            await client.embed_text("hi")
+            await client.embed_image(PNG)
     finally:
         await client.close()
 
@@ -118,7 +141,7 @@ async def test_missing_embedding_in_response_is_an_error():
     client = build_client(handler)
     try:
         with pytest.raises(GeminiAPIError, match="no embedding"):
-            await client.embed_text("hi")
+            await client.embed_image(PNG)
     finally:
         await client.close()
 
@@ -130,19 +153,101 @@ async def test_model_name_prefix_is_normalised(monkeypatch):
 
     def handler(request):
         seen["path"] = request.url.path
-        return httpx.Response(200, json={"embedding": {"values": [1.0]}})
+        return httpx.Response(200, json={"embedding": {"values": unit_vector()}})
 
     monkeypatch.setenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-2")
-    from app.config import get_settings
 
     get_settings.cache_clear()
     try:
         client = build_client(handler)
         try:
-            await client.embed_text("hi")
+            await client.embed_image(PNG)
             assert seen["path"].endswith("/models/gemini-embedding-2:embedContent")
             assert "models/models" not in seen["path"]
         finally:
             await client.close()
     finally:
         get_settings.cache_clear()
+
+
+# --- output width ------------------------------------------------------------
+#
+# The model emits 3072 floats. Asking for fewer is a Matryoshka prefix, which
+# has to be requested explicitly and re-normalised on arrival.
+
+
+@pytest.mark.asyncio
+async def test_truncated_width_is_requested_and_renormalised():
+    """A sub-native width goes out as outputDimensionality and comes back unit."""
+    seen = {}
+    dimension = get_settings().embedding_dimension
+    assert dimension != 3072, "this test is about the truncated case"
+
+    def handler(request):
+        import json
+
+        seen["body"] = json.loads(request.content)
+        # Not unit length: every component is 0.5, so the norm is
+        # sqrt(dimension * 0.25), comfortably above 1.
+        return httpx.Response(200, json={"embedding": {"values": [0.5] * dimension}})
+
+    client = build_client(handler)
+    try:
+        vector = await client.embed_image(PNG)
+        assert seen["body"]["outputDimensionality"] == dimension
+        assert len(vector) == dimension
+        assert math.isclose(math.sqrt(sum(v * v for v in vector)), 1.0, rel_tol=1e-9)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_native_width_is_neither_requested_nor_touched():
+    """At 3072 the vector already arrives unit-length; leave it exactly alone."""
+    seen = {}
+
+    def handler(request):
+        import json
+
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"embedding": {"values": [0.5] * 3072}})
+
+    client = build_client(handler)
+    client.dimension = 3072
+    try:
+        vector = await client.embed_image(PNG)
+        assert "outputDimensionality" not in seen["body"]
+        assert vector == [0.5] * 3072
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_width_is_refused_rather_than_stored():
+    """A vector of the wrong length cannot be compared with what is indexed."""
+
+    def handler(request):
+        return httpx.Response(200, json={"embedding": {"values": [0.1, 0.2]}})
+
+    client = build_client(handler)
+    try:
+        with pytest.raises(GeminiAPIError, match="EMBEDDING_DIMENSION"):
+            await client.embed_image(PNG)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_zero_vector_is_refused():
+    """Normalising by zero would divide by zero; say so instead."""
+    dimension = get_settings().embedding_dimension
+
+    def handler(request):
+        return httpx.Response(200, json={"embedding": {"values": [0.0] * dimension}})
+
+    client = build_client(handler)
+    try:
+        with pytest.raises(GeminiAPIError, match="zero-length"):
+            await client.embed_image(PNG)
+    finally:
+        await client.close()

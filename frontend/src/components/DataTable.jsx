@@ -93,6 +93,15 @@ export default function DataTable({
   diffAgainst,
   /** Pinned above the sort, and never marked as differing from itself. */
   queryRow,
+  /**
+   * Drops the stored field name printed under each heading.
+   *
+   * That subtitle is there for the wide tables, where the column a reviewer is
+   * reading and the field an engineer would grep for have to be the same thing on
+   * screen. On a four-column worklist it is the opposite: `progress_note` under
+   * "Why" is machinery on a screen whose whole point is that it shows none.
+   */
+  plain,
   maxHeight = "60vh",
   emptyMessage = "Nothing to show yet.",
 }) {
@@ -111,7 +120,7 @@ export default function DataTable({
               return (
                 <th
                   key={name}
-                  title={name}
+                  title={plain ? label || name : name}
                   onClick={onSort ? () => onSort(name) : undefined}
                   className={headClass(kind, index === 0, active)}
                 >
@@ -130,10 +139,13 @@ export default function DataTable({
                     </span>
                     {/* The stored field name under the human label, so the column a
                         reviewer is reading and the field an engineer would grep for
-                        are the same thing on screen. */}
-                    <span className="font-mono text-[9.5px] font-normal tracking-normal text-muted-foreground/70">
-                      {name}
-                    </span>
+                        are the same thing on screen. Off on a `plain` table — see
+                        the prop. */}
+                    {!plain && (
+                      <span className="font-mono text-[9.5px] font-normal tracking-normal text-muted-foreground/70">
+                        {name}
+                      </span>
+                    )}
                   </span>
                 </th>
               );
@@ -161,7 +173,12 @@ export default function DataTable({
                 className={clickable ? "cursor-pointer hover:[&>td]:bg-subtle" : undefined}
               >
                 {columns.map((column, columnIndex) => {
-                  const [name, kind] = column;
+                  // A fourth element is an optional cell renderer, for the one
+                  // kind of column `fmt` cannot produce: a control. Side by side
+                  // pins a thumbnail and a compare button in its first column,
+                  // and the alternative to this hook was a second table that
+                  // re-implemented sorting, pinning and the em dash rule.
+                  const [name, kind, , render] = column;
                   const raw = row[name];
                   const isBadge =
                     kind === "badge" && raw !== null && raw !== undefined && raw !== "";
@@ -192,7 +209,9 @@ export default function DataTable({
                       className={classes.join(" ")}
                       title={isBadge ? String(raw) : fmt(raw, kind)}
                     >
-                      {isBadge ? (
+                      {render ? (
+                        render(row)
+                      ) : isBadge ? (
                         <span className={badgeClass(raw)}>{String(raw).replace(/_/g, " ")}</span>
                       ) : (
                         <span>{fmt(raw, kind)}</span>

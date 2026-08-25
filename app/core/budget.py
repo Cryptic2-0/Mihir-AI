@@ -16,7 +16,6 @@ from app.core.costing import IMAGE_EMBED_TOKENS, Usage
 __all__ = [
     "EST_VISION_INPUT_TOKENS",
     "EST_VISION_OUTPUT_TOKENS",
-    "EST_SCENE_EMBED_TOKENS",
     "Budget",
     "expected_image_usage",
     "expected_image_cost",
@@ -33,15 +32,6 @@ EST_VISION_INPUT_TOKENS = 2223
 # the estimate is built from; the cap is what the reservation uses.
 EST_VISION_OUTPUT_TOKENS = 632
 
-# A scene answer runs ~530 characters. 1,000 tokens is roughly eight times that
-# and still a rounding error next to the vision line; the reservation is meant
-# to be safe, not tight.
-EST_SCENE_EMBED_TOKENS = 1000
-
-# What that answer actually embeds to, for the expectation rather than the
-# reservation.
-EST_SCENE_EMBED_TOKENS_TYPICAL = 134
-
 
 def expected_image_usage(with_scene: bool = True) -> Usage:
     """What one image is expected to cost, from 100 measured images.
@@ -57,7 +47,6 @@ def expected_image_usage(with_scene: bool = True) -> Usage:
         vision_input_tokens=EST_VISION_INPUT_TOKENS,
         vision_output_tokens=EST_VISION_OUTPUT_TOKENS,
         image_embed_tokens=IMAGE_EMBED_TOKENS,
-        scene_embed_tokens=EST_SCENE_EMBED_TOKENS_TYPICAL,
     )
 
 
@@ -133,7 +122,6 @@ class Budget:
             vision_input_tokens=EST_VISION_INPUT_TOKENS * rungs,
             vision_output_tokens=int(self.settings.scene_max_output_tokens) * rungs,
             image_embed_tokens=IMAGE_EMBED_TOKENS,
-            scene_embed_tokens=EST_SCENE_EMBED_TOKENS,
         )
         return worst.cost_usd(self.settings) * self.readings
 

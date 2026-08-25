@@ -1,0 +1,755 @@
+"""What one upload gets compared against, picked four ways and paid for once.
+
+Layer three used to be handed whatever the 300 m circle ranked highest and then
+asked, one pair at a time, up to fifteen times per upload. Two things were wrong
+with that. A circle cannot see a photograph reused forty kilometres away, which
+is the finding this service exists for. And fifteen calls re-sent the upload's own
+half fifteen times.
+
+So the candidates are chosen here, deliberately, from four directions at once:
+
+    same_dealer     the account's own recent visits
+    nearest_date    the account's visits closest in time to this one
+    nearest_place   the circle the area search already ranked
+    nearest_match   the highest cosines in the WHOLE corpus, not just the circle
+
+Each answers a different question and each is blind to what the others find. A
+photograph filed twice against one dealer is a `same_dealer` hit; a photograph
+filed on two consecutive days is a `nearest_date` hit; a photograph reused across
+the country is a `nearest_match` hit and nothing else would have seen it. The
+buckets overlap heavily and that is the point -- `buckets` on each candidate keeps
+the union, and a photograph three buckets picked is stronger evidence than one
+picked by a single bucket.
+
+**Nothing here spends.** Every vector and every questionnaire was bought when the
+image was ingested, and this reads them back:
+
+  * `site_visits` is one indexed lookup on `dealer_id` -- see its docstring;
+  * the place bucket is a slice of a ranking `plan_area` already computed;
+  * the match bucket is one scan of the local vector namespace;
+  * the cosines are `numpy` over vectors read in a single `IN (...)`;
+  * the questionnaires are one `get_many`.
+
+Six queries per upload, whatever the candidate count.
+
+**A candidate the corpus has not read is dropped, not ingested.** Buckets 1 and 2
+come out of `dealerhistory`, where about 59,000 rows of 3.3 million have a vector.
+Filling a bucket by ingesting would cost $0.002828 a head -- more than the verdict
+it feeds -- so what is not on file is counted into `dropped_unread` and said out
+loud, because a thin candidate list read as "nothing nearby" would be a much
+stronger claim than the truth.
+
+**A byte-identical candidate needs no model at all.** `image_id` is a hash of the
+bytes, so a candidate sharing one with the upload is literally the same photograph
+filed against a second visit. `same_image` marks it, and the caller answers from
+identity and never opens a call.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from app.core.comparison import _cosine, _day, _days_between
+from app.core.geo import haversine_m
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "BUCKETS",
+    "Candidate",
+    "CandidateSet",
+    "gather",
+]
+
+# The four, in the order they are tried and in the order their labels read. The
+# names are what reaches the prompt, so they are written for somebody reading a
+# verdict rather than for this module.
+BUCKETS: Tuple[str, ...] = (
+    "same_dealer",
+    "nearest_date",
+    "nearest_place",
+    "nearest_match",
+)
+
+_BUCKET_WORDS = {
+    "same_dealer": "filed against the same account",
+    "nearest_date": "filed closest in time to this visit",
+    "nearest_place": "closest to this photograph on the ground",
+    "nearest_match": "one of the closest matches in the whole corpus",
+}
+
+
+@dataclass
+class Candidate:
+    """One photograph the upload is set against, and how it got here."""
+
+    index: int
+    source_url: str
+    image_id: str
+    # Which of the four picked it. More than one is the ordinary case and is
+    # evidence in itself -- see the module docstring.
+    buckets: List[str] = field(default_factory=list)
+
+    similarity: Optional[float] = None
+    distance_m: Optional[float] = None
+    days_apart: Optional[int] = None
+    same_dealer: Optional[bool] = None
+    same_user: Optional[bool] = None
+    # Identity, not resemblance. The single most useful thing in this whole list.
+    same_image: bool = False
+
+    visit_date: Optional[str] = None
+    dealer_id: Optional[str] = None
+    post_user: Optional[str] = None
+    # All fifty-five, out of `image_scenes`. Empty when the row is missing, which
+    # is reported rather than filled in.
+    fields: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def read(self) -> bool:
+        return bool(self.fields)
+
+    def why(self) -> str:
+        """Why this photograph is in front of the model, in words."""
+        return "; ".join(_BUCKET_WORDS.get(name, name) for name in self.buckets)
+
+
+@dataclass
+class CandidateSet:
+    """The upload, everything picked to set against it, and what is missing."""
+
+    upload: Candidate
+    candidates: List[Candidate] = field(default_factory=list)
+    # Picked by a bucket and then dropped because the corpus has never read it.
+    # Counted rather than ingested: see the module docstring.
+    dropped_unread: int = 0
+    # Named absences, rendered into the prompt and returned on the response. A
+    # verdict reached without the questionnaire is weaker than one reached with
+    # it, and a reviewer has to be able to tell.
+    gaps: List[str] = field(default_factory=list)
+    timings_ms: Dict[str, float] = field(default_factory=dict)
+
+    @property
+    def duplicates(self) -> List[Candidate]:
+        """Candidates that are byte-for-byte the upload. Decided without a model."""
+        return [one for one in self.candidates if one.same_image]
+
+
+# --- the selection ---------------------------------------------------------------
+
+
+def gather(
+    upload_url: str,
+    upload_image_id: Optional[str],
+    *,
+    dealer_id: Optional[str] = None,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    visit_date: Optional[str] = None,
+    post_user: Optional[str] = None,
+    report=None,
+    settings=None,
+    visit_db=None,
+    url_store=None,
+    vector_store=None,
+    scene_store=None,
+) -> CandidateSet:
+    """Everything one upload is judged against. Blocking; run it in a threadpool.
+
+    `report` is an `AreaReport` the caller has already computed -- the auto
+    watcher always has one, because it draws the 300 m circle before it judges --
+    and passing it makes the place bucket free. Without one that bucket is simply
+    empty, which is the honest outcome for a hand-picked pair on Side by side.
+
+    Never raises for a store that will not answer: each bucket is attempted, each
+    failure is named on `gaps`, and a thin list is a reported thin list rather
+    than a lost verdict.
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+
+    started = time.perf_counter()
+    timings: Dict[str, float] = {}
+    gaps: List[str] = []
+
+    visit_db = visit_db if visit_db is not None else _visit_db(gaps)
+    url_store = url_store if url_store is not None else _store("url", gaps)
+    vector_store = vector_store if vector_store is not None else _store("vector", gaps)
+    scene_store = scene_store if scene_store is not None else _store("scene", gaps)
+
+    upload = Candidate(
+        index=0,
+        source_url=(upload_url or "").strip(),
+        image_id=(upload_image_id or "").strip(),
+        visit_date=_day(visit_date),
+        dealer_id=(dealer_id or "").strip() or None,
+        post_user=(post_user or "").strip() or None,
+    )
+
+    # --- 1 & 2. the account's own visits, by recency and by date distance ----
+    picks: Dict[str, Dict[str, Any]] = {}
+    clock = time.perf_counter()
+    rows = _dealer_visits(visit_db, upload.dealer_id, settings, gaps)
+    timings["dealer_visits"] = _ms(clock)
+    _claim(picks, "same_dealer", _by_recency(rows, int(settings.candidate_same_dealer)))
+    _claim(
+        picks,
+        "nearest_date",
+        _by_date_distance(rows, upload.visit_date, int(settings.candidate_nearest_date)),
+    )
+
+    # --- 3. the circle the area search already ranked -----------------------
+    _claim(
+        picks,
+        "nearest_place",
+        _by_place(report, int(settings.candidate_nearest_place)),
+    )
+
+    # --- 4. the closest matches anywhere in the corpus ----------------------
+    clock = time.perf_counter()
+    _claim(
+        picks,
+        "nearest_match",
+        _by_match(
+            vector_store, upload.image_id, int(settings.candidate_nearest_match), gaps
+        ),
+    )
+    timings["match_search"] = _ms(clock)
+
+    # The upload is not a candidate for itself. Dropped by link and by id, since
+    # a second link onto the same bytes would otherwise come back at 1.0 and read
+    # as the strongest finding on the row.
+    picks.pop(upload.source_url, None)
+
+    if not picks:
+        gaps.append(
+            "no other photograph the corpus holds was picked by any of the four ways of "
+            "looking, so there was nothing to set this one against"
+        )
+        return CandidateSet(upload=upload, gaps=gaps, timings_ms=_close(timings, started))
+
+    # --- resolve, drop what is unread, and read back what was bought --------
+    clock = time.perf_counter()
+    ids = _resolve_ids(url_store, picks, gaps)
+    timings["resolve"] = _ms(clock)
+
+    unread = [link for link in picks if not ids.get(link)]
+    for link in unread:
+        picks.pop(link, None)
+    if unread:
+        gaps.append(
+            f"{len(unread)} photograph(s) picked out of the visit table have never been "
+            f"read into the corpus, so they carry no vector and no questionnaire and were "
+            f"left out rather than paid for"
+        )
+
+    candidates = _assemble(picks, ids, upload)
+    candidates = _dedup(candidates, upload)
+    cap = max(0, int(settings.candidate_max))
+    if cap and len(candidates) > cap:
+        logger.info(
+            "Capping %d candidates at CANDIDATE_MAX=%d for upload %s",
+            len(candidates), cap, upload.image_id or upload.source_url,
+        )
+        gaps.append(
+            f"{len(candidates) - cap} further photograph(s) were picked and left out by "
+            f"CANDIDATE_MAX={cap}"
+        )
+        candidates = candidates[:cap]
+
+    clock = time.perf_counter()
+    _score(candidates, upload, vector_store, gaps)
+    timings["cosine"] = _ms(clock)
+
+    clock = time.perf_counter()
+    _attach_visits(candidates, upload, visit_db, latitude, longitude, gaps)
+    timings["visits"] = _ms(clock)
+
+    clock = time.perf_counter()
+    _attach_scenes(candidates, upload, scene_store, gaps)
+    timings["scenes"] = _ms(clock)
+
+    for position, candidate in enumerate(candidates, start=1):
+        candidate.index = position
+
+    unread_scenes = [one for one in candidates if not one.read]
+    if unread_scenes:
+        gaps.append(
+            f"{len(unread_scenes)} of the {len(candidates)} candidates have a vector but no "
+            f"questionnaire on file, so only their similarity is in front of the model"
+        )
+
+    return CandidateSet(
+        upload=upload,
+        candidates=candidates,
+        dropped_unread=len(unread),
+        gaps=gaps,
+        timings_ms=_close(timings, started),
+    )
+
+
+# --- the four buckets ------------------------------------------------------------
+
+
+def _dealer_visits(visit_db, dealer_id: Optional[str], settings, gaps: List[str]) -> List[Any]:
+    """Every recent visit on this account. One indexed lookup, not a scan.
+
+    `dealer_id` is indexed on `dealerhistory`, which is what makes both of the
+    first two buckets one query between them -- the recency ordering and the
+    date-distance ordering are two sorts of the same rows.
+    """
+    if visit_db is None or not dealer_id:
+        return []
+    # Enough rows for both buckets to have somewhere to choose from, without
+    # pulling an account's entire decade. Twelve columns each, so this is bytes
+    # rather than a second query.
+    want = max(
+        int(settings.candidate_same_dealer), int(settings.candidate_nearest_date)
+    ) * 6
+    try:
+        return list(visit_db.site_visits(dealer_id, limit=max(50, want)) or [])
+    except Exception as exc:
+        logger.warning("Could not read the account's visits: %s", exc)
+        gaps.append(
+            "the account's own visits could not be read, so nothing was picked by account "
+            "or by date"
+        )
+        return []
+
+
+def _by_recency(rows: Sequence[Any], limit: int) -> List[Tuple[str, Dict[str, Any]]]:
+    """The account's most recent visits. `site_visits` already orders them."""
+    return _from_visits(rows, limit)
+
+
+def _by_date_distance(
+    rows: Sequence[Any], around: Optional[str], limit: int
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """The account's visits closest in time to this one, either side of it.
+
+    Deliberately scoped to the account. Closest by date across the whole table
+    would be a scan of 3.3 million rows on an unindexed column, and it would come
+    back with strangers' photographs from the same afternoon -- which say nothing
+    about whether this visit happened.
+    """
+    if not around:
+        return []
+    dated = [
+        (abs(_ordinal(_day(getattr(row, "visit_date", None))) - _ordinal(around)), row)
+        for row in rows
+        if _day(getattr(row, "visit_date", None))
+    ]
+    dated.sort(key=lambda pair: pair[0])
+    return _from_visits([row for _distance, row in dated], limit)
+
+
+def _by_place(report, limit: int) -> List[Tuple[str, Dict[str, Any]]]:
+    """The circle, nearest first, out of a ranking that has already been computed.
+
+    Only candidates the corpus has actually read: `indexed` false is a visit
+    inside the circle with no vector, and it is already counted on the report as
+    `not_indexed`. Picking it here would only get it dropped again downstream.
+    """
+    if report is None or not getattr(report, "matches", None):
+        return []
+    inside = [
+        one for one in report.matches
+        if getattr(one, "indexed", False)
+        and not getattr(one, "is_reference", False)
+        and (getattr(getattr(one, "visit", None), "source_url", "") or "").strip()
+    ]
+    inside.sort(key=lambda one: (one.distance_m if one.distance_m is not None else 1e9))
+    picked: List[Tuple[str, Dict[str, Any]]] = []
+    for one in inside[: max(0, limit)]:
+        visit = one.visit
+        picked.append((
+            (visit.source_url or "").strip(),
+            {
+                "image_id": one.image_id or "",
+                "distance_m": one.distance_m,
+                "visit": visit,
+            },
+        ))
+    return picked
+
+
+def _by_match(
+    vector_store, upload_image_id: str, limit: int, gaps: List[str]
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """The closest vectors in the whole corpus, circle or no circle.
+
+    **Not limited to the area.** A photograph reused forty kilometres away is the
+    case the thresholds and the geofence between them cannot see, and it is the
+    one this bucket exists for. One exact scan of the local namespace; no call.
+
+    Keyed by `source_url` off the vector's own metadata, because the id is a
+    content hash and the link is what every other bucket is keyed on.
+    """
+    if vector_store is None or not upload_image_id or limit <= 0:
+        return []
+    reader = getattr(vector_store, "get_vector", None)
+    if reader is None:
+        return []
+    try:
+        vector = reader(upload_image_id)
+    except Exception as exc:
+        logger.warning("Could not read the upload's own vector: %s", exc)
+        vector = None
+    if not vector:
+        gaps.append(
+            "the upload's own vector could not be read, so nothing was picked by similarity"
+        )
+        return []
+    try:
+        # One extra, because the upload finds itself.
+        hits = vector_store.search(vector, top_k=max(1, limit) + 1) or []
+    except Exception as exc:
+        logger.warning("The corpus-wide match search failed: %s", exc)
+        gaps.append("the corpus-wide similarity search failed, so nothing was picked by it")
+        return []
+
+    picked: List[Tuple[str, Dict[str, Any]]] = []
+    for doc_id, score, metadata in hits:
+        if str(doc_id) == upload_image_id:
+            continue
+        link = str((metadata or {}).get("source_url") or "").strip()
+        if not link:
+            continue
+        picked.append((link, {"image_id": str(doc_id), "similarity": score}))
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def _from_visits(rows: Sequence[Any], limit: int) -> List[Tuple[str, Dict[str, Any]]]:
+    """Visit rows as (link, hint) pairs, skipping the ones with no photograph.
+
+    A limit of 0 switches the bucket off and returns nothing. Guarded before the
+    loop rather than inside it: checking after appending would let a bucket
+    somebody deliberately turned off still contribute its first row.
+    """
+    if limit <= 0:
+        return []
+    picked: List[Tuple[str, Dict[str, Any]]] = []
+    for row in rows:
+        link = (getattr(row, "source_url", "") or "").strip()
+        if not link:
+            continue
+        picked.append((link, {"visit": row}))
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def _claim(
+    picks: Dict[str, Dict[str, Any]],
+    bucket: str,
+    found: Iterable[Tuple[str, Dict[str, Any]]],
+) -> None:
+    """Fold one bucket's picks in, keeping the union of labels and of hints.
+
+    A link a second bucket also picked is not a second candidate -- it is one
+    photograph with two reasons to be here, and both reasons are kept.
+    """
+    for link, hint in found:
+        if not link:
+            continue
+        held = picks.setdefault(link, {"buckets": []})
+        if bucket not in held["buckets"]:
+            held["buckets"].append(bucket)
+        for key, value in hint.items():
+            if value is not None and held.get(key) is None:
+                held[key] = value
+
+
+# --- turning picks into candidates -----------------------------------------------
+
+
+def _resolve_ids(url_store, picks: Dict[str, Dict[str, Any]], gaps: List[str]) -> Dict[str, str]:
+    """link -> image_id, for everything picked. One query.
+
+    A pick that already carries an id -- from the circle, or from the match
+    search -- keeps it and is not looked up again.
+    """
+    known = {
+        link: str(hint.get("image_id") or "")
+        for link, hint in picks.items()
+        if hint.get("image_id")
+    }
+    unknown = [link for link in picks if link not in known]
+    if not unknown or url_store is None:
+        return known
+    try:
+        found = url_store.image_ids_for_urls(unknown) or {}
+    except Exception as exc:
+        logger.warning("Could not resolve links to image ids: %s", exc)
+        gaps.append(
+            "the URL log could not be read, so photographs picked out of the visit table "
+            "could not be matched to what the corpus holds"
+        )
+        return known
+    known.update({link: str(value) for link, value in found.items() if value})
+    return known
+
+
+def _assemble(
+    picks: Dict[str, Dict[str, Any]], ids: Dict[str, str], upload: Candidate
+) -> List[Candidate]:
+    """One `Candidate` per surviving pick, in bucket order.
+
+    Ordered by which bucket found it first, so `nearest_match` hits -- the ones a
+    circle could never have produced -- do not get pushed off the end by a busy
+    account's routine visits when `CANDIDATE_MAX` bites.
+    """
+    built: List[Candidate] = []
+    for link, hint in picks.items():
+        visit = hint.get("visit")
+        built.append(
+            Candidate(
+                index=0,
+                source_url=link,
+                image_id=ids.get(link, ""),
+                buckets=list(hint.get("buckets") or []),
+                similarity=hint.get("similarity"),
+                distance_m=hint.get("distance_m"),
+                visit_date=_day(getattr(visit, "visit_date", None)) if visit else None,
+                dealer_id=(getattr(visit, "dealer_id", None) or None) if visit else None,
+                post_user=(getattr(visit, "post_user", None) or None) if visit else None,
+                same_image=bool(upload.image_id) and ids.get(link) == upload.image_id,
+            )
+        )
+    order = {name: position for position, name in enumerate(BUCKETS)}
+    built.sort(key=lambda one: min(
+        (order.get(name, len(BUCKETS)) for name in one.buckets), default=len(BUCKETS)
+    ))
+    return built
+
+
+def _dedup(candidates: Sequence[Candidate], upload: Candidate) -> List[Candidate]:
+    """One row per photograph, not per link.
+
+    Two links onto the same bytes are one photograph, and sending both would put
+    the same questionnaire in front of the model twice at full price. The links
+    are kept on the survivor's `buckets` reasoning by union, and the duplicate
+    itself is not lost: `same_image` against the upload is the finding, and two
+    candidates sharing an id with each other is not one.
+    """
+    seen: Dict[str, Candidate] = {}
+    out: List[Candidate] = []
+    for candidate in candidates:
+        key = candidate.image_id or candidate.source_url
+        held = seen.get(key)
+        if held is None:
+            seen[key] = candidate
+            out.append(candidate)
+            continue
+        for bucket in candidate.buckets:
+            if bucket not in held.buckets:
+                held.buckets.append(bucket)
+        if held.distance_m is None:
+            held.distance_m = candidate.distance_m
+        if held.similarity is None:
+            held.similarity = candidate.similarity
+    return out
+
+
+# --- reading back what was already bought ----------------------------------------
+
+
+def _score(
+    candidates: Sequence[Candidate], upload: Candidate, vector_store, gaps: List[str]
+) -> None:
+    """The cosine for every candidate, from one batch read of stored vectors.
+
+    The same `_cosine` `/compare` uses, so a similarity here and one on the Side
+    by side screen are the same number on the same scale. A candidate the match
+    bucket already scored keeps that score; the rest are computed here.
+
+    Nothing is embedded. Every vector involved was paid for at ingestion.
+    """
+    wanted = [one for one in candidates if one.similarity is None and one.image_id]
+    if not wanted or vector_store is None or not upload.image_id:
+        return
+    reader = getattr(vector_store, "get_vectors", None)
+    if reader is None:
+        return
+    try:
+        vectors = reader([upload.image_id, *{one.image_id for one in wanted}]) or {}
+    except Exception as exc:
+        logger.warning("Could not read the stored vectors: %s", exc)
+        gaps.append("the stored vectors could not be read, so the pair similarities are missing")
+        return
+    reference = vectors.get(upload.image_id)
+    if not reference:
+        gaps.append(
+            "the upload's own vector is not in the local mirror, so the similarities below "
+            "could not be computed"
+        )
+        return
+    for candidate in wanted:
+        held = vectors.get(candidate.image_id)
+        if held:
+            candidate.similarity = _cosine(reference, held)
+
+
+def _attach_visits(
+    candidates: Sequence[Candidate],
+    upload: Candidate,
+    visit_db,
+    latitude: Optional[float],
+    longitude: Optional[float],
+    gaps: List[str],
+) -> None:
+    """The match numbers off the visit rows: metres, days, same account, same user.
+
+    One call to the cached `details_for_urls`, and only for the candidates the
+    buckets did not already carry a row for -- the account's own visits arrive
+    with theirs attached.
+    """
+    if visit_db is None:
+        gaps.append(
+            "the visit table could not be read, so how far apart and how long apart these "
+            "photographs were taken is not known"
+        )
+        return
+    missing = [one.source_url for one in candidates if one.visit_date is None]
+    details: Dict[str, Any] = {}
+    if missing:
+        try:
+            details = visit_db.details_for_urls(missing) or {}
+        except Exception as exc:
+            logger.warning("Could not read the candidates' visit rows: %s", exc)
+            gaps.append("some candidates' visit rows could not be read")
+
+    for candidate in candidates:
+        detail = details.get(candidate.source_url)
+        if detail is not None:
+            candidate.visit_date = candidate.visit_date or _day(detail.visit_date)
+            candidate.dealer_id = candidate.dealer_id or (detail.dealer_id or None)
+            candidate.post_user = candidate.post_user or (detail.post_user or None)
+        candidate.days_apart = _days_between(upload.visit_date, candidate.visit_date)
+        candidate.same_dealer = _same(upload.dealer_id, candidate.dealer_id)
+        candidate.same_user = _same(upload.post_user, candidate.post_user)
+        if candidate.distance_m is None and latitude is not None and longitude is not None:
+            fix = _fix(detail)
+            if fix is not None:
+                candidate.distance_m = round(
+                    haversine_m(float(latitude), float(longitude), fix[0], fix[1]), 1
+                )
+
+
+def _attach_scenes(
+    candidates: Sequence[Candidate], upload: Candidate, scene_store, gaps: List[str]
+) -> None:
+    """All fifty-five fields, for the upload and every candidate, in one query.
+
+    The whole questionnaire and not a subset. It is the evidence -- the only
+    evidence, now that the pictures are not sent -- and choosing here which of its
+    answers matter would be this module deciding the verdict in advance.
+    """
+    if scene_store is None:
+        gaps.append("the scene table could not be read, so no questionnaire is in front of the model")
+        return
+    ids = [one.image_id for one in candidates if one.image_id]
+    if upload.image_id:
+        ids.append(upload.image_id)
+    if not ids:
+        return
+    try:
+        rows = scene_store.get_many(ids) or {}
+    except Exception as exc:
+        logger.warning("Could not read the stored questionnaires: %s", exc)
+        gaps.append("the stored questionnaires could not be read")
+        return
+
+    from app.core.image_fields import MODEL_FIELDS
+
+    def _fields(image_id: str) -> Dict[str, Any]:
+        row = rows.get(image_id)
+        if not row:
+            return {}
+        # Only the names the row actually carries. A row written before a field
+        # existed must read as silent on it, never as answered null.
+        return {name: row[name] for name in MODEL_FIELDS if name in row}
+
+    upload.fields = _fields(upload.image_id)
+    if not upload.fields:
+        gaps.append(
+            "the upload's own questionnaire is not on file, so the judgement below rests on "
+            "the similarities and the candidates' readings alone"
+        )
+    for candidate in candidates:
+        candidate.fields = _fields(candidate.image_id)
+
+
+# --- small helpers ---------------------------------------------------------------
+
+
+def _same(left: Optional[str], right: Optional[str]) -> Optional[bool]:
+    """Three-state. `unknown` is not `no`, and the difference is a finding."""
+    if not left or not right:
+        return None
+    return str(left).strip() == str(right).strip()
+
+
+def _fix(detail) -> Optional[Tuple[float, float]]:
+    if detail is None or not getattr(detail, "has_fix", False):
+        return None
+    try:
+        return float(detail.latitude), float(detail.longitude)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ordinal(day: Optional[str]) -> int:
+    from datetime import datetime
+
+    if not day:
+        return 0
+    try:
+        return datetime.strptime(day, "%Y-%m-%d").toordinal()
+    except ValueError:
+        return 0
+
+
+def _ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000.0, 2)
+
+
+def _close(timings: Dict[str, float], started: float) -> Dict[str, float]:
+    timings["total"] = _ms(started)
+    return timings
+
+
+def _visit_db(gaps: List[str]):
+    try:
+        from app.core.visit_db import get_visit_db
+
+        return get_visit_db()
+    except Exception as exc:
+        logger.warning("No visit database: %s", exc)
+        gaps.append("the visit table is not reachable from this install")
+        return None
+
+
+def _store(which: str, gaps: List[str]):
+    try:
+        if which == "url":
+            from app.core.url_record import get_url_record_store
+
+            return get_url_record_store()
+        if which == "scene":
+            from app.core.scene_record import get_scene_record_store
+
+            return get_scene_record_store()
+        from app.core.dealer_area import _vector_store
+
+        return _vector_store()
+    except Exception as exc:
+        logger.warning("Could not open the %s store: %s", which, exc)
+        gaps.append(f"the {which} store could not be opened")
+        return None

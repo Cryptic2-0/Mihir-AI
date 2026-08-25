@@ -2,9 +2,9 @@
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
-from app.api.v1.links import image_url, image_url_if_stored
+from app.api.v1.links import viewable_url
 from app.config import get_settings
 from app.core.costing import Usage
 from app.core.costing import IMAGE_EMBED_TOKENS
@@ -32,11 +32,9 @@ def _parse_filter(raw: str) -> Optional[dict]:
 
 @router.post("", response_model=MatchResponse, status_code=status.HTTP_200_OK, tags=["2. Matching"])
 async def match_image(
-    request: Request,
     file: UploadFile = File(..., description="The image to look for"),
     alternatives: int = Form(0, ge=0, le=20, description="How many runner-up matches to include"),
     filter_metadata: str = Form("{}", description="Optional JSON metadata filter"),
-    store_query: bool = Form(True, description="Persist the uploaded image so it gets a durable link"),
     index_query: bool = Form(False, description="Also add the uploaded image to the searchable index"),
     compare_scene: Optional[bool] = Form(
         None,
@@ -61,9 +59,10 @@ async def match_image(
     combined_score` is the blended figure the list is ordered by. `ranked_by`
     says which of the two did the ordering.
 
-    `store_query` and `index_query` are the caller's call: by default the
-    upload is saved (so its link resolves) but is *not* indexed, which keeps
-    repeated searching from growing the corpus or matching itself.
+    The upload itself is not kept. `index_query` is the only thing that leaves
+    a trace, and it is off by default, which keeps repeated searching from
+    growing the corpus or matching itself. `uploaded_image.url` is therefore
+    null unless the upload was indexed and carries a source URL of its own.
 
     A copy of the upload already sitting in the corpus is returned like any
     other hit, scoring 1.0 -- that a submitted picture is already on file is
@@ -84,7 +83,6 @@ async def match_image(
     uploaded = await service.persist_query_image(
         image_bytes=image_bytes,
         mime_type=file.content_type,
-        store_file=store_query,
         index_vector=index_query,
     )
     # Whatever indexing the upload already spent, plus the query embed below.
@@ -110,31 +108,29 @@ async def match_image(
             query_scene, probe_usage = await service.analyse(image_bytes, file.content_type)
             usage = usage + probe_usage
         if query_scene is not None and hits:
-            compared, compare_usage = await service.compare_to_scene(query_scene, hits)
-            usage = usage + compare_usage
+            # No usage to add: the comparison is the structured fields, read off
+            # records already in hand, and costs no model call.
+            compared = await service.compare_to_scene(query_scene, hits)
             hits = [item for item, _ in compared]
             comparisons = {item.image_id: comparison for item, comparison in compared}
             ranked_by = "combined"
 
-    async def to_ref(hit) -> MatchedImageRef:
-        stored = await service.file_exists(hit.image_id)
+    def to_ref(hit) -> MatchedImageRef:
         comparison = comparisons.get(hit.image_id)
         return MatchedImageRef(
             image_id=hit.image_id,
-            url=image_url_if_stored(request, hit.image_id, stored),
+            url=viewable_url(hit.metadata),
             score=hit.score,
             metadata=hit.metadata,
             scene=hit.scene,
             comparison=SceneComparison(**comparison.to_dict()) if comparison else None,
         )
 
-    refs = [await to_ref(hit) for hit in hits]
+    refs = [to_ref(hit) for hit in hits]
 
     return MatchResponse(
         uploaded_image=UploadedImageRef(
             image_id=uploaded.image_id,
-            url=image_url(request, uploaded.image_id) if uploaded.stored else None,
-            stored=uploaded.stored,
             indexed=uploaded.indexed,
         ),
         match=refs[0] if refs else None,

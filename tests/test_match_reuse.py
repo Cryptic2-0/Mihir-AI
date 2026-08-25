@@ -249,15 +249,21 @@ def test_a_link_already_in_the_corpus_finds_itself_and_says_so(
     ).json()
 
     assert body["self_match"] is True
-    # Nothing was dropped or re-ranked: the 1.0000 hit is still rank 0.
-    assert body["primary_match_found"] is True
+    # Nothing was dropped or re-ranked -- the 1.0000 hit is still in the list and
+    # still marked -- but it does not satisfy the threshold. "Already submitted"
+    # has to mean a different picture, and the runner-up here is well below the
+    # bar, so the honest answer is that nothing was found.
+    assert body["primary_match_found"] is False
+    assert body["primary_match"] is None
     assert body["best_score"] == pytest.approx(1.0, abs=1e-6)
-    assert body["primary_match"]["same_url"] is True
     assert "found itself" in body["message"]
-    # And the closest OTHER image is there, not marked, and is the real answer.
-    assert body["alternatives"], "a self-match must still show what else it resembles"
-    assert body["alternatives"][0]["same_url"] is False
-    assert body["alternatives"][0]["score"] < 1.0
+    # The self-hit and the closest OTHER image are both listed, and only one of
+    # them is marked.
+    everything = body["alternatives"]
+    assert [c for c in everything if c["same_url"]], "the self-hit is still reported"
+    others = [c for c in everything if not c["same_url"]]
+    assert others, "a self-match must still show what else it resembles"
+    assert max(c["score"] for c in others) < 1.0
 
 
 def test_only_a_near_identical_hit_can_be_a_self_match(
@@ -327,7 +333,8 @@ def test_a_recorded_self_match_is_labelled_when_it_is_read_back(
     second = client.post(MATCH, data={"url": SAMPLE_URL}).json()
     if second["from_record"]:
         assert second["self_match"] is True
-        assert second["primary_match"]["same_url"] is True
+        # Read back off the stored `candidate_url`, at whatever rank it sits.
+        assert any(c["same_url"] for c in second["alternatives"])
     else:
         # Held to the no-match standard on purpose -- see `_reusable`: a self-match
         # is not a finding, and what the picture else resembles changes as the

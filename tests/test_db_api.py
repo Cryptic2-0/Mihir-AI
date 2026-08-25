@@ -244,13 +244,11 @@ def test_reset_without_the_confirmation_is_refused(client, visit_db, all_links_s
     assert "DELETE" in response.json()["detail"]
 
 
-def test_reset_empties_both_namespaces_before_the_run(
-    client, visit_db, all_links_served, fake_store, fake_scene_store, monkeypatch
+def test_reset_empties_the_namespace_before_the_run(
+    client, visit_db, all_links_served, fake_store, monkeypatch
 ):
     fake_store.upsert(ids=["stale"], embeddings=[[0.1] * 8], metadatas=[{}])
-    fake_scene_store.upsert(ids=["stale::scene"], embeddings=[[0.1] * 8], metadatas=[{}])
     monkeypatch.setattr("app.core.vector_store.get_vector_store", lambda: fake_store)
-    monkeypatch.setattr("app.core.vector_store.get_scene_vector_store", lambda: fake_scene_store)
 
     body = client.post(DB_INGEST, data={"limit": 2, "max_cost": "0", "reset": "true",
                                         "reset_confirm": "DELETE"}).json()
@@ -291,12 +289,22 @@ def test_index_query_adds_the_query_after_the_search(client, fake_fetch, fake_st
 
 
 def test_an_indexed_query_is_found_by_the_next_match(client, fake_fetch, fake_store):
+    """It comes back at 1.0 -- and as the image itself, not as a duplicate.
+
+    The second check is the SAME LINK, so what it finds is its own copy. It is
+    reported (`self_match`, and the candidate carries `same_url`) and it is not
+    a finding: the threshold is applied to the best score among candidates that
+    are not this link's own copy, and here there are none.
+    """
     fake_fetch.served[url(1)] = make_image(colour=(7, 8, 9))
     first = client.post(MATCH, data={"url": url(1), "index_query": "true"}).json()
 
-    second = client.post(MATCH, data={"url": url(1)}).json()
-    assert second["primary_match"]["image_id"] == first["query"]["image_id"]
-    assert second["primary_match"]["score"] == pytest.approx(1.0, abs=1e-6)
+    second = client.post(MATCH, data={"url": url(1), "reuse_recorded": "false"}).json()
+    assert second["best_score"] == pytest.approx(1.0, abs=1e-6)
+    assert second["self_match"] is True
+    assert second["primary_match"] is None
+    hit = next(c for c in second["alternatives"] if c["same_url"])
+    assert hit["image_id"] == first["query"]["image_id"]
 
 
 # --- the corpus ---------------------------------------------------------------
@@ -311,7 +319,11 @@ def test_corpus_is_empty_before_anything_is_ingested(client):
     assert body["field_count"] > 0
 
 
-def test_corpus_counts_subjects_and_splits_the_bill(client, visit_db, all_links_served):
+def test_corpus_counts_subjects_and_splits_the_bill(
+    client, visit_db, all_links_served, scene_records
+):
+    # `scene_records` for the skip: the corpus view is a read of `image_scenes`
+    # joined to `image_urls`, and without a record database it is empty.
     client.post(DB_INGEST, data={"limit": 4, "max_cost": "0"})
     body = client.get(CORPUS).json()
 
@@ -322,8 +334,7 @@ def test_corpus_counts_subjects_and_splits_the_bill(client, visit_db, all_links_
 
     keys = [line["key"] for line in body["cost_mix"]]
     assert set(keys) == {
-        "vision_output_tokens", "vision_input_tokens",
-        "image_embed_tokens", "scene_embed_tokens",
+        "vision_output_tokens", "vision_input_tokens", "image_embed_tokens",
     }
     # Largest line first, and the shares account for the whole bill.
     shares = [line["share"] for line in body["cost_mix"]]
