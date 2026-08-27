@@ -281,7 +281,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
       } else if (dryRun) {
         setOutcome({
           dry_run: true,
-          message: `One image would be checked at about ${usd(perImage || 0, 6)}. Nothing was fetched.`,
+          message: `One image would be checked at about ${usd(perImage || 0, 6)}. Nothing fetched.`,
         });
       } else {
         const body = await runMatch(baseUrl, {
@@ -373,8 +373,8 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
             {mode === "all" ? (
               <>
                 <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                  Reads <code className="font-mono">dealerhistory.selfieimage_s3</code> from the
-                  visits DB, newest first, and checks each link against the corpus.{" "}
+                  Reads <code className="font-mono">dealerhistory.selfieimage_s3</code>, newest
+                  first, and checks each link against the corpus.{" "}
                   <strong className="font-semibold text-foreground">Nothing is indexed.</strong>
                 </p>
 
@@ -462,7 +462,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
           <Section title="What counts as a duplicate">
             <Field
               label="Possible-duplicate threshold"
-              hint="A link whose closest candidate scores at or above this is reported as already in the corpus. Sent as `threshold`, so it is also the bar written to the match log."
+              hint="A link whose closest score is at or above this counts as already in the corpus. Sent as `threshold` — the same bar written to the match log."
             >
               <Slider value={threshold} onChange={setThreshold} min={0} max={1} step={0.01} />
             </Field>
@@ -478,13 +478,13 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
 
             <Toggle
               label="Save each image to the corpus after checking it"
-              note="index · checked first, then written to Pinecone — so it can never be its own match. This is what makes the check cumulative; without it the corpus stays empty and every window comes back clean. Reads each image twice, so it doubles the cost."
+              note="index · checked first, then written to Pinecone — so it can't be its own match. Without it the corpus never grows. Doubles the cost: each image is read twice."
               checked={indexAfter}
               onChange={setIndexAfter}
             />
             <Toggle
               label="Ignore links already checked or ingested"
-              note="skip_seen · the same URL is the same picture; a repeat costs nothing and is reported as skipped"
+              note="skip_seen · a repeat URL costs nothing and is reported as skipped"
               checked={skipSeen}
               onChange={setSkipSeen}
             />
@@ -530,17 +530,17 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
             <span className="text-[11px] text-muted-foreground leading-relaxed">
               {perImage
                 ? `${count(batchSize)} check${batchSize === 1 ? "" : "s"} × ${usd(perImage, 6)} measured` +
-                  (compareScene ? " · the scene comparison is most of it" : " · vector only, no vision call")
+                  (compareScene ? " · scene comparison is most of it" : " · vector only, no vision call")
                 : "Connect to the API to price this run."}
-              {skipSeen && " · links already seen are skipped before anything is spent"}
+              {skipSeen && " · seen links are skipped before anything is spent"}
               {overCeiling &&
-                ` · worst case ${usd(window_.worst_case_cost_usd)} is over the $${Number(maxCost).toFixed(2)} ceiling, so the run will stop early`}
+                ` · worst case ${usd(window_.worst_case_cost_usd)} exceeds the $${Number(maxCost).toFixed(2)} ceiling — the run stops early`}
             </span>
             <PrimaryButton
               onClick={run}
               busy={running}
               disabled={!live || (mode === "single" && !singleUrl.trim())}
-              title={live ? undefined : "No API is answering at this address"}
+              title={live ? undefined : "No API at this address"}
             >
               {buttonLabel}
             </PrimaryButton>
@@ -588,26 +588,25 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
               </strong>{" "}
               at or above the {Number(outcome.threshold ?? threshold).toFixed(2)} bar
               {batchDuplicates > 0
-                ? ` — ${count(outcome.total_in_corpus ?? 0)} against the corpus, ${count(batchDuplicates)} against another link in this same window`
+                ? ` — ${count(outcome.total_in_corpus ?? 0)} against the corpus, ${count(batchDuplicates)} against another link in this window`
                 : ""}
-              . Similarity is reported, not judged — open a row to see what it was compared
-              against.
+              . Similarity is reported, not judged — open a row to see the comparison.
             </Notice>
           )}
 
           {outcome && outcome.batch_compared === false && (
             <Notice tone="warn">
-              The images in this run were <strong className="font-semibold">not</strong> compared
-              against each other — the run is larger than <code className="font-mono">BATCH_COMPARE_MAX</code>.
-              A photograph submitted twice inside this window would not have been found. Lower the
-              limit, or raise the ceiling.
+              Images in this run were <strong className="font-semibold">not</strong> compared
+              against each other — over <code className="font-mono">BATCH_COMPARE_MAX</code>.
+              A photo submitted twice in this window wouldn't be found. Lower the limit, or raise
+              the ceiling.
             </Notice>
           )}
 
           {outcome?.stopped_early && (
             <Notice tone="warn">
-              The ${Number(maxCost).toFixed(2)} ceiling ended this run with{" "}
-              {count(outcome.skipped)} link(s) unattempted. Nothing beyond it was downloaded.
+              The ${Number(maxCost).toFixed(2)} ceiling stopped this run —{" "}
+              {count(outcome.skipped)} link(s) unattempted, nothing beyond downloaded.
             </Notice>
           )}
 
@@ -625,7 +624,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                 <GhostButton
                   active={flaggedOnly}
                   onClick={() => setFlaggedOnly((on) => !on)}
-                  title="Only links the corpus already holds"
+                  title="Links already in the corpus"
                 >
                   Flagged only
                 </GhostButton>
@@ -651,18 +650,18 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
               rowKey={(row, index) => `${row.source_url || index}`}
               maxHeight="46vh"
               emptyMessage={
-                live ? "Nothing has been checked yet." : "No API is answering at this address."
+                live ? "Nothing has been checked yet." : "No API at this address."
               }
             />
             {/* Every clause is a ternary rather than a `&&`: `{0 && "…"}` renders a
                 literal 0 in JSX, and half of these test a count. */}
             <div className="px-6 py-3.5 border-t border-divider text-[11px] text-muted-foreground leading-relaxed">
-              Click a row to see what it was compared against, below.
+              Click a row to see its comparison, below.
               {outcome?.match_ids?.length
-                ? ` This run wrote ${count(outcome.match_ids.length)} check(s) to the match log; Fraud results reads them back.`
+                ? ` Wrote ${count(outcome.match_ids.length)} check(s) to the match log — Fraud results reads them back.`
                 : ""}
               {rows.some((row) => row.status === "skipped")
-                ? " A skipped row was never fetched — the same URL had already been seen."
+                ? " A skipped row was never fetched — URL already seen."
                 : ""}
               {outcome?.window
                 ? ` Window: ${outcome.window.date_from || "any"} to ${outcome.window.date_to || "any"}.`
@@ -685,7 +684,7 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
                   <span className="text-xs text-muted-foreground">
                     {selected.candidates?.length
                       ? `${count(selected.candidates.length)} closest, nearest first`
-                      : "no candidates — the corpus held nothing to compare"}
+                      : "no candidates — corpus held nothing to compare"}
                   </span>
                 </div>
               }
@@ -718,8 +717,8 @@ export default function IngestCheckPage({ baseUrl, live, onChanged, onCheckRun, 
 
                 {(selected.candidates || []).length === 0 && (
                   <span className="self-center text-xs text-muted-foreground">
-                    Nothing to compare against yet — the corpus is empty. Once this run has
-                    indexed these images, later windows will have something to match.
+                    Corpus is empty — nothing to compare yet. Once this run indexes these images,
+                    later windows will have matches.
                   </span>
                 )}
 

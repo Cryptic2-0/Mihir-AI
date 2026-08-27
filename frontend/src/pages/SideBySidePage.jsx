@@ -52,6 +52,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  ApprovalButtons,
   Badge,
   Chip,
   Field,
@@ -71,7 +72,7 @@ import DataTable, { nextSort } from "../components/DataTable.jsx";
 import DealerPicker from "../components/DealerPicker.jsx";
 import FieldPicker from "../components/FieldPicker.jsx";
 import JudgementPanel from "../components/JudgementPanel.jsx";
-import { runAreaSearch, runCompare } from "../api.js";
+import { clearApproval, runAreaSearch, runCompare, setApproval } from "../api.js";
 import {
   AREA_ALL_COLUMNS,
   AREA_DEFAULT_COLUMNS,
@@ -211,7 +212,7 @@ function Slot({ match, place, onClear }) {
           style={{ aspectRatio: "3/4", maxHeight: "420px" }}
         >
           <span className="text-xs text-muted-foreground leading-relaxed">
-            Press a photograph in the table below and it appears here.
+            Pick a photo below to place it here.
           </span>
         </div>
       )}
@@ -255,6 +256,9 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
   // Whether to ask the model. On by default because the model verdict IS the
   // feature; off is the cheap escape hatch, not the normal path.
   const [ask, setAsk] = useState(true);
+  // Mid tick-or-cross. Its own flag rather than reusing `busy`: pressing
+  // approve must not look like the pair is being re-judged.
+  const [deciding, setDeciding] = useState(false);
 
   const pair = picked.map((one) => one.source_url).join("|");
   // A new pair is a new question, so last pair's verdict must not sit under it.
@@ -285,6 +289,49 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
     }
   }
 
+  // Patches just the three approval fields onto the standing answer, in place
+  // -- the same rule `VerdictPage.applyApproval` follows, and for the same
+  // reason: the server's reply is a fresh `ComparisonVerdict`, and everything
+  // else on it already matches what is on screen.
+  function applyApproval(patch) {
+    setAnswer((current) =>
+      current && {
+        ...current,
+        approved: patch.approved ?? null,
+        approved_by: patch.approved_by ?? null,
+        approved_at: patch.approved_at ?? null,
+      },
+    );
+  }
+
+  async function decide(approved) {
+    if (deciding || !answer?.comparison_id) return;
+    setDeciding(true);
+    setError("");
+    try {
+      const updated = await setApproval(baseUrl, answer.comparison_id, approved);
+      applyApproval(updated);
+    } catch (exc) {
+      setError(exc.message);
+    } finally {
+      setDeciding(false);
+    }
+  }
+
+  async function clearDecision() {
+    if (deciding || !answer?.comparison_id) return;
+    setDeciding(true);
+    setError("");
+    try {
+      await clearApproval(baseUrl, answer.comparison_id);
+      applyApproval({ approved: null, approved_by: null, approved_at: null });
+    } catch (exc) {
+      setError(exc.message);
+    } finally {
+      setDeciding(false);
+    }
+  }
+
   if (picked.length < 2) return null;
 
   const judged = answer?.decided_by === "judgement";
@@ -303,10 +350,9 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
       >
         {!answer && (
           <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-            The percentages above are how much each picture looks like the dealer's own
-            photograph — not like each other. This compares the two in the bar directly,
-            asks the model to decide what that means, and writes the answer down, so it is
-            still there tomorrow and on the <strong>Verdict</strong> screen.
+            The percentages above compare each photo to the dealer's reference photo, not
+            to each other. This compares the two directly, asks the model to decide, and
+            saves the answer to the <strong>Verdict</strong> screen.
           </p>
         )}
 
@@ -326,6 +372,30 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
                 <Chip label="kept">not saved</Chip>
               )}
             </div>
+
+            {/* A person's own tick or cross, apart from the model's verdict
+                above -- see `ApprovalButtons`. Only offered once the pair is
+                actually kept: approving a row nothing was saved for has
+                nothing to attach itself to. */}
+            {answer.saved && (
+              <div className="flex items-center gap-2.5">
+                <ApprovalButtons
+                  value={answer.approved}
+                  busy={deciding}
+                  onApprove={() => decide(true)}
+                  onDisapprove={() => decide(false)}
+                  onClear={clearDecision}
+                />
+                <span className="text-xs text-muted-foreground">
+                  {answer.approved === true
+                    ? `Approved${answer.approved_by ? ` by ${answer.approved_by}` : ""}`
+                    : answer.approved === false
+                      ? `Disapproved${answer.approved_by ? ` by ${answer.approved_by}` : ""}`
+                      : "Not decided yet"}
+                </span>
+              </div>
+            )}
+
             <p className="m-0 text-xs text-muted-foreground leading-relaxed">{answer.message}</p>
             <div className="flex flex-wrap gap-1.5">
               {answer.days_apart !== null && answer.days_apart !== undefined && (
@@ -347,8 +417,8 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
             )}
             {!answer.saved && (
               <Notice tone="warn">
-                The answer stands, but nothing was written down — there is no record database
-                configured, so it will not appear on the Verdict screen.
+                Answer stands, but wasn't saved — no record database configured, so it won't
+                appear on the Verdict screen.
               </Notice>
             )}
           </>
@@ -356,7 +426,7 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
 
         <Field
           label="Anything to add"
-          hint="Your own words about this pair. Kept with the verdict and shown on the Verdict screen."
+          hint="Kept with the verdict and shown on the Verdict screen."
         >
           <input
             value={note}
@@ -370,11 +440,10 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
             real control with the price on it and not a line of small print. */}
         <Toggle
           label="Ask the model to decide"
-          note="One call over both photographs and everything we hold about them — the two
-                questionnaires, both visit rows, the account, and the nearest few other
-                photographs. It answers the construction stage, the floor, the safety and
-                activity readings and whether this looks fraudulent, and costs about a fifth
-                of a cent. Turn it off and the three fixed thresholds decide, for nothing."
+          note="One call over both photos, both questionnaires, both visit rows, the account,
+                and the nearest few other photos. Answers construction stage, floor, safety
+                and activity readings, and fraud likelihood. Costs about $0.002. Off: the
+                three fixed thresholds decide, for free."
           checked={ask}
           onChange={setAsk}
         />
@@ -392,10 +461,9 @@ function Decide({ baseUrl, live, picked, dealerId, onSaved }) {
         </PrimaryButton>
         {error && <Notice tone="bad">{error}</Notice>}
         <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-          One row per pair: recording the same two again replaces the last answer rather than
-          adding a second one, whichever way round they are in the bar. Pressing it again is
-          worth it when the corpus has grown — the pictures have not changed, but what is
-          filed near them has.
+          One row per pair, regardless of order — recording the same two again replaces the
+          last answer. Worth re-running as the corpus grows: the photos don't change, but
+          what's filed near them does.
         </p>
       </Section>
 
@@ -626,7 +694,7 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
               togglePick(match);
             }}
             aria-pressed={on}
-            title={on ? "Take it out of the comparison" : "Put it side by side"}
+            title={on ? "Remove from comparison" : "Add to comparison"}
             className={`flex items-center gap-2 p-1 rounded-md border cursor-pointer transition-colors ${
               on ? "border-primary bg-primary/10" : "border-border bg-card hover:bg-muted"
             }`}
@@ -656,9 +724,8 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(320px,360px)_minmax(0,1fr)] gap-6 items-start">
         <Section title="Which dealer, and how far">
           <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-            The visit photographs taken near this dealer, ranked against the dealer's own
-            latest one. Looking costs nothing. If there are photographs here we have not
-            added yet, this says how many and waits.
+            Visit photos near this dealer, ranked against the dealer's own latest photo.
+            Free to view. Shows how many haven't been added yet and waits for confirmation.
           </p>
 
           {/* Pick the dealer by what it is, for the reviewer who is working
@@ -673,9 +740,9 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
             labels={{
               type: "Kind of dealer",
               typeHint:
-                "What the dealer is — a dealer, a mason, an IHB owner. The counts are everyone of that kind; only the ones with photographs to look at are offered below.",
+                "Dealer, mason, or IHB owner. Counts include everyone of that kind; only those with photos are offered below.",
               find: "Search for one",
-              findHint: "The start of the dealer number. Nothing else — not the code, not the name.",
+              findHint: "Start of the dealer number only — not the code or name.",
               dealer: "Pick the dealer",
             }}
           />
@@ -722,7 +789,7 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
 
           <Field
             label="Show me the"
-            hint="This decides which photographs come back, not just how they are stacked — the nearest twenty and the twenty most alike are different pictures. Changing it looks again; nothing is added and nothing is paid for twice."
+            hint="Changes which photos come back, not just their order — nearest 20 and most-alike 20 are different sets. Re-runs the search for free."
           >
             <Segmented
               options={ORDERS}
@@ -740,7 +807,7 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
             {running && !adding ? "Looking…" : "Show the photos"}
           </PrimaryButton>
           {running && <Progress value={progress} />}
-          {!live && <Notice tone="warn">Nothing is answering, so there is nothing to show.</Notice>}
+          {!live && <Notice tone="warn">Not connected — nothing to show.</Notice>}
           {error && <Notice tone="bad">{error}</Notice>}
         </Section>
 
@@ -748,8 +815,8 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
           {!result && !error && (
             <Section title="Nothing yet">
               <p className="m-0 text-xs text-muted-foreground">
-                Type a dealer number and press <strong>Show the photos</strong>. What was taken
-                near that dealer appears here, and any two of them can be put side by side.
+                Enter a dealer number and press <strong>Show the photos</strong>. Photos near
+                that dealer appear here — pick any two to compare.
               </p>
             </Section>
           )}
@@ -796,8 +863,8 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
                       />
                     </div>
                     <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                      This dealer's own latest photograph. Every percentage below is how much
-                      that photograph and this one look alike.
+                      This dealer's latest photo. Every percentage below measures how closely
+                      a match resembles it.
                     </p>
                   </div>
                 </Section>
@@ -810,20 +877,19 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
               {planned && (
                 <Section title={`Add the other ${count(result.need_embed)}?`}>
                   <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                    {count(result.need_embed)} photograph(s) near this dealer have never been
-                    added, so they are not in the table below and nothing can be compared
-                    against them. Adding them costs about{" "}
+                    {count(result.need_embed)} photograph(s) near this dealer haven't been
+                    added, so they're not in the table and can't be compared yet. Adding them
+                    costs about{" "}
                     <strong className="font-semibold text-foreground">
                       {usd(result.estimated_cost_usd)}
                     </strong>{" "}
-                    in all, and they stay added — this is paid once, not once per look.
-                    Nothing has been spent yet.
+                    total, paid once — nothing spent yet.
                   </p>
 
                   <div className="flex flex-wrap gap-2">
                     <Field
                       label="How many at once"
-                      hint="Each photograph is a download before it is anything else, so several at a time finishes far sooner. Eight is the most; past a handful the queue only moves indoors."
+                      hint="Each photo downloads before anything else, so running several at once finishes sooner. Max 8; returns diminish past a handful."
                     >
                       <input
                         type="number"
@@ -836,7 +902,7 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
                     </Field>
                     <Field
                       label="Stop after (dollars)"
-                      hint="A ceiling, claimed for each photograph before it is started. The run stops at the one it cannot afford and says how many were left; 0 means no ceiling."
+                      hint="Reserved per photo before it starts. Run stops at the first unaffordable one and reports how many are left; 0 means no ceiling."
                     >
                       <input
                         type="number"
@@ -851,19 +917,19 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
 
                   {throttled && (
                     <Notice tone="warn">
-                      A ceiling has to hold room for all {count(atOnce)} at once, and{" "}
-                      {usd(maxCost, 2)} does not — so this run would finish{" "}
-                      <strong>fewer</strong> photographs than doing them one at a time. Raise it
-                      to at least {usd(ceilingFloor, 2)}, or lower how many at once.
+                      A ceiling must cover all {count(atOnce)} lanes at once; {usd(maxCost, 2)}{" "}
+                      doesn't — this run would finish <strong>fewer</strong> photos than one at
+                      a time. Raise it to at least {usd(ceilingFloor, 2)}, or lower how many at
+                      once.
                     </Notice>
                   )}
 
                   {result.need_embed > 500 && (
                     <Notice tone="warn">
-                      There is a daily allowance of about 1,000 readings and each photograph
-                      takes two, so {count(result.need_embed)} of them needs about{" "}
-                      {count(result.need_embed * 2)} — more than one day's worth. The run will
-                      stop when the allowance does. Use a smaller circle, or finish it tomorrow.
+                      Daily allowance is about 1,000 readings; each photo takes two, so{" "}
+                      {count(result.need_embed)} needs about {count(result.need_embed * 2)} —
+                      over a day's worth. The run stops when the allowance does. Use a smaller
+                      circle, or finish tomorrow.
                     </Notice>
                   )}
 
@@ -877,9 +943,8 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
                       : `Add all ${count(result.need_embed)}`}
                   </PrimaryButton>
                   <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                    Newest first, {count(atOnce)} at a time. A run stopped by the ceiling has
-                    added the first of them, and pressing <strong>Show the photos</strong> again
-                    carries on from where it stopped.
+                    Newest first, {count(atOnce)} at a time. If the ceiling stops the run, press{" "}
+                    <strong>Show the photos</strong> again to continue from where it left off.
                   </p>
                 </Section>
               )}
@@ -909,10 +974,10 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
                   {result.embed_skipped > 0 && (
                     <Notice tone="warn">
                       The {usd(maxCost, 2)} ceiling stopped the run with{" "}
-                      {count(result.embed_skipped)} photograph(s) untouched. It claims each one's
-                      worst case before starting it, so it admits fewer than dividing by the
-                      estimate suggests. Raise it, or press <strong>Show the photos</strong>{" "}
-                      again to carry on — what was added is kept and is not paid for twice.
+                      {count(result.embed_skipped)} photograph(s) untouched — it reserves each
+                      one's worst case up front, so it admits fewer than a simple estimate
+                      suggests. Raise it, or press <strong>Show the photos</strong> again to
+                      continue; what's already added won't be billed twice.
                     </Notice>
                   )}
                 </Section>
@@ -920,8 +985,8 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
 
               {!planned && result.not_indexed > 0 && (
                 <Notice tone="warn">
-                  {count(result.not_indexed)} photograph(s) near this dealer have not been added,
-                  so they are not in the table below.
+                  {count(result.not_indexed)} photograph(s) near this dealer haven't been added,
+                  so they're not in the table below.
                 </Notice>
               )}
             </>
@@ -1012,16 +1077,14 @@ export default function SideBySidePage({ baseUrl, live, onChanged }) {
               onSort={(key) => setSort((current) => nextSort(current, key))}
               rowKey={(row, index) => `${row.source_url}-${index}`}
               maxHeight="70vh"
-              emptyMessage="Nothing near this dealer has been added yet, so there is nothing to compare. The panel above says how many there are and what adding them costs."
+              emptyMessage="Nothing near this dealer has been added yet. See the panel above for count and cost."
             />
 
             <div className="px-6 py-3.5 border-t border-divider text-[11px] text-muted-foreground leading-relaxed">
-              Everything past the visit columns is what the vision model read off the
-              photograph when it was added — the subject, the materials, the signboard, the
-              people, and the signs that a picture was photographed off a screen. A null is
-              an em dash, never a blank: a field with no value was not answered, which is not
-              the same as answered "no". Photographs added before that questionnaire existed
-              have none of it.
+              Columns past the visit fields are what the vision model read from the photo on
+              ingest — subject, materials, signboard, people, and screen-photograph
+              indicators. A null shows as an em dash: unanswered, not answered "no". Photos
+              added before this questionnaire existed have none of it.
             </div>
           </Section>
         </>

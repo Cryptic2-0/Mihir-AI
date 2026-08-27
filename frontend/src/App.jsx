@@ -38,28 +38,16 @@ const STORAGE_KEY = "vv.prefs";
 
 /** Each screen's name and its one line. Held together so the five read as one set. */
 const SCREENS = {
-  match: ["Match", "The closest images the corpus already holds, nearest first."],
-  side: [
-    "Side by side",
-    "A dealer number and a distance in metres, answered by looking. Any two of the photographs it finds, next to each other, and everything the visit table knows about them underneath.",
-  ],
+  match: ["Match", "Nearest images already in the corpus, closest first."],
+  side: ["Side by side", "Compare two photographs, with the full visit record underneath."],
   verdict: [
     "Verdict",
-    "The worklist. One row per pair that has been checked, and four things it can be flagged for: the same photograph filed twice, a site that has not moved on, protective equipment not worn, a photograph with nothing in it to read. Click a row for the pictures and the rest.",
+    "Flagged pairs — duplicate photo, unmoved site, missing PPE, unreadable image. Click a row for details.",
   ],
-  watch: [
-    "Auto watch",
-    "The same work as Side by side, with nobody pressing the button: every new visit photograph is picked up as it is filed, compared against everything nearby, and judged. It spends while it runs.",
-  ],
-  check: [
-    "Ingest check",
-    "Take what Ingest takes — a window of visit links, or one link — and ask the corpus what it already holds for it. Nothing is indexed, and a repeated URL is not re-checked.",
-  ],
-  fraud: [
-    "Fraud results",
-    "What those checks found: the selfies already in the corpus, the ones near the bar, and the ones nothing looks like.",
-  ],
-  corpus: ["Corpus", "What the index holds, and what putting it there cost."],
+  watch: ["Auto watch", "Every new visit photo compared and judged automatically as it's filed."],
+  check: ["Ingest check", "Check whether the corpus already holds a visit link, single or in bulk."],
+  fraud: ["Fraud results", "Results from ingest checks: matches, near matches, no matches."],
+  corpus: ["Corpus", "What the index holds, and what it cost to build."],
 };
 
 /**

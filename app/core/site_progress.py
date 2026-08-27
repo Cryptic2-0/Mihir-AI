@@ -78,14 +78,21 @@ __all__ = [
     "QUALITY_WEIGHT",
     "SiteCluster",
     "SiteProgressError",
+    "SlotPoint",
+    "SlotReading",
     "StageObservation",
     "StageReading",
     "TimelinePoint",
     "cluster_visits",
     "consolidate",
+    "consolidate_slots",
+    "days_in_current_slot",
     "days_in_current_stage",
     "observations_for",
+    "observed_slot_days",
     "read_dealer",
+    "scope_for",
+    "slot_timeline",
     "stage_summary",
     "timeline",
 ]
@@ -205,6 +212,14 @@ class StageObservation:
     work_activity: Optional[str] = None
     equipment: List[str] = field(default_factory=list)
     materials: List[str] = field(default_factory=list)
+    # How big this photograph says the project is, plus the one field that
+    # decides how its stage is read. Carried on the observation rather than
+    # consolidated separately because they must be weighted by the same trust --
+    # a blurry photograph is no better a witness to a building's size than to
+    # its stage. See app/core/scope_model.py.
+    footprint_band: Optional[str] = None
+    storeys_planned: Optional[int] = None
+    structural_system: Optional[str] = None
 
     @property
     def counted(self) -> bool:
@@ -223,6 +238,18 @@ class StageObservation:
             "selfie_status": self.selfie_status,
             "storeys_visible": self.storeys_visible,
             "work_activity": self.work_activity,
+            "footprint_band": self.footprint_band,
+            "storeys_planned": self.storeys_planned,
+            "structural_system": self.structural_system,
+        }
+
+    def scope_reading(self) -> Dict[str, Any]:
+        """This observation's size answers, shaped for `consolidate_scope`."""
+        return {
+            "footprint_band": self.footprint_band,
+            "storeys_planned": self.storeys_planned,
+            "structural_system": self.structural_system,
+            "weight": self.weight,
         }
 
 
@@ -430,6 +457,9 @@ def _observe(
         work_activity=(record.get("work_activity") or None),
         equipment=_list(record.get("equipment_present") or record.get("equipment")),
         materials=_list(record.get("materials_present") or record.get("materials")),
+        footprint_band=(record.get("footprint_band") or None),
+        storeys_planned=record.get("storeys_planned"),
+        structural_system=(record.get("structural_system") or None),
     )
 
     if visit.selfie_rejected:
@@ -722,6 +752,276 @@ def days_in_current_stage(points: Sequence[TimelinePoint]) -> Optional[int]:
     return max(0, end - start)
 
 
+# --- how big the project is, and which of four stages it is at ------------------
+#
+# Everything above this line places a site on `stage_model.LADDER`, the
+# seven-rung sequence recorded on every image. Everything below answers the two
+# questions a duration needs answered first: how big the project is, and which
+# of four stages it has reached.
+#
+# Both stage readings are kept, side by side. The rung reading is what every
+# existing `/progress` response means and it must go on meaning it; the
+# four-stage reading is the coarser one, and it is what the forecast is asked
+# about.
+
+
+@dataclass
+class SlotReading:
+    """The four-stage reading for one site."""
+
+    slot: Optional[str] = None
+    label: str = ""
+    confidence: float = 0.0
+    index: Optional[int] = None
+    count: int = 0
+    fraction: Optional[float] = None
+    works: str = ""
+    next: Optional[str] = None
+    remaining: List[str] = field(default_factory=list)
+    images_counted: int = 0
+    votes: Dict[str, float] = field(default_factory=dict)
+    note: str = ""
+    message: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "label": self.label,
+            "confidence": round(self.confidence, 4),
+            "index": self.index,
+            "count": self.count,
+            "fraction": self.fraction,
+            "works": self.works,
+            "next": self.next,
+            "remaining": list(self.remaining),
+            "images_counted": self.images_counted,
+            "votes": {slot: round(weight, 6) for slot, weight in self.votes.items()},
+            "note": self.note,
+            "message": self.message,
+        }
+
+
+def scope_for(observations: Sequence[StageObservation]) -> "Scope":
+    """How big this site's project is, from the photographs that voted.
+
+    Uses the same weights the stage reading uses -- see
+    `StageObservation.scope_reading` on why the two must not differ.
+    """
+    from app.core.scope_model import consolidate_scope
+
+    return consolidate_scope([o.scope_reading() for o in observations if o.counted])
+
+
+def consolidate_slots(
+    observations: Sequence[StageObservation],
+    scope: "Scope",
+    half_life_days: Optional[float] = None,
+) -> SlotReading:
+    """One of four stages for the whole set.
+
+    The same weighting, the same recency decay and the same tie-break as
+    `consolidate` -- and deliberately not implemented by mapping that function's
+    winning rung. Mapping every rung and then voting is a different operation
+    from voting on rungs and then mapping the winner, and it is the correct one
+    whenever two rungs share a stage.
+
+    Measured on nine synthetic photographs of one load-bearing house, five
+    reading `structural_frame` and four reading `walls_masonry`: rung-first
+    reports `structural_frame` at 0.56 agreement, because it sees a 5-4 split.
+    Slot-first reports `structure` at 1.00, because under a load-bearing system
+    both rungs ARE the structural work -- the lintels and the walls that carry
+    the roof -- and the nine photographs agree completely about what the
+    building is doing. The 0.56 is an artefact of asking at the wrong
+    resolution, and a reading carrying it would look contested when nothing was
+    in dispute.
+
+    `scope` is read only for its `structural_system`, which decides whether a
+    masonry wall is holding the building up or filling in a frame. The SIZE
+    plays no part in reading a stage -- it is what the forecast multiplies by
+    afterwards.
+    """
+    from app.core.scope_model import SLOTS, later_slot, slot_for_rung, slot_position
+
+    reading = SlotReading(count=len(SLOTS))
+    counted = [o for o in observations if o.counted]
+    reading.images_counted = len(counted)
+
+    if not counted:
+        reading.note = "No photograph of this site could vote on a stage."
+        reading.message = reading.note
+        return reading
+
+    newest_day = _day_number(max((o.visit_day or "" for o in counted), default=""))
+
+    votes: Dict[str, float] = defaultdict(float)
+    for observation in counted:
+        slot = slot_for_rung(observation.stage, scope.structural_system)
+        if not slot:
+            continue
+        weight = observation.weight
+        if half_life_days and half_life_days > 0 and newest_day is not None:
+            observed_day = _day_number(observation.visit_day)
+            if observed_day is not None:
+                weight *= 0.5 ** (max(0, newest_day - observed_day) / float(half_life_days))
+        votes[slot] += weight
+
+    if not votes:
+        reading.note = (
+            "No photograph's stage has a position among the four -- every one was "
+            "renovation, indeterminate, or nothing being built."
+        )
+        reading.message = reading.note
+        return reading
+
+    total = sum(votes.values())
+    # Walked in stage order so a tie resolves by `later_slot` rather than by
+    # whichever key the dict yielded first.
+    winner: Optional[str] = None
+    best = 0.0
+    for slot in SLOTS:
+        weight = votes.get(slot, 0.0)
+        if weight <= 0.0:
+            continue
+        if winner is None or weight > best:
+            winner, best = slot, weight
+        elif weight == best:
+            winner = later_slot(winner, slot)
+            best = votes.get(str(winner), best)
+
+    position = slot_position(winner, scope.structural_system)
+    reading.slot = position.slot
+    reading.label = position.label
+    reading.index = position.index
+    reading.fraction = position.fraction
+    reading.works = position.works
+    reading.next = position.next
+    reading.remaining = list(position.remaining)
+    reading.note = position.note
+    reading.confidence = (best / total) if total > 0 else 0.0
+    reading.votes = {slot: votes[slot] for slot in SLOTS if votes.get(slot, 0.0) > 0.0}
+    reading.message = _slot_message(reading, scope)
+    return reading
+
+
+def _slot_message(reading: SlotReading, scope: "Scope") -> str:
+    size = scope.size if scope.size != "indeterminate" else "unsized"
+    body = (
+        f"{reading.label} ({(reading.index or 0) + 1} of {reading.count}) on a {size} "
+        f"project, from {reading.images_counted} photograph(s) with "
+        f"{reading.confidence * 100:.0f}% agreement"
+    )
+    if reading.works:
+        body += f". The work at this stage is {reading.works}"
+    if reading.remaining:
+        body += f". Still to come: {', '.join(reading.remaining)}"
+    return body + "."
+
+
+@dataclass
+class SlotPoint:
+    """One day of a site's history on the four-stage ladder."""
+
+    day: str
+    slot: Optional[str]
+    label: str = ""
+    index: Optional[int] = None
+    reached: Optional[str] = None
+    reached_index: Optional[int] = None
+    images_counted: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "day": self.day,
+            "slot": self.slot,
+            "label": self.label,
+            "index": self.index,
+            "reached": self.reached,
+            "reached_index": self.reached_index,
+            "images_counted": self.images_counted,
+        }
+
+
+def slot_timeline(
+    observations: Sequence[StageObservation],
+    scope: "Scope",
+) -> List[SlotPoint]:
+    """The site's slot day by day, oldest first, with the monotonic curve.
+
+    As `timeline`, and consolidated per day with the decay off for the same
+    reason: within one day there is no newer photograph.
+    """
+    from app.core.scope_model import later_slot, slot_index, slot_label
+
+    by_day: Dict[str, List[StageObservation]] = defaultdict(list)
+    for observation in observations:
+        if observation.visit_day:
+            by_day[observation.visit_day].append(observation)
+
+    points: List[SlotPoint] = []
+    reached: Optional[str] = None
+    for day in sorted(by_day):
+        reading = consolidate_slots(by_day[day], scope, half_life_days=None)
+        reached = later_slot(reached, reading.slot) if reading.slot else reached
+        points.append(
+            SlotPoint(
+                day=day,
+                slot=reading.slot,
+                label=slot_label(reading.slot),
+                index=reading.index,
+                reached=reached,
+                reached_index=slot_index(reached),
+                images_counted=reading.images_counted,
+            )
+        )
+    return points
+
+
+def days_in_current_slot(points: Sequence[SlotPoint]) -> Optional[int]:
+    """Days between the first sighting of the current slot and the last visit.
+
+    Measured against the last visit and not against today, for the reason
+    `days_in_current_stage` gives: this is how long the site has been *observed*
+    at this stage, which is a fact, and not how overdue it is, which is the
+    question `app/core/site_forecast.py` is for.
+    """
+    dated = [p for p in points if p.reached]
+    if not dated:
+        return None
+    final = dated[-1].reached
+    first = next((p.day for p in dated if p.reached == final), None)
+    start, end = _day_number(first), _day_number(dated[-1].day)
+    if start is None or end is None:
+        return None
+    return max(0, end - start)
+
+
+def observed_slot_days(points: Sequence[SlotPoint]) -> Dict[str, int]:
+    """How long this site actually spent in each slot it was seen to leave.
+
+    The arithmetic counterweight to the forecast. Only slots the site was
+    witnessed both entering and leaving are counted -- the current slot is still
+    running and its elapsed time is not a duration -- so this is usually short or
+    empty, and empty is the honest answer for a site photographed twice.
+
+    It is measured between first sightings, which makes every figure a lower
+    bound on the real duration: the work started some time before the first
+    photograph that showed it and ended some time before the first photograph
+    that showed the next stage. Stated rather than corrected, because the visit
+    schedule is not ours to model.
+    """
+    spans: Dict[str, int] = {}
+    first_seen: Dict[str, str] = {}
+    for point in points:
+        if point.reached and point.reached not in first_seen:
+            first_seen[point.reached] = point.day
+    ordered = list(first_seen.items())
+    for (slot, entered), (_, next_entered) in zip(ordered, ordered[1:]):
+        start, end = _day_number(entered), _day_number(next_entered)
+        if start is not None and end is not None and end >= start:
+            spans[slot] = end - start
+    return spans
+
+
 # --- clustering visits into sites ---------------------------------------------
 
 
@@ -745,6 +1045,13 @@ class SiteCluster:
     reading: StageReading = field(default_factory=StageReading)
     points: List[TimelinePoint] = field(default_factory=list)
     days_in_stage: Optional[int] = None
+    # The scope-first reading, alongside the rung reading above rather than
+    # instead of it. See the section header above `SlotReading`.
+    scope: Optional[Any] = None
+    slot_reading: SlotReading = field(default_factory=SlotReading)
+    slot_points: List[SlotPoint] = field(default_factory=list)
+    days_in_slot: Optional[int] = None
+    slot_days_observed: Dict[str, int] = field(default_factory=dict)
 
     @property
     def located(self) -> bool:
@@ -864,6 +1171,35 @@ def _spread(centre: Optional[Tuple[float, float]], group: Sequence[VisitDetail])
         ),
         default=0.0,
     )
+
+
+def _read_cluster(
+    cluster: SiteCluster,
+    visits: Sequence[VisitDetail],
+    scenes: Dict[str, Dict[str, Any]],
+    image_ids: Dict[str, str],
+    half_life: Optional[float],
+) -> None:
+    """Both readings for one cluster, in the order they depend on each other.
+
+    Scope first, then the slot reading resolved against it -- which is the whole
+    ordering this feature exists to get right. The rung reading does not depend
+    on the scope and is computed alongside, unchanged.
+    """
+    _describe(cluster)
+    cluster.observations = observations_for(visits, scenes, image_ids)
+
+    cluster.reading = consolidate(cluster.observations, half_life_days=half_life)
+    cluster.points = timeline(cluster.observations)
+    cluster.days_in_stage = days_in_current_stage(cluster.points)
+
+    cluster.scope = scope_for(cluster.observations)
+    cluster.slot_reading = consolidate_slots(
+        cluster.observations, cluster.scope, half_life_days=half_life
+    )
+    cluster.slot_points = slot_timeline(cluster.observations, cluster.scope)
+    cluster.days_in_slot = days_in_current_slot(cluster.slot_points)
+    cluster.slot_days_observed = observed_slot_days(cluster.slot_points)
 
 
 def _describe(cluster: SiteCluster) -> None:
@@ -1015,11 +1351,7 @@ def read_dealer(
             radius_m=round(_spread(centre, group), 1),
             details=list(group),
         )
-        _describe(cluster)
-        cluster.observations = observations_for(group, scenes, image_ids)
-        cluster.reading = consolidate(cluster.observations, half_life_days=half_life)
-        cluster.points = timeline(cluster.observations)
-        cluster.days_in_stage = days_in_current_stage(cluster.points)
+        _read_cluster(cluster, group, scenes, image_ids, half_life)
         report.sites.append(cluster)
 
     if unlocated:
@@ -1034,11 +1366,7 @@ def read_dealer(
             index=0,
             details=list(unlocated),
         )
-        _describe(cluster)
-        cluster.observations = observations_for(unlocated, scenes, image_ids)
-        cluster.reading = consolidate(cluster.observations, half_life_days=half_life)
-        cluster.points = timeline(cluster.observations)
-        cluster.days_in_stage = days_in_current_stage(cluster.points)
+        _read_cluster(cluster, unlocated, scenes, image_ids, half_life)
         report.unlocated = cluster
 
     report.message = _dealer_message(report)

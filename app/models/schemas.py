@@ -1225,6 +1225,43 @@ class StageMasterResponse(BaseModel):
         description="What `subject_confidence` is worth in the vote, so the weighting behind "
                     "every reading is visible rather than implied",
     )
+    slots: List[str] = Field(
+        default_factory=list,
+        description="The four stages, in order: substructure, structure, envelope, finishing. "
+                    "The same four for every site, so two sites can be compared. What "
+                    "physically occupies each one depends on the structural system -- see "
+                    "`slot_works`.",
+    )
+    slot_rungs: Dict[str, Dict[str, str]] = Field(
+        default_factory=dict,
+        description="How the seven recorded rungs collapse into the four stages, per "
+                    "structural system. The tables disagree on purpose: `walls_masonry` is "
+                    "`structure` under load-bearing masonry and `envelope` under a frame, and "
+                    "`roofing_slab` swaps the other way.",
+    )
+    structural_systems: List[str] = Field(
+        default_factory=list,
+        description="What carries the load. Not part of the scope -- it says nothing about how "
+                    "big the building is -- but it selects which table above applies.",
+    )
+    slot_works: Dict[str, Dict[str, str]] = Field(
+        default_factory=dict,
+        description="What each stage physically is, per structural system, so a reading can be "
+                    "checked against what a site visitor is looking at",
+    )
+    footprint_bands: List[str] = Field(default_factory=list)
+    footprint_sqft: Dict[str, float] = Field(
+        default_factory=dict,
+        description="The area used for each footprint band when computing `gross_area_sqft`. "
+                    "`over_4000_sqft` is the band FLOOR, not a midpoint -- the band is "
+                    "open-ended and a midpoint would be an invented ceiling.",
+    )
+    size_classes: List[str] = Field(default_factory=list)
+    size_thresholds_sqft: List[float] = Field(
+        default_factory=list,
+        description="Gross area at or above which a project is medium, then large. Scope is a "
+                    "size and this is where the two lines it is drawn at are stated.",
+    )
     quality_weights: Dict[str, float] = Field(default_factory=dict)
     drop_reasons: List[str] = Field(
         default_factory=list,
@@ -1315,6 +1352,244 @@ class TimelinePointModel(BaseModel):
     completion_pct: Optional[float] = None
 
 
+class ScopeModel(BaseModel):
+    """How big the project is.
+
+    The first of the two determinations, and it is a SIZE -- not a category of
+    what kind of building it is. Two values read off the photographs, multiplied
+    into a gross built area and bucketed. It is deliberately arithmetic: a
+    category would have to be argued about and would not multiply, and what a
+    duration needs is how much building there is.
+    """
+
+    footprint_band: str = Field(
+        default="indeterminate",
+        description="How much ground the building covers, as a band judged against things of "
+                    "known size in the frame. A band, never a number.",
+    )
+    storeys_planned: Optional[int] = Field(
+        default=None,
+        description="How many storeys the finished building will evidently have, which can "
+                    "exceed the storeys standing today -- column starter bars above the top "
+                    "slab are evidence of another floor to come. Distinct from "
+                    "`indicators.storeys_max`, which is what was countable.",
+    )
+    gross_area_sqft: Optional[float] = Field(
+        default=None,
+        description="Footprint band times storeys. Deliberately crude and reported beside the "
+                    "class it produced, so a reader who disagrees can see which input to "
+                    "argue with. `over_4000_sqft` uses the band FLOOR, making this a lower "
+                    "bound for the largest band rather than an invented ceiling.",
+    )
+    size: str = Field(
+        default="indeterminate",
+        description="small, medium, large or indeterminate, bucketed from `gross_area_sqft`. "
+                    "`indeterminate` travels all the way to the forecast rather than "
+                    "defaulting to small, and the brief tells the model not to assume one.",
+    )
+    structural_system: str = Field(
+        default="indeterminate",
+        description="**Not part of the size**, and carried here only because it is read from "
+                    "the same photographs. It decides how the STAGE is read: in a load-bearing "
+                    "house the walls carry the roof and raising them is the structural work, "
+                    "and in an RCC frame the same wall is infill and the slab is the "
+                    "structural work.",
+    )
+    footprint_agreement: float = 0.0
+    system_agreement: float = 0.0
+    images_counted: int = 0
+    images_read: int = 0
+    known: bool = Field(
+        default=False,
+        description="False when no photograph could judge the footprint. The stage is still "
+                    "read and the forecast is still asked -- with the size marked unknown, "
+                    "which is more useful than silence.",
+    )
+    votes: Dict[str, Dict[str, float]] = Field(default_factory=dict)
+    message: str = ""
+
+
+class SlotReadingModel(BaseModel):
+    """Which of the four stages the site has reached.
+
+    The second determination. Four stages, the same four for every site, so two
+    sites can be compared. Reported alongside `reading` rather than instead of
+    it: `reading` is the seven-rung answer every existing caller means.
+    """
+
+    slot: Optional[str] = Field(
+        default=None,
+        description="substructure, structure, envelope or finishing. `works` says what that "
+                    "physically means for this site's structural system.",
+    )
+    label: str = ""
+    confidence: float = Field(
+        default=0.0,
+        description="Agreement between photographs, computed by mapping every rung to a stage "
+                    "and THEN voting -- not by voting on rungs and mapping the winner. On nine "
+                    "photographs of one load-bearing house, five reading `structural_frame` and "
+                    "four `walls_masonry`, rung-first reports 0.56 and this reports 1.00, "
+                    "because under that system both rungs are the structural work and the nine "
+                    "photographs never disagreed.",
+    )
+    index: Optional[int] = Field(default=None, description="0-based position among the four")
+    count: int = 4
+    fraction: Optional[float] = Field(
+        default=None,
+        description="`(index + 1) / 4` -- the position of a stage in a list of stages. It is "
+                    "NOT a percentage of work done: reaching the last stage is 1.0 here and a "
+                    "building with no plaster on it in fact. The work-done question is "
+                    "`completion_pct`, which ships unconfigured on purpose.",
+    )
+    works: str = Field(
+        default="",
+        description="What this stage physically is, for this structural system, so a field "
+                    "officer can check the reading against what they are looking at",
+    )
+    next: Optional[str] = Field(
+        default=None, description="The stage after this one; null at `finishing`"
+    )
+    remaining: List[str] = Field(
+        default_factory=list,
+        description="Every stage still to come. This is what the completion estimate covers.",
+    )
+    images_counted: int = 0
+    votes: Dict[str, float] = Field(default_factory=dict)
+    note: str = ""
+    message: str = ""
+
+
+class SlotPointModel(BaseModel):
+    """One day of a site's history on the four-stage ladder."""
+
+    day: str
+    slot: Optional[str] = None
+    label: str = ""
+    index: Optional[int] = None
+    reached: Optional[str] = None
+    reached_index: Optional[int] = None
+    images_counted: int = 0
+
+
+class DurationRangeModel(BaseModel):
+    """A duration as a range, never a point.
+
+    The shape is the point. A caller that wants to print "about three weeks" has
+    to reach into a range to do it, and one that renders the object gets the
+    width of the estimate for free.
+    """
+
+    low: int
+    high: int
+
+
+class ForecastModel(BaseModel):
+    """How long the project will take to finish, given its size and its stage.
+
+    The question the size and the stage were determined in order to ask. The
+    only output of this service somebody might plan against commercially, so it
+    carries its own limits: `basis` states what it did not have access to,
+    `evidence_used` names the inputs that actually moved it, and
+    `not_assessable` is a reachable answer the prompt works to make attractive.
+
+    Present only when `FORECAST_ENABLED` is on and the caller passed
+    `forecast=true`. With it off, everything else in the response is unchanged --
+    the size and the stage are arithmetic over stored answers and cost nothing.
+    """
+
+    site_id: str = ""
+    available: bool = False
+    reason_unavailable: str = Field(
+        default="",
+        description="Why no forecast was produced. A site with no stage is refused locally, "
+                    "before the call, rather than spending one on a question whose only "
+                    "possible answer is `not_assessable`. An unread SIZE is not a refusal -- "
+                    "it widens the range instead.",
+    )
+    size: Optional[str] = Field(
+        default=None,
+        description="Echoed from the reading this estimate was made against, so a duration is "
+                    "never read without the two facts behind it",
+    )
+    stage: Optional[str] = None
+    stages_remaining: List[str] = Field(
+        default_factory=list, description="What `days_to_completion` covers"
+    )
+    progress_status: Optional[str] = Field(
+        default=None,
+        description="on_track, slow, stalled or not_assessable -- judged against what the "
+                    "CURRENT stage should take at this size, not against how much of the whole "
+                    "building is left.",
+    )
+    forecast_confidence: Optional[str] = None
+    limiting_factor: Optional[str] = Field(
+        default=None,
+        description="The single thing most responsible for the estimate. Asked as a closed "
+                    "enum because `reason` is prose and prose cannot be counted: 'how many of "
+                    "our stalled sites are stalled for want of activity rather than want of "
+                    "evidence' is a question about a column. `size_unknown` is the one to "
+                    "watch -- it means the footprint could not be read.",
+    )
+    days_to_completion: Optional[DurationRangeModel] = Field(
+        default=None,
+        description="**The headline answer.** Days from the LAST VISIT until every stage in "
+                    "`stages_remaining` is done, not just the next one. Counted from the last "
+                    "visit and not from today, because the model is never told today's date.",
+    )
+    days_to_next_stage: Optional[DurationRangeModel] = Field(
+        default=None,
+        description="The nearer, checkable half: days until the next stage only. A site is at "
+                    "its next stage or it is not, months before anyone can say whether the "
+                    "completion estimate held.",
+    )
+    expected_days_this_stage: Optional[int] = Field(
+        default=None,
+        description="How long the current stage typically takes at this size, ignoring what "
+                    "this site has done. The yardstick `progress_status` was judged against, "
+                    "asked for separately so it can be checked.",
+    )
+    expected_days_remaining_work: Optional[int] = Field(
+        default=None,
+        description="The same for all the remaining stages together -- the yardstick behind "
+                    "`days_to_completion`",
+    )
+    observed_days_this_stage: Optional[int] = None
+    pace_disagreement: Optional[str] = Field(
+        default=None,
+        description="Set when this site's own measured stage durations differ from the "
+                    "forecast's yardstick by more than a factor of two. Not an error in either "
+                    "number -- the same instrument the cosine bands provide against the judge: "
+                    "a model that systematically disagrees with measured history is a finding "
+                    "about the model, and it cannot become one unless both are on the record.",
+    )
+    evidence_used: List[str] = Field(
+        default_factory=list,
+        description="Which inputs the model says actually moved its answer. An empty list is "
+                    "the honest answer when it is guessing, and it is expected beside "
+                    "`not_assessable`.",
+    )
+    next_stage_works: Optional[str] = None
+    completion_note: Optional[str] = Field(
+        default=None,
+        description="What the completion estimate assumes, and the single thing most likely "
+                    "to break it",
+    )
+    reason: str = ""
+    flagged: bool = Field(
+        default=False,
+        description="`slow` or `stalled` only. `not_assessable` is a finding about the "
+                    "evidence, not the site, and putting it on a worklist of delayed sites "
+                    "would fill that list with sites nobody has photographed properly.",
+    )
+    basis: str = ""
+    model: str = ""
+    temperature: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    elapsed_ms: float = 0.0
+
+
 class SiteProgressModel(BaseModel):
     """One site: an account, a place, and everything photographed there.
 
@@ -1362,8 +1637,36 @@ class SiteProgressModel(BaseModel):
                     "number to set beside the photographs, present on about a quarter of "
                     "visits. Null means the form did not ask; 0 means it was answered none.",
     )
+    days_in_slot: Optional[int] = Field(
+        default=None,
+        description="The same measure as `days_in_stage`, on the four-stage ladder. Measured "
+                    "to the last visit rather than today, so it is how long the site has been "
+                    "observed at this stage.",
+    )
+    slot_days_observed: Dict[str, int] = Field(
+        default_factory=dict,
+        description="How long this site actually spent in each stage it was seen to LEAVE. "
+                    "Lower bounds, measured between first sightings, so the real durations are "
+                    "longer at both ends. Usually short or empty -- a site must be "
+                    "photographed both entering and leaving a stage to have a measured "
+                    "duration at all -- and it is the arithmetic the forecast is set against.",
+    )
     reading: StageReadingModel = Field(default_factory=StageReadingModel)
+    scope: Optional[ScopeModel] = Field(
+        default=None,
+        description="What is being built. Determined first; the stage below is resolved "
+                    "against it.",
+    )
+    slot_reading: SlotReadingModel = Field(
+        default_factory=SlotReadingModel,
+        description="The four-stage reading, on this scope's own ladder",
+    )
+    forecast: Optional[ForecastModel] = Field(
+        default=None,
+        description="Present only when FORECAST_ENABLED is on and the caller asked for it",
+    )
     timeline: List[TimelinePointModel] = Field(default_factory=list)
+    slot_timeline: List[SlotPointModel] = Field(default_factory=list)
 
 
 class DealerProfileModel(BaseModel):
@@ -1735,6 +2038,18 @@ class ComparisonJudgement(BaseModel):
         default=None,
         description="What changed, or what is the same, in one sentence a reviewer can check.",
     )
+    stage_days: Optional[int] = Field(
+        default=None,
+        description="How many days the site has been observed at `stage`, from these two "
+                    "visit dates. **A lower bound**: the work began some time before the "
+                    "earlier photograph. Null wherever the pair cannot say -- a reference "
+                    "newer than the upload and reading a different rung, a regression, a "
+                    "side with no rung, or a missing date -- because a 0 standing in for "
+                    "'cannot tell' would read as 'the stage changed today'. Not a delay "
+                    "finding: no expected duration for any stage exists here. The site-wide "
+                    "answer, over every photograph rather than two, is `days_in_stage` on "
+                    "`GET /progress/dealer`.",
+    )
 
     # --- 4. the floor level, where the evidence supports it -----------------
     floor_level: Optional[int] = Field(
@@ -2022,6 +2337,24 @@ class ComparisonVerdict(BaseModel):
     reviewer: Optional[str] = None
     note: Optional[str] = None
 
+    # --- a person's own tick or cross, kept apart from the model's verdict ---
+    #
+    # `image_approvals` is a separate table -- see `app/core/approval_record.py`.
+    # `verdict` above is what the pipeline concluded and is recomputed on every
+    # re-check; this is what a reviewer decided about it and survives one. Null
+    # is undecided, which is not the same as `false`.
+    approved: Optional[bool] = Field(
+        default=None,
+        description="A reviewer's own tick (true) or cross (false) on this row. Null means "
+                    "nobody has decided yet -- not that the image was rejected.",
+    )
+    approved_by: Optional[str] = Field(
+        default=None, description="Who pressed the tick or the cross, if anyone signed in"
+    )
+    approved_at: Optional[str] = Field(
+        default=None, description="When the tick or cross was last recorded"
+    )
+
 
 class ComparisonVerdictsResponse(BaseModel):
     """A page of saved verdicts, newest first."""
@@ -2040,9 +2373,10 @@ class ComparisonVerdictsResponse(BaseModel):
     )
     flag_mix: List[Dict[str, Any]] = Field(
         default_factory=list,
-        description="How many rows raise each of the four reasons — `{key, label, rows}`, in "
-                    "rule order, zeroes included. Counted across the whole table, narrowed "
-                    "only by `dealer_id`, so the counters do not move while paging.",
+        description="How many rows raise each of the four reasons — `{key, label, reason, "
+                    "rows}`, in rule order, zeroes included. Counted across the whole "
+                    "table, narrowed only by `dealer_id`, so the counters do not move "
+                    "while paging. `key` is what `flag` takes.",
     )
     flagged_total: int = Field(
         default=0,
@@ -2062,6 +2396,12 @@ class ComparisonVerdictsResponse(BaseModel):
         default=None,
         description="The worklist filter this page was read with. True is only the rows "
                     "raising a reason, false only the rows raising none, null everything.",
+    )
+    flag: Optional[str] = Field(
+        default=None,
+        description="The one reason this page was narrowed to, by key — the same keys "
+                    "`flag_mix` counts under. Null is every reason, which is not the same "
+                    "as `flagged` being null: that is every row.",
     )
     saving: bool = Field(
         default=True,

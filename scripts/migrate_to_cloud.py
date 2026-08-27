@@ -39,16 +39,24 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# The five tables this service owns, in the order they have to be created and
+# The six tables this service owns, in the order they have to be created and
 # filled. Named explicitly rather than copying every table in the database, so
 # anything else living there -- a scratch copy, somebody else's table -- is left
 # behind rather than quietly carried across.
+#
+# Being explicit costs a table when one is added and nobody edits this list: a
+# migration then reports every table it knows about as matching and says nothing
+# at all about the one it never looked at. `auto_watcher_runs` was missed exactly
+# that way. Anything added to scripts/postgres_init.sql belongs here too.
 TABLES = (
     "image_urls",
     "image_matches",
     "image_scenes",
     "image_vectors",
     "image_comparisons",
+    # Last, because it is the account of a run whose verdicts are the rows in
+    # image_comparisons -- copied after the thing it describes.
+    "auto_watcher_runs",
 )
 
 
@@ -59,6 +67,8 @@ def _stores():
     constructed *after* the settings are pointed at the target, or it caches a
     handle to the source.
     """
+    from app.core.auto_watch_record import TABLE as AUTO_RUN_TABLE
+    from app.core.auto_watch_record import AutoRunRecordStore
     from app.core.comparison_record import ComparisonRecordStore
     from app.core.comparison_record import TABLE as COMPARISON_TABLE
     from app.core.match_record import TABLE as MATCH_TABLE
@@ -76,6 +86,7 @@ def _stores():
         (SCENE_TABLE, lambda db: SceneRecordStore(db).db),
         (VECTOR_TABLE, lambda db: db.ensure_table(VECTOR_TABLE, VECTOR_DDL)),
         (COMPARISON_TABLE, lambda db: ComparisonRecordStore(db).db),
+        (AUTO_RUN_TABLE, lambda db: AutoRunRecordStore(db).db),
     ]
 
 

@@ -1,52 +1,25 @@
 /**
- * Verdict: a worklist of four possible findings, and a page on top for the rest.
+ * Verdict — a worklist of flagged photo pairs, with an overlay for the open row.
  *
- * **The table shows what you need to find the row. The overlay shows everything
- * else.** That split is the whole screen. This used to be twenty stacked cards,
- * each carrying two photographs, a model paragraph, a chip row and a fourteen-field
- * panel — which is the right amount of detail for the one row somebody is working
- * on and far too much for the nineteen they are scrolling past to reach it.
+ * The table carries what you need to find a row; the overlay carries the rest.
+ * The four possible findings are defined once, server-side, in
+ * `app/core/verdict_model.FLAG_RULES` — this file never names a reason. Both
+ * filters are applied in SQL (`flagged` and `flag` on `GET /compare`), never to
+ * the page, and the counters are deliberately not narrowed by them.
  *
- * ─── The verdict column has four possible answers, and no others ─────────────
+ * An empty verdict column is not a pass. It means nothing on the row said
+ * otherwise, and the column says so in words rather than drawing a tick.
  *
- *   Same photograph      one picture filed against two visits
- *   Not progressing      the site is no further on than the earlier photographs
- *   PPE not worn         work is going on and the equipment is not being worn
- *   Too blurred to read  there is nothing in the photograph to read
- *
- * **None of those words are decided here.** `app/core/verdict_model.FLAG_RULES` is
- * the one definition; the API computes each row's flags from it and sends them with
- * their labels. So the SQL that narrows the table to the flagged rows, the counters
- * above it and the words in the column cannot drift apart — and a fifth reason is
- * one edit on the server and none here.
- *
- * A row can carry several. They come back worst-first and are drawn in that order.
- *
- * **An empty verdict column is not a pass.** It means nothing on the row said
- * otherwise, which is the honest ceiling on two photographs and their neighbours,
- * and the column says so in those words rather than drawing a tick.
- *
- * ─── Why it opens flagged ────────────────────────────────────────────────────
- *
- * Because that is the question. Every other screen in this app is a log you go and
- * read; this is a queue of work, and a queue that opens on everything ever recorded
- * asks a reviewer to filter before they can start. `Everything` is one press away
- * for the times somebody wants to check what was *not* flagged.
- *
- * The filter is applied in the database, not to the page — see the `flagged`
- * parameter on `GET /compare`. Twenty rows with three flagged ones in them is not a
- * page of three flagged rows, and paging over that difference skips work silently.
- *
- * The counters are deliberately NOT narrowed by the filter: they answer "how much
- * work is there", and a count that moved with the filter would only ever tell a
- * reviewer what they had just selected.
- *
- * Newest first, because the row somebody wants is the one just recorded.
+ * Each fact is stated once. The flag detail is the model's sentence about this
+ * row; `judgement.summary` is assembled from that same sentence plus the chips,
+ * so it is drawn only when there is no flag detail above it to repeat.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
+import JudgementPanel from "../components/JudgementPanel.jsx";
 import {
+  ApprovalButtons,
   Badge,
   Chip,
   Field,
@@ -56,55 +29,49 @@ import {
   Notice,
   Section,
   Segmented,
+  Select,
   Stat,
   StatRow,
   fieldClass,
 } from "../components/ui.jsx";
-import JudgementPanel from "../components/JudgementPanel.jsx";
-import { deleteVerdict, getVerdicts } from "../api.js";
-import { count, days, dayOnly, humanize, metres, shortDate } from "../lib/format.js";
+import { clearApproval, deleteVerdict, getVerdicts, setApproval } from "../api.js";
+import { count, days, dayOnly, metres, shortDate } from "../lib/format.js";
 
-/** How many to draw at once. Rows are cheap now — no photographs until one is opened. */
 const PAGE = 25;
+const BADGES_IN_A_CELL = 2;
 
-/** The one filter. Two values, and it opens on the first. */
 const SHOW = [
   { value: "flagged", label: "Needs a look" },
   { value: "all", label: "Everything" },
 ];
 
-/** How many reason badges fit in a cell before the rest become a count. */
-const BADGES_IN_A_CELL = 2;
+const ANY_REASON = { value: "", label: "Any of the four" };
 
-/**
- * The columns. Five, and each one is a question a reviewer asks of every row.
- *
- * `plain` on the table, so the stored field name is not printed under the heading:
- * on the wide tables that subtitle is what lets an engineer and a reviewer talk
- * about the same column, and on a five-column worklist it is machinery on a screen
- * whose whole point is that it shows none.
- */
+const APPROVAL_WORD = { true: "Approved", false: "Disapproved" };
+
+/** The label under the buttons, and the sortable word in the Decision column. */
+function approvalLabel(approved) {
+  return approved === true || approved === false ? APPROVAL_WORD[approved] : null;
+}
+
 function columns(render) {
   return [
     ["flags", "badge", "Verdict", render.flags],
-    // The model's own sentence about the first flag, cut to the cell. Not a
-    // summary of the row: a reviewer scanning twenty of these is deciding which
-    // one to open, and "the same bare frame as three weeks ago" decides that
-    // where "Not progressing" alone does not.
+    // The model's own sentence about the first flag: what decides which row to open.
     ["why", "text", "Why"],
     ["uploaded", "date", "Uploaded"],
     ["dealer_id", "id", "Dealer"],
     ["post_user", "id", "Logged by"],
+    // A person's own tick or cross, apart from the model's verdict. Last because
+    // it is the one column a reviewer acts on rather than reads.
+    ["approval_label", "text", "Decision", render.approval],
   ];
 }
 
 /**
- * One saved verdict as a table row.
- *
- * `uploaded` is the later of the two visit dates, and that is the upload being
- * reviewed: a pair is a new photograph checked against an older one, so the newer
- * date is the thing that just came in. Both dates are on screen in the overlay,
- * because which one is which is exactly the question on a reused photograph.
+ * One saved verdict as a row. `uploaded` is the later of the two visit dates —
+ * the upload being reviewed. `flags` is the labels, because the table sorts and
+ * builds its tooltip from the cell value; the objects ride along as `flag_list`.
  */
 function toRow(verdict) {
   const left = verdict.left_visit_date || "";
@@ -115,47 +82,39 @@ function toRow(verdict) {
     ...verdict,
     uploaded: (newerIsRight ? right : left) || null,
     post_user: (newerIsRight ? verdict.right_post_user : verdict.left_post_user) || null,
-    // The cell's value is the LABELS, and the objects sit beside it under another
-    // name. The table sorts and builds its tooltip out of the value it is given,
-    // and an array of objects sorts as "[object Object]" and hovers as the same —
-    // so what it is given is the words, and the renderer reads the rest.
     flags: flags.map((flag) => flag.label).join(" · "),
     flag_list: flags,
     why: flags.find((flag) => flag.detail)?.detail || null,
+    // `approved` itself stays a real boolean or null, so the buttons can tell
+    // true, false and undecided apart.
+    approval_label: approvalLabel(verdict.approved),
   };
 }
 
-/** One photograph, with what the visit table says under it. */
 function Shot({ url, place, day, user }) {
   return (
-    <div className="flex flex-col gap-2 min-w-0">
+    <figure className="flex flex-col gap-2 min-w-0 m-0">
       <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
-      <ImageFrame
-        src={url}
-        alt={`Visit photograph, ${day || "undated"}`}
-        ratio="3/4"
-        maxHeight="300px"
-      />
+      <ImageFrame src={url} alt={`Visit photograph, ${day || "undated"}`} ratio="3/4" maxHeight="300px" />
       <div className="flex flex-wrap gap-1.5">
         <Chip label="on">{dayOnly(day)}</Chip>
         {user && <Chip label="by">{user}</Chip>}
       </div>
-    </div>
+    </figure>
   );
 }
 
-/**
- * The page on top: everything the table left out, for the one row being worked on.
- *
- * The reasons lead, then the two photographs, then the model's own words, then
- * everything it read. In that order because a reviewer opening this has already
- * seen the flag and is here to check it — so what they need first is the claim in
- * full, and the pictures to check it against.
- */
-function Details({ row, onClose, onRemove, removing }) {
+/** The open row: the reasons in full, the two photographs, the facts behind them. */
+function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, onClearApproval, approving }) {
   if (!row) return null;
-  const judgement = row.judgement || {};
   const flags = row.flag_list || [];
+  const facts = [
+    row.similarity_pct != null && ["alike", `${row.similarity_pct}%`],
+    row.days_apart != null && ["taken", days(row.days_apart)],
+    row.distance_m != null && ["apart", metres(row.distance_m)],
+    row.dealer_id && ["dealer", row.dealer_id],
+    row.same_user === false && ["logged by", "two different people"],
+  ].filter(Boolean);
 
   return (
     <Modal
@@ -175,76 +134,85 @@ function Details({ row, onClose, onRemove, removing }) {
         </div>
       }
       aside={
-        <GhostButton size="sm" onClick={() => onRemove(row)} title="Take this off the list">
-          {removing ? "Removing…" : "Remove"}
-        </GhostButton>
+        <div className="flex items-center gap-3">
+          {/* A person's own decision, apart from the flags above. Pressing the
+              side already on clears it. */}
+          <div className="flex flex-col items-end gap-1">
+            <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+              {approvalLabel(row.approved) || "Not decided"}
+            </span>
+            <ApprovalButtons
+              value={row.approved}
+              busy={approving === row.comparison_id}
+              onApprove={() => onApprove(row)}
+              onDisapprove={() => onDisapprove(row)}
+              onClear={() => onClearApproval(row)}
+            />
+          </div>
+          <GhostButton size="sm" onClick={() => onRemove(row)} title="Remove from list">
+            {removing ? "Removing…" : "Remove"}
+          </GhostButton>
+        </div>
       }
     >
-      {/* ── the reasons, in full ─────────────────────────────────────────────── */}
+      {/* The label only where it disambiguates: with one flag the badge in the
+          title already named it. `flag.reason` is never drawn — it is a constant
+          per rule, so it says nothing about this row the label has not said. */}
       {flags.length > 0 ? (
         <div className="flex flex-col gap-3">
           {flags.map((flag) => (
             <div key={flag.key} className="flex flex-col gap-1 border-l-2 border-primary/40 pl-3">
-              <span className="text-sm font-semibold text-foreground">{flag.label}</span>
-              <span className="text-xs text-muted-foreground leading-relaxed">{flag.reason}</span>
+              {flags.length > 1 && (
+                <span className="text-sm font-semibold text-foreground">{flag.label}</span>
+              )}
               {flag.detail && (
-                <span className="text-sm text-foreground/85 leading-relaxed">
-                  {flag.which ? `${humanize(flag.which)} photograph: ` : ""}
-                  {flag.detail}
-                </span>
+                <span className="text-sm text-foreground/85 leading-relaxed">{flag.detail}</span>
               )}
             </div>
           ))}
         </div>
       ) : (
         <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-          Nothing here was flagged. That is not a finding that the visit was genuine — it
-          means none of the four things this service looks for was found in these two
-          photographs or in what is filed near them.
+          Nothing flagged. Not proof the visit is genuine — none of the four checks found
+          anything in these photos or nearby records.
         </p>
       )}
 
-      {/* ── the two photographs ─────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 gap-5">
-        <Shot
-          url={row.left_url}
-          place="First"
-          day={row.left_visit_date}
-          user={row.left_post_user}
-        />
-        <Shot
-          url={row.right_url}
-          place="Second"
-          day={row.right_visit_date}
-          user={row.right_post_user}
-        />
+        <Shot url={row.left_url} place="First" day={row.left_visit_date} user={row.left_post_user} />
+        <Shot url={row.right_url} place="Second" day={row.right_visit_date} user={row.right_post_user} />
       </div>
 
-      {/* ── the facts that make a finding legible ───────────────────────────── */}
       <div className="flex flex-wrap gap-1.5">
-        {row.similarity_pct !== null && row.similarity_pct !== undefined && (
-          <Chip label="alike">{row.similarity_pct}%</Chip>
-        )}
-        {row.days_apart !== null && row.days_apart !== undefined && (
-          <Chip label="taken">{days(row.days_apart)}</Chip>
-        )}
-        {row.distance_m !== null && row.distance_m !== undefined && (
-          <Chip label="apart">{metres(row.distance_m)}</Chip>
-        )}
-        {row.dealer_id && <Chip label="dealer">{row.dealer_id}</Chip>}
+        {facts.map(([label, value]) => (
+          <Chip key={label} label={label}>
+            {value}
+          </Chip>
+        ))}
         {row.same_dealer === false && (
-          <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-full text-[11px] font-semibold bg-destructive/10 text-destructive">
+          <span className="inline-flex items-center h-6 px-2 rounded-full text-[11px] font-semibold bg-destructive/10 text-destructive">
             filed against two different dealers
           </span>
         )}
-        {row.same_user === false && <Chip label="logged by">two different people</Chip>}
       </div>
 
-      {judgement.summary && (
-        <p className="m-0 text-sm text-foreground/85 leading-relaxed border-l-2 border-border pl-3">
-          {judgement.summary}
-        </p>
-      )}
+      {/* The rest of what the model decided: how sure it is of the fraud call,
+          what the site is at, how long it has been at it, and the one-word
+          readings. The same component Side by side draws, off the saved row —
+          a reviewer who learned to read it there must not have to learn it
+          again here.
+
+          `hideRestated` only where the flags above already printed it: `summary`
+          is assembled from the stage, the progress note and the model's own
+          sentence, and `progress_note` IS the flag detail verbatim. With nothing
+          flagged there is no such heading, so both stay. */}
+      <JudgementPanel
+        judgement={row.judgement}
+        band={row.band}
+        verdict={row.verdict}
+        decidedBy={row.decided_by}
+        hideRestated={flags.length > 0}
+      />
 
       {row.note && (
         <p className="m-0 text-xs text-foreground/85 leading-relaxed border-l-2 border-border pl-3">
@@ -257,46 +225,43 @@ function Details({ row, onClose, onRemove, removing }) {
         <Notice tone="warn">{row.reasons.join("; ")}</Notice>
       )}
 
-      {/* Everything the model read, including its own fraud call. Below the four
-          reasons because it explains them rather than competing with them. */}
-      <div className="-mx-6">
-        <JudgementPanel
-          judgement={judgement}
-          band={row.band}
-          verdict={row.verdict}
-          decidedBy={row.decided_by}
-        />
-      </div>
-
-      {/* When it was decided. Last and small: it is not the finding. */}
-      <div className="pt-3 border-t border-divider text-[11px] text-muted-foreground leading-relaxed flex flex-wrap gap-x-4 gap-y-1">
+      <div className="pt-3 border-t border-divider text-[11px] text-muted-foreground flex flex-wrap gap-x-4">
         <span>Checked {shortDate(row.compared_at)}</span>
-        {row.first_saved_at && row.first_saved_at !== row.compared_at && (
-          <span>first recorded {shortDate(row.first_saved_at)}</span>
+        {row.approved != null && (
+          <span>
+            {row.approved ? "approved" : "disapproved"}
+            {row.approved_by && ` by ${row.approved_by}`}
+            {row.approved_at && ` · ${shortDate(row.approved_at)}`}
+          </span>
         )}
-        <span>the two photographs are {humanize(row.verdict).toLowerCase()}</span>
       </div>
     </Modal>
   );
 }
 
 export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
-  const [rows, setRows] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [flagMix, setFlagMix] = useState([]);
-  const [flaggedTotal, setFlaggedTotal] = useState(0);
-  const [saving, setSaving] = useState(true);
-  // Opens on the work, not on the archive. See the header.
-  const [show, setShow] = useState("flagged");
-  const [dealerId, setDealerId] = useState("");
-  const [offset, setOffset] = useState(0);
+  // Opens on the work, not the archive: `flagged` is the question this screen asks.
+  const [filters, setFilters] = useState({ show: "flagged", reason: "", dealerId: "", offset: 0 });
+  const [data, setData] = useState({ rows: [], total: 0, flagMix: [], flaggedTotal: 0, saving: true });
   const [sort, setSort] = useState({ key: null, dir: "desc" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState("");
-  // Which row the overlay is showing, by id — not the row object. A remove
-  // re-reads the page, and holding the object would leave a stale copy open.
+  // Which row is mid tick-or-cross, by id. One at a time, like `removing`.
+  const [approving, setApproving] = useState("");
+  // By id, not the row object: a remove re-reads the page and an object would go stale.
   const [openId, setOpenId] = useState("");
+
+  const { show, reason, dealerId, offset } = filters;
+  // A reason IS a flag, so picking one implies `flagged` and `all` clears it. The
+  // two controls therefore cannot be put into a state that contradicts itself.
+  const narrow = (patch) =>
+    setFilters((current) => {
+      const next = { ...current, ...patch, offset: patch.offset ?? 0 };
+      if (next.reason) next.show = "flagged";
+      if (next.show === "all") next.reason = "";
+      return next;
+    });
 
   const load = useCallback(
     (signal) => {
@@ -308,32 +273,33 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
         {
           limit: PAGE,
           offset,
-          // Narrowed in SQL over the whole table, never on the page — see the
-          // header. Omitted entirely for `all`, which is not the same as false:
-          // false would ask for the rows raising NO reason.
+          // Omitted rather than false for `all`: false asks for the rows raising no reason.
           flagged: show === "flagged" ? true : undefined,
+          flag: reason || undefined,
           dealer_id: dealerId.trim() || undefined,
         },
         signal,
       )
-        .then((body) => {
-          setRows((body.verdicts || []).map(toRow));
-          setTotal(body.total || 0);
-          setFlagMix(body.flag_mix || []);
-          setFlaggedTotal(body.flagged_total || 0);
-          setSaving(body.saving !== false);
-        })
+        .then((body) =>
+          setData({
+            rows: (body.verdicts || []).map(toRow),
+            total: body.total || 0,
+            flagMix: body.flag_mix || [],
+            flaggedTotal: body.flagged_total || 0,
+            saving: body.saving !== false,
+          }),
+        )
         .catch((exc) => {
           if (exc.name !== "AbortError") setError(exc.message);
         })
         .finally(() => setLoading(false));
     },
-    [baseUrl, live, offset, show, dealerId],
+    [baseUrl, live, offset, show, reason, dealerId],
   );
 
   useEffect(() => {
     const controller = new AbortController();
-    // Debounced, because the dealer box fires this on every keystroke.
+    // Debounced: the dealer box fires this on every keystroke.
     const timer = window.setTimeout(() => load(controller.signal), 250);
     return () => {
       window.clearTimeout(timer);
@@ -347,10 +313,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
     try {
       await deleteVerdict(baseUrl, row.comparison_id);
       setOpenId("");
-      // Re-read rather than splice: a page of twenty-five with one removed is
-      // twenty-four plus whatever moved up into it, and guessing is worse than
-      // one more local query.
-      load();
+      load(); // Re-read: a page of 25 minus one is 24 plus whatever moved up.
       onChanged?.();
     } catch (exc) {
       setError(exc.message);
@@ -359,21 +322,69 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
     }
   }
 
-  const open = useMemo(
-    () => rows.find((row) => row.comparison_id === openId) || null,
-    [rows, openId],
+  // Patches the approval fields onto the matching row in place, never a full
+  // re-read: the server answers with a `ComparisonVerdict`, not this screen's
+  // flattened row, so only the fields drawn here are lifted out of it.
+  function applyApproval(comparisonId, patch) {
+    setData((current) => ({
+      ...current,
+      rows: current.rows.map((row) =>
+        row.comparison_id === comparisonId
+          ? {
+              ...row,
+              approved: patch.approved ?? null,
+              approved_by: patch.approved_by ?? null,
+              approved_at: patch.approved_at ?? null,
+              approval_label: approvalLabel(patch.approved ?? null),
+            }
+          : row,
+      ),
+    }));
+  }
+
+  async function decide(row, approved) {
+    if (approving) return;
+    setApproving(row.comparison_id);
+    try {
+      applyApproval(row.comparison_id, await setApproval(baseUrl, row.comparison_id, approved));
+    } catch (exc) {
+      setError(exc.message);
+    } finally {
+      setApproving("");
+    }
+  }
+
+  async function clearDecision(row) {
+    if (approving) return;
+    setApproving(row.comparison_id);
+    try {
+      await clearApproval(baseUrl, row.comparison_id);
+      applyApproval(row.comparison_id, { approved: null, approved_by: null, approved_at: null });
+    } catch (exc) {
+      setError(exc.message);
+    } finally {
+      setApproving("");
+    }
+  }
+
+  const { rows, total, flagMix, flaggedTotal, saving } = data;
+  const open = useMemo(() => rows.find((row) => row.comparison_id === openId) || null, [rows, openId]);
+  const chosen = flagMix.find((one) => one.key === reason) || null;
+
+  // Labels and counts as sent, so the dropdown, the verdict column and the
+  // counters are the same strings out of FLAG_RULES. The count rides in the
+  // label so an empty table under a selected reason doesn't read as a fault.
+  const reasonOptions = useMemo(
+    () => [ANY_REASON, ...flagMix.map((one) => ({ value: one.key, label: `${one.label} (${count(one.rows)})` }))],
+    [flagMix],
   );
 
-  // The verdict cell. Drawn here rather than by the table's `badge` kind, because
-  // the value is a list and a row can carry more than one finding.
   const render = useMemo(
     () => ({
+      // Drawn here rather than by the table's `badge` kind: a row can carry several.
       flags: (row) => {
         const flags = row.flag_list || [];
-        if (!flags.length) {
-          // Outlined, never a tick. Nothing said otherwise is not a pass.
-          return <Badge word="clear">Nothing flagged</Badge>;
-        }
+        if (!flags.length) return <Badge word="clear">Nothing flagged</Badge>;
         const shown = flags.slice(0, BADGES_IN_A_CELL);
         const rest = flags.length - shown.length;
         return (
@@ -387,23 +398,55 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
           </span>
         );
       },
+      approval: (row) => (
+        <ApprovalButtons
+          size="sm"
+          value={row.approved}
+          busy={approving === row.comparison_id}
+          onApprove={() => decide(row, true)}
+          onDisapprove={() => decide(row, false)}
+          onClear={() => clearDecision(row)}
+        />
+      ),
     }),
-    [],
+    // `baseUrl` too: the handlers close over it, and a memo keyed only on
+    // `approving` would hand a stale base URL to a press made after a repoint.
+    [approving, baseUrl],
   );
+
+  // A queue emptied by the reason filter has to say which reason: "Nothing needs
+  // a look" under a dropdown reading PPE not worn is the wrong statement.
+  const emptyMessage = chosen
+    ? `No rows raising “${chosen.label}”. Reset the reason to see the rest.`
+    : show === "flagged"
+      ? "Nothing needs a look. Switch to Everything for the full list."
+      : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
 
   return (
     <div className="flex flex-col gap-6">
-      {/* The work, then what it is made of. Counted across the whole table, so
-          these do not move while somebody pages or filters. */}
+      {/* Counted across the whole table, so they don't move while paging or
+          filtering — and each tile sets the same state the dropdown does. */}
       <StatRow min="160px">
         <Stat
           label="Needs a look"
           value={count(flaggedTotal)}
           note="rows with a reason"
           tone={flaggedTotal > 0 ? "danger" : "default"}
+          active={show === "flagged" && !reason}
+          onClick={() => narrow({ show: "flagged", reason: "" })}
         />
         {flagMix.map((one) => (
-          <Stat key={one.key} label={one.label} value={count(one.rows)} tone="muted" />
+          <Stat
+            key={one.key}
+            label={one.label}
+            value={count(one.rows)}
+            tone="muted"
+            note={reason === one.key ? "showing only these" : undefined}
+            active={reason === one.key}
+            // Pressing the one already on turns it off: a control you can enter
+            // and not leave is a trap.
+            onClick={() => narrow({ reason: reason === one.key ? "" : one.key })}
+          />
         ))}
       </StatRow>
 
@@ -421,29 +464,23 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
         }
         bodyless
       >
-        <div className="px-6 py-4 border-b border-divider flex flex-wrap items-end gap-4">
+        {/* Warmed a shade off the card, so the controls read as one band rather
+            than as the top of the table. */}
+        <div className="px-6 py-4 border-b border-divider bg-primary/3 flex flex-wrap items-start gap-4">
+          <Field label="Show me" hint="Flagged rows only, or everything checked." className="max-w-xs">
+            <Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} className="w-full" />
+          </Field>
           <Field
-            label="Show me"
-            hint="Only the rows with something to look at, or everything that has been checked."
+            label="Which reason"
+            hint={chosen ? chosen.reason || "Rows raising this reason only." : "All four, or narrow to one."}
             className="max-w-xs"
           >
-            <Segmented
-              options={SHOW}
-              value={show}
-              onChange={(next) => {
-                setShow(next);
-                setOffset(0);
-              }}
-              className="w-full"
-            />
+            <Select value={reason} options={reasonOptions} onChange={(next) => narrow({ reason: next })} />
           </Field>
-          <Field label="One dealer only" hint="Leave it blank for every dealer." className="max-w-xs">
+          <Field label="One dealer only" hint="Blank shows every dealer." className="max-w-xs">
             <input
               value={dealerId}
-              onChange={(event) => {
-                setDealerId(event.target.value);
-                setOffset(0);
-              }}
+              onChange={(event) => narrow({ dealerId: event.target.value })}
               placeholder="dealer number"
               spellCheck="false"
               className={fieldClass}
@@ -453,7 +490,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
 
         {!live && (
           <div className="px-6 pt-4">
-            <Notice tone="warn">Nothing is answering, so there is nothing to show.</Notice>
+            <Notice tone="warn">Not connected — nothing to show.</Notice>
           </div>
         )}
         {error && (
@@ -464,8 +501,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
         {!saving && (
           <div className="px-6 pt-4">
             <Notice tone="warn">
-              Nothing is being kept — there is no record database configured, so a check is
-              answered and then forgotten. This list will stay empty until one is set.
+              Not being saved — no record database configured. Checks run but aren't kept until one is set.
             </Notice>
           </div>
         )}
@@ -479,24 +515,19 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
           onSelectRow={(row) => setOpenId(row.comparison_id)}
           rowKey={(row, index) => row.comparison_id || index}
           maxHeight="60vh"
-          emptyMessage={
-            show === "flagged"
-              ? "Nothing needs a look. Switch to Everything to see what has been checked."
-              : "Nothing has been checked yet. Put two photographs side by side and record the answer, or leave Auto watch running."
-          }
+          emptyMessage={emptyMessage}
         />
 
         <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
           <span className="text-[11px] text-muted-foreground leading-relaxed max-w-[80ch]">
-            Click a row for the photographs and everything behind the finding. An empty
-            verdict is not a pass — it means none of the four things this looks for was
-            found, which is a different statement from the visit being genuine.
+            Click a row for photos and details. Empty verdict isn't a pass — just means none of the
+            four checks found anything.
           </span>
           {total > PAGE && (
             <div className="flex items-center gap-2 shrink-0">
               <GhostButton
                 size="sm"
-                onClick={() => setOffset((current) => Math.max(0, current - PAGE))}
+                onClick={() => narrow({ offset: Math.max(0, offset - PAGE) })}
                 active={offset > 0}
               >
                 Newer
@@ -506,7 +537,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
               </span>
               <GhostButton
                 size="sm"
-                onClick={() => setOffset((current) => (current + PAGE < total ? current + PAGE : current))}
+                onClick={() => narrow({ offset: offset + PAGE < total ? offset + PAGE : offset })}
                 active={offset + PAGE < total}
               >
                 Older
@@ -521,6 +552,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
         onClose={() => setOpenId("")}
         onRemove={remove}
         removing={Boolean(removing)}
+        onApprove={(row) => decide(row, true)}
+        onDisapprove={(row) => decide(row, false)}
+        onClearApproval={clearDecision}
+        approving={approving}
       />
     </div>
   );

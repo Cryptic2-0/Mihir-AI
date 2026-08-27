@@ -35,6 +35,13 @@ a candidate sharing one with the upload is literally the same photograph filed
 against a second visit. That is `same_photo` / `reused_photograph` by identity,
 it is the single commonest finding this service exists for, and it is decided in
 Python without opening a call.
+
+**What the model is not allowed to say.** Exactly one thing, and `_bound_identity`
+is the whole of it: it may not claim two files are ONE photograph where the
+stored readings will not carry even one place. Everything else -- `same_place` at
+0.80, `close` at 0.99, any fraud kind that rests on the dates, the fixes or the
+questionnaires rather than on the bytes -- is its call at any similarity, because
+a model bound to the bars would be the bars.
 """
 from __future__ import annotations
 
@@ -425,6 +432,7 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         right_date=named.visit_date,
         pair="same_photo",
         reason=reason,
+        distance_m=named.distance_m,
     )
     return Judgement(
         answered=True,
@@ -453,6 +461,116 @@ def _identity_reason(upload: Candidate, named: Candidate) -> str:
     if named.distance_m is not None and named.distance_m >= 1:
         parts.append(f"{named.distance_m:,.0f} m apart")
     return ", ".join(parts)[:300] + "."
+
+
+# --- the one claim the number refutes --------------------------------------------
+#
+# The model is handed the cosine and is deliberately NOT bound by it. That is the
+# whole reason this layer exists: two photographs of one house, one from the gate
+# and one from the road, read 0.80 and are the same place, and no threshold
+# recovers that. A model that never departed from the bars would be the bars.
+#
+# **One claim is not like the others.** `same_photo` and `reused_photograph` do
+# not say two pictures resemble each other -- they say the two files are ONE
+# PHOTOGRAPH, filed twice. That is a statement about the bytes: `image_id`
+# settles it for free when it is true, and where the readings will not support
+# even *one place* they cannot support one photograph.
+#
+# **`COMPARISON_PLACE_THRESHOLD` and not the same bar, and the difference is the
+# point.** 0.94 on two accounts three weeks and forty kilometres apart is the
+# finding this service exists for -- `comparison.py`'s own docstring says so --
+# and a guard drawn at 0.95 would strike exactly it. This one draws the line
+# where resemblance stops meaning anything at all: below the bar that says "the
+# same place, photographed twice", a reuse call is not a judgement the model made
+# over the cosine, it is a judgement made against it.
+#
+# It was being said constantly. On the corpus as it stands the model called
+# `reused_photograph` at cosines from 0.71 up, on pairs six hundred kilometres
+# apart, and every one of those rows sat on a reviewer's worklist under the word
+# fraud -- two men posing at one structural frame reading 0.82 against two other
+# men posing at another. So the claim is bounded here and nothing else is:
+# `same_place`, `close`, `wrong_time`, `wrong_place` and `staged_or_unrelated` are
+# the model's to make at any similarity it likes.
+#
+# The override is written onto the answer BEFORE `merge`, so the record, the
+# screen's filters, `fraud_reasons` and the summary all say one thing -- and it is
+# named in `gaps`, because a verdict that was overruled has to look overruled.
+
+_IDENTITY_KIND = "reused_photograph"
+
+# Which bar a claim of identity has to clear. See above on why it is not "same".
+_IDENTITY_BAR = "place"
+
+# The pair word each bar draws, highest first -- `comparison.BANDS` in the
+# vocabulary `Brief.thresholds` already carries, so the downgrade lands on the
+# same word layer two would have given the same number.
+_BAND_KEYS: Tuple[Tuple[str, str], ...] = (
+    ("same_photo", "same"),
+    ("same_place", "place"),
+    ("close", "close"),
+)
+
+
+def _band_for(similarity: Optional[float], thresholds: Dict[str, float]) -> str:
+    """The pair word the cosine alone supports. The same three bars layer two uses."""
+    if similarity is None:
+        return "indeterminate"
+    score = float(similarity)
+    for word, key in _BAND_KEYS:
+        bar = thresholds.get(key)
+        if bar is not None and score >= float(bar):
+            return word
+    return "different"
+
+
+def _bound_identity(
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+) -> List[str]:
+    """Strike a reuse claim the stored readings do not support. Mutates `answer`.
+
+    Returns the sentences for `gaps` -- empty when nothing was overruled, which is
+    the ordinary outcome. A byte-identical candidate is never touched: the hash is
+    the strongest evidence in the service and no cosine overturns it.
+    """
+    pair = str(answer.get("pair") or "")
+    kind = str(answer.get("fraud_kind") or "")
+    if pair != "same_photo" and kind != _IDENTITY_KIND:
+        return []
+    if named is not None and named.same_image:
+        return []
+
+    bar = float(brief.thresholds.get(_IDENTITY_BAR) or 0.0)
+    similarity = None if named is None else named.similarity
+    if similarity is not None and float(similarity) >= bar:
+        return []
+
+    seen = (
+        "no candidate was named to be the same photograph as it"
+        if similarity is None
+        else f"the two stored readings are {float(similarity):.0%} alike, below the "
+             f"{bar:.0%} that two photographs of one place read, let alone one photograph "
+             f"filed twice"
+    )
+    notes: List[str] = []
+    if pair == "same_photo":
+        answer["pair"] = _band_for(similarity, brief.thresholds)
+        notes.append(
+            f"the model answered same_photo and {seen}; the pair reads "
+            f"{answer['pair']} here, which is what the number supports"
+        )
+    if kind == _IDENTITY_KIND:
+        answer["fraud"] = "no_evidence"
+        answer["fraud_kind"] = "none"
+        answer["fraud_confidence"] = 0.0
+        notes.append(
+            f"the model called this a reused photograph and {seen}; the fraud call reads "
+            f"no_evidence here, which is not a finding that the visit was sound"
+        )
+    if notes:
+        overruled = f"These are not one photograph filed twice: {seen}."
+        was = str(answer.get("reason") or "").strip()
+        answer["reason"] = f"{overruled} The model said: {was}" if was else overruled
+    return notes
 
 
 # --- the client ------------------------------------------------------------------
@@ -661,6 +779,10 @@ class GeminiJudgeClient(GeminiHTTPClient):
             )
 
         named = _named(brief, answer.get("candidate"))
+        # Before anything reads the answer: strike the one claim the stored
+        # readings refute. `answer` is what `merge` writes to the row, so this has
+        # to happen here and not on the way out.
+        overruled = _bound_identity(answer, named, brief)
         reason = str(answer.get("reason") or "").strip()
         derived = derive(
             brief.upload.fields,
@@ -669,6 +791,7 @@ class GeminiJudgeClient(GeminiHTTPClient):
             right_date=named.visit_date if named else None,
             pair=answer.get("pair"),
             reason=reason,
+            distance_m=named.distance_m if named else None,
         )
         judgement = Judgement(
             answered=True,
@@ -685,6 +808,7 @@ class GeminiJudgeClient(GeminiHTTPClient):
             candidate=named.index if named else None,
             dropped_unread=brief.dropped_unread,
         )
+        judgement.gaps.extend(overruled)
         if truncated:
             # A salvaged row is real but short: the fields after the cut are null
             # because they were never written, not because they were answered

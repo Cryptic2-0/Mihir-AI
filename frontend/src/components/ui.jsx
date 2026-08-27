@@ -110,14 +110,66 @@ export function Segmented({ options, value, onChange, className = "" }) {
             key={option.value}
             type="button"
             onClick={() => onChange(option.value)}
+            // The chosen side takes the brand accent rather than a white card:
+            // it is a selected state, which is what `primary` is for here, and
+            // on a row of grey controls it is the one thing that should be
+            // findable without reading.
             className={`flex-1 h-7 px-3 inline-flex items-center justify-center rounded-sm text-xs font-medium whitespace-nowrap transition-colors ${
-              on ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              on
+                ? "bg-primary text-primary-foreground shadow-xs font-semibold"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             {option.label}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * One of a short named list, as the platform's own dropdown.
+ *
+ * A native `<select>` and not a built menu: the lists this is used for are a
+ * handful of labels long, they need no search and no multi-select, and the
+ * browser's control is the one that already works with a keyboard, a screen
+ * reader and a thumb. `appearance-none` only takes the platform chevron off, so
+ * the arrow can sit where the rest of the design puts one.
+ *
+ * Sans, where `fieldClass` is mono: what goes in here is words a reviewer reads
+ * — "Same photograph" — and the mono is for the ids and URLs typed into the
+ * other boxes.
+ */
+export function Select({ value, onChange, options, disabled, className = "" }) {
+  return (
+    <div className={`relative min-w-0 ${className}`}>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        className={`w-full h-8 pl-2.5 pr-7 rounded-md border border-input bg-card text-foreground text-xs appearance-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground"
+      >
+        <path
+          d="M4 6.5 8 10.5 12 6.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
     </div>
   );
 }
@@ -538,16 +590,29 @@ export function Chip({ label, children }) {
  */
 const STAT_SIZES = { md: "text-xl", lg: "text-[28px]" };
 
-export function Stat({ label, value, note, tone = "default", size = "md" }) {
+export function Stat({ label, value, note, tone = "default", size = "md", onClick, active }) {
   const danger = tone === "danger";
+  // A counter that also narrows the table below it. Given `onClick` the tile
+  // becomes a real button — focusable, and on the keyboard — rather than a div
+  // that happens to respond to a pointer. `active` is what stops the shortcut
+  // being a one-way trip: without it the row would say nothing about which of
+  // these the table is currently showing.
+  const Tag = onClick ? "button" : "div";
   return (
-    <div
+    <Tag
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      aria-pressed={onClick ? !!active : undefined}
       // A tile is a card, so it is drawn like one — the same white, radius and lift as
       // every other. What used to set it apart was a border; on a grey page it is the
       // shadow that does.
-      className={`bg-card border rounded-lg shadow-sm px-6 py-5 min-w-0 flex flex-col gap-1 ${
-        danger ? "border-destructive/30" : "border-divider"
-      }`}
+      className={`bg-card border rounded-lg shadow-sm px-6 py-5 min-w-0 flex flex-col gap-1 text-left ${
+        active
+          ? "border-primary ring-1 ring-primary/30"
+          : danger
+            ? "border-destructive/30"
+            : "border-divider"
+      } ${onClick ? `cursor-pointer transition-colors hover:border-primary/50 ${focusRing}` : ""}`}
     >
       <Eyebrow className={danger ? "text-destructive" : ""}>{label}</Eyebrow>
       <span
@@ -558,7 +623,7 @@ export function Stat({ label, value, note, tone = "default", size = "md" }) {
         {value}
       </span>
       {note && <span className="text-[11px] text-muted-foreground">{note}</span>}
-    </div>
+    </Tag>
   );
 }
 
@@ -828,6 +893,106 @@ const ICON_BTN =
   "text-muted-foreground enabled:cursor-pointer enabled:hover:bg-card " +
   "enabled:hover:text-foreground disabled:cursor-default";
 
+// ─── Approve / disapprove ───────────────────────────────────────────────────
+function TickIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 12.5 9.5 18 20 6" />
+    </svg>
+  );
+}
+
+function CrossIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M6 6 18 18M18 6 6 18" />
+    </svg>
+  );
+}
+
+/**
+ * A reviewer's own tick or cross on a row, kept apart from whatever the model
+ * decided about it — see `app/core/approval_record.py`. Two small round
+ * buttons, never more than one filled at once.
+ *
+ * `value` is three-state: `true` approved, `false` disapproved, `null`/
+ * `undefined` undecided. Pressing the one already filled clears it back to
+ * undecided rather than doing nothing — the same "press it again to turn it
+ * off" rule the Verdict screen's own reason tiles use, so a decision is never
+ * a one-way trip with no third control to undo it.
+ *
+ * Every button here stops its click from reaching a parent row: this is meant
+ * to sit inside a clickable table row or card, and pressing it must decide the
+ * approval, not also open or close whatever it is sitting in.
+ */
+export function ApprovalButtons({
+  value,
+  onApprove,
+  onDisapprove,
+  onClear,
+  busy,
+  size = "md",
+  className = "",
+}) {
+  const dim = size === "sm" ? "w-6 h-6" : "w-7 h-7";
+  function press(event, isApproved, action) {
+    event.stopPropagation();
+    if (value === isApproved) onClear?.();
+    else action?.();
+  }
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${className}`}>
+      <button
+        type="button"
+        title={value === true ? "Approved — press to clear" : "Approve"}
+        aria-pressed={value === true}
+        disabled={busy}
+        onClick={(event) => press(event, true, onApprove)}
+        className={`${dim} shrink-0 inline-flex items-center justify-center rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed enabled:cursor-pointer ${
+          value === true
+            ? "bg-primary text-primary-foreground border-transparent"
+            : "bg-card text-muted-foreground border-border hover:border-primary/50 hover:text-primary"
+        }`}
+      >
+        <TickIcon />
+      </button>
+      <button
+        type="button"
+        title={value === false ? "Disapproved — press to clear" : "Disapprove"}
+        aria-pressed={value === false}
+        disabled={busy}
+        onClick={(event) => press(event, false, onDisapprove)}
+        className={`${dim} shrink-0 inline-flex items-center justify-center rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed enabled:cursor-pointer ${
+          value === false
+            ? "bg-destructive text-white border-transparent"
+            : "bg-card text-muted-foreground border-border hover:border-destructive/50 hover:text-destructive"
+        }`}
+      >
+        <CrossIcon />
+      </button>
+    </span>
+  );
+}
+
 function RotateIcon({ left }) {
   return (
     <svg
@@ -854,7 +1019,7 @@ function QuarterButton({ left, onClick, disabled }) {
       onClick={onClick}
       disabled={disabled}
       title={left ? "Quarter turn left" : "Quarter turn right"}
-      aria-label={left ? "Rotate 90 degrees left" : "Rotate 90 degrees right"}
+      aria-label={left ? "Rotate 90° left" : "Rotate 90° right"}
       className={`${ICON_BTN} w-6 h-6 shrink-0 p-0`}
     >
       <RotateIcon left={left} />
@@ -930,7 +1095,7 @@ export function RotateControl({ value = 0, onChange, disabled }) {
           onChange={(event) => setFine(Number(event.target.value))}
           title={`Straighten · ±${FINE_RANGE}°`}
           aria-label="Straighten"
-          aria-valuetext={`${fine} degrees off the nearest quarter turn`}
+          aria-valuetext={`${fine}° off the nearest quarter turn`}
         />
       </div>
 
@@ -947,7 +1112,7 @@ export function RotateControl({ value = 0, onChange, disabled }) {
           if (event.key === "Enter") event.currentTarget.blur();
           if (event.key === "Escape") setTyping(null);
         }}
-        title="The whole rotation. Type one to set it."
+        title="Whole rotation"
         aria-label="Rotation in degrees"
         className={`w-[52px] shrink-0 h-[22px] px-1 rounded-sm border border-transparent bg-transparent
           text-right font-mono tabular-nums text-[11px]

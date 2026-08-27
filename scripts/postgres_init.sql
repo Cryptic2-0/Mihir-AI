@@ -28,8 +28,10 @@
 -- Drop ON_ERROR_STOP if you want a second run to be quiet.
 -- --------------------------------------------------------------------------
 
--- Placeholder on purpose. The real password lives in .env as RECORD_DB_PASSWORD
--- and is substituted at run time -- see the header. Never commit it here.
+-- Placeholder on purpose. The real password lives in .env as
+-- RECORD_DB_OWNER_PASSWORD -- the OWNER's, not RECORD_DB_PASSWORD, which is
+-- uzi_app's and is substituted into postgres_app_role.sql instead. Substituted
+-- at run time; see the header. Never commit it here.
 CREATE ROLE uzi_image_ana WITH LOGIN PASSWORD '__DB_PASSWORD__';
 
 -- UTF8 explicitly: the rows hold Odia, Bengali and Devanagari text, and a
@@ -176,6 +178,18 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   construction_present SMALLINT NULL,
   construction_stage TEXT NOT NULL DEFAULT '',
   storeys_visible BIGINT NULL,
+  -- The scope: HOW BIG the project is. These two multiply into a gross built
+  -- area in app/core/scope_model.py, which buckets it into small/medium/large --
+  -- the figure the duration forecast scales with.
+  footprint_band TEXT NOT NULL DEFAULT '',
+  -- What the finished building will evidently have, which can exceed
+  -- storeys_visible above: starter bars projecting over the top slab are
+  -- evidence of another floor to come.
+  storeys_planned BIGINT NULL,
+  -- Not scope -- it says nothing about size. It decides how the STAGE is read:
+  -- the same recorded `walls_masonry` is the structural work on a load-bearing
+  -- house and the envelope on a framed one.
+  structural_system TEXT NOT NULL DEFAULT '',
   scaffolding_present SMALLINT NULL,
   formwork_present SMALLINT NULL,
   equipment_present TEXT NOT NULL DEFAULT '',
@@ -340,6 +354,7 @@ CREATE TABLE IF NOT EXISTS image_comparisons (
   indicators TEXT NOT NULL DEFAULT '',
   progress TEXT NOT NULL DEFAULT '',
   progress_note TEXT NOT NULL DEFAULT '',
+  stage_days BIGINT NULL,
   floor_level BIGINT NULL,
   floor_level_note TEXT NOT NULL DEFAULT '',
   structural_observations TEXT NOT NULL DEFAULT '',
@@ -364,6 +379,30 @@ CREATE INDEX IF NOT EXISTS image_comparisons_idx_verdict ON image_comparisons (v
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_dealer_id ON image_comparisons (dealer_id);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_fraud ON image_comparisons (fraud);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_stage ON image_comparisons (stage);
+
+-- --------------------------------------------------------------------------
+-- image_approvals -- a reviewer's own tick or cross, apart from the verdict
+--
+-- image_comparisons.verdict is what the PIPELINE concluded, recomputed on
+-- every re-check. This is what a PERSON decided about it, in a table of its
+-- own so the two can never be confused on one row.
+--
+-- Keyed on comparison_id, the same hash image_comparisons uses -- one pair,
+-- one row here too. approved is nullable and three-state: NULL means nobody
+-- has pressed either the tick or the cross, which is not the same as false.
+-- A row exists only once a reviewer has decided; there is no "undecided" row.
+--
+-- Written by app/core/approval_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_approvals (
+  comparison_id  CHAR(64)      NOT NULL,
+  approved       SMALLINT      NULL,
+  reviewer       VARCHAR(64)   NOT NULL DEFAULT '',
+  decided_at     TIMESTAMP     NULL,
+  PRIMARY KEY (comparison_id)
+);
+CREATE INDEX IF NOT EXISTS image_approvals_idx_approved ON image_approvals (approved);
 
 -- --------------------------------------------------------------------------
 -- auto_watcher_runs -- one row per upload the watcher picked up
@@ -615,3 +654,4 @@ SELECT COUNT(*) AS image_urls_rows FROM image_urls;
 SELECT COUNT(*) AS image_matches_rows FROM image_matches;
 SELECT COUNT(*) AS image_scenes_rows FROM image_scenes;
 SELECT COUNT(*) AS auto_watcher_runs_rows FROM auto_watcher_runs;
+SELECT COUNT(*) AS image_approvals_rows FROM image_approvals;

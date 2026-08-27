@@ -449,6 +449,40 @@ class Settings(BaseSettings):
     # the same code answers with real percentages, no deployment needed.
     stage_completion_pct: str = ""
 
+    # --- The forecast: how long the next stage should take --------------------
+    # `app/core/site_forecast.py`. Everything above answers "where is this site
+    # now" from answers already bought. This answers "when does it reach the next
+    # stage, and is it taking longer than it should", which is a different kind
+    # of claim -- it is the only output of this service somebody might plan
+    # against commercially.
+    #
+    # A model answers it rather than a table of days-per-stage, and the trade is
+    # argued in `app/core/forecast_model.py`. Briefly: a table cannot see that
+    # the last four photographs show no workers, that the formwork is still up
+    # three weeks after the pour, or that the monsoon is in the frame -- and all
+    # of that is already in the brief, unread by a lookup.
+    #
+    # **No photographs are sent.** One text-only `generateContent` over the
+    # scope, the stage, the timeline and the indicators, all of which were paid
+    # for at ingest. A brief runs about two thousand characters.
+    #
+    # OFF by default, and the default is the point: with this false, `/progress`
+    # is exactly what it was -- two local queries, two MySQL lookups, no spend
+    # and no network. The scope and the four-stage reading are computed either
+    # way, because those are arithmetic over stored answers and cost nothing.
+    forecast_enabled: bool = False
+    # Blank follows JUDGE_MODEL and then GEMINI_VISION_MODEL, for the reason
+    # judge_model gives about drift.
+    forecast_model: str = ""
+    # Zero, as everywhere else here. A sampled duration cannot be set against
+    # the site's own measured pace, which is the instrument for telling whether
+    # this layer is any good -- see `site_forecast.observed_pace`.
+    forecast_temperature: float = 0.0
+    # Larger than the judge's 400: this ask has two prose fields and a range for
+    # every duration, and a truncated forecast is a lost call rather than a
+    # partial answer.
+    forecast_max_output_tokens: int = 700
+
     # --- Side by side: comparing two photographs ------------------------------
     # `POST /api/v1/compare`: the one question the Side by side screen exists to
     # answer -- is that the same photograph or not -- asked of exactly two links.

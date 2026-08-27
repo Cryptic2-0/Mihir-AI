@@ -167,6 +167,51 @@ FIELDS: List[Dict[str, Any]] = [
          note="null when construction_present is false"),
     count("storeys_visible", null=True,
           note="storeys you can actually count; null if not countable"),
+
+    # --- C2. how big the project is ------------------------------------------
+    # The scope, and it is a SIZE. `construction_stage` above says how far the
+    # work has got; these say how much building there is to get through. Both
+    # are needed before anyone can be asked how long it will take -- a site at
+    # the structural stage is three weeks from the next one if it is a single
+    # room and five months if it is four floors over a large footprint.
+    #
+    # Two fields, and they multiply. `app/core/scope_model.py` turns the band
+    # and the storey count into a gross area and buckets it, which is why they
+    # are asked as a band and a count rather than as a size: an arithmetic
+    # answer can be checked, and a model saying "large" cannot.
+    enum("footprint_band",
+         ["under_500_sqft", "500_1500_sqft", "1500_4000_sqft", "over_4000_sqft",
+          "indeterminate"],
+         note="the ground-floor area the building covers, as a band, judged against "
+              "things of known size in the frame -- a doorway, a person, a standard "
+              "brick. A band, never a number. indeterminate when you cannot see enough "
+              "of the building to judge it, which is the common case for a close-up. "
+              "null when construction_present is false"),
+    # Distinct from `storeys_visible` above, which is what you can count today.
+    # This is what the finished building is evidently going to be: column
+    # starter bars left standing above the top slab, a stair rising past the
+    # last floor. Those are visible facts about the intended height, and they
+    # are the difference between a house that is nearly done and one that is a
+    # quarter done.
+    count("storeys_planned", null=True, low=0, high=60,
+          note="how many storeys the finished building will evidently have, which can be "
+               "MORE than storeys_visible: column starter bars projecting above the top "
+               "slab or a staircase rising past the last floor are evidence of another "
+               "floor to come. Null when there is no such evidence -- do not simply "
+               "repeat storeys_visible"),
+    # Not scope -- it says nothing about how big the building is. Asked here
+    # because reading the STAGE needs it: in a load-bearing house the walls
+    # carry the roof and raising them is the structural work, and in an RCC
+    # frame the same wall is an infill panel inside a skeleton that already
+    # stands. See app/core/scope_model.py.
+    enum("structural_system",
+         ["load_bearing_masonry", "rcc_frame", "steel_frame", "indeterminate"],
+         note="what carries the load. rcc_frame means concrete columns and beams with "
+              "the walls filling in between them; load_bearing_masonry means the walls "
+              "themselves carry the roof and there are no frames. Answer indeterminate "
+              "unless you can actually see which -- this decides how the stage is read. "
+              "null when construction_present is false"),
+
     flag("scaffolding_present"),
     flag("formwork_present", note="shuttering or centring for concrete"),
     items("equipment_present",
@@ -647,8 +692,26 @@ def coerce_with(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> Dict[st
 
 
 def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
-    """`coerce_with` over this module's own questionnaire."""
-    return coerce_with(FIELDS, answer)
+    """`coerce_with` over this module's own questionnaire, then the scope rule.
+
+    Most of the questionnaire's "null when X is false" notes are left to the
+    prompt, and that is deliberate: a stray `sky_condition` on an indoor
+    photograph costs a reader a moment's confusion and nothing else.
+
+    The scope fields are enforced instead of trusted, for the reason
+    `takeoff_model.coerce` enforces its own -- they decide whether something
+    downstream is computed at all, and they decide it silently.
+    `app/core/scope_model.py` reads `structural_system` to choose which
+    rung-to-slot table applies, so an `rcc_frame` hallucinated onto a photograph
+    of a shopfront does not produce a visibly wrong scope: it produces a
+    correct-looking stage on the wrong ladder, in a site reading that never
+    mentions the photograph it came from.
+    """
+    out = coerce_with(FIELDS, answer)
+    if not out.get("construction_present"):
+        for name in ("footprint_band", "storeys_planned", "structural_system"):
+            out[name] = None
+    return out
 
 
 _FALSE_WORDS = {"false", "no", "0", "none", "null", ""}

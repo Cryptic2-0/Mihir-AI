@@ -46,9 +46,24 @@ answer. `no_earlier_photograph` is not `no_change`: nothing to compare against i
 a different state from compared-and-unchanged, and only the second is a finding.
 And `floor_level` stays null unless the evidence genuinely reaches a level; see
 `_floor_level` for why counted storeys never do.
+
+**`progress` is the one answer here about a place rather than a photograph, and
+it is the one that needed the reference to be an earlier photograph OF THIS
+SITE.** It was not asking. Two photographs both read as `structural_frame`, taken
+five weeks and eight hundred kilometres apart, filed by two field users against
+two different accounts, derived `no_change` -- "the site is no further on than the
+earlier photographs of it" -- off a stage two unrelated houses happened to share.
+That is the `not_progressing` flag, and it put a visit on a reviewer's worklist
+for a coincidence. `_same_ground` is the guard: past `SITE_CLUSTER_RADIUS_M`
+between the two visit fixes there is no earlier photograph of this site to
+compare against, which is `no_earlier_photograph` and is not a finding. The
+distance is not evidence about the pictures -- a reused photograph shows one
+place from two fixes and `same_site` says so on the evidence in the frames -- it
+is evidence about whether a *timeline* exists here at all.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.stage_model import is_ladder_stage, stage_index, stage_label
@@ -58,6 +73,10 @@ __all__ = [
     "derive",
     "derive_quality",
     "derive_progress",
+    "same_ground",
+    "site_radius_m",
+    "stage_days",
+    "stage_days_from_row",
 ]
 
 
@@ -75,6 +94,7 @@ DERIVED_FIELDS: Tuple[str, ...] = (
     "indicators",
     "progress",
     "progress_note",
+    "stage_days",
     "floor_level",
     "floor_level_note",
     "structural_observations",
@@ -277,6 +297,76 @@ def _structural_observations(upload: Optional[Dict[str, Any]]) -> List[str]:
     return _unique(found)[:6]
 
 
+# --- is there a timeline here at all ---------------------------------------------
+
+
+def site_radius_m(given: Optional[float] = None) -> float:
+    """How far apart two visit fixes may be and still be one site.
+
+    `SITE_CLUSTER_RADIUS_M`, the same number `site_progress` joins a site's
+    visits on, so "one site" means one thing in this service rather than two.
+    Read lazily and never at import: this module is arithmetic over stored
+    values, and a settings object built at import time is a settings object a
+    test cannot replace.
+
+    `given` overrides it, which is what lets a caller that already holds settings
+    pass them in rather than have this reach for them again.
+    """
+    if given is not None:
+        try:
+            return float(given)
+        except (TypeError, ValueError):
+            pass
+    try:
+        from app.config import get_settings
+
+        return float(get_settings().site_cluster_radius_m)
+    except Exception:
+        # The declared default. A missing settings object must not silently turn
+        # the guard off -- that is the bug this function exists to stop.
+        return 150.0
+
+
+def same_ground(
+    distance_m: Optional[float] = None, radius_m: Optional[float] = None
+) -> Optional[bool]:
+    """Whether the two visit fixes can be one site. None when nothing says.
+
+    Three-state on purpose, and the third state is the common one: a visit row
+    without a fix, or a pair whose visits were never read, has no distance, and
+    "we do not know how far apart these were" must not read as "they are the same
+    ground". Only a measured distance past the radius is a definite no.
+
+    A radius of 0 or less turns the guard off, which is the escape hatch for an
+    install whose fixes are not to be trusted at all.
+    """
+    if distance_m is None:
+        return None
+    radius = site_radius_m(radius_m)
+    if radius <= 0:
+        return None
+    try:
+        metres = float(distance_m)
+    except (TypeError, ValueError):
+        return None
+    return metres <= radius
+
+
+def _elsewhere_note(distance_m: Optional[float], radius: float) -> str:
+    """Why there is nothing to compare against. Names the number, so it checks."""
+    try:
+        metres = float(distance_m or 0.0)
+    except (TypeError, ValueError):
+        metres = 0.0
+    far = f"{metres / 1000.0:,.0f} km" if metres >= 1000.0 else f"{metres:,.0f} m"
+    return (
+        f"The two visits were logged {far} apart, past the {radius:,.0f} m a single site "
+        f"spans, so the second is not an earlier photograph of this one and there is "
+        f"nothing here to compare it against. That is not a finding that the site is "
+        f"unchanged."
+    )
+
+
 # --- has it moved on ------------------------------------------------------------
 
 
@@ -285,6 +375,9 @@ def derive_progress(
     right: Optional[Dict[str, Any]],
     left_date: Optional[str] = None,
     right_date: Optional[str] = None,
+    *,
+    distance_m: Optional[float] = None,
+    radius_m: Optional[float] = None,
 ) -> Tuple[str, str]:
     """Whether the site moved on, and the sentence a reviewer can check.
 
@@ -293,11 +386,22 @@ def derive_progress(
     inputs were already decided: each side's stage came off its questionnaire and
     each side's date off its visit row.
 
+    **The subtraction only means anything over one site**, which is what
+    `distance_m` is here for. Two houses eight hundred kilometres apart that both
+    read `structural_frame` are not a site that has stalled; they are two
+    buildings at the same stage, and `no_change` said the first about the second
+    for every such pair a reviewer put on the screen. Past the site radius the
+    answer is `no_earlier_photograph` -- nothing to compare against -- and the
+    note says how far apart the two fixes were, so the reader can check it.
+
     **It is not a delay finding and must never be read as one.** There is no
     expected duration for any stage anywhere in this service -- `stage_model`
     refuses to invent one -- so `no_change` means the building looks the same as
     it did, and what that means about the project is the reader's call.
     """
+    if same_ground(distance_m, radius_m) is False:
+        return "no_earlier_photograph", _elsewhere_note(distance_m, site_radius_m(radius_m))
+
     left_stage, right_stage = _stage_of(left), _stage_of(right)
     if "not_a_construction_site" in (left_stage, right_stage) and not (
         is_ladder_stage(left_stage) or is_ladder_stage(right_stage)
@@ -361,6 +465,124 @@ def derive_progress(
         f"{stage_label(newer_stage)} on {newer_date} -- the later photograph is EARLIER on "
         f"the ladder, which usually means it is of somewhere else.",
     )
+
+
+# --- how long it has been at that stage -----------------------------------------
+
+
+def stage_days(
+    upload_fields: Optional[Dict[str, Any]],
+    reference_fields: Optional[Dict[str, Any]],
+    upload_date: Optional[str] = None,
+    reference_date: Optional[str] = None,
+    *,
+    distance_m: Optional[float] = None,
+    radius_m: Optional[float] = None,
+) -> Optional[int]:
+    """How many days the site has been observed at the UPLOAD's stage. Subtraction.
+
+    `stage` on this row is the upload's own reading and nothing else -- see
+    `_stage` -- so this has to be a duration for *that* stage, never for whichever
+    of the two happens to be the more advanced. Three cases reach a number and
+    everything else is null:
+
+      * **Both read the same rung.** The stage held across the gap, so the site
+        has been at it for at least that many days.
+      * **The reference is older and lower on the ladder.** The site arrived at
+        the upload's stage some time after that photograph and no later than this
+        one, so what is observed at the upload's stage is 0 days and counting.
+      * Anything else -- a reference that is NEWER and reads a different rung, a
+        regression, a side with no rung at all, one date or no dates -- is null.
+
+    **Every number here is a lower bound and none of them is a delay.** The work
+    began some time before the earlier photograph, and nothing in this service
+    knows how long a stage is meant to take: `stage_model` refuses to invent a
+    duration and `site_forecast` is the thing that asks the question. Null is
+    returned rather than a 0 wherever the pair cannot say, because a 0 standing in
+    for "cannot tell" reads as "the stage changed today", which is a finding.
+
+    **And it needs the two to be one site**, for `derive_progress`' reason: a gap
+    measured against a photograph of somewhere else is a duration for a building
+    nobody was asking about. Past the site radius this is null, which is the same
+    answer it gives for every other pair that cannot say.
+
+    The site-wide answer -- across every photograph of the site, not two of them
+    -- is `site_progress.days_in_current_stage`, and it is the better number
+    wherever a whole account is being read. This is what a single pair supports.
+    """
+    if same_ground(distance_m, radius_m) is False:
+        return None
+
+    upload_stage = _stage_of(upload_fields)
+    if not is_ladder_stage(upload_stage):
+        return None
+
+    here, there = _day(upload_date), _day(reference_date)
+    if here is None or there is None or here == there:
+        return None
+    gap = abs(here.toordinal() - there.toordinal())
+
+    reference_stage = _stage_of(reference_fields)
+    if reference_stage == upload_stage:
+        return gap
+    if not is_ladder_stage(reference_stage):
+        return None
+    if there > here:
+        # The reference is the later photograph and reads a different rung, so
+        # the upload's stage is not what the site is at now. Its duration is a
+        # question about a stage that has been left.
+        return None
+    if stage_index(upload_stage) < stage_index(reference_stage):
+        return None  # regressed: see `derive_progress` on what that usually is
+    return 0
+
+
+def stage_days_from_row(row: Dict[str, Any]) -> Optional[int]:
+    """`stage_days` for a verdict saved before the column existed.
+
+    Ten thousand rows were written before this field, and every one of them holds
+    NULL. They are not re-judged to fill it -- that would be a `generateContent`
+    per row to recover a subtraction -- so the one case a stored row can answer
+    out of its own columns is answered here, and it is the case the field was
+    added for.
+
+    `progress` is `no_change` **exactly when** both photographs read the same rung
+    on two different dates, and `days_apart` is precisely the gap between those
+    two dates: the same `_days_between` over the same two `left_visit_date` and
+    `right_visit_date`. So the reconstruction is the rule, not an approximation
+    of it.
+
+    Nothing else is recoverable and nothing else is guessed. A progression needs
+    the reference's own rung to know the upload is the later of the two, and a
+    row does not carry it. A stored value is returned untouched: a row written
+    since the column exists has already had the whole rule applied, including its
+    deliberate nulls.
+    """
+    stored = _int(row.get("stage_days"))
+    if stored is not None:
+        return stored
+    if _text(row.get("progress")) != "no_change":
+        return None
+    if not is_ladder_stage(_text(row.get("stage"))):
+        return None
+    gap = _int(row.get("days_apart"))
+    return gap if gap is not None and gap >= 0 else None
+
+
+def _day(value: Optional[str]) -> Optional[datetime]:
+    """One visit date as a date, or None. `YYYY-MM-DD` and nothing else.
+
+    `visit_db` normalises to that spelling, and a value that is not it -- an empty
+    cell, a timestamp from somewhere else, a malformed string -- is no date at
+    all here rather than a guess at one.
+    """
+    text = _text(value)[:10]
+    if len(text) != 10:
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return None
 
 
 # --- the floor level ------------------------------------------------------------
@@ -535,6 +757,8 @@ def derive(
     right_date: Optional[str] = None,
     pair: Optional[str] = None,
     reason: Optional[str] = None,
+    distance_m: Optional[float] = None,
+    radius_m: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Every derived field for one row. Pure, and free.
 
@@ -550,6 +774,14 @@ def derive(
     optional: a pair the model never judged still derives its whole observation
     half, which is what lets every comparison on an upload carry a full stage and
     safety reading for nothing.
+
+    `distance_m` is the metres between the two visit fixes and it reaches exactly
+    two answers -- `progress` and `stage_days`, the two that are about a place
+    over time. **It deliberately does not touch `same_site`.** Whether the two
+    frames show one place is read off what is in them, and a photograph filed
+    twice from opposite ends of the country shows one place from two fixes; that
+    is the finding this service exists for, and a distance rule over `same_site`
+    would erase it.
     """
     upload = upload_fields or None
     reference = reference_fields or None
@@ -560,7 +792,9 @@ def derive(
     upload_stage, reference_stage = _stage_of(upload), _stage_of(reference)
     stage, stage_basis = _stage(upload)
     agreed = upload_stage == reference_stage or not (upload_stage and reference_stage)
-    progress, progress_note = derive_progress(upload, reference, left_date, right_date)
+    progress, progress_note = derive_progress(
+        upload, reference, left_date, right_date, distance_m=distance_m, radius_m=radius_m
+    )
     floor_level, floor_note = _floor_level(upload)
     activity, activity_note = _site_activity(upload)
     ppe, ppe_note = _ppe(upload)
@@ -579,6 +813,10 @@ def derive(
         "indicators": _indicators(upload) if stage != "not_a_construction_site" else [],
         "progress": progress,
         "progress_note": progress_note,
+        "stage_days": stage_days(
+            upload, reference, left_date, right_date,
+            distance_m=distance_m, radius_m=radius_m,
+        ),
         "floor_level": floor_level,
         "floor_level_note": floor_note,
         "structural_observations": _structural_observations(upload),

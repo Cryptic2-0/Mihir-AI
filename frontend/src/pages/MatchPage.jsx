@@ -289,7 +289,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
         <Section title="Query" aside={<Endpoint>POST /main/match</Endpoint>}>
           <ImageFrame
             src={url.trim() || null}
-            alt="The image being looked for"
+            alt="Query image"
             tag="QUERY"
             ratio="1/1"
             maxHeight="190px"
@@ -306,7 +306,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             />
           </Field>
 
-          <Field label="How many closest to show">
+          <Field label="Matches to show">
             <Segmented
               options={ALT_CHOICES}
               value={alternatives}
@@ -317,7 +317,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
 
           <Field
             label="Possible-duplicate threshold"
-            hint="A similarity at or above this raises the warning above the results. Sent as `threshold`, so it is also the bar the API reports against and the one written to the match log."
+            hint="At or above this, the duplicate warning fires. Sent as `threshold` — the bar the API reports against and writes to the match log."
           >
             <Slider value={threshold} onChange={setThreshold} min={0} max={1} step={0.01} />
           </Field>
@@ -351,19 +351,19 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
           />
           <Toggle
             label="Compare where and when"
-            note="compare_location · looks each link up in dealerhistory and reports how far apart and how many days apart the two visits were. No model calls; about four seconds, because selfieimage_s3 carries no index."
+            note="compare_location · looks up dealerhistory, reports distance and days between visits. No model calls; ~4s — selfieimage_s3 is unindexed."
             checked={compareLocation}
             onChange={setCompareLocation}
           />
           <Toggle
             label="Index this query"
-            note="index_query=true · the search doubles as ingestion, and costs a second reading"
+            note="index_query=true · search doubles as ingestion, one extra reading"
             checked={indexQuery}
             onChange={setIndexQuery}
           />
           <Toggle
             label="Reuse an answer already on file"
-            note="reuse_recorded · if this exact link has been checked at this same bar, show that answer instead of paying to derive it again. A recorded result is only reused while it is still true: a “not found” is re-checked as soon as the corpus has grown, because clean last week is not clean now."
+            note="reuse_recorded · reuses the recorded answer if this link was checked at this bar. A “not found” is re-checked once the corpus grows — clean last week isn't clean now."
             checked={reuseRecorded}
             onChange={setReuseRecorded}
             disabled={indexQuery}
@@ -373,13 +373,13 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             onClick={run}
             busy={running}
             disabled={!live || !url.trim()}
-            title={live ? undefined : "No API is answering at this address"}
+            title={live ? undefined : "No API at this address"}
           >
             {running ? "Searching…" : "Find closest matches"}
           </PrimaryButton>
           <span className="text-[11px] text-muted-foreground text-center">
             {indexQuery
-              ? "Indexing is a write, so this always runs"
+              ? "Always runs — indexing writes data"
               : reuseRecorded
                 ? "Free if this link is already on file"
                 : compareScene
@@ -399,13 +399,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               being made here. */}
           {result?.from_record && (
             <Notice tone="warn">
-              <strong className="font-semibold">This answer was already on file.</strong> This
-              exact link was checked on {dayOnly(result.checked_at)} at the{" "}
-              {result.threshold?.toFixed(2)} bar, so nothing was downloaded, embedded or
-              billed — the candidates below are that check's, read back from the match log.
-              The corpus has not grown since, or the check found its match; either way the
-              answer still stands. Untick <em>Reuse an answer already on file</em> to check
-              it again.
+              <strong className="font-semibold">Already on file.</strong> Checked{" "}
+              {dayOnly(result.checked_at)} at the {result.threshold?.toFixed(2)} bar — nothing
+              downloaded, embedded, or billed; candidates below are read back from the match
+              log. Untick <em>Reuse an answer already on file</em> to re-check.
             </Notice>
           )}
 
@@ -415,17 +412,17 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               itself. The figure that answers the question is the next one down. */}
           {selfMatch && (
             <Notice tone="warn">
-              <strong className="font-semibold">This link is already in the corpus.</strong>{" "}
-              The 1.0000 above is this image matching <em>itself</em> — {best?.candidate_image_id}{" "}
-              was ingested from this same URL on {dayOnly(best?.candidate_ingested_at)}, so it is
-              not a duplicate of anything.{" "}
+              <strong className="font-semibold">Already in the corpus.</strong>{" "}
+              The 1.0000 is this image matching <em>itself</em> — {best?.candidate_image_id}{" "}
+              was ingested from this URL on {dayOnly(best?.candidate_ingested_at)}; not a
+              duplicate.{" "}
               {otherBest !== null
-                ? `The closest other image scored ${otherBest.toFixed(4)}${
+                ? `Next closest scored ${otherBest.toFixed(4)}${
                     otherBest >= threshold
-                      ? ` — still at or above the ${threshold.toFixed(2)} bar, so look at that one.`
+                      ? ` — at or above the ${threshold.toFixed(2)} bar.`
                       : `, below the ${threshold.toFixed(2)} bar.`
                   }`
-                : "Nothing else was returned to compare against."}
+                : "No other candidates returned."}
             </Notice>
           )}
 
@@ -433,7 +430,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             <Notice tone="flag">
               <strong className="font-semibold">Possible duplicate.</strong>{" "}
               {contender?.candidate_image_id} scored {otherBest.toFixed(4)}, at or above the{" "}
-              {threshold.toFixed(2)} threshold — it was ingested{" "}
+              {threshold.toFixed(2)} threshold — ingested{" "}
               {dayOnly(contender?.candidate_ingested_at)}.
               {/* The score alone does not say which kind of duplicate this is.
                   Same dealer, same afternoon, a few metres apart is one visit
@@ -442,7 +439,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
               {gap && (
                 <>
                   {" "}
-                  The two visits were <strong className="font-semibold">{gap}</strong>
+                  Visits were <strong className="font-semibold">{gap}</strong>
                   {contender?.visit_post_user && queryVisit?.post_user
                     ? contender.visit_post_user === queryVisit.post_user
                       ? ", both logged by the same field user."
@@ -451,10 +448,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
                 </>
               )}
               {!gap && result?.query_visit === null && (
-                <> No visit row was found for this link, so there is no distance to report.</>
+                <> No visit row for this link — no distance to report.</>
               )}
               {staleBar &&
-                ` This check ran at ${result.threshold.toFixed(2)}; re-run it to decide the match at ${threshold.toFixed(2)}.`}
+                ` Ran at ${result.threshold.toFixed(2)}; re-run to decide at ${threshold.toFixed(2)}.`}
             </Notice>
           )}
 
@@ -469,10 +466,10 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             <div className="flex flex-col gap-2 flex-1 basis-[220px] min-w-0">
               <p className="m-0 text-xs text-muted-foreground leading-relaxed max-w-[70ch] text-pretty">
                 {!result
-                  ? "Give a link and press the button. Nothing is added to the corpus unless you ask for it."
+                  ? "Paste a link and run it. Nothing is added to the corpus unless you ask."
                   : selfMatch
-                    ? `The closest hit is this link's own copy in the corpus — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)} — so it says nothing about duplication. ${Math.max(candidates.length - 1, 0)} other candidate(s) are listed below, best first.`
-                    : `The closest image in the corpus is ${closeness} this one — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)}. ${Math.max(candidates.length - 1, 0)} further candidate(s) are listed below, best first.`}
+                    ? `Closest hit is this link's own copy — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)} — not evidence of duplication. ${Math.max(candidates.length - 1, 0)} more candidate(s) below, best first.`
+                    : `Closest image is ${closeness} this one — ${best?.candidate_image_id}, ingested ${dayOnly(best?.candidate_ingested_at)}. ${Math.max(candidates.length - 1, 0)} more candidate(s) below, best first.`}
               </p>
               <div className="flex gap-1.5 flex-wrap">
                 {result?.primary_match_found !== undefined && (
@@ -504,7 +501,7 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             title="Side by side"
             aside={
               <span className="text-[11px] text-muted-foreground">
-                same size, same ground, no crop — turning is a viewing control
+                same size, same ground, no crop — rotation is view-only
               </span>
             }
             // Stacks below sm. The pair never used to stack at all, which left each
@@ -651,9 +648,8 @@ export default function MatchPage({ baseUrl, live, onChanged, handoff }) {
             />
 
             <div className="px-6 py-3.5 border-t border-divider text-[11px] text-muted-foreground leading-relaxed">
-              The first row is the query. A null is drawn as an em dash, never as a blank cell — a
-              field the stored record has no value for is skipped rather than counted against the
-              match.
+              First row is the query. Nulls show as an em dash — a missing field is skipped, not
+              counted against the match.
               {result?.usage && ` This check cost ${usd(result.usage.cost_usd, 6)}.`}
               {chosen?.source_url && ` Selected: ${shortUrl(chosen.source_url)}.`}
             </div>

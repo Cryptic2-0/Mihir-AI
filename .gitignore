@@ -1,6 +1,10 @@
 # Secrets -- never commit the real key, only .env.example
 .env
 *.env.local
+# Any other .env flavour (.env.server, .env.prod, ...). Without this only the
+# bare `.env` above is covered and a per-host file leaks on the first commit.
+.env.*
+!.env.example
 
 # Vector database
 chroma_db/

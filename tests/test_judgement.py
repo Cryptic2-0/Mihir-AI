@@ -375,6 +375,79 @@ async def test_no_evidence_carries_no_fraud_reasons(judging):
     assert result.get("fraud_kind") is None
 
 
+# --- the one claim the number refutes ----------------------------------------------
+#
+# The model is handed the cosine and is deliberately not bound by it -- a model
+# that never departed from the bars would be the bars. `same_photo` and
+# `reused_photograph` are the exception, because they are not statements about
+# resemblance at all: they say the two files are one photograph.
+
+
+async def test_a_reuse_call_the_readings_will_not_carry_is_struck(judging):
+    """0.82 between two stored readings is two men posing at one structural frame
+    against two other men posing at another. It was reaching reviewers as fraud."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(similarity=0.82, distance_m=891_145.7)),
+        client=judge, settings=judging,
+    )
+
+    assert result.get("fraud") == "no_evidence"
+    assert result.get("fraud_kind") is None
+    assert result.get("fraud_reasons") == []
+    assert result.flagged is False
+    assert any("reused photograph" in gap for gap in result.gaps)
+
+
+async def test_the_pair_drops_to_the_word_its_own_cosine_supports(judging):
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(similarity=0.82)), client=judge, settings=judging
+    )
+
+    assert result.get("pair") == "close"
+    assert result.get("pair_reason").startswith("These are not one photograph filed twice")
+    assert "The model said:" in result.get("pair_reason")
+
+
+async def test_the_finding_this_service_exists_for_is_untouched(judging):
+    """0.94, two accounts, three weeks and forty kilometres apart -- the pair
+    `comparison.py`'s docstring is written about. A guard drawn at the same
+    threshold rather than the place threshold would have struck exactly it."""
+    judge = FakeJudge()
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.get("pair") == "same_photo"
+    assert result.get("fraud") == "fraud"
+    assert result.get("fraud_kind") == "reused_photograph"
+    assert result.gaps == []
+
+
+async def test_byte_identity_is_never_overruled_by_a_cosine(judging):
+    """The hash is the strongest evidence in the service. A low cosine beside it
+    is a fact about the embedding, not about the files."""
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(candidate_side(similarity=0.71, same_image=True)),
+        client=judge, settings=judging,
+    )
+
+    assert result.get("pair") == "same_photo"
+    assert result.get("fraud_kind") == "reused_photograph"
+
+
+async def test_a_call_that_is_not_about_identity_is_left_alone(judging):
+    """`wrong_time`, `wrong_place` and `staged_or_unrelated` rest on the dates,
+    the fixes and the questionnaires, not on the two files being one file."""
+    judge = FakeJudge(body_for(answer(pair="close", fraud_kind="wrong_time")))
+    result = await judge_upload(
+        found(candidate_side(similarity=0.71)), client=judge, settings=judging
+    )
+
+    assert result.get("fraud") == "fraud"
+    assert result.get("fraud_kind") == "wrong_time"
+
+
 async def test_the_named_candidate_is_recorded(judging):
     """One call answers the whole list, so the answer has to say which pair it
     is about -- every other candidate keeps its own cosine band."""

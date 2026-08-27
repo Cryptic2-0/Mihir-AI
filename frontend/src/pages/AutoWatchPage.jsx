@@ -346,25 +346,24 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
           }
         >
           <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-            Every new visit photograph filed in the CRM is picked up within a few seconds and
-            put through what <strong>Side by side</strong> does by hand: the circle around
-            where it was taken, an ingest of anything in that circle we have not read yet, a
-            comparison against each photograph in it, and a verdict on each pair.
+            Every new visit photo is picked up within seconds and run through the same steps as{" "}
+            <strong>Side by side</strong>: circle around where it was taken, ingest anything
+            unread nearby, compare against each photo in it, verdict on each pair.
           </p>
 
           {/* The one thing a reviewer is really approving. Stated before the
               press, in the units that vary, because there is no second moment
               at which anybody is asked. */}
           <Notice tone="flag">
-            <span className="font-semibold">This spends without asking again.</span> At most{" "}
-            {usd(status?.max_cost_per_upload ?? 1, 2)} per upload, and it keeps going until
-            somebody stops it. Nothing is spent until an upload arrives.
+            <span className="font-semibold">Spends without asking again.</span> Up to{" "}
+            {usd(status?.max_cost_per_upload ?? 1, 2)} per upload, runs until stopped. Nothing
+            spent until an upload arrives.
           </Notice>
 
           <div className="flex gap-2">
             <Field
               label="Metres around each photo"
-              hint="Drawn around where the new photograph was taken — not around the dealer's usual spot, which is the point: a visit logged far from the usual place is exactly the one worth looking at."
+              hint="Centred on where the new photo was taken, not the dealer's usual spot — visits far from the usual place are the ones worth checking."
             >
               <input
                 type="number"
@@ -382,7 +381,7 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
             <>
               <Field
                 label="Also go back over the last N photos"
-                hint="Zero waits for the next photograph to be filed. Anything else starts that many uploads back, so it has work straight away — which is what you want when the CRM has been quiet, and how it catches up on what was filed while it was switched off. Each one is a full check at the price above."
+                hint="Zero waits for the next upload. A number starts that many uploads back immediately, to catch up after downtime. Each one is a full check at the price above."
               >
                 <input
                   type="number"
@@ -397,19 +396,17 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
 
               {backlog > 0 && (
                 <Notice tone="warn">
-                  {count(backlog)} photograph(s) will be checked immediately — up to{" "}
+                  {count(backlog)} photo(s) checked immediately — up to{" "}
                   <strong>{usd(backlog * (status?.max_cost_per_upload ?? 1), 2)}</strong> at the
-                  ceiling, though the real figure is normally far lower. The ceiling is per
-                  upload, not for the batch.
+                  ceiling, usually far lower in practice. Ceiling is per upload, not per batch.
                 </Notice>
               )}
 
               <Toggle
                 label="Go back through everything, not just new uploads"
-                note="Normally it watches from now on. This walks the whole visit table from the
-                      beginning instead — millions of rows, each one with a photograph a circle
-                      to fill in and pay for. It overrides the box above. Leave it off unless
-                      that is genuinely what you want."
+                note="Walks the whole visit table from the beginning instead of watching from
+                      now — millions of rows, each priced and processed. Overrides the box
+                      above. Leave off unless you mean it."
                 checked={fromStart}
                 onChange={setFromStart}
               />
@@ -428,9 +425,9 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
 
           {running && (
             <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-              Stopping lets the upload it is on finish first — it has already paid for that
-              one's readings, and dropping it halfway would spend the money and record
-              nothing. Everything found so far is saved either way.
+              Stopping finishes the current upload first — it's already paid for, and dropping
+              it mid-way would spend the money and save nothing. Everything found so far is
+              kept either way.
             </p>
           )}
 
@@ -455,19 +452,18 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
 
           {status && !status.judging && (
             <Notice tone="warn">
-              The model is not being asked, so the three fixed thresholds are deciding and
-              nothing is spent on verdicts. Set <strong>JUDGE_ENABLED</strong> to turn the
-              model on — without it there is no construction stage, no safety reading and no
-              fraud call, only a similarity.
+              Model disabled — the three fixed thresholds decide, nothing spent on verdicts.
+              Set <strong>JUDGE_ENABLED</strong> to turn it on; without it there's no
+              construction stage, safety reading, or fraud call, only a similarity score.
             </Notice>
           )}
           {status && !status.saving && (
             <Notice tone="warn">
-              No record database is configured, so the watcher works and keeps nothing. The
-              list below will stay empty.
+              No record database configured — the watcher runs but keeps nothing. The list
+              below stays empty.
             </Notice>
           )}
-          {!live && <Notice tone="warn">Nothing is answering, so it cannot be started.</Notice>}
+          {!live && <Notice tone="warn">Not answering — cannot be started.</Notice>}
           {error && <Notice tone="bad">{error}</Notice>}
           {status?.error && <Notice tone="bad">{status.error}</Notice>}
         </Section>
@@ -543,35 +539,33 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
                     sits on "waiting" and reads as stuck. */}
                 {!status?.detected && !status?.behind && status?.source_newest_at && (
                   <Notice tone="warn">
-                    <span className="font-semibold">Nothing is coming in.</span> The last visit
-                    photograph the CRM received was{" "}
-                    <strong>{shortDate(status.source_newest_at)}</strong>. This is watching
-                    correctly — there is simply nothing to check until the next one is filed. To
-                    see it work now, stop it and start again with a number in{" "}
+                    <span className="font-semibold">Nothing coming in.</span> Last visit photo
+                    the CRM received was <strong>{shortDate(status.source_newest_at)}</strong>.
+                    Watching correctly — nothing to check until the next upload. To see it work
+                    now, stop and restart with a number in{" "}
                     <strong>Also go back over the last N photos</strong>.
                   </Notice>
                 )}
 
                 <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                  It notices a new photograph within one check rather than the instant it is
-                  filed — the CRM's table cannot tell us, so this asks it.
+                  Notices a new photo within one check, not instantly — it polls, since the CRM
+                  can't push.
                 </p>
               </>
             ) : (
               <>
                 <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                  Not watching. Press <strong>Start watching</strong> and every photograph filed
-                  from that moment is checked on its own. What it has already found stays below.
+                  Not watching. Press <strong>Start watching</strong> to check every photo filed
+                  from now on. Past finds stay below.
                 </p>
                 {status?.source_newest_at && (
                   <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                    The CRM last received a visit photograph{" "}
+                    CRM last received a visit photo{" "}
                     <strong className="text-foreground/85">
                       {shortDate(status.source_newest_at)}
                     </strong>
-                    . If that is not recent, starting from now will sit and wait — put a number
-                    in <strong>Also go back over the last N photos</strong> to give it something
-                    to do.
+                    . If that's not recent, starting now will sit idle — put a number in{" "}
+                    <strong>Also go back over the last N photos</strong> to give it work.
                   </p>
                 )}
               </>
@@ -653,19 +647,17 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
           maxHeight="60vh"
           emptyMessage={
             scope === "session" && startedAt
-              ? "Nothing has come in since this session started. It is watching; new photographs appear here as they are filed."
-              : "The watcher has not been through anything yet. Start it, and every photograph filed from then on is checked here."
+              ? "Nothing since this session started. Watching — new photos appear here as they're filed."
+              : "Nothing yet. Start the watcher and photos filed from then on appear here."
           }
         />
 
         <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
           <span className="text-[11px] text-muted-foreground leading-relaxed max-w-[80ch]">
-            One row per photograph that came in, not per comparison — the verdicts themselves
-            are on the <strong>Verdict</strong> screen, recorded exactly like the ones made by
-            hand and marked as this watcher's.{" "}
-            <strong>Nothing to compare</strong> means it looked and could not: the visit was
-            logged with no GPS fix, or nothing else is filed nearby. That is not the same as
-            finding nothing wrong.
+            One row per photo, not per comparison — verdicts are on the{" "}
+            <strong>Verdict</strong> screen, recorded like manual ones and marked as this
+            watcher's. <strong>Nothing to compare</strong> means no GPS fix or nothing filed
+            nearby — not the same as finding nothing wrong.
           </span>
           {total > PAGE && (
             <div className="flex items-center gap-2 shrink-0">

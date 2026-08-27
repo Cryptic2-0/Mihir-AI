@@ -54,7 +54,7 @@
  * reference is not a defect in the row it sits on.
  */
 import { Badge, Chip, Eyebrow, Notice, Section } from "./ui.jsx";
-import { EMPTY, humanize, usd } from "../lib/format.js";
+import { EMPTY, days, humanize, usd } from "../lib/format.js";
 
 /**
  * The fraud call on the badge vocabulary's own three steps.
@@ -141,6 +141,23 @@ function confidence(value) {
 }
 
 /**
+ * How long the site has been sitting at this stage, in a reviewer's words.
+ *
+ * Null draws nothing at all rather than an em dash: the chip beside it is
+ * "at this stage", and "at this stage —" reads as a measurement that came back
+ * empty when what happened is that these two photographs cannot support one.
+ *
+ * 0 is a real answer and is worded rather than numbered. It means the earlier
+ * photograph showed a lower stage, so the site arrived at this one between the
+ * two visits — "0 days" beside a stage would read as a stall.
+ */
+function atStage(value) {
+  if (value === null || value === undefined) return null;
+  if (Number(value) === 0) return "reached by this visit";
+  return `${days(value)} and counting`;
+}
+
+/**
  * A floor level in the words a reviewer uses, or an em dash.
  *
  * Never "0" on its own: 0 is the ground floor and it has a name, and a bare zero
@@ -175,6 +192,11 @@ function Phrases({ label, items }) {
  *   so this panel must not state them a second time under the same pictures. Side
  *   by side has no such heading — the judgement IS the answer there — so it leaves
  *   this false and gets the fraud block at the top.
+ * @param hideRestated  Set where the screen has already printed the finding in
+ *   full above this panel. `summary` is *assembled* from the stage, the progress
+ *   note, the PPE note and the pair reason — so on a screen that leads with the
+ *   flag detail it is those same sentences a second time, and `progress_note` is
+ *   the flag detail verbatim. Both stay on Side by side, which leads with nothing.
  */
 export default function JudgementPanel({
   judgement,
@@ -183,6 +205,7 @@ export default function JudgementPanel({
   decidedBy,
   compact = false,
   hideFraud = false,
+  hideRestated = false,
 }) {
   if (!judgement) return null;
 
@@ -196,10 +219,9 @@ export default function JudgementPanel({
         aside={<Badge word="none">not judged</Badge>}
       >
         <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-          {judgement.unavailable ||
-            "There is no model verdict on this pair."}{" "}
-          The verdict above is the similarity read against the three fixed bars, which is
-          what this screen did before the model was asked at all.
+          {judgement.unavailable || "No model verdict on this pair."}{" "}
+          The verdict above is the similarity score against the three fixed bars, run
+          before the model was asked.
         </p>
       </Section>
     );
@@ -237,14 +259,14 @@ export default function JudgementPanel({
 
           {fraud === "no_evidence" && (
             <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-              Nothing in front of the model said fraud. That is not a finding that the visit
-              was genuine — it is the honest ceiling on two photographs and their neighbours.
+              Nothing indicated fraud — not proof the visit was genuine, just the ceiling on
+              what these photographs and their neighbours show.
             </p>
           )}
 
           <Phrases label="Why" items={judgement.fraud_reasons} />
 
-          {judgement.summary && (
+          {judgement.summary && !hideRestated && (
             <p className="m-0 text-xs text-foreground/85 leading-relaxed border-l-2 border-border pl-3">
               {judgement.summary}
             </p>
@@ -262,6 +284,12 @@ export default function JudgementPanel({
             {confidence(judgement.stage_confidence)} sure
           </span>
           <Chip label="at">{floor(judgement.floor_level)}</Chip>
+          {/* A lower bound off the two visit dates, and absent where the pair
+              cannot support one. Beside the stage rather than in the chip row
+              below, because it is a reading OF the stage. */}
+          {atStage(judgement.stage_days) && (
+            <Chip label="at this stage">{atStage(judgement.stage_days)}</Chip>
+          )}
           {judgement.stage_basis && <Chip label="read off">{humanize(judgement.stage_basis)}</Chip>}
           {judgement.same_site && <Chip label="site">{humanize(judgement.same_site)}</Chip>}
         </div>
@@ -273,7 +301,7 @@ export default function JudgementPanel({
           <Badge word={PROGRESS_TONE[judgement.progress] || "none"}>
             {PROGRESS_WORD[judgement.progress] || "Progress not read"}
           </Badge>
-          {judgement.progress_note && (
+          {judgement.progress_note && !hideRestated && (
             <span className="text-[11px] text-muted-foreground leading-relaxed">
               {judgement.progress_note}
             </span>
@@ -335,9 +363,8 @@ export default function JudgementPanel({
       {/* ── what was NOT in front of it ────────────────────────────────────── */}
       {judgement.gaps?.length > 0 && (
         <Notice tone="warn">
-          <span className="font-semibold">The model did not see everything.</span>{" "}
-          {judgement.gaps.join("; ")}. A finding reached without those is weaker than one
-          reached with them.
+          <span className="font-semibold">Incomplete evidence.</span>{" "}
+          {judgement.gaps.join("; ")}. Finding is weaker without them.
         </Notice>
       )}
 
@@ -345,48 +372,45 @@ export default function JudgementPanel({
         <Notice tone="warn">
           <span className="font-semibold">
             {judgement.dropped_unread} nearby photograph
-            {judgement.dropped_unread === 1 ? " was" : "s were"} not looked at.
+            {judgement.dropped_unread === 1 ? "" : "s"} not read.
           </span>{" "}
-          {judgement.dropped_unread === 1 ? "It is" : "They are"} filed against this account
-          or this place but {judgement.dropped_unread === 1 ? "has" : "have"} never been read
-          into the corpus, so there is no reading to compare. Not a finding either way — but
-          this verdict was reached without {judgement.dropped_unread === 1 ? "it" : "them"}.
+          Filed against this account or site but never ingested, so there's nothing to compare
+          against. Not a finding either way — verdict was reached without{" "}
+          {judgement.dropped_unread === 1 ? "it" : "them"}.
         </Notice>
       )}
 
       {disagreed && (
         <Notice tone="warn">
-          The three fixed bars would have called this pair{" "}
+          Fixed bars called this pair{" "}
           <strong>{humanize(band)}</strong>; the model called it{" "}
-          <strong>{humanize(verdict)}</strong>. Both are recorded.
+          <strong>{humanize(verdict)}</strong>. Both recorded.
         </Notice>
       )}
 
       {/* ── the processing. Last and small: it is not the finding. ─────────── */}
       <div className="pt-3 border-t border-divider text-[11px] text-muted-foreground leading-relaxed flex flex-col gap-1.5">
         <p className="m-0">
-          <span className="font-semibold">No structural calculation was made.</span>{" "}
+          <span className="font-semibold">No structural calculation made.</span>{" "}
           {judgement.structural_basis}
         </p>
         <p className="m-0">
-          <span className="font-semibold">Where these readings came from.</span>{" "}
+          <span className="font-semibold">Source of these readings.</span>{" "}
           {judgement.by_identity ? (
             <>
-              Nothing was asked of a model. This photograph and the one it is set against are
-              byte-for-byte the same file, which is identity rather than resemblance, so the
-              verdict was settled here and cost nothing.
+              Byte-for-byte identical file — no model call needed, settled here at zero cost.
             </>
           ) : (
             <>
-              The model saw no photographs. It was given what the questionnaire read off each
-              one when it was ingested, and how they matched, and it answered the pair verdict,
-              the fraud call and the sentence above.
+              {/* Says what the model *answered*, not where it is drawn — the
+                  summary is suppressed on a screen that led with the finding. */}
+              Model saw no photographs — it read the ingestion questionnaire and match data,
+              then answered the pair verdict, the fraud call and its one sentence.
             </>
           )}{" "}
-          The construction stage, the safety and PPE readings, the activity and the workforce
-          are all read back from the <strong>first</strong> photograph's stored questionnaire,
-          not judged again. The second is a reference: it decides the progress line and
-          nothing else on this panel.
+          Stage, safety, PPE, activity, and workforce readings come from the{" "}
+          <strong>first</strong> photograph's stored questionnaire, not re-judged. The second
+          photo only supplies the progress line.
         </p>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {judgement.model && <span>{judgement.model}</span>}
@@ -401,8 +425,8 @@ export default function JudgementPanel({
         </div>
         {judgement.schema_problems?.length > 0 && (
           <p className="m-0">
-            {judgement.schema_problems.length} field(s) came back off-schema and were
-            snapped onto the allowed values: {judgement.schema_problems.join("; ")}.
+            {judgement.schema_problems.length} field(s) off-schema, snapped to allowed
+            values: {judgement.schema_problems.join("; ")}.
           </p>
         )}
       </div>

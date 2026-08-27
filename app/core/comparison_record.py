@@ -287,10 +287,25 @@ def _rule_predicate(rule: Dict[str, Any]) -> tuple:
     return f"({' OR '.join(tests)})", params
 
 
-def _flag_predicate() -> tuple:
-    """True for a row raising **any** of the four reasons."""
+def _flag_predicate(key: Optional[str] = None) -> tuple:
+    """True for a row raising **any** of the four reasons, or one named one.
+
+    `key` narrows it to a single rule, which is what the Verdict screen's reason
+    filter asks for. Generated from the same table as the any-of predicate, so
+    "rows raising this reason" and the counter beside it cannot disagree — the
+    counter in `flag_mix` is `_rule_predicate` on the same rule.
+
+    An unknown key is caller error and raises here rather than quietly returning
+    everything: a filter that silently ignores what it was asked for shows a
+    reviewer the wrong worklist and says nothing about it.
+    """
+    rules = FLAG_RULES
+    if key:
+        rules = tuple(rule for rule in FLAG_RULES if rule["key"] == key)
+        if not rules:
+            raise ValueError(f"no flag rule named {key!r}")
     parts, params = [], []
-    for rule in FLAG_RULES:
+    for rule in rules:
         sql, values = _rule_predicate(rule)
         parts.append(sql)
         params += values
@@ -570,6 +585,7 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
+        flag: Optional[str] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -583,6 +599,14 @@ class ComparisonRecordStore:
         A page of twenty rows with three flagged ones in it is not a page of three
         flagged rows, and paging over the difference silently skips work -- so the
         narrowing has to happen in the database, over the whole table.
+
+        `flag` is the same argument one level finer: "show me only the reused
+        photographs" is a worklist of its own, and a reviewer who filters four
+        reasons down to one in the browser is paging over that same difference. It
+        ANDs with `flagged` rather than replacing it, and the two only ever
+        contradict each other when a caller asks for `flagged=false` alongside a
+        reason -- which is a request for rows raising nothing that raise this, and
+        the empty answer it returns is the correct one.
         """
         clauses: List[str] = []
         params: List[Any] = []
@@ -602,6 +626,10 @@ class ComparisonRecordStore:
             predicate, values = _flag_predicate()
             clauses.append(predicate if flagged else f"NOT ({predicate})")
             params += values
+        if flag:
+            predicate, values = _flag_predicate(str(flag).strip())
+            clauses.append(predicate)
+            params += values
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -614,8 +642,9 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
+        flag: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        where, params = self._where(verdict, dealer_id, fraud, stage, flagged)
+        where, params = self._where(verdict, dealer_id, fraud, stage, flagged, flag)
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
@@ -632,8 +661,9 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
+        flag: Optional[str] = None,
     ) -> int:
-        where, params = self._where(verdict, dealer_id, fraud, stage, flagged)
+        where, params = self._where(verdict, dealer_id, fraud, stage, flagged, flag)
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def verdict_mix(self) -> List[Dict[str, Any]]:
@@ -675,6 +705,11 @@ class ComparisonRecordStore:
                 {
                     "key": rule["key"],
                     "label": rule["label"],
+                    # The rule's own sentence about what it means. Carried so a
+                    # screen offering these as a filter can say what one narrows
+                    # to without writing a fifth copy of the wording -- the
+                    # column, the counters and the filter are then one string.
+                    "reason": rule["reason"],
                     "rows": int(
                         self.db.scalar(
                             f"SELECT COUNT(*) FROM {TABLE} {base} {joiner} {predicate}",

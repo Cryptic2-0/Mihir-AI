@@ -4,6 +4,8 @@
     GET    /compare              the saved verdicts, newest first
     GET    /compare/{id}         one of them
     DELETE /compare/{id}         remove one
+    POST   /compare/{id}/approve a reviewer's own tick or cross on it
+    DELETE /compare/{id}/approve take that decision off, back to undecided
 
 The Side by side screen could not answer its own question until now. What it
 showed was each photograph's similarity to the **reference** -- and two numbers
@@ -60,6 +62,7 @@ from fastapi import APIRouter, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
+from app.core.approval_record import get_approval_record_store
 from app.core.comparison import (
     Comparison,
     ComparisonError,
@@ -70,7 +73,7 @@ from app.core.comparison import (
 from app.core.comparison_record import get_comparison_record_store
 from app.core.judgement import judge_enabled, judge_pair
 from app.core.record_db import RecordDatabaseError, record_db_enabled
-from app.core.verdict_model import VERDICT_FIELDS, flags_for
+from app.core.verdict_model import FLAG_KEYS, VERDICT_FIELDS, flags_for
 from app.models.schemas import (
     ComparisonJudgement,
     ComparisonThresholds,
@@ -113,16 +116,23 @@ def _judgement_from_row(row: Dict[str, Any]) -> ComparisonJudgement:
     every row saved before it existed -- and 0 means it ran and could not answer.
     Both are `answered: false`, and only the second has a reason to print.
     """
+    from app.core.scene_verdict import stage_days_from_row
+
     judged = row.get("judged")
     if judged is None:
         return ComparisonJudgement(
             answered=False,
             unavailable="this verdict was recorded before layer three, or with it switched off",
         )
+    # Every field as stored, except the one a row written before it existed can
+    # still answer out of its own columns. See `stage_days_from_row`: it is the
+    # rule reconstructed and never a guess, and a stored value wins.
+    fields = {name: row.get(name) for name in VERDICT_FIELDS}
+    fields["stage_days"] = stage_days_from_row(row)
     return ComparisonJudgement(
         answered=bool(judged),
         unavailable=row.get("judge_unavailable") or "",
-        **{name: row.get(name) for name in VERDICT_FIELDS},
+        **fields,
         structural_basis=_structural_basis(),
         model=row.get("judge_model") or "",
         cost_usd=float(row.get("judge_cost_usd") or 0.0),
@@ -160,16 +170,28 @@ def _structural_basis() -> str:
     return STRUCTURAL_CALCULATION_BASIS
 
 
-def _from_comparison(result: Comparison, *, saved: bool, record: Optional[Dict[str, Any]] = None) -> ComparisonVerdict:
+def _from_comparison(
+    result: Comparison,
+    *,
+    saved: bool,
+    record: Optional[Dict[str, Any]] = None,
+    approval: Optional[Dict[str, Any]] = None,
+) -> ComparisonVerdict:
     """A fresh comparison as the response model.
 
     `record` is the row as written, when it was written, so the answer carries
     the same `comparison_id` and `first_saved_at` a later `GET` will return
     rather than a value the caller has to go and look up.
+
+    `approval` is whatever was already decided about this PAIR, not this press
+    -- re-comparing two photographs re-judges them but must not silently erase
+    a reviewer's earlier tick or cross, so it is read back and carried onto the
+    fresh answer rather than left null.
     """
     row = record or {}
     judgement = _judgement_model(result.judgement)
     flags = _flags(judgement)
+    approval = approval or {}
     return ComparisonVerdict(
         comparison_id=row.get("comparison_id") or "",
         compared_at=result.compared_at,
@@ -207,16 +229,23 @@ def _from_comparison(result: Comparison, *, saved: bool, record: Optional[Dict[s
         cost_usd=result.cost_usd,
         reviewer=row.get("reviewer") or None,
         note=row.get("note") or None,
+        approved=approval.get("approved"),
+        approved_by=approval.get("reviewer"),
+        approved_at=approval.get("decided_at"),
     )
 
 
-def _from_row(row: Dict[str, Any]) -> ComparisonVerdict:
+def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
     `left_image_id`, `right_image_id` and the two URL hashes are columns of that
     row and must not reach a screen. Spreading it would carry them the first time
     somebody added a column.
+
+    `approval` is the matching row of `image_approvals`, when the caller has
+    already read one -- `list_verdicts` reads a page of them in one query rather
+    than one lookup per row.
     """
     from app.core.comparison import _LABEL, _TONE
 
@@ -226,6 +255,7 @@ def _from_row(row: Dict[str, Any]) -> ComparisonVerdict:
     same_user = _pair_agrees(row.get("left_post_user"), row.get("right_post_user"))
     judgement = _judgement_from_row(row)
     flags = _flags(judgement)
+    approval = approval or {}
     return ComparisonVerdict(
         comparison_id=row.get("comparison_id") or "",
         compared_at=row.get("compared_at"),
@@ -268,6 +298,9 @@ def _from_row(row: Dict[str, Any]) -> ComparisonVerdict:
         cost_usd=float(row.get("cost_usd") or 0.0),
         reviewer=row.get("reviewer") or None,
         note=row.get("note") or None,
+        approved=approval.get("approved"),
+        approved_by=approval.get("reviewer"),
+        approved_at=approval.get("decided_at"),
     )
 
 
@@ -370,7 +403,17 @@ async def compare(
 
     try:
         row = await run_in_threadpool(save_comparison, result, reviewer, note)
-        return _from_comparison(result, saved=True, record=row)
+        # Whatever a reviewer already decided about THIS PAIR, not this press --
+        # re-comparing re-judges the photographs but must not erase an earlier
+        # tick or cross. Best-effort: a failed lookup here must not lose the
+        # verdict that was just paid for.
+        try:
+            approval = await run_in_threadpool(
+                get_approval_record_store().get, row["comparison_id"]
+            )
+        except RecordDatabaseError:
+            approval = None
+        return _from_comparison(result, saved=True, record=row, approval=approval)
     except (RecordDatabaseError, ValueError) as exc:
         # The comparison happened. Losing the log must not lose the answer.
         logger.warning("Could not save the comparison: %s", exc)
@@ -409,6 +452,15 @@ async def list_verdicts(
                     "because a page of twenty with three flagged rows in it is not a page "
                     "of three flagged rows.",
     ),
+    flag: Optional[str] = Query(
+        None,
+        description="One reason only, by key: `too_similar`, `not_progressing`, `no_ppe` "
+                    "or `blurry` -- the same keys `flag_mix` counts under, generated from "
+                    "`verdict_model.FLAG_RULES`. Narrowed in SQL for the reason `flagged` "
+                    "is: filtering four reasons down to one in the browser pages over the "
+                    "difference and skips work. A row raising several matches under each "
+                    "of them.",
+    ),
 ):
     """Every saved verdict, newest first.
 
@@ -426,18 +478,30 @@ async def list_verdicts(
     four fraud calls is twenty numbers to read two headers off. `flagged_total`
     is not the sum of `flag_mix`: one row can raise three reasons.
 
-    The five filters AND together. "The pairs this dealer's photographs were
-    called fraudulent on" is one question, not two.
+    The six filters AND together. "The pairs this dealer's photographs were
+    called fraudulent on" is one question, not two. `flag` and `flagged` are the
+    same question at two grains -- any reason, or one named one -- and asking for
+    a reason alongside `flagged=false` correctly answers nothing.
 
     With no record database configured this answers `saving: false` and an empty
     list, rather than a 503: comparisons still work, they are simply not kept,
     and a screen that says so is more use than one that fails.
     """
+    # Checked before anything is read, and rejected rather than ignored: a reason
+    # nobody defines narrows to nothing, and a screen that answers "no work" to a
+    # typo has told a reviewer their queue is clear when it is not.
+    flag = (flag or "").strip() or None
+    if flag and flag not in FLAG_KEYS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{flag!r} is not one of the reasons. They are: {', '.join(FLAG_KEYS)}.",
+        )
+
     settings = get_settings()
     if not record_db_enabled(settings):
         return ComparisonVerdictsResponse(
             limit=limit, offset=offset, verdict=verdict, dealer_id=dealer_id,
-            fraud=fraud, stage=stage, flagged=flagged, saving=False,
+            fraud=fraud, stage=stage, flagged=flagged, flag=flag, saving=False,
         )
 
     cap = int(settings.comparison_page_max)
@@ -451,9 +515,11 @@ async def list_verdicts(
     try:
         store = get_comparison_record_store()
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, dealer_id, fraud, stage, flagged
+            store.all, limit, offset, verdict, dealer_id, fraud, stage, flagged, flag
         )
-        total = await run_in_threadpool(store.count, verdict, dealer_id, fraud, stage, flagged)
+        total = await run_in_threadpool(
+            store.count, verdict, dealer_id, fraud, stage, flagged, flag
+        )
         mix = await run_in_threadpool(store.verdict_mix)
         fraud_mix = await run_in_threadpool(store.fraud_mix)
         flag_mix = await run_in_threadpool(store.flag_mix, dealer_id)
@@ -463,11 +529,16 @@ async def list_verdicts(
         flagged_total = await run_in_threadpool(
             store.count, None, dealer_id, None, None, True
         )
+        # One query for the whole page's approvals rather than one per row --
+        # see `ApprovalRecordStore.for_ids`.
+        approvals = await run_in_threadpool(
+            get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]
+        )
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
     return ComparisonVerdictsResponse(
-        verdicts=[_from_row(row) for row in rows],
+        verdicts=[_from_row(row, approval=approvals.get(row["comparison_id"])) for row in rows],
         total=total,
         mix=mix,
         fraud_mix=fraud_mix,
@@ -480,6 +551,7 @@ async def list_verdicts(
         fraud=fraud,
         stage=stage,
         flagged=flagged,
+        flag=flag,
         saving=True,
     )
 
@@ -499,11 +571,12 @@ async def get_verdict(comparison_id: str):
         )
     try:
         row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+        approval = await run_in_threadpool(get_approval_record_store().get, comparison_id)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     if row is None:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
-    return _from_row(row)
+    return _from_row(row, approval=approval)
 
 
 @router.delete(
@@ -531,4 +604,86 @@ async def delete_verdict(comparison_id: str):
         raise HTTPException(status_code=502, detail=str(exc)) from None
     if not removed:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
+    # Best-effort: the verdict is what mattered, and losing this second delete
+    # must not turn a successful removal into a 502. An orphaned approval row
+    # left behind is harmless -- nothing reads it once the pair it names is gone
+    # -- and would simply be re-attached if the same pair is ever saved again.
+    try:
+        await run_in_threadpool(get_approval_record_store().delete, comparison_id)
+    except RecordDatabaseError as exc:
+        logger.warning("Could not clear the approval on %s: %s", comparison_id, exc)
     return {"deleted": True, "comparison_id": comparison_id}
+
+
+@router.post(
+    "/{comparison_id}/approve",
+    response_model=ComparisonVerdict,
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def approve_verdict(
+    comparison_id: str,
+    approved: bool = Form(
+        ..., description="True approves the image; false disapproves it."
+    ),
+    reviewer: Optional[str] = Form(None, description="Who decided, if anyone is signed in"),
+):
+    """A reviewer's own tick or cross on a saved verdict.
+
+    Kept in `image_approvals`, a table of its own -- see
+    `app/core/approval_record.py`. The model's `verdict` is what the pipeline
+    concluded and is recomputed on every re-check; this is what a person did
+    about it, and it survives one.
+
+    Pressing the same side twice is not an error: it re-records the same
+    decision with a fresh `approved_at`. To take the decision off entirely, use
+    `DELETE .../approve`.
+    """
+    if not record_db_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail="No record database is configured, so there is nothing to approve.",
+        )
+    try:
+        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if row is None:
+        raise HTTPException(status_code=404, detail="No saved verdict with that id.")
+    try:
+        approval = await run_in_threadpool(
+            get_approval_record_store().put,
+            {
+                "comparison_id": comparison_id,
+                "approved": approved,
+                "reviewer": reviewer,
+            },
+        )
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return _from_row(row, approval=approval)
+
+
+@router.delete(
+    "/{comparison_id}/approve",
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def clear_approval(comparison_id: str):
+    """Take the tick or cross off a verdict, back to undecided.
+
+    Not the same as approving neither side: undecided is the absence of a row
+    in `image_approvals`, and this is how a reviewer gets back to it.
+    """
+    if not record_db_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail="No record database is configured, so there is nothing to clear.",
+        )
+    try:
+        removed = await run_in_threadpool(get_approval_record_store().delete, comparison_id)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if not removed:
+        raise HTTPException(status_code=404, detail="No approval recorded for that id.")
+    return {"cleared": True, "comparison_id": comparison_id}

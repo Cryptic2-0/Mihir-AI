@@ -21,7 +21,7 @@ export const THEMES = [
   {
     name: "orange",
     label: "Shyam Orange",
-    primary: "#ea580c",
+    primary: "#f78f28",
     primaryDark: "#c2410c",
     primaryLight: "#fed7aa",
     accent: "#f97316",

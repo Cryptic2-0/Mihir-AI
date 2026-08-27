@@ -22,7 +22,14 @@ quietly become a finding it has not earned:
 """
 import pytest
 
-from app.core.scene_verdict import DERIVED_FIELDS, derive, derive_progress, derive_quality
+from app.core.scene_verdict import (
+    DERIVED_FIELDS,
+    derive,
+    derive_progress,
+    derive_quality,
+    stage_days,
+    stage_days_from_row,
+)
 from app.core.verdict_model import flags_for
 
 
@@ -216,6 +223,208 @@ def test_no_earlier_photograph_raises_nothing():
     assert flags_for(out) == [] or "not_progressing" not in [
         flag["key"] for flag in flags_for(out)
     ]
+
+
+# --- and the reference has to be a photograph OF THIS SITE --------------------------
+#
+# The bug this section exists for: two houses eight hundred kilometres apart, both
+# read `structural_frame`, derived `no_change` off a rung they happened to share
+# and put the visit on a reviewer's worklist under "the site is no further on than
+# the earlier photographs of it". There were no earlier photographs of it.
+
+
+def test_a_reference_from_another_district_is_not_an_earlier_photograph_of_this_site():
+    reading, note = derive_progress(
+        scene(), scene(), "2025-06-01", "2025-08-01", distance_m=891_145.7
+    )
+
+    assert reading == "no_earlier_photograph"
+    assert "891 km" in note and "not a finding" in note
+
+
+def test_the_distance_does_not_reach_the_flag():
+    """The whole point: `not_progressing` stops firing on pairs that never shared
+    a site. It is the flag the reviewer sees, so it is the one pinned here."""
+    far = derive(
+        scene(), scene(), left_date="2025-06-01", right_date="2025-08-01",
+        distance_m=891_145.7,
+    )
+    near = derive(
+        scene(), scene(), left_date="2025-06-01", right_date="2025-08-01", distance_m=12.0
+    )
+
+    assert "not_progressing" not in [flag["key"] for flag in flags_for(far)]
+    assert "not_progressing" in [flag["key"] for flag in flags_for(near)]
+
+
+def test_a_pair_inside_the_radius_is_still_one_site():
+    """Photographs of one building are taken from the gate, the road and inside
+    it. A guard that split those would flag nothing at all."""
+    reading, _note = derive_progress(
+        scene(), scene(), "2025-06-01", "2025-08-01", distance_m=90.0
+    )
+
+    assert reading == "no_change"
+
+
+def test_no_distance_is_not_a_distance_of_zero_and_not_a_veto():
+    """A visit logged without a GPS fix is a real row. 'We do not know how far
+    apart these were' must not read as either answer."""
+    reading, _note = derive_progress(scene(), scene(), "2025-06-01", "2025-08-01")
+
+    assert reading == "no_change"
+
+
+def test_the_distance_gate_is_off_at_a_radius_of_zero():
+    reading, _note = derive_progress(
+        scene(), scene(), "2025-06-01", "2025-08-01", distance_m=891_145.7, radius_m=0.0
+    )
+
+    assert reading == "no_change"
+
+
+def test_days_at_a_stage_are_not_counted_against_somewhere_else():
+    """The same rule for the duration: a gap measured against a photograph of
+    another building is a number about a building nobody asked about."""
+    assert stage_days(
+        scene(), scene(), "2025-08-01", "2025-06-01", distance_m=891_145.7
+    ) is None
+    assert stage_days(scene(), scene(), "2025-08-01", "2025-06-01", distance_m=12.0) == 61
+
+
+def test_the_distance_never_touches_what_the_frames_show():
+    """`same_site` is read off what is in the pictures, and a reused photograph
+    shows one place from two fixes -- which is the finding. A distance rule over
+    that answer would erase exactly it."""
+    out = derive(scene(), scene(), pair="same_place", distance_m=891_145.7)
+
+    assert out["same_site"] == "same_site"
+
+
+# --- how long it has been at that stage ----------------------------------------------
+#
+# A duration for the UPLOAD's stage, which is the only stage on the row. Every
+# number is a lower bound, and null is returned wherever the pair cannot say --
+# a 0 standing in for "cannot tell" would read as "the stage changed today".
+
+
+def test_the_same_stage_on_two_dates_is_the_gap_between_them():
+    assert stage_days(scene(), scene(), "2025-06-01", "2025-08-01") == 61
+
+
+def test_the_order_of_the_two_does_not_change_the_gap():
+    """It is a duration, so it is the distance between two dates and never a
+    signed difference. The reference is very often the newer of the two."""
+    assert stage_days(scene(), scene(), "2025-08-01", "2025-06-01") == 61
+
+
+def test_arriving_at_the_stage_between_the_visits_is_zero_and_not_null():
+    """The earlier photograph showed a lower rung, so the site reached this stage
+    somewhere in the gap. 0 days and counting is the honest reading, and it is a
+    real answer rather than the absence of one."""
+    assert (
+        stage_days(
+            scene(construction_stage="roofing_slab"),
+            scene(construction_stage="walls_masonry"),
+            "2025-08-01",
+            "2025-06-01",
+        )
+        == 0
+    )
+
+
+def test_a_newer_reference_at_another_stage_gives_no_duration():
+    """The upload's stage has been left behind, so how long the site has been at
+    it is a question about the past and not about now."""
+    assert (
+        stage_days(
+            scene(construction_stage="walls_masonry"),
+            scene(construction_stage="roofing_slab"),
+            "2025-06-01",
+            "2025-08-01",
+        )
+        is None
+    )
+
+
+def test_a_regression_gives_no_duration():
+    """The later photograph reads EARLIER on the ladder, which usually means it
+    is of somewhere else -- so it is not evidence about how long this site has
+    been at anything."""
+    assert (
+        stage_days(
+            scene(construction_stage="walls_masonry"),
+            scene(construction_stage="roofing_slab"),
+            "2025-08-01",
+            "2025-06-01",
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "upload,reference,left,right",
+    [
+        # One side carries no rung at all.
+        (scene(), {}, "2025-06-01", "2025-08-01"),
+        # The upload is not on the ladder, so there is no rung to time.
+        (scene(construction_present=False, construction_stage=None), scene(),
+         "2025-06-01", "2025-08-01"),
+        # One day, so there is no gap to measure.
+        (scene(), scene(), "2025-06-01", "2025-06-01"),
+        # No dates.
+        (scene(), scene(), None, None),
+        # A date this service did not write.
+        (scene(), scene(), "2025-06-01", "not a date"),
+    ],
+)
+def test_a_pair_that_cannot_say_returns_null(upload, reference, left, right):
+    assert stage_days(upload, reference, left, right) is None
+
+
+def test_the_duration_rides_on_the_derived_row():
+    out = derive(scene(), scene(), left_date="2025-06-01", right_date="2025-08-01")
+
+    assert out["stage_days"] == 61
+    # And it raises nothing on its own: the flag is `progress`'s, and a duration
+    # is not a delay finding -- no expected duration for any stage exists here.
+    assert "stage_days" not in [flag["key"] for flag in flags_for(out)]
+
+
+def test_a_stalled_row_saved_before_the_column_answers_from_its_own_columns():
+    """`no_change` means both photographs read the same rung on two dates, and
+    `days_apart` is that gap. So this is the rule reconstructed, not a guess."""
+    assert stage_days_from_row(
+        {"stage_days": None, "progress": "no_change", "stage": "walls_masonry",
+         "days_apart": 61}
+    ) == 61
+
+
+def test_a_stored_duration_is_never_overwritten():
+    """A row written since the column exists has had the whole rule applied,
+    including its deliberate nulls."""
+    assert stage_days_from_row(
+        {"stage_days": 4, "progress": "no_change", "stage": "walls_masonry",
+         "days_apart": 61}
+    ) == 4
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # A progression needs the reference's own rung to know which of the two
+        # is later, and a stored row does not carry it.
+        {"progress": "progressed", "stage": "walls_masonry", "days_apart": 61},
+        {"progress": "regressed", "stage": "walls_masonry", "days_apart": 61},
+        {"progress": "no_earlier_photograph", "stage": "walls_masonry", "days_apart": 61},
+        # Unchanged, but at nothing on the ladder.
+        {"progress": "no_change", "stage": "renovation", "days_apart": 61},
+        # A row from before the question was asked at all.
+        {"progress": "", "stage": "", "days_apart": None},
+    ],
+)
+def test_an_old_row_that_cannot_say_stays_null(row):
+    assert stage_days_from_row(row) is None
 
 
 # --- the floor level ---------------------------------------------------------------

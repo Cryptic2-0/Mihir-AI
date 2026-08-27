@@ -317,6 +317,28 @@ export function deleteVerdict(base, comparisonId) {
   });
 }
 
+/**
+ * A reviewer's own tick or cross on a saved verdict.
+ *
+ * Kept apart from `verdict` on the same row: that is what the pipeline
+ * concluded and is recomputed on every re-check, this is what a person
+ * decided about it. Pressing the same side twice just re-records it with a
+ * fresh `approved_at` — the server upserts on `comparison_id`.
+ */
+export function setApproval(base, comparisonId, approved, reviewer) {
+  return send(v1(base, `/compare/${encodeURIComponent(comparisonId)}/approve`), {
+    method: "POST",
+    body: form({ approved, reviewer }),
+  });
+}
+
+/** Take the tick or cross off a verdict, back to undecided. */
+export function clearApproval(base, comparisonId) {
+  return send(v1(base, `/compare/${encodeURIComponent(comparisonId)}/approve`), {
+    method: "DELETE",
+  });
+}
+
 // --- The auto watcher ---------------------------------------------------------
 //
 // The one part of this service that runs without anybody watching it. It polls

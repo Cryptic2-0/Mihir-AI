@@ -16,8 +16,9 @@ because what a stage is worth as a percentage of a finished building is a
 commercial judgement nobody has made yet -- rather than discovering it a hundred
 sites later. See app/core/stage_model.py.
 """
+import asyncio
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
@@ -38,7 +39,11 @@ from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
     DealerProfileModel,
     DealerProgressResponse,
+    ForecastModel,
+    ScopeModel,
     SiteProgressModel,
+    SlotPointModel,
+    SlotReadingModel,
     StageIndicators,
     StageMasterResponse,
     StageMasterRow,
@@ -94,7 +99,22 @@ async def stages():
     value that is not a number, or percentages that run backwards along it. They
     are reported rather than raised, because a typo in one setting should not
     take this route down with it.
+
+    The rest describes the other reading: the four stages every site is placed
+    among, how the seven recorded rungs collapse into them, and the two numbers
+    that decide whether a project is small, medium or large.
     """
+    from app.core.scope_model import (
+        FOOTPRINT_BANDS,
+        FOOTPRINT_SQFT,
+        SIZE_CLASSES,
+        SIZE_THRESHOLDS,
+        SLOT_RUNGS,
+        SLOTS,
+        STRUCTURAL_SYSTEMS,
+        WORKS,
+    )
+
     model = completion_model()
     return StageMasterResponse(
         stages=[StageMasterRow(**row) for row in model.table()],
@@ -106,12 +126,86 @@ async def stages():
         confidence_weights=dict(CONFIDENCE_WEIGHT),
         quality_weights=dict(QUALITY_WEIGHT),
         drop_reasons=list(DROP_REASONS),
+        slots=list(SLOTS),
+        slot_rungs={system: dict(table) for system, table in SLOT_RUNGS.items()},
+        structural_systems=list(STRUCTURAL_SYSTEMS),
+        slot_works=WORKS,
+        footprint_bands=list(FOOTPRINT_BANDS),
+        footprint_sqft=dict(FOOTPRINT_SQFT),
+        size_classes=list(SIZE_CLASSES),
+        size_thresholds_sqft=list(SIZE_THRESHOLDS),
     )
 
 
-def _site_model(cluster: SiteCluster, with_timeline: bool) -> SiteProgressModel:
+async def _forecasts_for(report: DealerProgress) -> Dict[str, Any]:
+    """A forecast per site, or nothing at all. Never raises into the response.
+
+    **One call per site, and the sites are done one at a time.** Not a
+    concurrency oversight: everything that talks to Gemini in this service runs
+    sequentially, and a Mason/Contractor with nine clusters would otherwise open
+    nine simultaneous calls against a free-tier quota to answer one request.
+
+    A failure here degrades the site to `available: false` with the reason on it
+    and leaves the rest of the response intact. The scope and the four-stage
+    reading are already computed and cost nothing; losing the network must not
+    cost them too.
+    """
+    from app.core.site_forecast import (
+        GeminiForecastClient,
+        build_brief,
+        forecast_enabled,
+        unavailable,
+    )
+
+    if not forecast_enabled():
+        return {}
+
+    every = [*report.sites, *([report.unlocated] if report.unlocated is not None else [])]
+    if not every:
+        return {}
+
+    found: Dict[str, Any] = {}
+    client = GeminiForecastClient()
+    try:
+        for cluster in every:
+            brief = build_brief(cluster)
+            if not brief.assessable:
+                found[cluster.site_id] = unavailable(
+                    cluster.site_id,
+                    "No stage could be read for this site, so there is nothing to "
+                    "estimate a duration from.",
+                )
+                continue
+            try:
+                found[cluster.site_id] = await client.forecast(brief)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Forecast failed for site %s: %s", cluster.site_id, exc)
+                found[cluster.site_id] = unavailable(
+                    cluster.site_id, f"The forecast could not be produced: {exc}"
+                )
+    finally:
+        closer = getattr(client, "aclose", None) or getattr(client, "close", None)
+        if closer is not None:
+            try:
+                result = closer()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                logger.debug("Closing the forecast client failed", exc_info=True)
+    return found
+
+
+def _site_model(
+    cluster: SiteCluster,
+    with_timeline: bool,
+    forecast: Optional[Any] = None,
+) -> SiteProgressModel:
     """One cluster as its response model."""
     reading = cluster.reading
+    scope = cluster.scope
+    slot = cluster.slot_reading
     return SiteProgressModel(
         site_id=cluster.site_id,
         dealer_id=cluster.dealer_id,
@@ -124,6 +218,11 @@ def _site_model(cluster: SiteCluster, with_timeline: bool) -> SiteProgressModel:
         first_visit=cluster.first_visit,
         last_visit=cluster.last_visit,
         days_in_stage=cluster.days_in_stage,
+        days_in_slot=cluster.days_in_slot,
+        slot_days_observed=dict(cluster.slot_days_observed),
+        scope=ScopeModel(**scope.to_dict()) if scope is not None else None,
+        slot_reading=SlotReadingModel(**slot.to_dict()),
+        forecast=ForecastModel(**forecast.to_dict()) if forecast is not None else None,
         declared_running_sites=cluster.declared_running_sites,
         reading=StageReadingModel(
             stage=reading.stage,
@@ -146,17 +245,32 @@ def _site_model(cluster: SiteCluster, with_timeline: bool) -> SiteProgressModel:
             if with_timeline
             else []
         ),
+        slot_timeline=(
+            [SlotPointModel(**point.to_dict()) for point in cluster.slot_points]
+            if with_timeline
+            else []
+        ),
     )
 
 
-def _progress_response(report: DealerProgress, with_timeline: bool) -> DealerProgressResponse:
+def _progress_response(
+    report: DealerProgress,
+    with_timeline: bool,
+    forecasts: Optional[Dict[str, Any]] = None,
+) -> DealerProgressResponse:
     profile = report.profile
+    found = forecasts or {}
     return DealerProgressResponse(
         dealer_id=report.dealer_id,
         profile=DealerProfileModel(**profile.to_dict()) if profile is not None else None,
-        sites=[_site_model(site, with_timeline) for site in report.sites],
+        sites=[
+            _site_model(site, with_timeline, found.get(site.site_id)) for site in report.sites
+        ],
         unlocated=(
-            _site_model(report.unlocated, with_timeline) if report.unlocated is not None else None
+            _site_model(
+                report.unlocated, with_timeline, found.get(report.unlocated.site_id)
+            )
+            if report.unlocated is not None else None
         ),
         visits_read=report.visits_read,
         images_read=report.images_read,
@@ -197,6 +311,15 @@ async def dealer_progress(
         True, description="Include the day-by-day history. False returns the consolidated "
                           "reading alone, which is the smaller answer for a list screen."
     ),
+    forecast: bool = Query(
+        False,
+        description="Estimate how long the next stage should take, and whether this site is "
+                    "taking longer than it should. **This is the only part of the response "
+                    "that spends anything**: one text-only Gemini call per site, no "
+                    "photographs sent. Off by default, and ignored entirely unless "
+                    "FORECAST_ENABLED is on. The scope and the four-stage reading are "
+                    "returned either way -- they are arithmetic over stored answers.",
+    ),
 ):
     """One account's sites, each with a consolidated stage and its timeline.
 
@@ -216,6 +339,16 @@ async def dealer_progress(
     Read `reading.dropped` before `reading.stage`. A stage consolidated from two
     photographs out of eleven is a different claim from one consolidated from
     all eleven, and the counts are the only place that shows.
+
+    **Two determinations come back before any duration.** `scope` is how big the
+    project is -- a footprint band times a storey count, giving a gross area and
+    a size class. `slot_reading` is which of four stages it has reached. Neither
+    answers "how long" on its own, which is why both are made: a site at
+    `structure` is weeks from the next stage if it is a single room and months if
+    it is four floors over a large footprint.
+
+    `reading` is the seven-rung answer this route has always given, kept
+    unchanged beside them. See app/core/scope_model.py.
     """
     _checked_dates(date_from, date_to)
     visit_db = _visit_db_or_503()
@@ -238,7 +371,8 @@ async def dealer_progress(
         # for a caller to retry.
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
-    return _progress_response(report, timeline)
+    forecasts = await _forecasts_for(report) if forecast else {}
+    return _progress_response(report, timeline, forecasts)
 
 
 @router.get(

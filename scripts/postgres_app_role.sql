@@ -86,12 +86,31 @@ GRANT uzi_image_ana TO uzi_app;
 -- Superusers ignore all of this; `postgres` still reaches everything.
 -- --------------------------------------------------------------------------
 
-REVOKE CONNECT ON DATABASE hoppscotch FROM PUBLIC;
-REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+-- Enumerated, not listed by hand. A hardcoded list is only correct on the server
+-- it was written against: db.prv.stage.buildyn.com turned out to hold a
+-- `uzi_buildyn_chatbot` database nobody here knew about, and naming
+-- hoppscotch/postgres/template1 explicitly would have left uzi_app with the
+-- default PUBLIC CONNECT on it. Anything on the server that is not ours gets the
+-- door shut whether or not this file has heard of it.
+--
+-- template0 is skipped because datallowconn is already false on it.
+DO $$
+DECLARE
+  other text;
+BEGIN
+  FOR other IN
+    SELECT datname FROM pg_database
+     WHERE datname <> 'template0'
+       AND datname NOT IN ('uzi_image_analysis', 'uzi_image_analysis_test')
+  LOOP
+    EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', other);
+    RAISE NOTICE 'revoked PUBLIC CONNECT on %', other;
+  END LOOP;
+END
+$$;
 
--- template1 is what CREATE DATABASE copies, so revoking here is also the
--- default for every database created on this server from now on.
-REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
+-- template1 is what CREATE DATABASE copies, so the revoke the loop above just
+-- did to it is also the default for every database created here from now on.
 
 REVOKE CONNECT ON DATABASE uzi_image_analysis FROM PUBLIC;
 REVOKE CONNECT ON DATABASE uzi_image_analysis_test FROM PUBLIC;

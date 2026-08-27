@@ -69,7 +69,10 @@ def wired(monkeypatch, record_db):
     if record_db is None:
         pytest.skip("No record database; see tests/conftest.py::record_tables")
 
-    from app.core import comparison_record
+    from app.core import approval_record, comparison_record
+    from app.core.approval_record import ApprovalRecordStore
+    from app.core.approval_record import CREATE_TABLE_SQL as APPROVAL_DDL
+    from app.core.approval_record import TABLE as APPROVAL_TABLE
     from app.core.comparison_record import (
         CREATE_TABLE_SQL,
         TABLE,
@@ -88,6 +91,14 @@ def wired(monkeypatch, record_db):
     # the same for the other three, and does not know about this one.
     record_db.execute(f"DELETE FROM {TABLE}")
     comparison_record._comparison_records = ComparisonRecordStore(record_db)
+
+    # `image_approvals` too, and cleared for the same reason: `save()` always
+    # compares LEFT against RIGHT, so the pair's `comparison_id` is the same
+    # hash across every test in this file. Without a clean table, a tick left
+    # by one test would still be sitting on the row the next test reads back.
+    record_db.ensure_table(APPROVAL_TABLE, APPROVAL_DDL)
+    record_db.execute(f"DELETE FROM {APPROVAL_TABLE}")
+    approval_record._approval_records = ApprovalRecordStore(record_db)
 
     monkeypatch.setattr(
         "app.core.url_record.get_url_record_store",
@@ -109,6 +120,8 @@ def wired(monkeypatch, record_db):
     yield record_db
     record_db.execute(f"DELETE FROM {TABLE}")
     comparison_record.reset_comparison_record_store()
+    record_db.execute(f"DELETE FROM {APPROVAL_TABLE}")
+    approval_record.reset_approval_record_store()
 
 
 def save(client, left=LEFT, right=RIGHT, **fields):
@@ -382,6 +395,88 @@ def test_removing_something_that_is_not_there_is_a_404(client):
 
 def test_fetching_something_that_is_not_there_is_a_404(client):
     assert client.get(f"/api/v1/compare/{comparison_id('a', 'b')}").status_code == 404
+
+
+# --- a reviewer's own tick or cross, apart from the verdict ------------------------
+
+
+def test_a_fresh_verdict_is_undecided(client):
+    saved = save(client)
+    assert saved["approved"] is None
+    assert saved["approved_by"] is None
+
+
+def test_approving_sets_the_tick(client):
+    saved = save(client)
+    response = client.post(
+        f"/api/v1/compare/{saved['comparison_id']}/approve",
+        data={"approved": True, "reviewer": "soumya"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["approved"] is True
+    assert body["approved_by"] == "soumya"
+    assert body["approved_at"] is not None
+    # The model's own verdict is untouched -- a person's decision is a fact of
+    # its own, not a rewrite of what the pipeline concluded.
+    assert body["verdict"] == saved["verdict"]
+
+
+def test_disapproving_sets_the_cross(client):
+    saved = save(client)
+    response = client.post(
+        f"/api/v1/compare/{saved['comparison_id']}/approve",
+        data={"approved": False},
+    )
+    assert response.json()["approved"] is False
+
+
+def test_the_decision_survives_a_re_read(client):
+    saved = save(client)
+    client.post(f"/api/v1/compare/{saved['comparison_id']}/approve", data={"approved": True})
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+    assert fetched["approved"] is True
+    assert listed["approved"] is True
+
+
+def test_re_comparing_the_same_pair_keeps_the_decision(client):
+    """The verdict is recomputed on every re-check; a person's decision is not."""
+    saved = save(client)
+    client.post(f"/api/v1/compare/{saved['comparison_id']}/approve", data={"approved": True})
+    again = save(client)
+    assert again["comparison_id"] == saved["comparison_id"]
+    assert again["approved"] is True
+
+
+def test_pressing_the_same_side_again_just_re_records_it(client):
+    saved = save(client)
+    endpoint = f"/api/v1/compare/{saved['comparison_id']}/approve"
+    client.post(endpoint, data={"approved": True})
+    response = client.post(endpoint, data={"approved": True})
+    assert response.json()["approved"] is True
+
+
+def test_clearing_goes_back_to_undecided(client):
+    saved = save(client)
+    endpoint = f"/api/v1/compare/{saved['comparison_id']}/approve"
+    client.post(endpoint, data={"approved": True})
+    response = client.delete(endpoint)
+    assert response.status_code == 200
+    assert response.json()["cleared"] is True
+    assert client.get(f"/api/v1/compare/{saved['comparison_id']}").json()["approved"] is None
+
+
+def test_clearing_something_never_decided_is_a_404(client):
+    saved = save(client)
+    assert client.delete(f"/api/v1/compare/{saved['comparison_id']}/approve").status_code == 404
+
+
+def test_approving_something_that_was_never_saved_is_a_404(client):
+    response = client.post(
+        f"/api/v1/compare/{comparison_id('a', 'b')}/approve", data={"approved": True}
+    )
+    assert response.status_code == 404
 
 
 # --- layer three, through the endpoint --------------------------------------------
@@ -869,6 +964,125 @@ def test_the_counters_do_not_move_with_the_filter(client, judging):
     assert plain["total"] == 2
     assert filtered["total"] == 1
     assert filtered["flagged"] is True
+
+
+# --- and the same filter one grain finer ------------------------------------------
+#
+# `flag` narrows the worklist to ONE of the four. It is the same argument `flagged`
+# is, one level down: "the reused photographs" and "the unreadable ones" are
+# different work, often for different people, and narrowing four reasons to one in
+# the browser pages over the difference exactly as filtering flagged rows in the
+# browser did.
+
+
+@pytest.mark.parametrize("key", ["too_similar", "not_progressing", "no_ppe", "blurry"])
+def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, judging, key):
+    """The load-bearing test again, per rule: `_flag_predicate(key)` in SQL has to
+    pick the rows `flags_for` raises that key on, and no others."""
+    from app.core.verdict_model import flags_for
+
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client, left=LEFT, right=RIGHT)
+    _judged(judging, ppe="not_worn", ppe_note="no helmets", quality_left="unfit")
+    save(client, left=LEFT, right=THIRD)
+    _judged(judging, progress="no_change", progress_note="the same bare frame")
+    save(client, left=RIGHT, right=THIRD)
+
+    everything = client.get("/api/v1/compare?limit=50").json()["verdicts"]
+    by_rules = {
+        row["comparison_id"]
+        for row in everything
+        if key in {flag["key"] for flag in flags_for(row["judgement"])}
+    }
+    narrowed = client.get(f"/api/v1/compare?limit=50&flag={key}").json()
+    assert {row["comparison_id"] for row in narrowed["verdicts"]} == by_rules
+    # And every row it returns really does carry it, read back off the response.
+    assert all(
+        key in {flag["key"] for flag in row["flags"]} for row in narrowed["verdicts"]
+    )
+    assert narrowed["total"] == len(by_rules)
+    assert narrowed["flag"] == key
+
+
+def test_a_row_raising_several_reasons_is_found_under_each_of_them(client, judging):
+    """One row, three reasons, and it is the answer to three different questions.
+    The reason filter is not a partition of the table and must not behave as one."""
+    _judged(
+        judging,
+        pair="same_photo", pair_reason="one picture twice",
+        ppe="not_worn", ppe_note="no helmets",
+        quality_left="unfit",
+    )
+    saved = save(client)
+
+    for key in ("too_similar", "no_ppe", "blurry"):
+        found = client.get(f"/api/v1/compare?flag={key}").json()
+        assert [row["comparison_id"] for row in found["verdicts"]] == [
+            saved["comparison_id"]
+        ]
+    assert client.get("/api/v1/compare?flag=not_progressing").json()["total"] == 0
+
+
+def test_a_reason_nobody_defines_is_rejected_rather_than_ignored(client):
+    """A filter that silently ignores what it was asked for answers "no work" to a
+    typo -- which tells a reviewer their queue is clear when it is not."""
+    answer = client.get("/api/v1/compare?flag=no_helmet")
+    assert answer.status_code == 400
+    assert "no_ppe" in answer.json()["detail"]
+
+
+def test_the_reason_and_the_dealer_and_together(client, judging):
+    """"The reused photographs filed under this dealer" is one question."""
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client)  # dealer D1
+
+    assert client.get(
+        "/api/v1/compare", params={"dealer_id": "D1", "flag": "too_similar"}
+    ).json()["total"] == 1
+    assert client.get(
+        "/api/v1/compare", params={"dealer_id": "D9", "flag": "too_similar"}
+    ).json()["total"] == 0
+
+
+def test_the_counters_do_not_move_with_the_reason_filter(client, judging):
+    """Same rule as `flagged`: they answer "how much work is there", and the whole
+    point of the tiles is that a reviewer can see the other three while looking at
+    one."""
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client, left=LEFT, right=RIGHT)
+    _judged(judging, ppe="not_worn", ppe_note="no helmets")
+    save(client, left=LEFT, right=THIRD)
+
+    plain = client.get("/api/v1/compare").json()
+    narrowed = client.get("/api/v1/compare?flag=no_ppe").json()
+    assert narrowed["flag_mix"] == plain["flag_mix"]
+    assert narrowed["flagged_total"] == plain["flagged_total"] == 2
+    assert plain["total"] == 2
+    assert narrowed["total"] == 1
+
+
+def test_the_counters_carry_the_sentence_the_filter_prints(client, judging):
+    """The screen puts the rule's own words under the dropdown. They come off the
+    server for the same reason the labels do -- one definition, not a fifth copy
+    of the wording in the browser."""
+    from app.core.verdict_model import FLAG_RULES
+
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client)
+
+    said = {one["key"]: one["reason"] for one in client.get("/api/v1/compare").json()["flag_mix"]}
+    assert said == {rule["key"]: rule["reason"] for rule in FLAG_RULES}
+
+
+def test_a_reason_asked_for_alongside_the_unflagged_rows_answers_nothing(client, judging):
+    """`flagged=false` is the rows raising none; a reason is a row raising one.
+    They AND, and the empty answer is the correct one rather than a contradiction
+    resolved silently in favour of whichever was written last."""
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client)
+    assert client.get(
+        "/api/v1/compare", params={"flagged": "false", "flag": "too_similar"}
+    ).json()["total"] == 0
 
 
 def test_the_two_new_readings_survive_the_round_trip(client, judging):

@@ -13,7 +13,7 @@
 
 set -eu
 
-: "${UZI_DB_PASSWORD:?UZI_DB_PASSWORD is not set -- compose reads it from RECORD_DB_PASSWORD in .env}"
+: "${UZI_DB_PASSWORD:?UZI_DB_PASSWORD is not set -- compose reads it from RECORD_DB_OWNER_PASSWORD in .env}"
 
 # `&`, `\` and the delimiter are all meaningful on the right-hand side of a sed
 # s///, so a password containing one would otherwise be substituted in mangled

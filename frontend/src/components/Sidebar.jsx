@@ -1,19 +1,13 @@
 /**
- * The Buildyn CRM admin panel's left rail, with Visit Verification as one of its
- * sections.
+ * The Buildyn CRM admin panel's left rail, carrying Visit Verification's screens.
  *
- * That framing is the whole point of the rail and it is worth being explicit about.
- * These screens are not a product with a menu of its own — they are a section of an
- * admin panel that already has nine others, and a reviewer arrives here from Dealers
- * or Dealer Applications rather than from a bookmark. So the panel's own sections are
- * drawn above ours, in the panel's order, under the panel's brand.
- *
- * They are drawn as text, not as buttons, because this build serves only the Visit
- * Verification section — there is no Dealers screen here to navigate to. A dead
- * button that looks live is worse than a label, so `CRM_SECTIONS` renders spans with
- * a title explaining where they live. When these screens are mounted inside the panel
- * proper, that list is what the host replaces with its own links; everything below
- * `VISIT_VERIFICATION` stays as it is.
+ * The rail used to open with the panel's own nine sections — Dashboard, Dealers,
+ * Materials and the rest — drawn as inert text so a reviewer could see where this
+ * section sits. They are gone: none of them will be built here, and nine dead labels
+ * above seven live ones cost more attention than the context was worth. The brand,
+ * the panel's typography and the panel's spacing still say which product this is.
+ * When these screens are mounted inside the panel proper, the host supplies its own
+ * links above `NAV` and everything below stays as it is.
  *
  * What is NOT copied from the panel is its accessibility: its drawer has no
  * `aria-current`, no Escape, no focus restore, no body scroll lock, and stays
@@ -38,82 +32,11 @@ const STROKE = {
 };
 
 /* Two weights, and the difference matters. The panel draws its nav glyphs at 20px on
-   a 1.5 stroke, which is what makes a rail of nine of them read as a list rather than
-   as nine marks; the small chrome icons elsewhere in the app are 14–16px and need the
-   heavier 2 to stay visible at that size. */
+   a 1.5 stroke, which is what makes a rail of them read as a list rather than as a
+   column of marks; the small chrome icons elsewhere in the app are 14–16px and need
+   the heavier 2 to stay visible at that size. */
 function Icon({ name, className = "w-4 h-4", weight = 2 }) {
   const paths = {
-    // ── The panel's own sections ──────────────────────────────────────────────
-    dashboard: (
-      <>
-        <rect x="3" y="3" width="18" height="18" rx="3" />
-        <path d="M7.5 15.5v-3M12 15.5v-7M16.5 15.5v-5" />
-      </>
-    ),
-    dealers: (
-      <>
-        <circle cx="9" cy="8" r="3.25" />
-        <path d="M2.75 19a6.25 6.25 0 0 1 12.5 0" />
-        <path d="M16 5.5a3 3 0 0 1 0 5.9M17.5 18.5a5.5 5.5 0 0 0-1.2-3.4" />
-      </>
-    ),
-    materials: (
-      <>
-        <path d="M12 2.75 20.5 7v10L12 21.25 3.5 17V7z" />
-        <path d="M3.5 7 12 11.5 20.5 7M12 11.5v9.75" />
-      </>
-    ),
-    cities: (
-      <>
-        <path d="M12 21s6.5-6.1 6.5-11a6.5 6.5 0 1 0-13 0C5.5 14.9 12 21 12 21z" />
-        <circle cx="12" cy="10" r="2.4" />
-      </>
-    ),
-    orders: (
-      <>
-        <rect x="5" y="3.5" width="14" height="17" rx="2.5" />
-        <path d="M9 8h6M9 12h6M9 16h3.5" />
-      </>
-    ),
-    leaderboard: (
-      <>
-        <path d="M8 4h8v5a4 4 0 0 1-8 0z" />
-        <path d="M8 5.5H5.5V7a3 3 0 0 0 2.7 3M16 5.5h2.5V7a3 3 0 0 1-2.7 3" />
-        <path d="M12 13v3.5M9 20h6" />
-      </>
-    ),
-    customers: (
-      <>
-        <circle cx="9" cy="8.5" r="3" />
-        <circle cx="16.5" cy="9.5" r="2.2" />
-        <path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 14.5a4.5 4.5 0 0 1 4.5 4.5" />
-      </>
-    ),
-    applications: (
-      <>
-        <path d="M3.5 13.5h4l1 2.5h7l1-2.5h4" />
-        <path d="M3.5 13.5 6 5h12l2.5 8.5v4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
-      </>
-    ),
-    knowledge: (
-      <>
-        <path d="M12 6.5C10.5 5 8 4.5 4.5 5v13c3.5-.5 6 0 7.5 1.5 1.5-1.5 4-2 7.5-1.5V5c-3.5-.5-6 0-7.5 1.5z" />
-        <path d="M12 6.5v13" />
-      </>
-    ),
-    settings: (
-      <>
-        <circle cx="12" cy="12" r="3" />
-        <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.8l1.9 1.1M17.5 15.1l1.9 1.1M4.6 16.2l1.9-1.1M17.5 8.9l1.9-1.1" />
-      </>
-    ),
-    logout: (
-      <>
-        <path d="M15 4.5H7.5A2.5 2.5 0 0 0 5 7v10a2.5 2.5 0 0 0 2.5 2.5H15" />
-        <path d="M15.5 8.5 19 12l-3.5 3.5M11 12h8" />
-      </>
-    ),
-
     // ── This section's screens ────────────────────────────────────────────────
     /* A cloud with a tick: a window of links checked against the corpus rather
        than added to it. The arrow-into-the-cloud that this was drawn against
@@ -209,23 +132,6 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
 export { Icon };
 
 /**
- * The panel's sections, in the panel's order. Context, not navigation — see the note
- * at the top of the file. `count` is the panel's unread badge on Dealer Applications;
- * it is carried because its absence is the thing a reviewer would notice.
- */
-export const CRM_SECTIONS = [
-  { id: "dashboard", label: "Dashboard", icon: "dashboard" },
-  { id: "dealers", label: "Dealers", icon: "dealers" },
-  { id: "materials", label: "Materials", icon: "materials" },
-  { id: "cities", label: "Cities & Rates", icon: "cities" },
-  { id: "orders", label: "Orders", icon: "orders" },
-  { id: "leaderboard", label: "Leaderboard", icon: "leaderboard" },
-  { id: "customers", label: "Customers", icon: "customers" },
-  { id: "applications", label: "Dealer Applications", icon: "applications", count: 3 },
-  { id: "knowledge", label: "Knowledge Base", icon: "knowledge" },
-];
-
-/**
  * The screens this build actually serves, in the order the panel lists them.
  *
  * Match leads because it is the screen the app opens on. Side by side sits under it
@@ -260,25 +166,6 @@ const ROW =
   "transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40";
 
 const RESTING = "text-sidebar-foreground/70";
-
-/** A panel section this build does not serve. Text, deliberately — see the note at
- *  the top of the file. */
-function HostRow({ item }) {
-  return (
-    <span
-      title="Part of the CRM admin panel, outside this build"
-      className={`${ROW} cursor-default`}
-    >
-      <Icon name={item.icon} className="w-5 h-5 shrink-0" weight={1.5} />
-      <span className="flex-1 min-w-0 truncate">{item.label}</span>
-      {item.count ? (
-        <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground">
-          {item.count}
-        </span>
-      ) : null}
-    </span>
-  );
-}
 
 /** Six swatches and a mode toggle. Stacked, so the separator is a rule above it
  *  rather than beside it — the horizontal `border-l` this used to carry in the
@@ -458,11 +345,7 @@ export default function Sidebar({
           aria-label="Sections"
           className="flex-1 min-h-0 p-3 flex flex-col gap-0.5 overflow-y-auto scroll-thin"
         >
-          {CRM_SECTIONS.map((item) => (
-            <HostRow key={item.id} item={item} />
-          ))}
-
-          <p className="m-0 px-3 pt-3.5 pb-1 text-[10px] font-bold uppercase tracking-[0.06em] text-sidebar-foreground/45">
+          <p className="m-0 px-3 pt-1 pb-1 text-[10px] font-bold uppercase tracking-[0.06em] text-sidebar-foreground/45">
             Visit Verification
           </p>
           {NAV.map((item) => {
@@ -497,17 +380,6 @@ export default function Sidebar({
               <span className="block text-xs text-sidebar-foreground/50 truncate">
                 admin@apnaghar.in
               </span>
-            </span>
-          </div>
-
-          <div className="px-3 pb-3 flex flex-col gap-0.5">
-            <span className={`${ROW} py-2 cursor-default`} title="Part of the CRM admin panel, outside this build">
-              <Icon name="settings" className="w-5 h-5 shrink-0" weight={1.5} />
-              <span className="flex-1 min-w-0 truncate">Settings</span>
-            </span>
-            <span className={`${ROW} py-2 cursor-default`} title="Part of the CRM admin panel, outside this build">
-              <Icon name="logout" className="w-5 h-5 shrink-0" weight={1.5} />
-              <span className="flex-1 min-w-0 truncate">Logout</span>
             </span>
           </div>
 

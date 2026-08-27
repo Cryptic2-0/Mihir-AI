@@ -320,13 +320,12 @@ export default function FraudResultsPage({ baseUrl, live, revision, checkRun, on
       {counts.self > 0 && (
         <Notice tone="warn">
           <strong className="font-semibold">
-            {count(counts.self)} check(s) matched their own link, not a duplicate.
+            {count(counts.self)} check(s) matched their own link.
           </strong>{" "}
-          Each of these scored at or above its bar against a copy of <em>itself</em> already in
-          the corpus — the same URL on both sides — so it is the image finding itself and is
-          excluded from the flagged count. It happens when a link was indexed by an earlier
-          run while the URL log was off, leaving <code className="font-mono">skip_seen</code>{" "}
-          nothing to skip on. Use the <em>Same link</em> filter to see them.
+          Same URL on both sides — not a duplicate, excluded from the flagged count. Happens
+          when a link was indexed while the URL log was off, leaving{" "}
+          <code className="font-mono">skip_seen</code> nothing to skip. Filter:{" "}
+          <em>Same link</em>.
         </Notice>
       )}
 
@@ -338,16 +337,16 @@ export default function FraudResultsPage({ baseUrl, live, revision, checkRun, on
           {counts.batch > 0 ? (
             <>
               {" "}
-              — {count(counts.batch)} of them reused inside a single window, which the corpus
-              search cannot see on its own
+              — {count(counts.batch)} reused within one window; corpus search alone won't
+              catch those
             </>
           ) : null}
           {worst ? (
             <>
               {" "}
-              — the closest is {worst.best_score?.toFixed(4)} against a{" "}
+              — closest: {worst.best_score?.toFixed(4)} vs a{" "}
               {Number(worst.threshold || 0).toFixed(2)} bar, matching{" "}
-              {worst.candidate_image_id || "an indexed image"} ingested{" "}
+              {worst.candidate_image_id || "an indexed image"}, ingested{" "}
               {dayOnly(worst.candidate_ingested_at)}.
             </>
           ) : null}{" "}
@@ -358,33 +357,32 @@ export default function FraudResultsPage({ baseUrl, live, revision, checkRun, on
       {fromResponse ? (
         <Notice tone="warn">
           <strong className="font-semibold">These rows are the run's own answer, not the log.</strong>{" "}
-          Nothing has been written to <code className="font-mono">image_matches</code> for them —
-          either the log is switched off (<code className="font-mono">RECORD_DB_HOST</code>{" "}
-          blank) or the write failed, which
-          the service reports as a warning rather than failing the check. The checks ran and the
-          scores are real, but they are held in this page only and go when it reloads. Check the
-          service log, or read these off the Ingest check screen before leaving it.
+          Nothing was written to <code className="font-mono">image_matches</code> — either the
+          log is off (<code className="font-mono">RECORD_DB_HOST</code> blank) or the write
+          failed, logged as a warning rather than a failure. Scores are real but held only on
+          this page, and gone on reload. Check the service log, or read these off the Ingest
+          check screen before leaving it.
         </Notice>
       ) : scope === "run" && runIds.size ? (
         <Notice tone="ok">
-          Showing the {count(runIds.size)} check(s) from the last Ingest check run
+          Showing {count(runIds.size)} check(s) from the last Ingest check run
           {checkRun?.threshold !== undefined
-            ? `, decided at a ${Number(checkRun.threshold).toFixed(2)} bar`
+            ? `, at a ${Number(checkRun.threshold).toFixed(2)} bar`
             : ""}
-          . Switch to <em>All checks</em> for everything the match log holds.
+          . Switch to <em>All checks</em> for the full log.
         </Notice>
       ) : null}
 
       {total > 0 && (
         <Section title="How the checks came out" aside={<Eyebrow>share of {count(total)}</Eyebrow>}>
-          <MixBar label="Already in corpus — at or above its own bar" share={share(counts.flagged)} />
+          <MixBar label="In corpus — at or above its bar" share={share(counts.flagged)} />
           <MixBar
-            label={`Near the bar — within ${NEAR_MARGIN.toFixed(2)} of it`}
+            label={`Near the bar — within ${NEAR_MARGIN.toFixed(2)}`}
             share={share(counts.near)}
           />
-          <MixBar label="Not found — nothing indexed looks like it" share={share(counts.clear)} />
+          <MixBar label="Not found — nothing indexed matches" share={share(counts.clear)} />
           {counts.self > 0 && (
-            <MixBar label="Same link — the image found its own copy" share={share(counts.self)} />
+            <MixBar label="Same link — matched its own copy" share={share(counts.self)} />
           )}
         </Section>
       )}
@@ -437,15 +435,15 @@ export default function FraudResultsPage({ baseUrl, live, revision, checkRun, on
           }
         />
         <div className="px-6 py-3.5 border-t border-divider text-[11px] text-muted-foreground leading-relaxed">
-          One row per check, folded from the closest candidate of each. The band is read against
-          that check's own <code className="font-mono">threshold</code>, so runs decided at
-          different bars are comparable here. Click a row to reopen it on the Match screen, where
-          every candidate it considered and all 55 metafields are.
+          One row per check, folded to its closest candidate. Band is read against that check's
+          own <code className="font-mono">threshold</code>, so runs at different bars are
+          comparable here. Click a row to reopen it on the Match screen — every candidate
+          considered, all 55 metafields.
           {fromResponse
-            ? " Source: the run's response — the match log holds nothing for it."
+            ? " Source: the run's response, not the log."
             : hasRun
               ? ""
-              : " No run has been made this session, so this is the whole log."}
+              : " No run this session — showing the whole log."}
         </div>
       </Section>
     </div>

@@ -25,7 +25,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: changeme_strongpass
+      POSTGRES_PASSWORD:
       POSTGRES_DB: hoppscotch
       # Two roles, two passwords, both read from .env (compose interpolates that
       # file automatically) so neither is written here. `:?` fails the `up`

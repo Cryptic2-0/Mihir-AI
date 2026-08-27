@@ -271,6 +271,19 @@ FIELDS: List[Dict[str, Any]] = [
               "'the first floor slab is poured where the March photograph showed column "
               "starters', 'the same bare frame as three weeks ago'. Never null"),
 
+    # How long the site has been sitting at that stage. Derived, never asked, and
+    # it is a LOWER BOUND read off two dates: the work began some time before the
+    # earlier photograph and has run at least until the later one. Null wherever
+    # the pair cannot support it -- see `scene_verdict.stage_days` -- because a 0
+    # invented for a missing answer would read as "the stage changed today".
+    #
+    # Like `progress`, it is not a delay finding. Nothing in this service knows
+    # how long a stage is supposed to take.
+    count("stage_days", low=0, high=100_000, null=True,
+          note="how many days the site has been observed at `stage`, from these two "
+               "photographs and their two visit dates. A lower bound, and NULL when the "
+               "pair cannot say"),
+
     # --- 5. the floor level, where the evidence supports it ------------------
     #
     # Nullable, and the null is the point: a photograph taken from the road
@@ -390,6 +403,10 @@ ASKED_FIELDS: List[Dict[str, Any]] = [
     enum("pair", list(PAIR_VERDICTS), null=False,
          note="how the named candidate stands against the upload. same_photo means one "
               "photograph filed twice -- the same picture, not two pictures of one thing. "
+              "A candidate whose people_count, faces_visible_count or primary_person_gender "
+              "does not match the upload shows a different person, and a different person is "
+              "never the same photograph however alike the two read otherwise -- answer "
+              "same_place or close instead, never same_photo, and never reused_photograph. "
               "same_place is two photographs of one place. close is alike enough that "
               "somebody should look again. different is neither. indeterminate when there "
               "is not enough to say. Answer `different` when you named no candidate"),
@@ -468,6 +485,13 @@ FLAG_RULES = (
         # the two -- a site reading EARLIER than it did is usually a photograph of
         # somewhere else filed against the visit -- but neither is progress, and a
         # column that flagged only the sharper one would pass a stalled site.
+        #
+        # **Both readings require the two photographs to be of one site**, and
+        # that is enforced upstream in `scene_verdict.derive_progress` rather than
+        # here: a pair whose visit fixes are further apart than a site is wide
+        # derives `no_earlier_photograph` and never reaches this table. Without
+        # it, two houses eight hundred kilometres apart that both read
+        # `structural_frame` raised this flag off a rung they merely shared.
         "values": ("regressed", "no_change"),
         "detail": "progress_note",
         "reason": "the site is no further on than the earlier photographs of it",

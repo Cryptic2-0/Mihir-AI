@@ -48,7 +48,7 @@ export default function CorpusPage({ baseUrl, live, revision }) {
       {error && <Notice>{error}</Notice>}
       {!live && !error && (
         <Notice tone="warn">
-          No API is answering at this address, so there is nothing to count.
+          No API answering at this address — nothing to count.
         </Notice>
       )}
 
@@ -103,9 +103,9 @@ export default function CorpusPage({ baseUrl, live, revision }) {
           ))}
           {images > 0 && (
             <span className="text-[11px] text-muted-foreground leading-relaxed text-pretty">
-              Measured over {count(images)} ingested image{images === 1 ? "" : "s"}. The
-              questionnaire covers shopfronts, interiors, roads and documents as well as
-              construction sites, because fewer than half of these are building work.
+              {count(images)} image{images === 1 ? "" : "s"} measured. Covers shopfronts,
+              interiors, roads, documents and construction sites — fewer than half are
+              building work.
             </span>
           )}
         </Section>
@@ -132,8 +132,8 @@ export default function CorpusPage({ baseUrl, live, revision }) {
           ))}
           {(report?.cost_mix || []).length > 0 && (
             <span className="text-[11px] text-muted-foreground leading-relaxed text-pretty">
-              Vision output is the line to attack before any of the others. Thought tokens bill at
-              the output rate and are counted inside it.
+              Vision output is the biggest cost driver. Thought tokens bill at the output
+              rate and count toward it.
             </span>
           )}
         </Section>
