@@ -3,11 +3,19 @@ from fastapi import APIRouter
 
 from app.api.v1 import main_api
 from app.api.v1.endpoints import (
-    area, auto, brands, compare, fraud, images, match, progress, scenes, search,
-    takeoff,
+    area, auto, brands, compare, decoy, fraud, images, intake, match, progress,
+    scenes, search, takeoff,
 )
 
 api_router = APIRouter()
+
+# The intake check: the front door of the second pipeline, and the only route
+# here that runs BEFORE an image is worth storing. One small model call decides
+# whether a photograph is legible, of construction, not a selfie, and shows the
+# whole building -- and sends it back to be taken again if not. It embeds
+# nothing, indexes nothing and writes no row, which is what makes a refusal
+# cost $0.0003 and leave nothing behind.
+api_router.include_router(intake.router, prefix="/intake")
 
 # The two main APIs: /main/ingest and /main/match. Both take image URLs -- not
 # uploads -- and between them they are the whole service. Everything below is
@@ -36,6 +44,13 @@ api_router.include_router(compare.router, prefix="/compare")
 # outlives the request -- and the only ones that spend money with nobody
 # watching, which is why they are started by hand and never at boot.
 api_router.include_router(auto.router, prefix="/auto")
+# The decoy visit table. The watcher above can only be shown working when an
+# upload arrives, and uploads arrive when a field user logs a visit -- which this
+# service cannot make happen, holding SELECT on somebody else's table. These
+# routes file a row into a table it does own, shaped like `dealerhistory`'s, and
+# the watcher can be pointed at it. Only the poll is decoyed: everything the
+# pipeline reads after that still comes from the real table.
+api_router.include_router(decoy.router, prefix="/decoy")
 # Construction progress: one account's sites, the stage each is at, and the
 # timeline behind it. The only routes here that answer a question about *time*
 # rather than about one photograph -- and they answer it from readings already

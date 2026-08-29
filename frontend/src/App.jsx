@@ -1,5 +1,5 @@
 /**
- * The shell: the CRM admin panel's rail, seven screens, a footer.
+ * The shell: the CRM admin panel's rail, eight screens, a footer.
  *
  * The rail is `fixed` at every breakpoint, so it never sits in flow — the content
  * column reserves its 16rem with a matching `md:ml-64` instead of a flex sibling.
@@ -15,7 +15,7 @@
  *
  * The heading is drawn here rather than by each screen, which is the panel's shape:
  * one title row per page, with the section's status on the right of it. A screen that
- * drew its own would put the pill in seven places and let the seven drift apart.
+ * drew its own would put the pill in eight places and let the eight drift apart.
  *
  * The API base lives here rather than in a module constant because it is editable in
  * the rail — a reviewer pointing this at a staging box should not have to rebuild
@@ -25,8 +25,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import AutoWatchPage from "./pages/AutoWatchPage.jsx";
 import CorpusPage from "./pages/CorpusPage.jsx";
+import DecoyPage from "./pages/DecoyPage.jsx";
 import FraudResultsPage from "./pages/FraudResultsPage.jsx";
 import IngestCheckPage from "./pages/IngestCheckPage.jsx";
+import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import MatchPage from "./pages/MatchPage.jsx";
 import SideBySidePage from "./pages/SideBySidePage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
@@ -45,6 +47,14 @@ const SCREENS = {
     "Flagged pairs — duplicate photo, unmoved site, missing PPE, unreadable image. Click a row for details.",
   ],
   watch: ["Auto watch", "Every new visit photo compared and judged automatically as it's filed."],
+  decoy: [
+    "Decoy upload",
+    "Make a visit photo arrive on demand, so Auto watch has something to pick up. Only the arrival is staged — the check is the real one.",
+  ],
+  intake: [
+    "Turned away",
+    "Photos the front door refused, before anything was embedded or indexed.",
+  ],
   check: ["Ingest check", "Check whether the corpus already holds a visit link, single or in bulk."],
   fraud: ["Fraud results", "Results from ingest checks: matches, near matches, no matches."],
   corpus: ["Corpus", "What the index holds, and what it cost to build."],
@@ -85,7 +95,7 @@ function loadPrefs() {
 
 export default function App() {
   const saved = useRef(loadPrefs()).current;
-  const [screen, setScreen] = useState("match");
+  const [screen, setScreen] = useState("decoy");
   const [baseUrl, setBaseUrl] = useState(saved.baseUrl || DEFAULT_BASE);
   const [connection, setConnection] = useState("checking");
   const [navOpen, setNavOpen] = useState(false);
@@ -231,6 +241,8 @@ export default function App() {
           {screen === "side" && <SideBySidePage {...shared} />}
           {screen === "verdict" && <VerdictPage {...shared} />}
           {screen === "watch" && <AutoWatchPage {...shared} />}
+          {screen === "decoy" && <DecoyPage {...shared} />}
+          {screen === "intake" && <IntakeLogPage {...shared} />}
           {screen === "corpus" && <CorpusPage {...shared} />}
         </main>
 

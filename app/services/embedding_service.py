@@ -14,13 +14,23 @@ from app.core.costing import Usage
 from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.image_id import content_id, validate_image_id
 from app.core.image_quality import QualityCheck, inspect_image
+from app.core.intake_gate import check_intake
+from app.core.intake_record import get_intake_record_store
+from app.core.intake_record import to_row as to_intake_row
 from app.core.match_record import get_match_record_store
 from app.core.scene_record import get_scene_record_store
 from app.core.uploads import sanitize_metadata
 from app.core.url_record import get_url_record_store
 from app.core.vector_store import get_vector_store
 from app.core.vision_client import SceneAnalysis, get_vision_client
-from app.models.schemas import EmbedResult, SceneReport, SearchResultItem, UsageReport
+from app.models.schemas import (
+    EmbedResult,
+    IntakeReason,
+    IntakeSummary,
+    SceneReport,
+    SearchResultItem,
+    UsageReport,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +180,7 @@ class EmbeddingService:
 
     # --- ingestion ----------------------------------------------------------
 
-    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, with_scene: Optional[bool] = None) -> EmbedResult:
+    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, with_scene: Optional[bool] = None, with_intake: Optional[bool] = None) -> EmbedResult:
         """Embed an image, read its scene, and index the one vector.
 
         One vector, and only one: the image. The scene answers ride along as
@@ -212,6 +222,13 @@ class EmbeddingService:
         A store that cannot be asked is treated as holding nothing: an ingest
         that runs twice costs money, but one skipped on a failed lookup loses
         the image, and only the second is unrecoverable.
+
+        **The intake gate runs first, on images new to the corpus.**
+        `with_intake` overrides INTAKE_GATE_INGEST for this one image, the same
+        way `with_scene` overrides the probe. A refused photograph comes back
+        with `status="refused"`, nothing embedded and nothing probed -- so this
+        method has three outcomes rather than two, and a caller counting
+        successes against errors will otherwise file a refusal as neither.
         """
         resolved_id = image_id or content_id(image_bytes)
         # Kept outside the try so the failure path can report it. Google bills
@@ -226,6 +243,19 @@ class EmbeddingService:
             if held is not None and (stored_scene is not None or not want_scene):
                 return self._reused(resolved_id, held, stored_scene, want_scene)
 
+            # The gate in front of the corpus. Only for an image that is NEW to
+            # it: a photograph already holding a vector is past this door, and
+            # re-checking it would spend $0.000582 to be told what the corpus
+            # already acted on. A refusal stops here -- nothing is embedded,
+            # nothing is probed, and the only trace is the row in `image_intake`.
+            intake = await self._intake(
+                image_bytes, mime_type, with_intake, new=held is None, metadata=metadata
+            )
+            if intake is not None:
+                usage = usage + intake.usage
+                if intake.reupload_required:
+                    return self._refused(resolved_id, intake, usage)
+
             embedding, scene, scene_error, burned, embed_error, quality = await self._embed_and_probe(
                 image_bytes,
                 mime_type,
@@ -236,7 +266,9 @@ class EmbeddingService:
             )
             # Counted before the embed's failure is raised: the probe ran
             # alongside it and is billed whether or not the embed survived.
-            usage = costing.from_scene(scene) + costing.from_usage_metadata(burned)
+            # Added to, not assigned: the intake check above already spent, and
+            # an ingest that reports only the probe understates what it cost.
+            usage = usage + costing.from_scene(scene) + costing.from_usage_metadata(burned)
             if embed_error is not None:
                 raise embed_error
             if embedding is not None:
@@ -270,6 +302,12 @@ class EmbeddingService:
                 # re-fittable, and a skip only arguable, if the numbers behind
                 # the images that went through were kept too.
                 meta.update(sanitize_metadata(quality.to_metadata()))
+            if intake is not None:
+                # Only an ACCEPTED photograph reaches this line -- a refusal
+                # returned above and never got a vector. `to_metadata` is empty
+                # for anything but an accept, so this cannot write a refusal onto
+                # an image even if the order above ever changes.
+                meta.update(sanitize_metadata(intake.to_metadata()))
 
             if embedding is not None:
                 await run_in_threadpool(
@@ -295,6 +333,104 @@ class EmbeddingService:
                 # in that case rather than a missing one.
                 usage=usage_report(usage, self.settings),
             )
+
+    # --- the gate in front of the corpus --------------------------------------
+
+    async def _intake(self, image_bytes: bytes, mime_type: str,
+                      with_intake: Optional[bool], new: bool,
+                      metadata: Optional[Dict[str, Any]] = None):
+        """Run the intake check, or None when it does not apply to this image.
+
+        None for three separate reasons, and they are worth keeping apart:
+        the gate is off, the caller switched it off for this image, or the image
+        is already in the corpus and is therefore past the door already.
+
+        A check that fails is not a refusal -- see `app/core/intake_gate.py`.
+        The result comes back with `status="error"`, `reupload_required` false
+        and whatever the failed call was billed, and the ingest carries on. An
+        outage must not be recorded as a corpus of bad photography.
+        """
+        if with_intake is False or not new:
+            return None
+        if with_intake is None and not self.settings.intake_gate_ingest:
+            return None
+
+        result = await check_intake(image_bytes, mime_type, self.settings)
+        if result.status == "disabled":
+            return None
+        self._record_intake(result, image_bytes, mime_type, metadata)
+        return result
+
+    def _record_intake(self, result, image_bytes: bytes, mime_type: str = "",
+                       metadata: Optional[Dict[str, Any]] = None) -> None:
+        """One row in `image_intake`, for accepts as much as for refusals.
+
+        **The link goes on the row.** Every URL-driven caller of `ingest_image`
+        already puts `source_url` on the metadata it passes -- the ingest, the
+        area fill, the watcher's circle -- so the row can carry where the
+        photograph came from, and the Turned away screen can show the picture a
+        refusal is about. It used to be left empty on the reasoning that
+        "ingestion knows the link, not the field officer": the second half is
+        true and the first half was simply not passed down, which left every row
+        written by this path with no way back to its photograph.
+
+        `dealer_id` and `post_user` stay empty and should: ingestion genuinely
+        does not know who filed the visit, and inventing one is worse than a null.
+
+        Never fatal, and never the caller's problem: an ingest that fell over
+        because a log was unreachable would be a worse failure than a missing row.
+        """
+        if not self.settings.intake_log_enabled:
+            return
+        link = str((metadata or {}).get("source_url") or "").strip()
+        image_id = content_id(image_bytes)
+        try:
+            row = to_intake_row(result, image_id=image_id, source_url=link,
+                                settings=self.settings)
+            key = get_intake_record_store().put(row)
+        except Exception as exc:  # noqa: BLE001 -- a log must not fail an ingest
+            logger.warning("Could not record the intake check: %s", exc)
+            return
+
+        # And the photograph itself, on the same terms the endpoint keeps it: a
+        # link can expire or be re-signed, and a refused image is never ingested
+        # so nothing else in this service will ever hold a copy of it.
+        if key and getattr(self.settings, "intake_photo_enabled", False):
+            try:
+                from app.core.intake_photo import get_intake_photo_store
+
+                get_intake_photo_store().put(
+                    key, image_bytes, image_id=image_id, mime_type=mime_type,
+                    longest_edge=int(getattr(self.settings, "intake_photo_px", 320) or 320),
+                    keep_original=bool(getattr(self.settings, "intake_keep_original", False)),
+                )
+            except Exception as exc:  # noqa: BLE001 -- a picture must not fail an ingest
+                logger.warning("Could not store the intake photograph: %s", exc)
+
+    def _refused(self, image_id: str, intake, usage: Usage) -> EmbedResult:
+        """The third outcome: the photograph was not allowed into the corpus.
+
+        Deliberately not an error. Nothing went wrong -- the check ran, answered,
+        and the answer was no. `message` is the sentence written for whoever has
+        to take the photograph again, because that is the only part of this a
+        person acts on.
+        """
+        logger.info("Intake refused image_id=%s (%s)", image_id, intake.primary_reason)
+        return EmbedResult(
+            image_id=image_id,
+            status="refused",
+            embedded=False,
+            message=intake.reasons[0]["message"] if intake.reasons else None,
+            intake=IntakeSummary(
+                verdict=intake.verdict,
+                stage=intake.stage,
+                reasons=[IntakeReason(**reason) for reason in intake.reasons],
+                primary_reason=intake.primary_reason,
+                note=intake.note,
+                confidence=intake.confidence,
+            ),
+            usage=usage_report(usage, self.settings),
+        )
 
     # --- what is already here -----------------------------------------------
 
@@ -1071,7 +1207,14 @@ class EmbeddingService:
             return StoredImage(image_id=image_id, indexed=False)
 
         result = await self.ingest_image(
-            image_bytes=image_bytes, mime_type=mime_type, image_id=image_id, metadata=metadata
+            image_bytes=image_bytes, mime_type=mime_type, image_id=image_id, metadata=metadata,
+            # A search input is not a submission. `/match` is asking the corpus
+            # what a photograph looks like -- often a selfie, often a bad one,
+            # because that is what a fraud check is FOR -- and refusing to index
+            # it would make the query fail on the grounds of being the thing
+            # being investigated. Images enter the corpus through the gate at
+            # `/main/ingest`; this door is for looking, not for filing.
+            with_intake=False,
         )
         indexed = result.status == "success"
         return StoredImage(

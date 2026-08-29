@@ -34,6 +34,11 @@ def settings_with(**overrides):
         # is actually about rather than that plus a clause it never mentions.
         # The floor has its own block below.
         "db_min_date": "",
+        # The same, for the same reason: the account filter adds an EXISTS to
+        # nearly every read, and a test about the URL column or about binding a
+        # post_user should not have to know that. The tests that ARE about it set
+        # it themselves -- see the account-kind block at the end of this file.
+        "account_type_id": 0,
     }
     base.update(overrides)
     return get_settings().model_copy(update=base)
@@ -858,3 +863,104 @@ def test_a_key_written_twice_keeps_the_first_value():
     from app.core.visit_db import parse_remarks
 
     assert parse_remarks("Others Plan(first), Others Plan(second)")["Others Plan"] == "first"
+
+
+# --- one kind of account, and nothing else ----------------------------------------
+#
+# `ACCOUNT_TYPE_ID` -- 10 is IHB OWNER. Enforced at every door into the visit
+# table rather than once, because each door would otherwise let another kind in on
+# its own. `settings_with` turns it OFF for every other test in this file so those
+# assert the SQL they are about; these turn it on.
+
+IHB = 10
+
+
+def test_the_account_clause_qualifies_the_outer_column():
+    """**The bug this test exists for.** `dealer_master` has a `dealer_id` of its
+    own, so a bare `dealer_id` inside the subquery resolves to the INNER table's
+    -- the condition becomes `k.dealer_id = k.dealer_id`, true for every row, and
+    the EXISTS passes the whole table through while looking like a filter.
+    Measured against the real database: 819,356 visits and all eight account
+    kinds came back."""
+    db, statements, _ = db_with_rows([(7,)], account_type_id=IHB)
+    db.count()
+
+    sql, params = statements[0]
+    assert "`dealerhistory`.`dealer_id`" in sql, sql
+    # The inner reference is qualified too, so there is no bare column at all.
+    assert "= `dealer_id`" not in sql
+    assert "k.`account_type_id` = %s" in sql
+    assert params == (IHB,)
+
+
+def test_the_ingest_window_is_narrowed_to_one_kind():
+    db, statements, _ = db_with_rows([("https://example.invalid/a.png",)],
+                                     account_type_id=IHB)
+    db.latest_urls(5)
+
+    sql, params = statements[0]
+    assert "EXISTS" in sql
+    assert "dealer_master" in sql
+    # The kind is bound, never interpolated, and lands after the window's values.
+    assert params[-2:] == (IHB, 5)
+
+
+def test_the_bounding_box_is_narrowed_to_one_kind():
+    """The circle. Without this a neighbour found by place is another kind's
+    photograph, paid for and then dropped from the verdict."""
+    db, statements, _ = db_with_rows([], account_type_id=IHB)
+    db.visits_in_box(22.4, 22.8, 88.2, 88.6)
+
+    sql, params = statements[0]
+    assert "EXISTS" in sql
+    assert "`dealerhistory`.`dealer_id`" in sql
+    assert params[-1] == IHB
+
+
+def test_no_clause_at_all_when_the_filter_is_off():
+    """0 reads every kind, which is what this service did before the rule, and
+    the SQL has to be the SQL it was."""
+    db, statements, _ = db_with_rows([(7,)], account_type_id=0)
+    db.count()
+
+    sql, params = statements[0]
+    assert "EXISTS" not in sql
+    assert "dealer_master" not in sql
+    assert params == ()
+
+
+def test_only_the_configured_kind_is_offered():
+    """A dropdown listing Mason/Contractor when every search over it comes back
+    empty invites a question the service has already decided not to answer."""
+    db, _, _ = db_with_rows(
+        [(10, "IHB OWNER", "IHB", 351874), (4, "Mason/Contractor", "MSN", 85051)],
+        account_type_id=IHB,
+    )
+
+    assert [kind.account_type_id for kind in db.dealer_types()] == [IHB]
+
+
+def test_asking_for_another_kind_is_answered_with_nothing():
+    """The route takes an id from the dropdown and the dropdown offers one, but a
+    hand-made request must not be the way round the rule."""
+    db, statements, _ = db_with_rows([("233107804", "A", "C1")], account_type_id=IHB)
+
+    assert db.dealers_of_type(4, limit=10) == []
+    assert statements == [], "and it does not even ask the database"
+    assert len(db.dealers_of_type(IHB, limit=10)) == 1
+
+
+def test_an_account_the_master_has_no_row_for_is_not_of_the_wanted_kind():
+    """Its kind cannot be established, and letting it through would leak exactly
+    where the data is worst."""
+    db, _, _ = db_with_rows([("233107804",)], account_type_id=IHB)
+
+    kept = db.dealers_of_kind(["233107804", "999999999"], IHB)
+    assert kept == {"233107804"}
+
+
+def test_dealers_of_kind_asks_for_nothing_when_no_kind_is_wanted():
+    db, statements, _ = db_with_rows([], account_type_id=0)
+
+    assert db.dealers_of_kind(["A", "B"], 0) == {"A", "B"}
+    assert statements == []

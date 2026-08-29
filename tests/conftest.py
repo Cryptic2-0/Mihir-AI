@@ -46,9 +46,20 @@ os.environ.setdefault("QUALITY_GATE_ENABLED", "false")
 # tests/test_judgement.py and a fake `judge_pair` in tests/test_comparison_api.py,
 # which is where a judgement's behaviour is actually pinned down.
 os.environ["JUDGE_ENABLED"] = "false"
+# The intake gate now sits inside `EmbeddingService.ingest_image`, so with it on
+# every ingest test in this suite would make a live `generateContent` call --
+# real money, real latency, and a refusal on the flat 64x64 rectangles the suite
+# ingests. Off for the suite; the tests that are ABOUT the gate turn it on and
+# inject a fake client. NOT `setdefault`: the environment that matters is `.env`,
+# and a developer who has enabled the gate to use the app must not have the test
+# suite start spending because of it.
+os.environ["INTAKE_GATE_INGEST"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
+from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL  # noqa: E402
+from app.core.intake_record import TABLE as INTAKE_TABLE  # noqa: E402
+from app.core.intake_record import IntakeRecordStore  # noqa: E402
 from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL  # noqa: E402
 from app.core.match_record import TABLE as MATCH_TABLE  # noqa: E402
 from app.core.match_record import MatchRecordStore  # noqa: E402
@@ -153,6 +164,7 @@ def record_db():
             database.ensure_table(URL_TABLE, URL_DDL)
             database.ensure_table(MATCH_TABLE, MATCH_DDL)
             database.ensure_table(SCENE_TABLE, SCENE_DDL)
+            database.ensure_table(INTAKE_TABLE, INTAKE_DDL)
         except RecordDatabaseError:
             if database is not None:
                 database.close()
@@ -185,6 +197,7 @@ def clean_record_tables(record_db):
     record_db.execute(f"DELETE FROM {URL_TABLE}")
     record_db.execute(f"DELETE FROM {MATCH_TABLE}")
     record_db.execute(f"DELETE FROM {SCENE_TABLE}")
+    record_db.execute(f"DELETE FROM {INTAKE_TABLE}")
 
 
 @pytest.fixture
@@ -423,6 +436,18 @@ def no_live_clients(monkeypatch):
     monkeypatch.setattr("app.services.embedding_service.get_url_record_store", blocked)
     monkeypatch.setattr("app.services.embedding_service.get_match_record_store", blocked)
     monkeypatch.setattr("app.api.v1.main_api.get_visit_db", lambda: _NoVisits())
+    # The intake log resolves its own store, and the endpoint swallows a failed
+    # write on purpose -- so without this a route test would write a row into
+    # whatever RECORD_DB_NAME points at, silently, and still pass. That is the
+    # LIVE database on a developer's machine.
+    monkeypatch.setattr("app.api.v1.endpoints.intake.get_intake_record_store", blocked)
+    # Same hazard, one layer down: the gate inside `ingest_image` resolves its own
+    # client and its own store, and both failures are swallowed by design. Belt
+    # and braces with INTAKE_GATE_INGEST=false above -- that switch stops the
+    # calls, and these make a test that turns it on without a fake fail loudly
+    # rather than quietly bill a live account.
+    monkeypatch.setattr("app.services.embedding_service.get_intake_record_store", blocked)
+    monkeypatch.setattr("app.core.intake_gate.get_intake_client", blocked)
 
 
 @pytest.fixture
@@ -461,6 +486,12 @@ def url_records(record_tables):
 def match_records(record_tables):
     """The match log, on an empty `image_matches`. Skips when there is no server."""
     return MatchRecordStore(record_tables)
+
+
+@pytest.fixture
+def intake_records(record_tables):
+    """The intake log, on an empty `image_intake`. Skips when there is no server."""
+    return IntakeRecordStore(record_tables)
 
 
 @pytest.fixture

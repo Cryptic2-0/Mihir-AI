@@ -490,10 +490,55 @@ CREATE TABLE IF NOT EXISTS auto_watcher_runs (
   error             TEXT            NOT NULL DEFAULT '',
   PRIMARY KEY (dh_id)
 );
+-- Added after the table shipped; `AutoRunRecordStore._ensure_columns` adds it to
+-- an older copy on the first write, so running this on an existing database is
+-- belt and braces rather than a migration.
+ALTER TABLE auto_watcher_runs ADD COLUMN IF NOT EXISTS embed_wrong_kind BIGINT NULL;
 CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_detected_at ON auto_watcher_runs (detected_at);
 CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_dealer_id ON auto_watcher_runs (dealer_id);
 CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_worst_fraud ON auto_watcher_runs (worst_fraud);
 CREATE INDEX IF NOT EXISTS auto_watcher_runs_idx_status ON auto_watcher_runs (status);
+
+-- --------------------------------------------------------------------------
+-- decoy_uploads -- visit rows filed by hand, so the watcher has work to do
+--
+-- The watcher above polls `dealerhistory` for new visit photographs, and
+-- `dealerhistory` belongs to the CRM: this service holds SELECT on it and
+-- nothing else, so there is no way to make an upload happen. On a quiet
+-- afternoon a watcher working perfectly and one that is broken produce the
+-- identical screen. This is the table that fixes that -- one shaped like
+-- `dealerhistory`'s, that a person can file a link into, and which the watcher
+-- can be pointed at with `source=decoy`.
+--
+-- ONLY the poll is decoyed. The circle drawn round the photograph and the
+-- neighbours it is compared against still come from the real MySQL, so the link
+-- filed should be a real `selfieimage_s3` value and the run that follows is a
+-- real finding rather than a rehearsal.
+--
+-- dh_id starts at 900,000,000 and that is load-bearing: `auto_watcher_runs` is
+-- keyed on dh_id, and a decoy numbering from 1 would collide with the CRM's own
+-- low ids and replace a real upload's account of itself with a demonstration.
+-- The real table is in the fourteen millions.
+--
+-- Written by app/core/decoy_db.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS decoy_uploads (
+  dh_id             BIGINT          NOT NULL,
+  source_url        VARCHAR(2048)   NOT NULL DEFAULT '',
+  dealer_id         VARCHAR(64)     NOT NULL DEFAULT '',
+  post_user         VARCHAR(64)     NOT NULL DEFAULT '',
+  visit_date        VARCHAR(32)     NOT NULL DEFAULT '',
+  entry_timestamp   VARCHAR(32)     NOT NULL DEFAULT '',
+  latitude          DECIMAL(12,8)   NULL,
+  longitude         DECIMAL(12,8)   NULL,
+  location          TEXT            NOT NULL DEFAULT '',
+  filed_at          TIMESTAMP       NULL,
+  filled_from       VARCHAR(64)     NOT NULL DEFAULT '',
+  note              TEXT            NOT NULL DEFAULT '',
+  PRIMARY KEY (dh_id)
+);
+CREATE INDEX IF NOT EXISTS decoy_uploads_idx_filed_at ON decoy_uploads (filed_at);
 
 -- --------------------------------------------------------------------------
 -- image_vectors -- the local copy of every embedding
@@ -529,6 +574,80 @@ CREATE TABLE IF NOT EXISTS image_vectors (
 );
 CREATE INDEX IF NOT EXISTS image_vectors_idx_doc_id ON image_vectors (doc_id);
 CREATE INDEX IF NOT EXISTS image_vectors_idx_updated_at ON image_vectors (updated_at);
+
+-- --------------------------------------------------------------------------
+-- image_intake -- the intake log
+--
+-- The front door of the second pipeline, one row per CHECK. Not one row per
+-- image: a refused photograph is retaken and checked again, and the sequence of
+-- attempts is the thing a reupload flow reads. Append-only; nothing here is
+-- updated in place, and a collision on the key is the identical check at the
+-- identical instant -- a double submission, not a new event.
+--
+-- Rows are written for accepts as much as for refusals. Three of the five
+-- refusal rules are POLICY (is a partial view acceptable, is a selfie, is a
+-- non-construction photograph) and the only way to ask later whether a rule was
+-- set right is to hold the answers behind the images that passed. Keeping only
+-- the refusals is what forced docs/quality_gate.md to go back and re-pay for a
+-- corpus it had already read.
+--
+-- dh_id, dealer_id and post_user are nullable and stay nullable. The check runs
+-- BEFORE an image is ingested, so nothing in this service can look them up --
+-- they arrive from the caller or not at all. A row without them still records
+-- that a photograph was refused, just not whom to ask for another one.
+--
+-- Booleans are SMALLINT NULL, like every other table here: NULL means the
+-- question was never reached, which is not the same fact as false.
+--
+-- Written by app/core/intake_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_intake (
+  intake_id               CHAR(64)         NOT NULL,
+  image_id                VARCHAR(128)     NOT NULL DEFAULT '',
+  checked_at              TIMESTAMP        NULL,
+  source_url              TEXT             NOT NULL DEFAULT '',
+  dh_id                   BIGINT           NULL,
+  dealer_id               TEXT             NOT NULL DEFAULT '',
+  post_user               TEXT             NOT NULL DEFAULT '',
+  status                  TEXT             NOT NULL DEFAULT '',
+  verdict                 TEXT             NOT NULL DEFAULT '',
+  reupload_required       SMALLINT         NULL,
+  stage                   TEXT             NOT NULL DEFAULT '',
+  primary_reason          TEXT             NOT NULL DEFAULT '',
+  reasons                 TEXT             NOT NULL DEFAULT '',
+  legibility              TEXT             NOT NULL DEFAULT '',
+  frame_has_content       SMALLINT         NULL,
+  shows_construction      SMALLINT         NULL,
+  selfie_framing          TEXT             NOT NULL DEFAULT '',
+  building_framing        TEXT             NOT NULL DEFAULT '',
+  confidence              DOUBLE PRECISION NULL,
+  intake_note             TEXT             NOT NULL DEFAULT '',
+  quality_status          TEXT             NOT NULL DEFAULT '',
+  quality_reason          TEXT             NOT NULL DEFAULT '',
+  quality_blur            DOUBLE PRECISION NULL,
+  quality_brightness      DOUBLE PRECISION NULL,
+  quality_dark_fraction   DOUBLE PRECISION NULL,
+  quality_bright_fraction DOUBLE PRECISION NULL,
+  quality_pixels          TEXT             NOT NULL DEFAULT '',
+  intake_model            TEXT             NOT NULL DEFAULT '',
+  answer_temperature      DOUBLE PRECISION NULL,
+  truncated               SMALLINT         NULL,
+  schema_problems         TEXT             NOT NULL DEFAULT '',
+  vision_input_tokens     BIGINT           NULL,
+  vision_output_tokens    BIGINT           NULL,
+  vision_thought_tokens   BIGINT           NULL,
+  total_tokens            BIGINT           NULL,
+  cost_usd                DOUBLE PRECISION NULL,
+  message                 TEXT             NOT NULL DEFAULT '',
+  PRIMARY KEY (intake_id)
+);
+CREATE INDEX IF NOT EXISTS image_intake_idx_image_id ON image_intake (image_id);
+CREATE INDEX IF NOT EXISTS image_intake_idx_checked_at ON image_intake (checked_at);
+CREATE INDEX IF NOT EXISTS image_intake_idx_verdict ON image_intake (verdict);
+CREATE INDEX IF NOT EXISTS image_intake_idx_primary_reason ON image_intake (primary_reason);
+CREATE INDEX IF NOT EXISTS image_intake_idx_dh_id ON image_intake (dh_id);
+CREATE INDEX IF NOT EXISTS image_intake_idx_dealer_id ON image_intake (dealer_id);
 
 -- --------------------------------------------------------------------------
 -- Backfill from the existing CSVs (optional)
@@ -643,6 +762,41 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- ALTER TABLE image_scenes DROP COLUMN IF EXISTS scene_embed_tokens;
 
 -- --------------------------------------------------------------------------
+-- image_intake_thumbs -- a small copy of every photograph the door looked at
+--
+-- The ONE place this service keeps bytes, and it is deliberate. Everywhere else
+-- the link is the copy: an ingested photograph lives in S3 and `image_urls`
+-- records where. A REFUSED one has no link -- it arrived as an upload, was read,
+-- judged and dropped, which is what makes a refusal cost $0.0006 and leave
+-- nothing behind. Measured on the live log: 3 of 709 intake rows could be
+-- resolved to a link anywhere in this database, so the other 706 were a verdict
+-- about a photograph nobody could look at.
+--
+-- A thumbnail and not the original: scaled to INTAKE_THUMBNAIL_PX on the long
+-- edge, re-encoded JPEG, 10-25 KB a row. `image_id` on `image_intake` remains the
+-- hash of the ORIGINAL bytes and nothing re-derives a verdict from this picture.
+--
+-- Its own table rather than a column on `image_intake`, so a retention rule can
+-- empty it without touching the log it illustrates and the log row stays the
+-- width it was.
+--
+-- Written by app/core/intake_thumb.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_intake_thumbs (
+  intake_id   CHAR(64)      NOT NULL,
+  image_id    VARCHAR(128)  NOT NULL DEFAULT '',
+  mime_type   VARCHAR(64)   NOT NULL DEFAULT 'image/jpeg',
+  width       INTEGER       NULL,
+  height      INTEGER       NULL,
+  size_bytes  BIGINT        NULL,
+  thumbnail   BYTEA         NOT NULL,
+  PRIMARY KEY (intake_id)
+);
+CREATE INDEX IF NOT EXISTS image_intake_thumbs_idx_image_id
+  ON image_intake_thumbs (image_id);
+
+-- --------------------------------------------------------------------------
 -- Verify
 -- --------------------------------------------------------------------------
 
@@ -654,4 +808,6 @@ SELECT COUNT(*) AS image_urls_rows FROM image_urls;
 SELECT COUNT(*) AS image_matches_rows FROM image_matches;
 SELECT COUNT(*) AS image_scenes_rows FROM image_scenes;
 SELECT COUNT(*) AS auto_watcher_runs_rows FROM auto_watcher_runs;
+SELECT COUNT(*) AS decoy_uploads_rows FROM decoy_uploads;
+SELECT COUNT(*) AS image_intake_thumbs_rows FROM image_intake_thumbs;
 SELECT COUNT(*) AS image_approvals_rows FROM image_approvals;

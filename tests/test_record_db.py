@@ -23,6 +23,10 @@ from app.core.comparison_record import COMPARISON_COLUMNS
 from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
 from app.core.comparison_record import TABLE as COMPARISON_TABLE
 from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
+from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL
+from app.core.intake_record import INTAKE_COLUMNS
+from app.core.intake_record import TABLE as INTAKE_TABLE
+from app.core.intake_record import _INSERT_SQL as INTAKE_INSERT
 from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL
 from app.core.match_record import MATCH_COLUMNS
 from app.core.match_record import TABLE as MATCH_TABLE
@@ -94,8 +98,10 @@ def migration_sql():
         (SCENE_TABLE, SCENE_DDL),
         (VECTOR_TABLE, VECTOR_DDL),
         (COMPARISON_TABLE, COMPARISON_DDL),
+        (INTAKE_TABLE, INTAKE_DDL),
     ],
-    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE],
+    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
+         INTAKE_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)
@@ -115,8 +121,10 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         (SCENE_TABLE, SCENE_DDL),
         (VECTOR_TABLE, VECTOR_DDL),
         (COMPARISON_TABLE, COMPARISON_DDL),
+        (INTAKE_TABLE, INTAKE_DDL),
     ],
-    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE],
+    ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
+         INTAKE_TABLE],
 )
 def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""
@@ -178,6 +186,30 @@ def test_the_comparison_insert_binds_one_placeholder_per_column():
     for held in ("comparison_id", "first_saved_at"):
         assert f"{held} = EXCLUDED.{held}" not in COMPARISON_INSERT
     assert "ON CONFLICT (comparison_id) DO UPDATE SET" in COMPARISON_INSERT
+
+
+def test_the_intake_insert_binds_one_placeholder_per_column():
+    """Its own test, because it is the one log that never updates.
+
+    The intake log is append-only: a photograph checked twice is two rows,
+    because the fact worth keeping is that it was checked twice. So the conflict
+    clause is DO NOTHING and there is no update list to count -- a collision is
+    the identical check at the identical instant, which is a double submission
+    rather than a new event.
+    """
+    assert INTAKE_INSERT.count("%s") == len(INTAKE_COLUMNS)
+    assert "ON CONFLICT (intake_id) DO NOTHING" in INTAKE_INSERT
+    assert "EXCLUDED." not in INTAKE_INSERT
+
+
+def test_the_intake_table_carries_every_field_the_questionnaire_asks():
+    """A field added to `intake_model.FIELDS` has to become a column here, or the
+    answer behind a verdict stops being recoverable and the rules stop being
+    re-fittable."""
+    from app.core.intake_model import FIELDS
+
+    missing = [spec["name"] for spec in FIELDS if spec["name"] not in INTAKE_COLUMNS]
+    assert not missing, f"image_intake has no column for {missing}"
 
 
 def test_the_comparison_table_carries_every_layer_three_field():

@@ -364,6 +364,11 @@ export function clearApproval(base, comparisonId) {
  * `from_start` walks the whole table from the beginning instead of watching from
  * now on. Think before sending it: the table holds millions of rows and each one
  * with a photograph is a circle to fill in and judge.
+ *
+ * `source` is which table to poll: `live` is the CRM's, `decoy` is the one this
+ * service owns and the Decoy screen files into. It changes the poll and nothing
+ * else — the circle, the neighbours and every visit row read for them still come
+ * from the real table either way.
  */
 export function startWatcher(base, fields) {
   return send(v1(base, "/auto/start"), { method: "POST", body: form(fields || {}) });
@@ -386,6 +391,11 @@ export function stopWatcher(base) {
  * Free and safe to poll — it reads process state and settings, touches no
  * database and calls nothing. `doing` is a sentence for the screen; `judging`
  * false means the fixed bars are deciding and no model is being asked.
+ *
+ * `step`, `step_done`, `step_total` and `step_share` are the same "what is it
+ * on" as `doing`, in a form something can draw: a fixed key, two counts and a
+ * fraction of the upload in flight. Read those and not `doing` — the sentence
+ * is written for a person and gets reworded.
  */
 export function getWatcherStatus(base, signal) {
   return send(v1(base, "/auto/status"), { method: "GET", signal });
@@ -408,6 +418,103 @@ export function getWatcherStatus(base, signal) {
  */
 export function getWatcherRuns(base, params, signal) {
   return send(v1(base, `/auto/runs${query(params)}`), { method: "GET", signal });
+}
+
+// --- Intake: what never got in ------------------------------------------------
+
+/**
+ * Every photo the front door looked at, and what it decided.
+ *
+ * The record of what never entered the corpus. A refusal costs one small model
+ * call and leaves nothing else behind — no vector, no questionnaire — so without
+ * this a photo that was sent back is indistinguishable from one never submitted.
+ *
+ * `verdict: "reupload"` is the refusals. Accepts are on the list too, because
+ * three of the five rules are policy and `reason_mix` over the refusals is only
+ * half of what says whether a rule is set right.
+ *
+ * `saving: false` means nothing is being kept — the list is empty for that
+ * reason and not because no photo was ever refused.
+ */
+export function getIntakeChecks(base, params, signal) {
+  return send(v1(base, `/intake${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * The photo one check was about, as a URL an <img> can load.
+ *
+ * A small JPEG kept at check time, not the original — the bytes a check is given
+ * are dropped as soon as it answers, which is what makes a refusal cost $0.0006.
+ * 404 when no thumbnail was kept, so only ask for it when `has_photo` is true.
+ */
+export function intakePhotoUrl(base, intakeId) {
+  return v1(base, `/intake/${encodeURIComponent(intakeId)}/photo`);
+}
+
+/** Every reason a photo can be sent back, and which are switched on here. */
+export function getIntakeRules(base, signal) {
+  return send(v1(base, "/intake/rules"), { method: "GET", signal });
+}
+
+// --- The decoy visit table ----------------------------------------------------
+//
+// The watcher above can only be shown working when an upload arrives, and uploads
+// arrive when a field user logs a visit — which this service cannot make happen,
+// holding read-only access to the CRM's table. These four calls file a row into a
+// table it does own, shaped like the CRM's, that the watcher can be pointed at.
+//
+// **Only the poll is decoyed.** The circle drawn around the photograph and the
+// neighbours it is compared against still come from the real table, so a real
+// visit link in gives a real finding out — the same pipeline, the same saved
+// verdicts, on the Verdict screen beside every other one.
+
+/**
+ * File one photograph as if the CRM had just received it.
+ *
+ * Paste a real visit photo link. With `lookup` on (the default) the server reads
+ * the visit row behind it and fills in the dealer, the GPS fix, the date and the
+ * field user — the four things the watcher needs to draw a circle. Anything typed
+ * wins over what it finds, which is what lets you ask "what if this had been taken
+ * thirty kilometres away".
+ *
+ * `start` starts a watching session on the decoy table if one is not already
+ * running, from the last upload that was accounted for — so everything filed and
+ * not yet checked is picked up and nothing is re-run. **That is the part that
+ * spends**, at up to the per-upload ceiling. Filing on its own costs nothing and
+ * leaves the row waiting.
+ *
+ * It never takes over a session already running on the live table; it says so and
+ * leaves the row queued.
+ */
+export function fileDecoyUpload(base, fields) {
+  return send(v1(base, "/decoy/uploads"), { method: "POST", body: form(fields) });
+}
+
+/**
+ * Every decoy filed, newest first, each with what became of it.
+ *
+ * `run` is null while an upload is still waiting for the watcher to reach it, and
+ * that is worth drawing differently from a run that concluded nothing — they are
+ * the same blank cell on a screen that does not distinguish them. `pending` counts
+ * the ones still waiting.
+ */
+export function getDecoyUploads(base, params, signal) {
+  return send(v1(base, `/decoy/uploads${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * Take one decoy off the list.
+ *
+ * It undoes nothing. An upload the watcher already went through keeps its verdicts
+ * — those are findings about a real photograph, reached the same way as any other.
+ */
+export function deleteDecoyUpload(base, dhId) {
+  return send(v1(base, `/decoy/uploads/${encodeURIComponent(dhId)}`), { method: "DELETE" });
+}
+
+/** Empty the decoy table. The verdicts it produced stay where they are. */
+export function clearDecoyUploads(base) {
+  return send(v1(base, "/decoy/uploads"), { method: "DELETE" });
 }
 
 // --- Corpus -------------------------------------------------------------------

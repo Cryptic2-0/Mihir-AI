@@ -78,10 +78,51 @@ class SceneReport(BaseModel):
     message: Optional[str] = None
 
 
+class IntakeReason(BaseModel):
+    """One rule a photograph tripped, and what to tell whoever took it.
+
+    Both halves come from `app/core/intake_model.REUPLOAD_RULES`. `rule` is the
+    stable name to branch on; `message` is wording meant for a person and may be
+    reworded without warning, so nothing should match on it.
+    """
+
+    rule: str = Field(description="Stable rule name: unreadable, blurred, not_construction, "
+                                  "selfie, building_incomplete")
+    message: str = Field(description="One sentence for the field officer who has to reshoot")
+
+
+class IntakeSummary(BaseModel):
+    """Why the intake gate would not let a photograph into the corpus.
+
+    Carried on an ingest result, not on the vector: a refused photograph has no
+    vector. Only an ACCEPTED image gets `intake_*` keys in its metadata.
+    """
+
+    verdict: Optional[str] = None
+    stage: str = "model"
+    reasons: List[IntakeReason] = Field(default_factory=list)
+    primary_reason: Optional[str] = None
+    note: Optional[str] = Field(
+        default=None, description="The model's own sentence about what is wrong with the picture"
+    )
+    confidence: Optional[float] = None
+
+
 class EmbedResult(BaseModel):
     image_id: str
-    status: str = Field(..., description="success or error")
+    status: str = Field(
+        ...,
+        description="success, error, or refused. `refused` is the intake gate declining to let "
+                    "the photograph into the corpus -- nothing went wrong, so it is deliberately "
+                    "not an error, and a caller counting successes against errors has to count "
+                    "it separately.",
+    )
     message: Optional[str] = None
+    intake: Optional[IntakeSummary] = Field(
+        default=None,
+        description="Set only when `status` is refused. The rules tripped and the sentence for "
+                    "whoever has to take the photograph again.",
+    )
     reused: bool = Field(
         default=False,
         description="Whether nothing was bought for this image because the corpus already "
@@ -2432,6 +2473,13 @@ class WatcherStatus(BaseModel):
         default=False, description="Whether the loop is polling. False after a stop, and after a "
                                    "failure -- `error` says which."
     )
+    source: str = Field(
+        default="live",
+        description="Which table is being polled for new uploads. `live` is the CRM's "
+                    "`dealerhistory`; `decoy` is `decoy_uploads`, the table this service owns "
+                    "and a person can file an upload into. It changes the poll and nothing "
+                    "else -- the circle and the candidates come from the real table either way.",
+    )
     started_at: Optional[str] = None
     stopped_at: Optional[str] = None
     watermark: Optional[int] = Field(
@@ -2445,11 +2493,43 @@ class WatcherStatus(BaseModel):
     processed: int = Field(default=0, description="Uploads run through the pipeline, failures included")
     flagged: int = Field(default=0, description="Comparisons the model called fraud or suspected")
     failed: int = 0
+    skipped: int = Field(
+        default=0,
+        description="Uploads picked up and sent straight past because the account is not of "
+                    "the kind this check looks at -- see `account_type_id`. Neither a failure "
+                    "nor a finding, and nothing was spent on them.",
+    )
     spent_usd: float = Field(
         default=0.0, description="What this session has spent -- embeddings and judgements together"
     )
     doing: str = Field(
         default="", description="What it is on right now, in plain words. `idle` between polls."
+    )
+    # --- how far through the upload in flight --------------------------------
+    #
+    # `doing` above is a sentence and gets reworded whenever it reads badly.
+    # These four are the same fact for something that has to draw it: a fixed
+    # vocabulary, two counts and a fraction. Empty and null between uploads,
+    # which is what says "nothing in flight" rather than "not started".
+    step: str = Field(
+        default="",
+        description="Which part of one upload is running, as a fixed key: `circle`, `adding`, "
+                    "`picking`, `comparing`, `judging`. Empty between uploads.",
+    )
+    step_done: int = Field(
+        default=0, description="Units of that step finished -- photographs added, pairs compared"
+    )
+    step_total: int = Field(
+        default=0,
+        description="Units the step will get through. 0 where the step has no units to count: "
+                    "an area scan and a model call are one indivisible wait each.",
+    )
+    step_share: Optional[float] = Field(
+        default=None,
+        description="How far through this upload, 0 to 1, on a nominal weighting of the five "
+                    "steps. A floor rather than an estimate: a step with no units contributes "
+                    "nothing until it ends, so the figure never overstates what is done. Null "
+                    "when no upload is in flight.",
     )
     current_dh_id: Optional[int] = None
     last_poll_at: Optional[str] = None
@@ -2494,6 +2574,16 @@ class WatcherStatus(BaseModel):
     )
     max_cost_per_upload: float = Field(
         default=1.0, description="The ceiling on one upload's whole pipeline. 0 means no ceiling."
+    )
+    account_type_id: int = Field(
+        default=0,
+        description="The only kind of account this session looks at -- `account_type_tbl`'s "
+                    "own id, where 10 is IHB OWNER. It bounds three things: which uploads are "
+                    "picked up, which neighbours the circle may pay to ingest, and which "
+                    "candidates the verdict is set against. 0 means every kind.",
+    )
+    account_type_title: Optional[str] = Field(
+        default=None, description="That kind in words, when the visit table could be read"
     )
     judging: bool = Field(
         default=False,
@@ -2554,6 +2644,13 @@ class WatcherRun(BaseModel):
     )
     embed_failed: Optional[int] = None
     embed_skipped: Optional[int] = None
+    embed_wrong_kind: Optional[int] = Field(
+        default=None,
+        description="Neighbours in the circle that were never paid for because their account "
+                    "is not the kind this check looks at. Held apart from `embed_skipped`, "
+                    "which is the cost ceiling refusing to pay -- 'too expensive' and 'not "
+                    "our business' are different facts.",
+    )
 
     # --- what it concluded ----------------------------------------------------
     candidates: Optional[int] = Field(
@@ -2619,6 +2716,87 @@ class WatcherRunsResponse(BaseModel):
         description="The live status, so a screen polling this list does not need a second "
                     "request to keep its header current.",
     )
+
+
+# --- The decoy visit table ---------------------------------------------------
+#
+# One upload, filed by hand, so the watcher has something to pick up. See
+# `app/core/decoy_db.py` on why this exists at all: uploads arrive when a field
+# user logs a visit, this service cannot make that happen, and a watcher with
+# nothing to do is indistinguishable from a broken one.
+
+
+class DecoyUpload(BaseModel):
+    """One row of `decoy_uploads`, and what the watcher made of it.
+
+    The seven visit fields are `dealerhistory`'s own, because the watcher reads
+    exactly those: a dealer number to search around, a fix to centre the circle
+    on, and the date and user that end up on the saved verdict.
+    """
+
+    dh_id: int = Field(
+        description="The id this row was filed under. Always at or above 900,000,000 -- decoys "
+                    "are numbered above anything the CRM will ever issue, so an "
+                    "`auto_watcher_runs` row can never be replaced by a demonstration."
+    )
+    source_url: str = ""
+    dealer_id: Optional[str] = None
+    post_user: Optional[str] = None
+    visit_date: Optional[str] = None
+    entry_timestamp: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location: Optional[str] = None
+    filed_at: Optional[str] = None
+    filled_from: str = Field(
+        default="typed",
+        description="`dealerhistory` when the visit fields were copied off the real row this "
+                    "link belongs to, `typed` when they were entered by hand. Only the first is "
+                    "a demonstration against a real visit.",
+    )
+    note: str = ""
+    run: Optional[WatcherRun] = Field(
+        default=None,
+        description="What became of this upload once the watcher reached it, or null while it "
+                    "is still waiting. The same row `GET /auto/runs` returns.",
+    )
+
+
+class DecoyFiled(BaseModel):
+    """The answer to filing one upload: the row, and whether it is being watched."""
+
+    upload: DecoyUpload
+    started: bool = Field(
+        default=False, description="Whether this request started a watching session"
+    )
+    pending: int = Field(
+        default=0, description="Decoy uploads with no run row yet -- what the watcher has to do"
+    )
+    lookup: str = Field(
+        default="",
+        description="What the `dealerhistory` lookup found for this link: `found`, `missing` "
+                    "when the CRM holds no row for it, `skipped`, or the reason it failed.",
+    )
+    message: str = ""
+    watcher: WatcherStatus
+
+
+class DecoyUploadsResponse(BaseModel):
+    """Every decoy filed, newest first, each with what became of it."""
+
+    uploads: List[DecoyUpload] = Field(default_factory=list)
+    total: int = 0
+    pending: int = 0
+    limit: int = 0
+    offset: int = 0
+    enabled: bool = True
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. The decoy table lives in it, so "
+                    "false means nothing can be filed at all.",
+    )
+    watcher: WatcherStatus
+    message: str = ""
 
 
 # --- Quantity take-off from a drawing ----------------------------------------
@@ -2768,3 +2946,228 @@ class TakeOffRatesResponse(BaseModel):
                     "otherwise.",
     )
     configured: bool = False
+
+
+# --- The intake check --------------------------------------------------------
+
+
+class IntakeRule(BaseModel):
+    """One row of the rule table, and whether this deployment enforces it."""
+
+    rule: str
+    message: str
+    terminal: bool = Field(
+        description="A rule whose firing makes the other answers meaningless. When one "
+                    "fires it is reported alone."
+    )
+    setting: Optional[str] = Field(
+        default=None, description="The setting that switches this rule off, or null for a "
+                                  "rule that cannot be switched off"
+    )
+    enabled: bool = True
+
+
+class IntakeRulesResponse(BaseModel):
+    """The whole rule table, so a caller renders the refusals without copying them."""
+
+    rules: List[IntakeRule] = Field(default_factory=list)
+    enabled: bool = Field(description="False when INTAKE_ENABLED is off and the check never runs")
+    model: str = Field(default="", description="The model the check is asked of")
+
+
+class IntakeCheck(BaseModel):
+    """One row of `image_intake`: one photograph, checked once, at the front door.
+
+    **One row per CHECK, not per photograph.** A refused photograph is retaken
+    and checked again, and the sequence of attempts is the thing a reupload flow
+    reads -- so the same `image_id` can appear several times and that is the
+    record working, not a duplicate.
+
+    Accepts are here as well as refusals. Three of the rules are policy, and the
+    only way to ask later whether one is set right is to hold the answers behind
+    the photographs that passed.
+    """
+
+    intake_id: str
+    image_id: str = ""
+    checked_at: Optional[str] = None
+    source_url: str = ""
+
+    # --- who it belongs to, when the caller knew ------------------------------
+    dh_id: Optional[int] = None
+    dealer_id: str = ""
+    post_user: str = ""
+
+    # --- the verdict ----------------------------------------------------------
+    status: Optional[str] = Field(
+        default=None, description="`ok` when the check ran, `error` when it could not"
+    )
+    verdict: Optional[str] = Field(
+        default=None,
+        description="`accept` or `reupload`. Null when the check itself failed, which is "
+                    "neither -- the photograph was not judged at all.",
+    )
+    reupload_required: Optional[bool] = None
+    stage: Optional[str] = Field(
+        default=None,
+        description="Which layer decided: the free local look at the bytes, or the model.",
+    )
+    primary_reason: Optional[str] = Field(
+        default=None, description="The rule that carried the refusal. Null on an accept."
+    )
+    reasons: List[str] = Field(
+        default_factory=list, description="Every rule tripped, by its stable name"
+    )
+
+    # --- what the model answered, verbatim ------------------------------------
+    legibility: Optional[str] = None
+    frame_has_content: Optional[bool] = None
+    shows_construction: Optional[bool] = None
+    selfie_framing: Optional[str] = None
+    building_framing: Optional[str] = None
+    confidence: Optional[float] = None
+    intake_note: str = ""
+
+    # --- what the free local look measured, on passes too ---------------------
+    quality_status: Optional[str] = None
+    quality_reason: str = ""
+    quality_blur: Optional[float] = None
+    quality_brightness: Optional[float] = None
+    quality_dark_fraction: Optional[float] = None
+    quality_bright_fraction: Optional[float] = None
+    quality_pixels: str = ""
+
+    # --- provenance and what it cost ------------------------------------------
+    intake_model: Optional[str] = None
+    answer_temperature: Optional[float] = None
+    truncated: Optional[bool] = None
+    schema_problems: List[str] = Field(default_factory=list)
+    vision_input_tokens: Optional[int] = None
+    vision_output_tokens: Optional[int] = None
+    vision_thought_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
+    message: str = ""
+    has_photo: bool = Field(
+        default=False,
+        description="Whether a thumbnail was kept for this check, and so whether "
+                    "`GET /intake/{intake_id}/photo` will answer. False for a check taken "
+                    "before thumbnails were kept, with the setting off, or for bytes that "
+                    "would not decode -- the row is still a complete record either way.",
+    )
+
+
+class IntakeChecksResponse(BaseModel):
+    """A page of intake checks, newest first."""
+
+    checks: List[IntakeCheck] = Field(default_factory=list)
+    total: int = Field(default=0, description="Checks matching the filter, not on this page")
+    verdict_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="How many checks reached each verdict. A check that never reached one "
+                    "groups under `error` -- neither accepted nor refused.",
+    )
+    reason_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="How often each rule was the PRIMARY reason for a refusal, commonest "
+                    "first. This is the number that says whether a policy rule is set right.",
+    )
+    limit: int = 0
+    offset: int = 0
+    verdict: Optional[str] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    dealer_id: Optional[str] = None
+    since: Optional[str] = None
+    enabled: bool = Field(
+        default=True, description="False when INTAKE_ENABLED is off, so nothing new is written"
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. False means checks still run "
+                    "and nothing is kept, so this list is empty for that reason and not "
+                    "because no photograph was ever refused.",
+    )
+    message: str = ""
+
+
+class IntakeAnswerModel(BaseModel):
+    """What the intake questionnaire said, verbatim.
+
+    Separate from the verdict on purpose: these are observations, the verdict is
+    what the service decided to do about them, and a rule switched off changes
+    the second without changing the first.
+    """
+
+    legibility: Optional[str] = Field(default=None, description="clear, soft, blurred, unreadable")
+    frame_has_content: Optional[bool] = None
+    shows_construction: Optional[bool] = None
+    selfie_framing: Optional[str] = Field(
+        default=None, description="not_a_selfie, people_in_frame, selfie. people_in_frame is "
+                                  "acceptable -- workers on a site are normal."
+    )
+    building_framing: Optional[str] = Field(
+        default=None, description="whole_building, top_cut_off, base_cut_off, "
+                                  "top_and_base_cut_off, close_up_detail, no_building"
+    )
+    confidence: Optional[float] = None
+    intake_note: Optional[str] = None
+
+
+class IntakeResponse(BaseModel):
+    """Whether this photograph may enter the pipeline, and why not if not."""
+
+    status: str = Field(
+        description="ok: a verdict was reached. error: the check could not run, and "
+                    "`verdict` is null -- whether that blocks the upload is the caller's "
+                    "policy, not this service's. disabled: INTAKE_ENABLED is off."
+    )
+    verdict: Optional[str] = Field(
+        default=None, description="accept or reupload. Null unless status is ok."
+    )
+    reupload_required: bool = Field(
+        default=False,
+        description="True only for a verdict of reupload. A check that errored does not "
+                    "set this: it requires somebody to decide, not a reshoot.",
+    )
+    reasons: List[IntakeReason] = Field(
+        default_factory=list,
+        description="Every rule tripped, in table order. Empty on accept. A terminal rule "
+                    "is reported alone.",
+    )
+    primary_reason: Optional[str] = Field(
+        default=None, description="The first rule name in `reasons`, for a caller that wants one"
+    )
+    stage: str = Field(
+        default="model",
+        description="local: the free local look decided it and nothing was spent. model: one "
+                    "call was made. disabled: neither ran.",
+    )
+    answer: Optional[IntakeAnswerModel] = Field(
+        default=None, description="The questionnaire's own answers. Null when nothing was asked."
+    )
+    note: Optional[str] = Field(
+        default=None, description="The model's one sentence about what is wrong with the picture"
+    )
+    confidence: Optional[float] = None
+    quality: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="What the free local look measured -- blur, brightness, pixels. Recorded on "
+                    "passes too, so a threshold can be re-fitted against the images that got "
+                    "through and not only the ones that did not.",
+    )
+    model: str = ""
+    truncated: bool = False
+    schema_problems: List[str] = Field(
+        default_factory=list,
+        description="Fields the answer got wrong. Recorded, never fatal.",
+    )
+    message: Optional[str] = Field(
+        default=None, description="Why the check errored, or which local measurement refused it"
+    )
+    image_id: Optional[str] = Field(
+        default=None, description="The content hash of the bytes checked, so a verdict can be "
+                                  "joined to an image that is ingested later"
+    )
+    source_url: Optional[str] = Field(default=None, description="Set when the check ran on a link")
+    usage: UsageReport = Field(default_factory=UsageReport)

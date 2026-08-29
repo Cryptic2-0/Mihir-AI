@@ -66,6 +66,14 @@ sequentially everywhere and the watcher is not the exception -- it is a
 background loop against a rate-limited Gemini account, which is the last place
 to start running things in parallel.
 
+**Where step 1 polls can be swapped; steps 2 to 5 cannot.** `source="decoy"`
+points the poll at `decoy_uploads`, a table this service owns and a person can
+file a link into, because there is no way to make the CRM's table receive an
+upload on demand and a watcher with nothing to do looks exactly like a broken
+one. It changes the poll and nothing else -- the circle, the neighbours and every
+visit row read for them still come from the real `dealerhistory`, which is what
+makes the demonstration worth watching. See `app/core/decoy_db.py`.
+
 **The watermark only advances past an upload that was accounted for.** A row is
 written to `auto_watcher_runs` for every upload, including the ones that failed
 and the ones there was nothing to compare -- because an upload with no verdict
@@ -86,12 +94,18 @@ from app.core.comparison import Comparison, ComparisonError, apply_judgement, co
 from app.core.comparison_record import comparison_id
 from app.core.dealer_area import AreaSearchError, plan_area, rank_area, score_candidates
 from app.core.judgement import judge_enabled, judge_upload, worst_case_cost
-from app.core.record_db import record_db_enabled
+from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, VisitDetail, get_visit_db
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["AutoWatcher", "WatcherState", "get_watcher", "reset_watcher"]
+
+# What a poll is allowed to fail with without ending the watching session. One
+# per source: MySQL when it is watching `dealerhistory`, PostgreSQL when it is
+# watching the decoy table. Either database can go away and come back, and the
+# watermark has not moved, so the next poll picks up what the failed one missed.
+_POLL_ERRORS = (VisitDatabaseError, RecordDatabaseError)
 
 # The fraud calls in order of how much they demand a person look, strongest
 # first. Used to reduce one upload's several verdicts to the one word a worklist
@@ -100,6 +114,29 @@ _FRAUD_RANK = ("fraud", "suspected", "indeterminate", "no_evidence")
 
 # The same for the pair verdict.
 _VERDICT_RANK = ("same_photo", "same_place", "close", "different", "not_comparable")
+
+# What one upload is made of, in the order it happens, and what share of the
+# minutes each part usually takes.
+#
+# **Nominal, and the screen says so.** The weights are not measured -- they are
+# the shape of the work: the circle is one indexed-nothing scan of a 3.3M-row
+# table, the embeds are up to ten images each fetched, embedded and probed, the
+# pick and the cosines are local arithmetic, and the verdict is one model call.
+# What is exact is the *within-step* count for the two steps that have one
+# (`adding`, `comparing`), which is where most of the time goes and where a
+# stuck upload is most likely to be sitting.
+#
+# `judging` keeps a quarter of the bar even where JUDGE_ENABLED is off. A step
+# that never runs is a step the bar jumps over, which is the truth -- pretending
+# an upload with no verdict is 100% of a different ladder would make two
+# installs' bars mean different things.
+_STEPS = (
+    ("circle", 0.15),
+    ("adding", 0.45),
+    ("picking", 0.05),
+    ("comparing", 0.10),
+    ("judging", 0.25),
+)
 
 
 class WatcherState:
@@ -113,6 +150,13 @@ class WatcherState:
 
     def __init__(self) -> None:
         self.running: bool = False
+        # Which table new uploads are polled from: `live` is the CRM's
+        # `dealerhistory`, `decoy` is `decoy_uploads`, the one this service owns
+        # and a person can file into. It changes ONLY the poll -- the circle, the
+        # candidates and every visit row read for them still come from the CRM,
+        # because a decoy corpus would find decoy neighbours and prove nothing.
+        # See app/core/decoy_db.py.
+        self.source: str = "live"
         self.started_at: Optional[str] = None
         self.stopped_at: Optional[str] = None
         # Where the poll has reached. The highest `dh_id` accounted for.
@@ -122,6 +166,12 @@ class WatcherState:
         self.processed: int = 0
         self.flagged: int = 0
         self.failed: int = 0
+        # Uploads a poll returned and the account filter sent straight past. Not
+        # failures and not findings -- see `AUTO_WATCHER_ACCOUNT_TYPE_ID`. They
+        # are counted rather than recorded one row each: on a table where most
+        # accounts are of another kind, a run row per skip would bury the
+        # worklist under photographs nobody asked about.
+        self.skipped: int = 0
         self.spent_usd: float = 0.0
         # What the uploads already *finished* cost. `spent_usd` is this plus
         # whatever the one in flight has run up so far, so the figure on screen
@@ -136,6 +186,20 @@ class WatcherState:
         # What it is doing right now, in the words the screen prints: `idle`
         # between polls, or the upload it is working through.
         self.doing: str = ""
+        # The same thing as a key rather than a sentence, and the two counters
+        # that say how far through that step the upload is. `doing` is written
+        # for a person and reworded whenever the wording reads badly; this is
+        # written for the screen's bar, so it is a fixed vocabulary -- see
+        # `_STEPS`. Empty means no upload is in flight.
+        self.step: str = ""
+        self.step_done: int = 0
+        self.step_total: int = 0
+        # The live `AreaReport` of the step that has real units to count, set
+        # only while the embeds run. Read rather than pushed: `embed_missing`
+        # increments these counters as each image lands, and the status handler
+        # runs on the same event loop, so reading them mid-await is a consistent
+        # snapshot and needs no callback threaded through the ingest path.
+        self.embed_report: Any = None
         self.current_dh_id: Optional[int] = None
         self.last_poll_at: Optional[str] = None
         self.last_upload_at: Optional[str] = None
@@ -150,8 +214,10 @@ class WatcherState:
         self.source_dh_id: Optional[int] = None
 
     def snapshot(self) -> Dict[str, Any]:
+        self._read_embed_counters()
         return {
             "running": self.running,
+            "source": self.source,
             "started_at": self.started_at,
             "stopped_at": self.stopped_at,
             "watermark": self.watermark,
@@ -160,8 +226,13 @@ class WatcherState:
             "processed": self.processed,
             "flagged": self.flagged,
             "failed": self.failed,
+            "skipped": self.skipped,
             "spent_usd": round(self.spent_usd, 6),
             "doing": self.doing,
+            "step": self.step,
+            "step_done": self.step_done,
+            "step_total": self.step_total,
+            "step_share": self.step_share,
             "current_dh_id": self.current_dh_id,
             "last_poll_at": self.last_poll_at,
             "last_upload_at": self.last_upload_at,
@@ -170,6 +241,41 @@ class WatcherState:
             "source_dh_id": self.source_dh_id,
             "behind": self.behind,
         }
+
+    def _read_embed_counters(self) -> None:
+        """Take the embed step's count off the report it is filling in."""
+        report = self.embed_report
+        if report is None:
+            return
+        self.step_done = (
+            int(getattr(report, "embedded", 0))
+            + int(getattr(report, "embed_reused", 0))
+            + int(getattr(report, "embed_failed", 0))
+        )
+
+    @property
+    def step_share(self) -> Optional[float]:
+        """How far through the upload in flight, on the ladder in `_STEPS`.
+
+        `None` when nothing is in flight, which is what the screen draws as "no
+        second bar" rather than as an empty one.
+
+        **A floor, never an overstatement.** A step with no units to count --
+        the circle, the pick, the verdict -- contributes nothing until it ends,
+        so the bar sits at that step's start for as long as it runs. That is the
+        honest reading: within one model call there is no third of the way.
+        """
+        if not self.step:
+            return None
+        before = 0.0
+        for key, weight in _STEPS:
+            if key == self.step:
+                within = 0.0
+                if self.step_total > 0:
+                    within = min(1.0, max(0.0, self.step_done / self.step_total))
+                return round(min(1.0, before + weight * within), 4)
+            before += weight
+        return None
 
     @property
     def behind(self) -> int:
@@ -220,6 +326,22 @@ class AutoWatcher:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    def _visits(self, source: Optional[str] = None):
+        """Where new uploads are polled from, live or decoy.
+
+        The only place the two differ. Both objects answer `new_since`,
+        `latest_dh_id`, `newest_upload` and `dh_id_back` with the same shapes, so
+        past this line nothing in the loop knows which it is holding -- and
+        `_process` does not call it at all: the circle and the candidates go to
+        the CRM's real table either way. See app/core/decoy_db.py.
+        """
+        name = (source or self.state.source or "live").strip().lower()
+        if name == "decoy":
+            from app.core.decoy_db import get_decoy_store
+
+            return get_decoy_store()
+        return get_visit_db()
+
     async def refresh_source(self, max_age_s: float = 30.0) -> None:
         """Read where the visit table has got to, at most every `max_age_s`.
 
@@ -244,7 +366,7 @@ class AutoWatcher:
         if self.state.source_newest_at and now - self._source_checked_at < max_age_s:
             return
         try:
-            db = get_visit_db()
+            db = self._visits()
             newest_id, newest_at = await asyncio.get_running_loop().run_in_executor(
                 None, db.newest_upload
             )
@@ -260,8 +382,20 @@ class AutoWatcher:
         from_start: bool = False,
         radius_m: Optional[float] = None,
         backlog: int = 0,
+        source: str = "live",
+        start_at: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Begin watching. Idempotent -- starting a running watcher changes nothing.
+
+        `source` is which table is polled: `live` is the CRM's `dealerhistory`,
+        `decoy` is the one this service owns and a person can file an upload into.
+        Everything downstream of the poll is the same either way.
+
+        `start_at` sets the watermark to an exact id, overriding the three modes
+        below. It is the decoy's: rows are filed one at a time and the answer to
+        "which of them have not run yet" is a specific id, not a count backwards
+        from the newest -- counting would re-run, and re-pay for, anything filed
+        after an upload that was already accounted for.
 
         **Three places to start from, and the middle one is the useful one.**
 
@@ -290,12 +424,19 @@ class AutoWatcher:
         else:
             self._radius = float(self.settings.auto_watcher_radius_m)
 
-        db = get_visit_db()
+        name = (source or "live").strip().lower()
+        if name not in ("live", "decoy"):
+            raise VisitDatabaseError(
+                f"A watcher source is `live` or `decoy`; got {source!r}"
+            )
+        db = self._visits(name)
         loop = asyncio.get_running_loop()
         # The watermark is set before the loop starts, not inside it: "watch from
         # now on" needs a *now*, and reading it inside the first iteration would
         # make the first poll's meaning depend on how long startup took.
-        if from_start:
+        if start_at is not None:
+            watermark = max(0, int(start_at))
+        elif from_start:
             watermark = 0
         elif backlog and int(backlog) > 0:
             watermark = await loop.run_in_executor(
@@ -311,6 +452,7 @@ class AutoWatcher:
 
         self.state = WatcherState()
         self.state.running = True
+        self.state.source = name
         self.state.started_at = _now()
         self.state.watermark = watermark
         self.state.source_dh_id = newest_id
@@ -321,8 +463,9 @@ class AutoWatcher:
         self._stopping = False
         self._task = asyncio.create_task(self._loop())
         logger.info(
-            "Auto watcher started from dh_id %d (%d behind), %.0f m circles, every %.1fs",
-            watermark, self.state.behind, self._radius,
+            "Auto watcher started on the %s table from dh_id %d (%d behind), "
+            "%.0f m circles, every %.1fs",
+            name, watermark, self.state.behind, self._radius,
             float(self.settings.auto_watcher_poll_interval_s),
         )
         return self.state.snapshot()
@@ -375,7 +518,7 @@ class AutoWatcher:
         # only value worth refusing. Anything above it is the operator's call.
         interval = max(0.05, float(self.settings.auto_watcher_poll_interval_s))
         batch = max(1, int(self.settings.auto_watcher_batch))
-        db = get_visit_db()
+        db = self._visits()
         loop = asyncio.get_running_loop()
 
         try:
@@ -386,11 +529,12 @@ class AutoWatcher:
                     rows = await loop.run_in_executor(
                         None, lambda: db.new_since(self.state.watermark or 0, batch)
                     )
-                except VisitDatabaseError as exc:
+                except _POLL_ERRORS as exc:
                     # A poll that failed is not a watcher that failed: the CRM's
                     # database goes away and comes back, and the watermark has
                     # not moved, so the next poll picks up exactly what this one
-                    # missed.
+                    # missed. Both databases are caught, because either can be
+                    # the source -- see `_visits`.
                     self.state.error = f"poll failed: {exc}"
                     logger.warning("Auto watcher poll failed: %s", exc)
                     await asyncio.sleep(interval)
@@ -408,7 +552,7 @@ class AutoWatcher:
                     )
                     self.state.source_dh_id = newest_id
                     self.state.source_newest_at = newest_at
-                except VisitDatabaseError:
+                except _POLL_ERRORS:
                     # The poll above succeeded, so the connection is fine and
                     # this is not worth failing over -- the screen simply keeps
                     # the last reading it had.
@@ -418,10 +562,23 @@ class AutoWatcher:
                     self.state.detected += len(rows)
                     logger.info("Auto watcher picked up %d new upload(s)", len(rows))
 
+                # Narrowed to one kind of account before anything is spent on
+                # them. The watermark still advances past what is dropped -- a
+                # skipped upload is accounted for, it is simply not this check's
+                # business, and re-reading it on the next poll would be a loop.
+                keep, skipped = await self._of_kind(rows)
+                if skipped:
+                    self.state.skipped += skipped
+                    logger.info(
+                        "Auto watcher skipped %d upload(s) not of account type %s",
+                        skipped, self._account_kind(),
+                    )
+
                 for visit in rows:
                     if self._stopping:
                         break
-                    await self._handle(visit)
+                    if visit.dh_id in keep:
+                        await self._handle(visit)
                     # After the upload is accounted for, never before. A crash
                     # between the two re-processes one upload, which is a
                     # duplicate row replaced; advancing first would skip it
@@ -431,6 +588,7 @@ class AutoWatcher:
 
                 if not rows:
                     self.state.doing = "idle"
+                    self._idle()
                 await asyncio.sleep(interval)
         except asyncio.CancelledError:
             logger.info("Auto watcher cancelled")
@@ -442,7 +600,105 @@ class AutoWatcher:
             self.state.running = False
             self.state.stopped_at = _now()
             self.state.doing = ""
+            self._idle()
             self.state.current_dh_id = None
+
+    def _account_kind(self) -> int:
+        """The only kind of account this session looks at.
+
+        `AUTO_WATCHER_ACCOUNT_TYPE_ID` when a deployment set one, otherwise the
+        service-wide `ACCOUNT_TYPE_ID`. The override exists only because the
+        watcher had the setting first; nothing new should use it.
+        """
+        override = int(getattr(self.settings, "auto_watcher_account_type_id", 0) or 0)
+        if override > 0:
+            return override
+        return int(getattr(self.settings, "account_type_id", 0) or 0)
+
+    async def _links_of_kind(self, links: List[str], record: Dict[str, Any]) -> List[str]:
+        """The circle's unread links, narrowed to accounts this check looks at.
+
+        **This is the one that saves money.** Every link left in this list is an
+        S3 download, an embedding and a vision probe -- $0.002828 each, measured
+        -- and a neighbour on a dealer's shop counter is paid for and then
+        dropped from the verdict by `candidates.gather`'s own filter. Two
+        cached reads of the visit table stop that.
+
+        A link with no visit row is dropped: its account cannot be established,
+        and the same argument `_of_kind` makes applies here with money attached.
+        Failure keeps the list, for the reason `_of_kind` gives.
+        """
+        wanted = self._account_kind()
+        if wanted <= 0 or not links:
+            return links
+
+        loop = asyncio.get_running_loop()
+        try:
+            db = get_visit_db()
+            details = await loop.run_in_executor(None, lambda: db.details_for_urls(links))
+            allowed = await loop.run_in_executor(
+                None,
+                lambda: db.dealers_of_kind(
+                    [one.dealer_id for one in details.values() if one.dealer_id], wanted
+                ),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not read the accounts behind the circle, so none were filtered: %s", exc
+            )
+            return links
+
+        kept = [
+            link for link in links
+            if (details.get(link) is not None
+                and details[link].dealer_id
+                and details[link].dealer_id in allowed)
+        ]
+        dropped = len(links) - len(kept)
+        if dropped:
+            # Onto the row, not only into the log. `embed_skipped` means "the
+            # ceiling would not pay for these"; this is a different reason and
+            # reading it as the ceiling would misprice the next session.
+            record["embed_wrong_kind"] = dropped
+            logger.info(
+                "Auto watcher left %d neighbour(s) unembedded: not account type %d",
+                dropped, wanted,
+            )
+        return kept
+
+    async def _of_kind(self, rows: List[VisitDetail]):
+        """Which of these uploads are on an account this check looks at.
+
+        Returns the `dh_id`s to process and how many were dropped. One indexed
+        lookup for the whole poll rather than one per upload -- see
+        `VisitDatabase.dealers_of_kind`.
+
+        **A lookup that fails keeps everything.** The alternative is a filter
+        that silently stops the watcher whenever `dealer_master` is briefly
+        unreachable, which from the outside is indistinguishable from a quiet
+        table. Better to check a photograph that was not this check's business
+        than to stop checking.
+        """
+        wanted = self._account_kind()
+        every = {row.dh_id for row in rows}
+        if wanted <= 0 or not rows:
+            return every, 0
+
+        try:
+            allowed = await asyncio.get_running_loop().run_in_executor(
+                None,
+                lambda: get_visit_db().dealers_of_kind(
+                    [row.dealer_id for row in rows if row.dealer_id], wanted
+                ),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not read the accounts behind this poll, so nothing was filtered: %s", exc
+            )
+            return every, 0
+
+        keep = {row.dh_id for row in rows if row.dealer_id and row.dealer_id in allowed}
+        return keep, len(every) - len(keep)
 
     # --- one upload ----------------------------------------------------------
 
@@ -455,6 +711,10 @@ class AutoWatcher:
         started = time.perf_counter()
         self.state.current_dh_id = visit.dh_id
         self.state.doing = f"upload {visit.dh_id} (dealer {visit.dealer_id or '?'})"
+        self.state.step = _STEPS[0][0]
+        self.state.step_done = 0
+        self.state.step_total = 0
+        self.state.embed_report = None
         self.state.last_upload_at = _now()
 
         record: Dict[str, Any] = {
@@ -482,6 +742,10 @@ class AutoWatcher:
 
         record["processed_at"] = _now()
         record["elapsed_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+        # This upload is done, so its bar goes rather than being left full: the
+        # next one starts at the bottom of the ladder and a bar that stayed at
+        # 100% between the two would report the wrong upload's state.
+        self._idle()
         self.state.processed += 1
         # `_process` reports this upload's spend as it goes, so the session total
         # is settled here rather than added to: adding would count everything
@@ -506,7 +770,15 @@ class AutoWatcher:
                 # upload, not the findings.
                 logger.warning("Could not record auto-watcher run %s: %s", visit.dh_id, exc)
 
-    def _say(self, visit: VisitDetail, step: str) -> None:
+    def _say(
+        self,
+        visit: VisitDetail,
+        step: str,
+        *,
+        key: str = "",
+        total: int = 0,
+        report: Any = None,
+    ) -> None:
         """Say which step of one upload is running, for the status endpoint.
 
         **The screen is the only thing watching this, and it can only see what
@@ -515,8 +787,24 @@ class AutoWatcher:
         with a single "upload 14035172" for the whole of it the counters sit
         unchanged long enough to read as a hang. There is nothing else on screen
         to distinguish working from stuck, so the step has to be on the status.
+
+        `key` is the same step in the fixed vocabulary of `_STEPS`, and `total`
+        the units it will get through, where it has units at all. `report` hands
+        over the object whose counters say how many of them are done -- given
+        one, the count is read live rather than reported once at the end.
         """
         self.state.doing = f"upload {visit.dh_id} ({step})"
+        self.state.step = key
+        self.state.step_done = 0
+        self.state.step_total = max(0, int(total))
+        self.state.embed_report = report
+
+    def _idle(self) -> None:
+        """Nothing in flight: no step, and no bar for one."""
+        self.state.step = ""
+        self.state.step_done = 0
+        self.state.step_total = 0
+        self.state.embed_report = None
 
     async def _process(self, visit: VisitDetail, record: Dict[str, Any]) -> None:
         """Steps 2 to 4. Fills `record` in place."""
@@ -547,7 +835,7 @@ class AutoWatcher:
         budget = Budget(
             ceiling, settings, with_scene=bool(settings.scene_analysis_enabled)
         )
-        self._say(visit, "looking at what is filed nearby")
+        self._say(visit, "looking at what is filed nearby", key="circle")
 
         # --- 2. the circle, centred on this photograph ---------------------
         try:
@@ -585,6 +873,11 @@ class AutoWatcher:
         # a watcher that spends half an hour on its first upload has stopped
         # being a watcher. What is left unread is reported rather than dropped:
         # `embed_skipped` carries it onto the row.
+        # Before the allowance is counted, because this decides what is eligible
+        # to be paid for at all and the allowance only decides how much of the
+        # eligible list fits. Filtering after would spend the allowance on
+        # photographs that are then dropped from the verdict anyway.
+        report.missing_links = await self._links_of_kind(report.missing_links, record)
         allowance = max(0, int(settings.auto_watcher_max_embeds))
         wanted = len(report.missing_links)
         if wanted and allowance:
@@ -592,8 +885,18 @@ class AutoWatcher:
 
             over = report.missing_links[allowance:]
             report.missing_links = report.missing_links[:allowance]
-            self._say(visit, f"adding {len(report.missing_links)} photo(s) nearby")
+            self._say(
+                visit,
+                f"adding {len(report.missing_links)} photo(s) nearby",
+                key="adding",
+                total=len(report.missing_links),
+                report=report,
+            )
             await embed_missing(report, ceiling, concurrency=1, budget=budget)
+            # The report keeps its counters after this returns, and the next
+            # steps have none of their own, so the reference is dropped here --
+            # left in place it would keep reporting a finished step's count.
+            self.state.embed_report = None
             # Put back what was never attempted, and count it. `embed_missing`
             # works out `embed_skipped` from the list it was handed, so the ones
             # held back before it ran are invisible to it -- without this the row
@@ -624,7 +927,7 @@ class AutoWatcher:
         #
         # Nothing here spends: every vector and every questionnaire it reads back
         # was bought when its image was ingested.
-        self._say(visit, "picking what to compare against")
+        self._say(visit, "picking what to compare against", key="picking")
         found = await loop.run_in_executor(
             None,
             lambda: gather(
@@ -636,6 +939,11 @@ class AutoWatcher:
                 visit_date=visit.visit_date,
                 post_user=visit.post_user,
                 report=report,
+                # The last of the three gates. The first two decide what is
+                # picked up and what is paid for; this one decides what the
+                # verdict is actually set against, and it is the only one that
+                # catches a neighbour the corpus already held.
+                account_type_id=self._account_kind(),
                 settings=settings,
             ),
         )
@@ -663,7 +971,12 @@ class AutoWatcher:
         # verdict, exactly as before. What changed is that only ONE of them is
         # decided by a model; the rest keep the band, which is what this screen
         # showed before layer three existed and costs nothing.
-        self._say(visit, f"comparing {len(found.candidates)} nearby")
+        self._say(
+            visit,
+            f"comparing {len(found.candidates)} nearby",
+            key="comparing",
+            total=len(found.candidates),
+        )
         results: Dict[str, Comparison] = {}
         for candidate in found.candidates:
             try:
@@ -675,6 +988,9 @@ class AutoWatcher:
                 )
             except ComparisonError as exc:
                 logger.warning("Auto watcher could not compare %s with %s: %s", link, exc, exc)
+            # Counted whether it compared or failed: this says how far down the
+            # list it has got, not how many of them worked.
+            self.state.step_done += 1
 
         # --- 6. ONE judgement over the whole list --------------------------
         #
@@ -689,7 +1005,7 @@ class AutoWatcher:
             if ceiling > 0 and budget.committed + worst > ceiling:
                 stopped = True
             else:
-                self._say(visit, "asking for a verdict")
+                self._say(visit, "asking for a verdict", key="judging")
                 judgement = await judge_upload(found, settings=settings)
                 # Recorded whatever the answer was: a call that was made and
                 # could not answer still cost what it cost.
@@ -765,7 +1081,7 @@ class AutoWatcher:
         record["status"] = "stopped" if stopped else "done"
         record["message"] = _message(
             self._radius, report, found, compared, judgement, flagged, stopped
-        )
+        ) + _kind_note(record)
 
 
 def _named_url(found, judgement) -> Optional[str]:
@@ -839,6 +1155,22 @@ def _message(
     if report.embed_skipped:
         parts.append(f"{report.embed_skipped} were left unembedded by the ceiling")
     return ". ".join(parts).replace("..", ".") + "."
+
+
+def _kind_note(record: Dict[str, Any]) -> str:
+    """One clause about neighbours left out for their account kind, or nothing.
+
+    Appended rather than folded into `_message` so the sentence reads the same
+    for a deployment with no filter set, which is most of the ones the wording
+    was written against.
+    """
+    dropped = int(record.get("embed_wrong_kind") or 0)
+    if not dropped:
+        return ""
+    return (
+        f" {dropped} more nearby were not read at all: their account is not the kind this "
+        f"check looks at."
+    )
 
 
 _watcher: Optional[AutoWatcher] = None

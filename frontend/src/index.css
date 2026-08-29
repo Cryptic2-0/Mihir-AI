@@ -265,6 +265,80 @@
   }
 }
 
+/* ── The three states of the activity bar ─────────────────────────────────────
+ * Keyframes, so not a utility either. All three are for `ActivityBar`, whose job is
+ * to distinguish a loop that is turning from one that has stopped — a distinction
+ * that only exists in motion, since both draw the same still frame.
+ *
+ * Every one of them yields to `prefers-reduced-motion`, and yields to something that
+ * still reads: the sweep becomes a full quiet track rather than a segment frozen at a
+ * position that would imply a percentage it does not mean. */
+@keyframes watch-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+@keyframes watch-sheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes watch-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/* Working, no known end: a segment travels the track. 30% wide, so the keyframe has
+   to carry it past 333% of its own width to clear the right edge. */
+@utility bar-sweep {
+  width: 30%;
+  animation: watch-sweep 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    width: 100%;
+    opacity: 0.3;
+    animation: none;
+  }
+}
+
+/* Working, with a fraction: a highlight crosses the filled part. */
+@utility bar-sheen {
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, white 40%, transparent),
+    transparent
+  );
+  animation: watch-sheen 1.6s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    background-image: none;
+  }
+}
+
+/* Caught up: the track itself breathes and nothing travels. */
+@utility bar-breathe {
+  animation: watch-breathe 2.4s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 /* Ticks every 5° across ±45°, drawn behind the track. */
 @utility fine-ticks {
   background-image: repeating-linear-gradient(

@@ -28,6 +28,10 @@ image_data/
 # Local mirror written by scripts/watch_new_uploads.py
 data/
 
+# Exports of real visit rows -- dealer ids, GPS fixes and selfie links. The
+# script is the source; the CSV is an output and must not enter history.
+construction.csv
+
 # The exported design project, worked from but not source: it is a binary that
 # diffs as one blob and would sit in history forever. See design/README.md.
 *.zip

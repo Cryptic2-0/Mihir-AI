@@ -523,6 +523,157 @@ def _band_for(similarity: Optional[float], thresholds: Dict[str, float]) -> str:
     return "different"
 
 
+# The capture conditions -- what the light, the sky and the ground were like when
+# the shutter went. Two filings of ONE photograph read the same on all of them,
+# because they are one photograph; a difference means two different moments.
+#
+# Named here and reported, never used to overrule. Measured over 20 known
+# duplicates: at least one of these disagreed on 7 of them, because the vision
+# probe reads a re-encoded copy slightly differently. A guard that struck a
+# verdict on this would lose a third of the real findings, so what it does
+# instead is put the disagreement in front of the reviewer.
+_CAPTURE_FIELDS: Tuple[str, ...] = (
+    "lighting_condition",
+    "time_of_day_estimate",
+    "sky_condition",
+    "weather_signs",
+    "ground_surface",
+)
+
+
+def _has_face(fields: Dict[str, Any]) -> bool:
+    """Whether this photograph is somebody's face rather than a site."""
+    if not fields:
+        return False
+    if int(fields.get("faces_visible_count") or 0) > 0:
+        return True
+    return fields.get("primary_subject") in ("person_only", "person_with_site")
+
+
+def _note_selfie(
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+) -> List[str]:
+    """Say when a reuse claim rests on two selfies of one person.
+
+    **This corpus is visit selfies, and the face is most of the frame.** Two
+    photographs of one field user at one site on two different days score as
+    high as 0.95 against each other, because the face is most of what the
+    embedding and the questionnaire describe -- and 0.95 is above every bar this
+    service has. Measured: every wrongly-flagged honest pair in a 64-pair run had
+    a face in frame, and not one site-only pair was wrongly flagged.
+
+    It does NOT overrule, and that is deliberate. A genuinely reused selfie is a
+    real finding and the commonest one there is; striking every same_photo with a
+    face in it would throw those away. What this adds is the caveat a reviewer
+    needs to read the verdict properly, in the same `gaps` list that already
+    carries "the visit table could not be read".
+    """
+    pair = str(answer.get("pair") or "")
+    kind = str(answer.get("fraud_kind") or "")
+    if pair != "same_photo" and kind != _IDENTITY_KIND:
+        return []
+    # The hash settles it. Nothing here is worth saying about a file that is
+    # byte-for-byte the same file.
+    if named is None or named.same_image:
+        return []
+    if not (_has_face(brief.upload.fields) and _has_face(named.fields)):
+        return []
+
+    notes = [
+        "both of these are selfies with a face in frame, and in this corpus the face is "
+        "most of what the reading describes -- two photographs of one person at one place "
+        "on two days score as high as 0.95 against each other without being one photograph"
+    ]
+    differing = [
+        f"{name} ({brief.upload.fields.get(name)} against {named.fields.get(name)})"
+        for name in _CAPTURE_FIELDS
+        if brief.upload.fields.get(name) is not None
+        and named.fields.get(name) is not None
+        and brief.upload.fields.get(name) != named.fields.get(name)
+    ]
+    if differing:
+        notes.append(
+            "and the two were captured under different conditions -- "
+            + "; ".join(differing)
+            + " -- which one photograph filed twice cannot be"
+        )
+    return notes
+
+
+def _raise_without_construction(
+    answer: Dict[str, Any], brief: Brief, settings=None
+) -> List[str]:
+    """No building work in the picture is a finding. Mutates `answer`.
+
+    An IHB OWNER is one house going up. A visit photograph filed against one that
+    the questionnaire read as having no construction in it -- a shop counter, an
+    office, a person against a blank wall -- is not "nothing wrong": it is a
+    photograph that does not show what the visit says it shows. So the pair is
+    raised to `suspected` whatever the cosine did, and the reason says which
+    reading carried it.
+
+    **Only ever raises.** A `fraud` the model reached on its own stands, with the
+    kind it gave. This is a floor under the fraud call, not a replacement for it.
+
+    **A missing reading is not a negative one.** `construction_present` null, or
+    no questionnaire at all, means the question was never reached -- 40 of the
+    332 verdicts stored when this was written -- and those are left alone and
+    said out loud in `gaps`. Flagging them would make "we did not look"
+    indistinguishable from "we looked and there was nothing there", which is the
+    one confusion this whole schema exists to prevent.
+
+    Returns the sentences for `gaps`: empty when construction was seen, one when
+    it could not be established.
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    if not bool(getattr(settings, "suspect_without_construction", False)):
+        return []
+
+    fields = brief.upload.fields or {}
+    if not fields or "construction_present" not in fields:
+        return [
+            "whether there is any building work in this photograph was never read, so the "
+            "absence of construction could not be weighed either way"
+        ]
+    seen = fields.get("construction_present")
+    if seen is None:
+        return [
+            "the questionnaire did not answer whether there is building work in this "
+            "photograph, so its absence is not counted against the visit"
+        ]
+    if seen:
+        return []
+
+    # Raised, not set: `fraud` outranks `suspected` and the model may have got
+    # there on stronger evidence than this.
+    if str(answer.get("fraud") or "") not in ("fraud", "suspected"):
+        answer["fraud"] = "suspected"
+        if not str(answer.get("fraud_kind") or "").strip() or answer.get("fraud_kind") == "none":
+            # The nearest of the kinds the schema offers: the photograph is not of
+            # the thing the visit claims. It is not a reuse and not a wrong place.
+            answer["fraud_kind"] = "staged_or_unrelated"
+    # A deterministic reading, so the confidence is not invented -- but it is
+    # confidence that the picture shows no building work, not that somebody lied,
+    # so it does not go above the halfway mark on its own.
+    try:
+        existing = float(answer.get("fraud_confidence") or 0.0)
+    except (TypeError, ValueError):
+        existing = 0.0
+    answer["fraud_confidence"] = max(existing, 0.5)
+
+    subject = str(fields.get("primary_subject") or "").strip() or "nothing identifiable"
+    note = (
+        f"The questionnaire read no building work in this photograph "
+        f"(primary_subject: {subject}), and the visit is filed against a house being built."
+    )
+    was = str(answer.get("reason") or "").strip()
+    answer["reason"] = f"{note} {was}".strip()[:300]
+    return []
+
+
 def _bound_identity(
     answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
 ) -> List[str]:
@@ -783,6 +934,13 @@ class GeminiJudgeClient(GeminiHTTPClient):
         # readings refute. `answer` is what `merge` writes to the row, so this has
         # to happen here and not on the way out.
         overruled = _bound_identity(answer, named, brief)
+        # After the override, not before: what is worth saying about a reuse
+        # claim depends on whether the claim survived.
+        overruled += _note_selfie(answer, named, brief)
+        # And last, because it only raises: whatever the two above settled about
+        # the pair, a photograph with no building work in it is still a finding
+        # about the upload itself. See `SUSPECT_WITHOUT_CONSTRUCTION`.
+        overruled += _raise_without_construction(answer, brief)
         reason = str(answer.get("reason") or "").strip()
         derived = derive(
             brief.upload.fields,

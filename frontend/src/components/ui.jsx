@@ -330,13 +330,27 @@ export function PrimaryButton({ children, onClick, busy, disabled, title }) {
 }
 
 /** A secondary action, optionally holding a state open — `active` is filled in the
- *  primary rather than tinted, because it is the one thing that has been switched on. */
-export function GhostButton({ children, onClick, active, title, size = "md", className = "" }) {
+ *  primary rather than tinted, because it is the one thing that has been switched on.
+ *
+ *  `disabled` is forwarded. It used to be accepted and dropped, which meant the
+ *  pagers that pass it — Auto watch's Newer/Older — looked greyed by `BTN_BASE`'s
+ *  disabled styling while still firing on click: pressing Newer on the first page
+ *  asked the server for a negative offset. */
+export function GhostButton({
+  children,
+  onClick,
+  active,
+  title,
+  disabled,
+  size = "md",
+  className = "",
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       title={title}
+      disabled={disabled}
       aria-pressed={active === undefined ? undefined : !!active}
       className={`${BTN_BASE} ${BTN_SIZES[size]} ${
         active
@@ -588,7 +602,11 @@ export function Chip({ label, children }) {
  * `danger` is the only tone that takes a colour, and it takes it because a non-zero
  * failure count is the one number on these rows that is a fault rather than a fact.
  */
-const STAT_SIZES = { md: "text-xl", lg: "text-[28px]" };
+// `sm` is for a row of counters that is context rather than the subject of the
+// screen -- it takes the same card and the same type scale, one step down, so a
+// page can carry both without them competing to be read first.
+const STAT_SIZES = { sm: "text-base", md: "text-xl", lg: "text-[28px]" };
+const STAT_PADDING = { sm: "px-4 py-3 gap-0.5", md: "px-6 py-5 gap-1", lg: "px-6 py-5 gap-1" };
 
 export function Stat({ label, value, note, tone = "default", size = "md", onClick, active }) {
   const danger = tone === "danger";
@@ -606,7 +624,9 @@ export function Stat({ label, value, note, tone = "default", size = "md", onClic
       // A tile is a card, so it is drawn like one — the same white, radius and lift as
       // every other. What used to set it apart was a border; on a grey page it is the
       // shadow that does.
-      className={`bg-card border rounded-lg shadow-sm px-6 py-5 min-w-0 flex flex-col gap-1 text-left ${
+      className={`bg-card border rounded-lg shadow-sm min-w-0 flex flex-col text-left ${
+        STAT_PADDING[size] || STAT_PADDING.md
+      } ${
         active
           ? "border-primary ring-1 ring-primary/30"
           : danger
@@ -661,6 +681,113 @@ export function MixBar({ label, share, value, mono }) {
   );
 }
 
+/**
+ * Which page numbers to draw for `page` of `pages`, with gaps as nulls.
+ *
+ * Always the first and the last, always the current and its neighbours, and a
+ * gap marker for whatever is skipped: `1 … 9 10 11 … 40`. The width is fixed at
+ * seven slots whatever the total, so the row does not reflow as somebody pages
+ * through it — a pager whose buttons move under the pointer is one you click
+ * twice by accident.
+ *
+ * A gap is only drawn where it hides MORE than one number: with 6 pages,
+ * `1 … 3 4 5 6` would put an ellipsis over a single hidden `2`, which is a
+ * wider, less useful control than just showing it.
+ */
+export function pageNumbers(page, pages, window = 1) {
+  if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1);
+  const wanted = new Set([1, pages, page]);
+  for (let step = 1; step <= window; step += 1) {
+    wanted.add(page - step);
+    wanted.add(page + step);
+  }
+  // Keep the row the same width when the current page is at either end.
+  if (page <= 3) [2, 3, 4].forEach((n) => wanted.add(n));
+  if (page >= pages - 2) [pages - 3, pages - 2, pages - 1].forEach((n) => wanted.add(n));
+
+  const shown = [...wanted].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+  const out = [];
+  let previous = 0;
+  for (const number of shown) {
+    if (previous && number - previous > 1) out.push(number - previous === 2 ? previous + 1 : null);
+    out.push(number);
+    previous = number;
+  }
+  return out;
+}
+
+/**
+ * Numbered paging: ‹ 1 … 9 10 11 … 40 ›
+ *
+ * Takes `offset`/`limit` rather than a page number, because that is what every
+ * list route on this API is asked in — a component that spoke pages would make
+ * each caller do the same arithmetic, and one of them would get it wrong.
+ *
+ * Draws nothing at all when everything fits on one page. A pager under a list
+ * that cannot be paged is a control that only ever says no.
+ */
+export function Pager({ total, limit, offset, onOffset, className = "" }) {
+  const per = Math.max(1, Number(limit) || 1);
+  const pages = Math.max(1, Math.ceil((Number(total) || 0) / per));
+  if (pages <= 1) return null;
+  const page = Math.min(pages, Math.floor((Number(offset) || 0) / per) + 1);
+
+  const go = (next) => onOffset((Math.min(pages, Math.max(1, next)) - 1) * per);
+  const arrow =
+    "w-7 h-7 grid place-items-center rounded-md border border-border bg-card text-muted-foreground " +
+    "enabled:cursor-pointer enabled:hover:bg-muted enabled:hover:text-foreground " +
+    "disabled:opacity-40 disabled:cursor-default transition-colors";
+
+  return (
+    <nav
+      aria-label="Pages"
+      className={`flex items-center gap-1 shrink-0 ${className}`}
+    >
+      <button type="button" className={arrow} onClick={() => go(page - 1)}
+              disabled={page <= 1} aria-label="Previous page" title="Previous">
+        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" aria-hidden="true">
+          <path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor"
+                strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {pageNumbers(page, pages).map((number, index) =>
+        number === null ? (
+          // Inert, and says so: an ellipsis that looked pressable would be the
+          // one control here that does nothing when pressed.
+          <span key={`gap-${index}`} aria-hidden="true"
+                className="w-5 text-center text-[11px] text-muted-foreground select-none">
+            …
+          </span>
+        ) : (
+          <button
+            key={number}
+            type="button"
+            onClick={() => go(number)}
+            aria-current={number === page ? "page" : undefined}
+            className={`min-w-7 h-7 px-1.5 rounded-md border text-[11px] font-mono tabular-nums
+              cursor-pointer transition-colors ${
+                number === page
+                  ? "bg-primary text-primary-foreground border-transparent font-semibold"
+                  : "bg-card text-muted-foreground border-border hover:bg-muted hover:text-foreground"
+              }`}
+          >
+            {number}
+          </button>
+        ),
+      )}
+
+      <button type="button" className={arrow} onClick={() => go(page + 1)}
+              disabled={page >= pages} aria-label="Next page" title="Next">
+        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" aria-hidden="true">
+          <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor"
+                strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </nav>
+  );
+}
+
 export function Progress({ value }) {
   return (
     <div className="h-1 bg-muted overflow-hidden">
@@ -668,6 +795,65 @@ export function Progress({ value }) {
         className="h-full bg-primary transition-[width] duration-150 ease-linear"
         style={{ width: `${value}%` }}
       />
+    </div>
+  );
+}
+
+/**
+ * A bar for work that is still happening, in the three states such work is in.
+ *
+ * `Progress` above is a fraction of a known whole, driven by a fake clock while one
+ * request is out. This one is read off a loop that nobody is waiting at, so it has to
+ * say which of three things is true — and the difference between them is the whole
+ * point of the card it sits in:
+ *
+ *   `value` a number  there is a worklist and this much of it is behind us. Filled,
+ *                     with a sheen crossing the fill so a stalled watcher and a busy
+ *                     one do not draw the same still picture.
+ *   `value` null      working, with no end to be a fraction of. A short segment
+ *                     sweeps the track: motion means alive, position means nothing.
+ *   `quiet`           caught up and waiting. The track breathes and no segment
+ *                     travels, because nothing is being worked through.
+ *
+ * The sweep is not a spinner with extra steps. A spinner says "your request is out";
+ * this says "the loop is still turning", which is the one question the auto watcher's
+ * card exists to answer when every counter on it has stopped moving.
+ */
+export function ActivityBar({ value = null, left, right, quiet = false }) {
+  const pct = value == null ? null : Math.max(0, Math.min(100, Math.round(value * 100)));
+  return (
+    <div className="flex flex-col gap-1.5">
+      {(left || right) && (
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="text-[11px] text-muted-foreground">{left}</span>
+          <span className="font-mono tabular-nums text-[11px] text-muted-foreground">{right}</span>
+        </div>
+      )}
+      {/* Indeterminate leaves `aria-valuenow` off deliberately: that is what tells a
+          screen reader "busy, length unknown" rather than "0 per cent done". */}
+      <div
+        className="relative h-1.5 rounded-full bg-muted overflow-hidden"
+        role="progressbar"
+        aria-valuemin={pct == null ? undefined : 0}
+        aria-valuemax={pct == null ? undefined : 100}
+        aria-valuenow={pct ?? undefined}
+        aria-label={typeof left === "string" && left ? left : "Working"}
+      >
+        {pct == null ? (
+          quiet ? (
+            <div className="absolute inset-0 rounded-full bg-muted-foreground/25 bar-breathe" />
+          ) : (
+            <div className="absolute inset-y-0 left-0 rounded-full bg-primary bar-sweep" />
+          )
+        ) : (
+          <div
+            className="relative h-full rounded-full bg-primary overflow-hidden transition-[width] duration-500 ease-out"
+            style={{ width: `${pct}%` }}
+          >
+            <div className="absolute inset-0 bar-sheen" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

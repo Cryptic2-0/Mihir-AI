@@ -46,11 +46,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  ActivityBar,
   Badge,
   Chip,
   Field,
   GhostButton,
   Notice,
+  Pager,
   PrimaryButton,
   Section,
   Segmented,
@@ -116,6 +118,25 @@ const FLAG_WORD = {
 };
 
 /**
+ * The five parts of one upload, in the words this screen uses for them.
+ *
+ * Keyed on `step`, which is a fixed vocabulary, and not read off `doing` — that
+ * one is a sentence written for a person and reworded whenever it reads badly,
+ * and a bar driven by parsing it would break the day somebody improved it.
+ *
+ * Two of the five carry a count on the right of the bar (`adding`, `comparing`);
+ * the other three are one indivisible wait each, so the bar holds at that step's
+ * floor while they run rather than inventing thirds of a model call.
+ */
+const STEP_WORD = {
+  circle: "looking at what is filed nearby",
+  adding: "adding the photographs nearby",
+  picking: "picking what to compare against",
+  comparing: "comparing the pairs",
+  judging: "asking the model for a verdict",
+};
+
+/**
  * What became of one upload, as a word and a weight.
  *
  * `done` is deliberately not a badge at all — the pipeline running to the end is
@@ -172,6 +193,19 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
 
   const running = Boolean(status?.running);
   const startedAt = status?.started_at || null;
+
+  // The one end this screen ever has. `behind` is the gap between the newest upload
+  // the CRM holds and the watermark, so a backlog IS a finite worklist and the bar
+  // over it means something; caught up, there is no whole to be a fraction of and
+  // the bar says "still turning" instead.
+  //
+  // Under-reads on purpose. `behind` counts ids, and ids include the uploads this
+  // watcher will skip as the wrong account type — so the share shown is a floor on
+  // the share actually done, never an overstatement of it.
+  const behind = status?.behind || 0;
+  const goneThrough = status?.processed || 0;
+  const share = running && behind > 0 ? goneThrough / (goneThrough + behind) : null;
+  const waiting = status?.doing === "idle";
 
   const loadStatus = useCallback(
     (signal) => {
@@ -339,32 +373,26 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
           title={running ? "It is watching" : "Start watching"}
           aside={
             running ? (
-              <Badge word="near">running</Badge>
+              // Which table, whenever it is not the CRM's. A decoy session shown
+              // as plain "running" would report a demonstration as production
+              // surveillance, which is the one thing this screen must not do.
+              <Badge word={status?.source === "decoy" ? "none" : "near"}>
+                {status?.source === "decoy" ? "running on decoys" : "running"}
+              </Badge>
             ) : (
               <span className="text-xs text-muted-foreground">stopped</span>
             )
           }
         >
-          <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-            Every new visit photo is picked up within seconds and run through the same steps as{" "}
-            <strong>Side by side</strong>: circle around where it was taken, ingest anything
-            unread nearby, compare against each photo in it, verdict on each pair.
-          </p>
-
           {/* The one thing a reviewer is really approving. Stated before the
               press, in the units that vary, because there is no second moment
               at which anybody is asked. */}
           <Notice tone="flag">
-            <span className="font-semibold">Spends without asking again.</span> Up to{" "}
-            {usd(status?.max_cost_per_upload ?? 1, 2)} per upload, runs until stopped. Nothing
-            spent until an upload arrives.
+            Spends up to {usd(status?.max_cost_per_upload ?? 1, 2)} per upload, until stopped.
           </Notice>
 
           <div className="flex gap-2">
-            <Field
-              label="Metres around each photo"
-              hint="Centred on where the new photo was taken, not the dealer's usual spot — visits far from the usual place are the ones worth checking."
-            >
+            <Field label="Metres around each photo">
               <input
                 type="number"
                 min="50"
@@ -381,7 +409,7 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
             <>
               <Field
                 label="Also go back over the last N photos"
-                hint="Zero waits for the next upload. A number starts that many uploads back immediately, to catch up after downtime. Each one is a full check at the price above."
+                hint="Zero waits for the next upload."
               >
                 <input
                   type="number"
@@ -396,17 +424,14 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
 
               {backlog > 0 && (
                 <Notice tone="warn">
-                  {count(backlog)} photo(s) checked immediately — up to{" "}
-                  <strong>{usd(backlog * (status?.max_cost_per_upload ?? 1), 2)}</strong> at the
-                  ceiling, usually far lower in practice. Ceiling is per upload, not per batch.
+                  {count(backlog)} photo(s) checked at once — up to{" "}
+                  <strong>{usd(backlog * (status?.max_cost_per_upload ?? 1), 2)}</strong>.
                 </Notice>
               )}
 
               <Toggle
                 label="Go back through everything, not just new uploads"
-                note="Walks the whole visit table from the beginning instead of watching from
-                      now — millions of rows, each priced and processed. Overrides the box
-                      above. Leave off unless you mean it."
+                note="Millions of rows. Overrides the box above."
                 checked={fromStart}
                 onChange={setFromStart}
               />
@@ -421,14 +446,6 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
             <PrimaryButton onClick={begin} busy={busy} disabled={!live}>
               {busy ? "Starting…" : "Start watching"}
             </PrimaryButton>
-          )}
-
-          {running && (
-            <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-              Stopping finishes the current upload first — it's already paid for, and dropping
-              it mid-way would spend the money and save nothing. Everything found so far is
-              kept either way.
-            </p>
           )}
 
           {status?.message && (
@@ -448,20 +465,23 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
             <Chip label="adds at most">{count(status?.max_embeds ?? 10)} photos</Chip>
             <Chip label="checks every">{status?.poll_interval_s ?? 5}s</Chip>
             <Chip label="circle">{metres(status?.radius_m ?? radius)}</Chip>
+            {/* The one chip that says what is NOT looked at. Without it a
+                reviewer reads an empty worklist as "nothing was filed" when it
+                means "nothing of this kind was filed". */}
+            {status?.account_type_id > 0 && (
+              <Chip label="only">
+                {status.account_type_title || `type ${status.account_type_id}`}
+              </Chip>
+            )}
           </div>
 
           {status && !status.judging && (
             <Notice tone="warn">
-              Model disabled — the three fixed thresholds decide, nothing spent on verdicts.
-              Set <strong>JUDGE_ENABLED</strong> to turn it on; without it there's no
-              construction stage, safety reading, or fraud call, only a similarity score.
+              Model off — the fixed thresholds decide. Set <strong>JUDGE_ENABLED</strong>.
             </Notice>
           )}
           {status && !status.saving && (
-            <Notice tone="warn">
-              No record database configured — the watcher runs but keeps nothing. The list
-              below stays empty.
-            </Notice>
+            <Notice tone="warn">No record database — nothing is kept.</Notice>
           )}
           {!live && <Notice tone="warn">Not answering — cannot be started.</Notice>}
           {error && <Notice tone="bad">{error}</Notice>}
@@ -469,8 +489,9 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
         </Section>
 
         <div className="flex flex-col gap-4 min-w-0">
-          {/* What this session has done. Counters rather than a progress bar:
-              there is no end to be a fraction of. */}
+          {/* What this session has done. Counters and not a bar: a session has no
+              end to be a fraction of. The bar in the card below is over the
+              backlog, which does — and only while there is one. */}
           <StatRow min="150px">
             <Stat
               label="Picked up"
@@ -517,13 +538,59 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
                     <Chip label="visit">{status.current_dh_id}</Chip>
                   )}
                 </div>
+
+                {/* The card's only moving part, and the reason it moves: every
+                    counter on this screen can sit still for a minute of honest
+                    work — one upload with ten neighbours takes about that — and a
+                    still card is indistinguishable from a dead loop.
+
+                    Two bars because there are two questions and one bar cannot
+                    answer both. The top one is the worklist and moves once per
+                    upload; the bottom one is the upload in hand and moves several
+                    times a minute. A watcher a long way behind and a watcher stuck
+                    on one photograph both leave the top bar still — only the
+                    bottom one tells them apart. The captions carry the backlog and
+                    the step, so the chips that used to state them are gone rather
+                    than repeated underneath. */}
+                <div className="flex flex-col gap-3">
+                  <ActivityBar
+                    value={share}
+                    quiet={waiting}
+                    left={
+                      behind > 0
+                        ? `The worklist — up to ${count(behind)} still to go`
+                        : waiting
+                          ? "The worklist — caught up with the table"
+                          : "The worklist — nothing queued behind this one"
+                    }
+                    right={share == null ? "" : `${Math.round(share * 100)}%`}
+                  />
+
+                  {/* Only while something is in flight. Between uploads there is
+                      no second thing happening, and an empty bar left on screen
+                      would be describing the last upload rather than this one. */}
+                  {status?.step && (
+                    <ActivityBar
+                      value={status.step_share ?? null}
+                      left={`This upload — ${STEP_WORD[status.step] || status.step}`}
+                      right={
+                        status.step_total > 0
+                          ? `${count(status.step_done || 0)} / ${count(status.step_total)}`
+                          : status.step_share == null
+                            ? ""
+                            : `${Math.round(status.step_share * 100)}%`
+                      }
+                    />
+                  )}
+                </div>
+
                 <div className="flex flex-wrap gap-1.5">
                   <Chip label="checked">{count(status?.polls || 0)} times</Chip>
                   <Chip label="up to visit">{status?.watermark ?? EMPTY}</Chip>
-                  {status?.behind > 0 && (
-                    <Chip label="still to go">up to {count(status.behind)}</Chip>
-                  )}
                   {status?.failed > 0 && <Chip label="failed">{count(status.failed)}</Chip>}
+                  {status?.skipped > 0 && (
+                    <Chip label="not this kind">{count(status.skipped)} skipped</Chip>
+                  )}
                   {status?.judging ? (
                     <Chip label="deciding">the model</Chip>
                   ) : (
@@ -539,36 +606,20 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
                     sits on "waiting" and reads as stuck. */}
                 {!status?.detected && !status?.behind && status?.source_newest_at && (
                   <Notice tone="warn">
-                    <span className="font-semibold">Nothing coming in.</span> Last visit photo
-                    the CRM received was <strong>{shortDate(status.source_newest_at)}</strong>.
-                    Watching correctly — nothing to check until the next upload. To see it work
-                    now, stop and restart with a number in{" "}
-                    <strong>Also go back over the last N photos</strong>.
+                    <span className="font-semibold">Nothing coming in.</span>{" "}
+                    {status?.source === "decoy"
+                      ? "Everything filed has been gone through. File another on Decoy upload."
+                      : `Last photo the CRM received was ${shortDate(status.source_newest_at)}.`}
                   </Notice>
                 )}
-
-                <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                  Notices a new photo within one check, not instantly — it polls, since the CRM
-                  can't push.
-                </p>
               </>
             ) : (
-              <>
-                <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                  Not watching. Press <strong>Start watching</strong> to check every photo filed
-                  from now on. Past finds stay below.
-                </p>
-                {status?.source_newest_at && (
-                  <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                    CRM last received a visit photo{" "}
-                    <strong className="text-foreground/85">
-                      {shortDate(status.source_newest_at)}
-                    </strong>
-                    . If that's not recent, starting now will sit idle — put a number in{" "}
-                    <strong>Also go back over the last N photos</strong> to give it work.
-                  </p>
-                )}
-              </>
+              <p className="m-0 text-xs text-muted-foreground">
+                Not watching.
+                {status?.source_newest_at
+                  ? ` CRM last received a photo ${shortDate(status.source_newest_at)}.`
+                  : ""}
+              </p>
             )}
           </Section>
 
@@ -653,33 +704,13 @@ export default function AutoWatchPage({ baseUrl, live, onChanged, revision }) {
         />
 
         <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-          <span className="text-[11px] text-muted-foreground leading-relaxed max-w-[80ch]">
-            One row per photo, not per comparison — verdicts are on the{" "}
-            <strong>Verdict</strong> screen, recorded like manual ones and marked as this
-            watcher's. <strong>Nothing to compare</strong> means no GPS fix or nothing filed
-            nearby — not the same as finding nothing wrong.
+          <span className="text-[11px] text-muted-foreground">
+            One row per photo. The verdicts are on <strong>Verdict</strong>.
           </span>
-          {total > PAGE && (
-            <div className="flex items-center gap-2 shrink-0">
-              <GhostButton
-                size="sm"
-                onClick={() => setOffset((current) => Math.max(0, current - PAGE))}
-                disabled={offset === 0}
-              >
-                Newer
-              </GhostButton>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {offset + 1}–{Math.min(offset + PAGE, total)} of {count(total)}
-              </span>
-              <GhostButton
-                size="sm"
-                onClick={() => setOffset((current) => current + PAGE)}
-                disabled={offset + PAGE >= total}
-              >
-                Older
-              </GhostButton>
-            </div>
-          )}
+          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
+            {total ? `${offset + 1}–${Math.min(offset + PAGE, total)} of ${count(total)}` : null}
+          </span>
+          <Pager total={total} limit={PAGE} offset={offset} onOffset={setOffset} />
         </div>
       </Section>
     </div>

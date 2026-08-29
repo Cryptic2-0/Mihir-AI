@@ -25,7 +25,7 @@ the whole design of these four routes follows from that:
 See app/core/auto_watch.py for what one upload actually goes through.
 """
 import logging
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
@@ -35,7 +35,7 @@ from app.core.auto_watch import get_watcher
 from app.core.auto_watch_record import get_auto_run_store
 from app.core.judgement import judge_enabled
 from app.core.record_db import RecordDatabaseError, record_db_enabled
-from app.core.visit_db import VisitDatabaseError
+from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import WatcherRun, WatcherRunsResponse, WatcherStatus
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _status(message: str = "") -> WatcherStatus:
+def current_status(message: str = "") -> WatcherStatus:
     """The live state plus the settings it is running under.
 
     The two together, because a screen showing "running" without the ceilings is
@@ -60,10 +60,44 @@ def _status(message: str = "") -> WatcherStatus:
         max_neighbours=int(settings.auto_watcher_max_neighbours),
         max_embeds=int(settings.auto_watcher_max_embeds),
         max_cost_per_upload=float(settings.auto_watcher_max_cost_per_upload),
+        account_type_id=watcher._account_kind(),
+        account_type_title=_kind_title(settings),
         judging=bool(settings.auto_watcher_judge) and judge_enabled(settings),
         saving=record_db_enabled(settings),
         message=message or _describe(snapshot, settings),
     )
+
+
+# The account kinds, read once. `account_type_tbl` holds twelve rows and they do
+# not change; re-reading them on every poll of a free status endpoint would put a
+# join on somebody else's production MySQL thirty times a minute for a label.
+_KIND_TITLES: Optional[Dict[int, str]] = None
+
+
+def _kind_title(settings) -> Optional[str]:
+    """The configured account kind in words, or None if it cannot be read.
+
+    None rather than the id repeated as a string: a screen that cannot say
+    "IHB OWNER" should say nothing rather than invent a name, and it already has
+    the id beside it.
+
+    Read off `dealer_types()`, which is itself narrowed to the configured kind --
+    so the one row it returns is the one being asked about.
+    """
+    global _KIND_TITLES
+    wanted = get_watcher()._account_kind()
+    if wanted <= 0:
+        return None
+    if _KIND_TITLES is None:
+        try:
+            _KIND_TITLES = {
+                kind.account_type_id: kind.account_title
+                for kind in get_visit_db().dealer_types()
+            }
+        except Exception as exc:
+            logger.debug("Could not read the account kinds: %s", exc)
+            return None
+    return _KIND_TITLES.get(wanted)
 
 
 def _describe(snapshot: dict, settings) -> str:
@@ -89,7 +123,12 @@ def _describe(snapshot: dict, settings) -> str:
             "as it arrives; nothing is spent until one turns up."
         )
 
-    every = f"every {float(settings.auto_watcher_poll_interval_s):.0f}s"
+    decoy = snapshot.get("source") == "decoy"
+    every = (
+        f"the decoy table every {float(settings.auto_watcher_poll_interval_s):.0f}s"
+        if decoy
+        else f"every {float(settings.auto_watcher_poll_interval_s):.0f}s"
+    )
     if snapshot.get("behind"):
         return (
             f"Working through a backlog: {count_behind(snapshot['behind'])} still to go. "
@@ -104,6 +143,12 @@ def _describe(snapshot: dict, settings) -> str:
     # Nothing found yet, and this is where the two indistinguishable states get
     # told apart.
     if snapshot.get("source_newest_at"):
+        if decoy:
+            return (
+                f"Watching {every}, and everything filed there has already been gone through. "
+                f"The last decoy was filed {snapshot['source_newest_at']} — file another and it "
+                f"is picked up on the next poll."
+            )
         return (
             f"Watching {every}, and nothing has been filed yet. The last visit photograph the "
             f"CRM received was {snapshot['source_newest_at']} — until it receives another "
@@ -150,6 +195,15 @@ async def start_watching(
                     "`max_cost_per_upload`**, so 500 is not a small request; the ceiling is per "
                     "upload, not per session.",
     ),
+    source: str = Form(
+        default="live",
+        description="Which table to poll for new uploads. `live` is the CRM's `dealerhistory`. "
+                    "`decoy` is `decoy_uploads` -- the table this service owns and a person can "
+                    "file a photograph into, which is the only way to make an upload arrive on "
+                    "demand and therefore the only way to see this working on a quiet day. It "
+                    "changes the poll and nothing else: the circle, the neighbours and every "
+                    "visit row read for them still come from the real table.",
+    ),
     from_start: bool = Form(
         default=False,
         description="Walk the whole table from the beginning instead of watching from now on. "
@@ -178,19 +232,32 @@ async def start_watching(
     """
     watcher = get_watcher()
     if watcher.running:
-        return _status("Already watching; nothing changed.")
+        return current_status("Already watching; nothing changed.")
 
     settings = get_settings()
+    # Both sources need it. `decoy` only replaces the *poll*: the circle, the
+    # candidates and the visit row behind each of them still come from
+    # `dealerhistory`, so a watcher started on the decoy with no DB_HOST would
+    # pick uploads up and record `no_circle` for every one of them.
     if not settings.db_host:
         raise HTTPException(
             status_code=400,
             detail="DB_HOST is not set, so there is no visit database to watch. "
                    "Set DB_HOST/DB_USER/DB_PASSWORD/DB_NAME in .env.",
         )
+    wanted = (source or "live").strip().lower()
+    if wanted == "decoy" and not record_db_enabled(settings):
+        raise HTTPException(
+            status_code=400,
+            detail="RECORD_DB_HOST is not set, so there is no decoy table to watch. "
+                   "It lives in uzi_image_analysis alongside the other records.",
+        )
 
     try:
-        await watcher.start(from_start=from_start, radius_m=radius_m, backlog=backlog)
-    except VisitDatabaseError as exc:
+        await watcher.start(
+            from_start=from_start, radius_m=radius_m, backlog=backlog, source=wanted
+        )
+    except (VisitDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     if from_start:
@@ -199,9 +266,10 @@ async def start_watching(
         where = f"{backlog} upload(s) back"
     else:
         where = "now"
-    return _status(
-        f"Watching from {where}. Each new upload is compared against everything the corpus "
-        f"holds within {get_watcher()._radius:.0f} m of it."
+    table = "the decoy table" if wanted == "decoy" else "the visit table"
+    return current_status(
+        f"Watching {table} from {where}. Each new upload is compared against everything the "
+        f"corpus holds within {get_watcher()._radius:.0f} m of it."
     )
 
 
@@ -225,9 +293,9 @@ async def stop_watching():
     """
     watcher = get_watcher()
     if not watcher.running:
-        return _status("It was not watching.")
+        return current_status("It was not watching.")
     await watcher.stop()
-    return _status("Stopped. Everything it found is saved.")
+    return current_status("Stopped. Everything it found is saved.")
 
 
 @router.get(
@@ -247,7 +315,7 @@ async def watcher_status():
     and there is no way to tell that from a broken watcher by looking at zeroes.
     """
     await get_watcher().refresh_source()
-    return _status()
+    return current_status()
 
 
 @router.get(
@@ -299,7 +367,7 @@ async def watcher_runs(
     if not record_db_enabled(settings):
         return WatcherRunsResponse(
             limit=limit, offset=offset, status=status_filter, fraud=fraud,
-            dealer_id=dealer_id, since=since, saving=False, watcher=_status(),
+            dealer_id=dealer_id, since=since, saving=False, watcher=current_status(),
         )
 
     try:
@@ -325,5 +393,5 @@ async def watcher_runs(
         dealer_id=dealer_id,
         since=since,
         saving=True,
-        watcher=_status(),
+        watcher=current_status(),
     )

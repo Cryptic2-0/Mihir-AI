@@ -150,6 +150,7 @@ def gather(
     visit_date: Optional[str] = None,
     post_user: Optional[str] = None,
     report=None,
+    account_type_id: Optional[int] = None,
     settings=None,
     visit_db=None,
     url_store=None,
@@ -162,6 +163,13 @@ def gather(
     watcher always has one, because it draws the 300 m circle before it judges --
     and passing it makes the place bucket free. Without one that bucket is simply
     empty, which is the honest outcome for a hand-picked pair on Side by side.
+
+    `account_type_id` keeps only candidates filed against accounts of one kind --
+    10 is IHB OWNER. It is applied AFTER the visit rows are attached, because
+    that is when a candidate's account is known, and before the questionnaires
+    are read, because a candidate about to be dropped is not worth reading. None
+    or 0 keeps every kind, which is what a hand-made comparison wants: a reviewer
+    who picked two photographs has already decided what to compare.
 
     Never raises for a store that will not answer: each bucket is attempted, each
     failure is named on `gaps`, and a thin list is a reported thin list rather
@@ -269,6 +277,21 @@ def gather(
     _attach_visits(candidates, upload, visit_db, latitude, longitude, gaps)
     timings["visits"] = _ms(clock)
 
+    # Only accounts of the wanted kind. Here rather than in any of the four
+    # buckets: each of them picks by a different key -- account, date, place,
+    # cosine -- and only one of them knows the account before this point, so a
+    # filter in the buckets would be four filters that could disagree.
+    clock = time.perf_counter()
+    # Defaulted from settings, not left to the caller. Every caller wants the
+    # service-wide rule; passing it explicitly is how the watcher states its own
+    # override, and `0` is how a caller says "every kind" on purpose.
+    if account_type_id is None:
+        account_type_id = int(getattr(settings, "account_type_id", 0) or 0)
+    candidates = _of_kind(candidates, account_type_id, visit_db, gaps)
+    timings["account_kind"] = _ms(clock)
+    for position, candidate in enumerate(candidates, start=1):
+        candidate.index = position
+
     clock = time.perf_counter()
     _attach_scenes(candidates, upload, scene_store, gaps)
     timings["scenes"] = _ms(clock)
@@ -290,6 +313,58 @@ def gather(
         gaps=gaps,
         timings_ms=_close(timings, started),
     )
+
+
+def _of_kind(candidates, account_type_id, visit_db, gaps: List[str]):
+    """Keep only candidates filed against accounts of one kind.
+
+    A dropped candidate is counted on `gaps` rather than discarded quietly: the
+    list the model was shown is what its verdict rests on, and "there was nothing
+    to compare against" and "there were eleven, all of them masons" are different
+    facts about the same upload.
+
+    A candidate whose visit row carries no account number is dropped too. It
+    cannot be shown to be of the wanted kind, and letting it through would put
+    the filter's weakest case -- a visit the CRM never linked to an account -- in
+    front of the model as though it had passed.
+
+    Never raises. A lookup that fails leaves the list as it was and says so:
+    losing every candidate because `dealer_master` was briefly unreachable would
+    turn an outage into a page of `no_evidence` verdicts that look like findings.
+    """
+    try:
+        kind = int(account_type_id or 0)
+    except (TypeError, ValueError):
+        kind = 0
+    if kind <= 0 or not candidates:
+        return candidates
+    if visit_db is None:
+        gaps.append(
+            "the visit database could not be read, so candidates were not narrowed to one "
+            "account kind and may include others"
+        )
+        return candidates
+
+    try:
+        allowed = visit_db.dealers_of_kind(
+            [one.dealer_id for one in candidates if one.dealer_id], kind
+        )
+    except Exception as exc:
+        logger.warning("Could not read the candidates' account kinds: %s", exc)
+        gaps.append(
+            "the accounts behind the candidates could not be read, so they were not narrowed "
+            "to one kind and may include others"
+        )
+        return candidates
+
+    kept = [one for one in candidates if one.dealer_id and one.dealer_id in allowed]
+    dropped = len(candidates) - len(kept)
+    if dropped:
+        gaps.append(
+            f"{dropped} photograph(s) were picked and then left out because their account is "
+            f"not of the kind this check looks at (account_type_id {kind})"
+        )
+    return kept
 
 
 # --- the four buckets ------------------------------------------------------------

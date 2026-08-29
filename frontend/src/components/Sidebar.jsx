@@ -4,7 +4,7 @@
  * The rail used to open with the panel's own nine sections — Dashboard, Dealers,
  * Materials and the rest — drawn as inert text so a reviewer could see where this
  * section sits. They are gone: none of them will be built here, and nine dead labels
- * above seven live ones cost more attention than the context was worth. The brand,
+ * above eight live ones cost more attention than the context was worth. The brand,
  * the panel's typography and the panel's spacing still say which product this is.
  * When these screens are mounted inside the panel proper, the host supplies its own
  * links above `NAV` and everything below stays as it is.
@@ -91,6 +91,38 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
         <circle cx="12" cy="12" r="1.2" />
       </>
     ),
+    /* A frame with an arrow leaving it: a photograph sent back rather than let
+       in. Not Fraud's shield — nothing was found here, the picture simply never
+       got through the door. */
+    turned: (
+      <>
+        <path d="M14 4.5H5.5A1.5 1.5 0 0 0 4 6v12a1.5 1.5 0 0 0 1.5 1.5H14" />
+        <line x1="21" y1="12" x2="10.5" y2="12" />
+        <polyline points="14 8 10.5 12 14 16" />
+      </>
+    ),
+    /* Three stacked bars, shortest first: the three steps of the pipeline in the
+       order a photograph meets them. Not a play triangle — this is a walkthrough,
+       not a video. */
+    demo: (
+      <>
+        <path d="M4 6h7" />
+        <path d="M4 12h12" />
+        <path d="M4 18h16" />
+        <circle cx="19.5" cy="6" r="1.6" />
+      </>
+    ),
+    /* An inbox with an arrow going into it: a photo put where the watcher will
+       find it. Not the radar, which is the watcher itself — this screen is the
+       thing that gives it something to sweep over. */
+    decoy: (
+      <>
+        <path d="M3 13.5h5l1.5 2.5h5L16 13.5h5" />
+        <path d="M3 13.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5.5" />
+        <path d="M12 3v7.5" />
+        <polyline points="9 7.5 12 10.5 15 7.5" />
+      </>
+    ),
     corpus: (
       <>
         <ellipse cx="12" cy="5" rx="9" ry="3" />
@@ -150,15 +182,33 @@ export { Icon };
  * being the report itself.
  */
 export const NAV = [
-  { id: "match", label: "Match", icon: "match" },
-  { id: "side", label: "Side by side", icon: "side" },
-  // Directly under Side by side, because it is where that screen's decisions
-  // land and the two are read as a pair.
-  { id: "verdict", label: "Verdict", icon: "verdict" },
-  { id: "watch", label: "Auto watch", icon: "watch" },
-  { id: "check", label: "Ingest check", icon: "check" },
-  { id: "fraud", label: "Fraud results", icon: "fraud" },
-  { id: "corpus", label: "Corpus", icon: "corpus" },
+  {
+    // The product, in the order one photograph goes through it: a photograph
+    // arrives, the watcher checks it unattended, and the findings are read back.
+    label: "Demo",
+    items: [
+      { id: "decoy", label: "Decoy upload", icon: "decoy" },
+      { id: "watch", label: "Auto watch", icon: "watch" },
+      { id: "verdict", label: "Verdict", icon: "verdict" },
+      // The other end of the same pipeline: what never got in at all. A refusal
+      // leaves no vector and no questionnaire, so this screen is the only place
+      // a photograph that was sent back exists.
+      { id: "intake", label: "Turned away", icon: "turned" },
+    ],
+  },
+  {
+    // Everything the three above were built out of. Kept because the numbers on
+    // them are how the thresholds, the costs and the gates were arrived at, and
+    // a claim nobody can go back and check is not evidence.
+    label: "Research",
+    items: [
+      { id: "match", label: "Match", icon: "match" },
+      { id: "side", label: "Side by side", icon: "side" },
+      { id: "check", label: "Ingest check", icon: "check" },
+      { id: "fraud", label: "Fraud results", icon: "fraud" },
+      { id: "corpus", label: "Corpus", icon: "corpus" },
+    ],
+  },
 ];
 
 const ROW =
@@ -345,29 +395,36 @@ export default function Sidebar({
           aria-label="Sections"
           className="flex-1 min-h-0 p-3 flex flex-col gap-0.5 overflow-y-auto scroll-thin"
         >
-          <p className="m-0 px-3 pt-1 pb-1 text-[10px] font-bold uppercase tracking-[0.06em] text-sidebar-foreground/45">
-            Visit Verification
-          </p>
-          {NAV.map((item) => {
-            const on = item.id === screen;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                // The current screen, for anything that cannot see the fill.
-                aria-current={on ? "page" : undefined}
-                className={`${ROW} cursor-pointer ${
-                  on
-                    ? "bg-primary/10 text-primary font-semibold"
-                    : `${RESTING} hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`
-                }`}
+          {NAV.map((group, index) => (
+            <div key={group.label} className={index ? "contents" : "contents"}>
+              <p
+                className={`m-0 px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.06em]
+                  text-sidebar-foreground/45 ${index ? "pt-4" : "pt-1"}`}
               >
-                <Icon name={item.icon} className="w-5 h-5 shrink-0" weight={1.5} />
-                <span className="flex-1 min-w-0 truncate">{item.label}</span>
-              </button>
-            );
-          })}
+                {group.label}
+              </p>
+              {group.items.map((item) => {
+                const on = item.id === screen;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate(item.id)}
+                    // The current screen, for anything that cannot see the fill.
+                    aria-current={on ? "page" : undefined}
+                    className={`${ROW} cursor-pointer ${
+                      on
+                        ? "bg-primary/10 text-primary font-semibold"
+                        : `${RESTING} hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`
+                    }`}
+                  >
+                    <Icon name={item.icon} className="w-5 h-5 shrink-0" weight={1.5} />
+                    <span className="flex-1 min-w-0 truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="shrink-0 border-t border-sidebar-border">

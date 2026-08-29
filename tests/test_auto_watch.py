@@ -128,6 +128,15 @@ def watcher(monkeypatch):
         auto_watcher_max_neighbours=15,
         auto_watcher_max_cost_per_upload=1.0,
         auto_watcher_judge=True,
+        # Both off, so every test above this line means what it meant before the
+        # account filter existed. The tests that are ABOUT the filter turn them on
+        # themselves -- see the last section of this file.
+        #
+        # BOTH, because the watcher override of 0 now means "fall back to the
+        # service-wide ACCOUNT_TYPE_ID", which defaults to 10 -- so leaving the
+        # global set would switch the filter back on for every test here.
+        auto_watcher_account_type_id=0,
+        account_type_id=0,
     )
 
     def fake_plan(dealer_id, radius, top_k, **kwargs):
@@ -432,9 +441,16 @@ async def test_the_step_is_on_the_status_while_one_upload_runs(watcher):
     """
     watch, seen = watcher
     said = []
+    keyed = []
 
     original = watch._say
-    watch._say = lambda visit, step: (said.append(step), original(visit, step))[1]
+
+    def saying(visit, step, **kwargs):
+        said.append(step)
+        keyed.append(kwargs.get("key", ""))
+        return original(visit, step, **kwargs)
+
+    watch._say = saying
 
     await watch._handle(upload(121))
 
@@ -442,6 +458,77 @@ async def test_the_step_is_on_the_status_while_one_upload_runs(watcher):
     # It names the four steps of an upload, not just "working".
     assert any("picking" in step for step in said)
     assert any("verdict" in step for step in said)
+    # And each of them also under the fixed key the screen's bar reads, which is
+    # the half of this that survives somebody rewording the sentence.
+    assert keyed == ["circle", "picking", "comparing", "judging"]
+
+
+async def test_the_share_of_one_upload_never_overstates_what_is_done(watcher):
+    """The per-upload bar is a floor, not an estimate.
+
+    Two properties, and both are about not lying: a step with nothing to count
+    holds at its own start rather than creeping, and a step that counts moves
+    only as its units land. Between uploads there is no share at all -- an
+    upload that has finished must not leave its bar full over the next one.
+    """
+    watch, _ = watcher
+    state = watch.state
+
+    assert state.step_share is None, "nothing in flight, so nothing to draw"
+
+    visit = upload(122)
+    watch._say(visit, "looking at what is filed nearby", key="circle")
+    assert state.step_share == 0.0, "an indivisible wait holds at its own start"
+
+    watch._say(visit, "comparing 4 nearby", key="comparing", total=4)
+    at_start = state.step_share
+    state.step_done = 2
+    assert state.step_share > at_start
+    assert state.step_share < 1.0, "the verdict is still ahead of it"
+
+    watch._idle()
+    assert state.step_share is None
+
+
+async def test_the_embed_count_is_read_off_the_report_as_it_fills(watcher, monkeypatch):
+    """The one step long enough to need a count reports it while it runs.
+
+    `embed_missing` increments the report as each image lands and the status
+    handler runs on the same event loop, so the count is read there rather than
+    pushed through a callback. This is the assertion that the wiring is real:
+    a snapshot taken mid-ingest sees part of the work, not none of it.
+    """
+    import app.core.auto_watch as module
+
+    seen_mid = {}
+
+    async def fake_embed(report, max_cost, concurrency=1, budget=None):
+        report.embedded = 2
+        report.embed_failed = 1
+        seen_mid.update(watch.state.snapshot())
+
+    def circle_with_missing(dealer_id, radius, top_k, **kwargs):
+        report = AreaReport(dealer_id=dealer_id, radius_m=radius, top_k=top_k)
+        report.in_radius = 8
+        report.missing_links = [f"s3://m{i}.jpg" for i in range(4)]
+        report.matches = [candidate("s3://new.jpg", 0.0, reference=True)]
+        return report
+
+    monkeypatch.setattr(module, "plan_area", circle_with_missing)
+    monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
+                        type("m", (), {"embed_missing": fake_embed}))
+    watch, _ = watcher
+
+    await watch._handle(upload(123))
+
+    assert seen_mid["step"] == "adding"
+    assert seen_mid["step_total"] == 4
+    # Two ingested and one that could not be read: three of the four are behind
+    # it either way, which is what the count says.
+    assert seen_mid["step_done"] == 3
+    assert 0 < seen_mid["step_share"] < 1
+    # And the finished upload leaves nothing for the next one to inherit.
+    assert watch.state.step_share is None
 
 
 async def test_a_flag_reaches_the_counter_before_the_rows_are_saved(watcher, monkeypatch):
@@ -605,3 +692,192 @@ def test_starting_without_a_visit_database_says_so(client, monkeypatch):
     response = client.post("/api/v1/auto/start")
     assert response.status_code == 400
     assert "DB_HOST" in response.json()["detail"]
+
+
+# --- only one kind of account ------------------------------------------------------
+#
+# `AUTO_WATCHER_ACCOUNT_TYPE_ID` is the whole of it: 10 is IHB OWNER, one house
+# going up, which is what this check is about. A mason works many sites and a
+# dealer is a shop, and setting a shop counter against a house is not the
+# comparison this service exists to make. It bounds three things, and each of the
+# three is a separate way another kind's photographs could get in.
+
+
+class KindedVisitDb(FakeVisitDb):
+    """A visit table that also knows which accounts are of which kind."""
+
+    def __init__(self, rows, allowed=(), fail_kind=False):
+        super().__init__(rows)
+        self.allowed = set(allowed)
+        self.fail_kind = fail_kind
+        self.asked = []
+
+    def dealers_of_kind(self, dealer_ids, account_type_id):
+        if self.fail_kind:
+            from app.core.visit_db import VisitDatabaseError
+
+            raise VisitDatabaseError("dealer_master went away")
+        self.asked.append((sorted(set(dealer_ids)), account_type_id))
+        return {d for d in dealer_ids if d in self.allowed}
+
+
+async def test_an_upload_on_another_kind_of_account_is_not_processed(watcher, monkeypatch):
+    """It is picked up, found to be a mason's, and sent straight past. Nothing is
+    spent on it and no run row is written -- on a table where most accounts are
+    another kind, a row each would bury the worklist."""
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(update={"auto_watcher_account_type_id": 10})
+    db = KindedVisitDb([upload(201, dealer="IHB1"), upload(202, dealer="MASON1")],
+                       allowed={"IHB1"})
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert [row["dh_id"] for row in seen["recorded"]] == [201]
+    assert watch.state.skipped == 1
+    # And the watermark still advanced past the one that was skipped, or the
+    # next poll would hand it back forever.
+    assert watch.state.watermark == 202
+
+
+async def test_the_filter_asks_once_for_the_whole_poll(watcher, monkeypatch):
+    """One indexed lookup per poll, not one per upload. The watcher polls every
+    few seconds against somebody else's production MySQL."""
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(update={"auto_watcher_account_type_id": 10})
+    db = KindedVisitDb(
+        [upload(n, dealer=f"D{n}") for n in (301, 302, 303)], allowed={"D301"}
+    )
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    # The first poll asked about all three at once.
+    assert db.asked[0][0] == ["D301", "D302", "D303"]
+    assert db.asked[0][1] == 10
+
+
+async def test_a_lookup_that_fails_checks_everything_rather_than_nothing(watcher, monkeypatch):
+    """`dealer_master` goes away and comes back. A filter that stopped the
+    watcher on an outage would look exactly like a quiet table from outside, and
+    checking a photograph that was not this check's business is the cheaper
+    mistake."""
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(update={"auto_watcher_account_type_id": 10})
+    db = KindedVisitDb([upload(401, dealer="ANY")], allowed=set(), fail_kind=True)
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert [row["dh_id"] for row in seen["recorded"]] == [401]
+    assert watch.state.skipped == 0
+
+
+async def test_zero_means_every_kind(watcher, monkeypatch):
+    """Both zero is every kind -- what this did before the rule existed.
+
+    The watcher override alone being 0 is NOT off: it means "use the
+    service-wide ACCOUNT_TYPE_ID", which is the next test.
+    """
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_account_type_id": 0, "account_type_id": 0}
+    )
+    db = KindedVisitDb([upload(501, dealer="A"), upload(502, dealer="B")], allowed=set())
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert [row["dh_id"] for row in seen["recorded"]] == [501, 502]
+    assert db.asked == [], "no lookup is made when no filter is asked for"
+
+
+async def test_the_circle_does_not_pay_for_another_kinds_neighbours(watcher, monkeypatch):
+    """The one that saves money. Every link left in `missing_links` is an S3
+    download, an embedding and a vision probe -- and a neighbour on a dealer's
+    shop counter would be paid for and then dropped from the verdict anyway."""
+    import app.core.auto_watch as module
+    from app.core.visit_db import VisitDetail
+
+    embedded = {}
+
+    async def fake_embed(report, max_cost, concurrency=1, budget=None):
+        embedded["attempted"] = list(report.missing_links)
+        report.embedded = len(report.missing_links)
+
+    def circle_with_missing(dealer_id, radius, top_k, **kwargs):
+        report = AreaReport(dealer_id=dealer_id, radius_m=radius, top_k=top_k)
+        report.in_radius = 4
+        report.missing_links = ["s3://ihb1.jpg", "s3://shop.jpg", "s3://ihb2.jpg"]
+        report.matches = [candidate("s3://new.jpg", 0.0, reference=True)]
+        return report
+
+    class CircleDb:
+        def details_for_urls(self, urls):
+            owners = {
+                "s3://ihb1.jpg": "IHB1",
+                "s3://shop.jpg": "SHOP1",
+                "s3://ihb2.jpg": "IHB2",
+            }
+            return {
+                link: VisitDetail(source_url=link, dealer_id=owners[link])
+                for link in urls if link in owners
+            }
+
+        def dealers_of_kind(self, dealer_ids, account_type_id):
+            return {d for d in dealer_ids if d.startswith("IHB")}
+
+    monkeypatch.setattr(module, "plan_area", circle_with_missing)
+    monkeypatch.setattr(module, "get_visit_db", lambda: CircleDb())
+    monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
+                        type("m", (), {"embed_missing": fake_embed}))
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_account_type_id": 10, "auto_watcher_max_embeds": 10}
+    )
+
+    await watch._handle(upload(601))
+
+    assert embedded["attempted"] == ["s3://ihb1.jpg", "s3://ihb2.jpg"]
+    row = seen["recorded"][0]
+    # Counted apart from `embed_skipped`, which is the ceiling refusing to pay.
+    assert row["embed_wrong_kind"] == 1
+    assert "not the kind this check looks at" in row["message"]
+
+
+async def test_the_verdict_is_set_only_against_the_wanted_kind(watcher, monkeypatch):
+    """The last of the three gates, and the only one that catches a neighbour the
+    corpus already held -- those cost nothing to keep and would otherwise reach
+    the model."""
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(update={"auto_watcher_account_type_id": 10})
+
+    await watch._handle(upload(701))
+
+    assert seen["gathered"], "the candidate gather still ran"
+    assert seen["gathered"][0]["account_type_id"] == 10
+
+
+async def test_the_watcher_falls_back_to_the_service_wide_rule(watcher, monkeypatch):
+    """`AUTO_WATCHER_ACCOUNT_TYPE_ID` unset means "whatever the service reads",
+    not "everything". The override exists only because the watcher had the
+    setting first; a deployment that sets only ACCOUNT_TYPE_ID must still get a
+    filtered watcher."""
+    watch, seen = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_account_type_id": 0, "account_type_id": 10}
+    )
+    db = KindedVisitDb([upload(801, dealer="IHB1"), upload(802, dealer="MASON1")],
+                       allowed={"IHB1"})
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert watch._account_kind() == 10
+    assert [row["dh_id"] for row in seen["recorded"]] == [801]
+    assert watch.state.skipped == 1
+
+
+async def test_the_watcher_override_wins_over_the_service_wide_rule(watcher, monkeypatch):
+    """An install that deliberately pointed the watcher at another kind keeps
+    doing so."""
+    watch, _ = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_account_type_id": 4, "account_type_id": 10}
+    )
+    assert watch._account_kind() == 4

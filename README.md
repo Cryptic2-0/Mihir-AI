@@ -90,6 +90,7 @@ bytes themselves stay at the URL they came from.**
 | PostgreSQL `uzi_image_analysis.image_scenes` | `image_id` | Every scene answer verbatim, plus tokens and cost | reading, exporting, auditing, field-level comparison |
 | PostgreSQL `uzi_image_analysis.image_comparisons` | the **pair**, sorted | One row per pair of photographs a reviewer compared and recorded | the Verdict screen; proving what a *person* decided, not what the service computed |
 | PostgreSQL `uzi_image_analysis.image_vectors` | `(namespace, image_id)` | The **same vectors again**, as little-endian float32 | surviving the loss of the Pinecone index |
+| PostgreSQL `uzi_image_analysis.image_intake` | `intake_id` | One row per **intake check** — the verdict, the rules tripped, the model's answers and the free local measurements | deciding whether a photograph may enter at all, and re-fitting the rules that decided it |
 
 ### Both copies of every vector
 

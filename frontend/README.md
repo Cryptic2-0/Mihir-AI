@@ -20,7 +20,7 @@ VITE_API_BASE=http://127.0.0.1:8000
 The origin, not the `/api/v1` prefix. A pasted `.../api/v1` is trimmed, so
 both work.
 
-## The seven screens
+## The eight screens
 
 | Screen | Calls | Writes to the index |
 | --- | --- | --- |
@@ -28,6 +28,7 @@ both work.
 | **Side by side** | `POST /area/search`, `POST /compare` | only when *Add all* is pressed |
 | **Verdict** | `GET /compare`, `DELETE /compare/{id}` | no — and it spends nothing either |
 | **Auto watch** | `POST /auto/start`, `POST /auto/stop`, `GET /auto/status`, `GET /auto/runs` | yes — every upload it picks up |
+| **Decoy upload** | `POST /decoy/uploads`, `GET /decoy/uploads`, `DELETE /decoy/uploads` | yes — once the watcher reaches the row |
 | **Ingest check** | `GET /main/db/links`, `POST /main/db/check`, `POST /main/match` | yes — after each image's own search |
 | **Fraud results** | `GET /main/matches` | no |
 | **Corpus** | `GET /main/corpus` | no |
@@ -78,6 +79,21 @@ verdict made by hand has no way to judge a hundred made without one. `POST
 for its embeddings, so it is allowed to finish and record. `GET /auto/runs` is one
 row per **upload**, not per verdict, and `comparison_ids` is the join that puts
 those findings on the Verdict screen beside the hand-made ones.
+
+**Decoy upload** is the half of Auto watch that could not otherwise exist. That
+screen picks up visit photographs as the CRM files them, and the CRM files them
+when a field user logs a visit — which nobody here can make happen, holding
+read-only access to somebody else's table. So on a quiet afternoon Auto watch
+sits on "waiting for the first upload" and there is nothing on it to tell a
+watcher working perfectly from one that is broken. This screen files a link into
+a stand-in table the service owns, and the watcher is pointed at that instead.
+
+**Only the arrival is staged.** The circle drawn round the photograph, the
+photographs actually filed near it, the comparison and the verdict are the
+ordinary pipeline — so a real visit link in gives a real finding out, on the
+Verdict screen beside every other one. Filing costs nothing; the money is spent
+when the watcher reaches the row, which is why *Start watching it* is a switch
+and not an assumption.
 
 **Ingest check** and **Fraud results** are one pair. The first takes a window of
 visit links — or one single link — and asks the corpus what it already holds for
@@ -151,6 +167,7 @@ src/pages/MatchPage.jsx        Match — one link, every candidate, 55 metafield
 src/pages/SideBySidePage.jsx   Side by side — a dealer and a radius, two pictures, one table
 src/pages/VerdictPage.jsx      Verdict — what was decided about a pair, and how
 src/pages/AutoWatchPage.jsx    Auto watch — the same pipeline, unattended
+src/pages/DecoyPage.jsx        Decoy upload — make a photo arrive, so the watcher has work
 src/pages/IngestCheckPage.jsx  Ingest check — a window of links, asked rather than added
 src/pages/FraudResultsPage.jsx Fraud results — what those checks found, banded
 src/pages/CorpusPage.jsx       Corpus — what the index holds and what it cost

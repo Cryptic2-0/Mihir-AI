@@ -97,6 +97,11 @@ AUTO_RUN_COLUMNS: List[str] = [
     "embed_reused",
     "embed_failed",
     "embed_skipped",
+    # Neighbours in the circle that were never paid for because their account is
+    # not the kind this check looks at. Held apart from `embed_skipped`, which
+    # means the ceiling would not pay: one says "too expensive", the other says
+    # "not our business", and reading either as the other misprices the session.
+    "embed_wrong_kind",
     # --- what it concluded ----------------------------------------------------
     # How many photographs were picked to set this upload against, four ways.
     # The number the bill scales with: one call carries all of them, at about
@@ -126,7 +131,8 @@ AUTO_RUN_COLUMNS: List[str] = [
 TIMESTAMP_COLUMNS = ("detected_at", "processed_at")
 INT_COLUMNS = (
     "dh_id", "in_radius", "already_indexed", "embedded", "embed_reused",
-    "embed_failed", "embed_skipped", "candidates", "compared", "judged", "flagged",
+    "embed_failed", "embed_skipped", "embed_wrong_kind", "candidates", "compared",
+    "judged", "flagged",
 )
 FLOAT_COLUMNS = ("latitude", "longitude", "radius_m", "top_similarity", "elapsed_ms")
 URL_COLUMNS = ("source_url",)
@@ -372,6 +378,30 @@ class AutoRunRecordStore:
             return None
         row = self.db.select_one(f"SELECT * FROM {TABLE} WHERE dh_id = %s", (key,))
         return normalise(row) if row is not None else None
+
+    def many(self, dh_ids) -> Dict[int, Dict[str, Any]]:
+        """What became of several uploads, keyed by `dh_id`.
+
+        One `= ANY(...)` rather than a `get` each: the decoy screen holds a page
+        of filed uploads and asks what became of every one of them at once, and
+        a round trip per row against a remote PostgreSQL is most of the cost of
+        drawing that page.
+
+        An id with no row is absent from the answer rather than present empty --
+        "the watcher has not reached this one yet" and "it reached it and
+        recorded nothing" are different states, and only the first is normal.
+        """
+        ids = [number for number in (_as_int(value) for value in dh_ids) if number is not None]
+        if not ids:
+            return {}
+        rows = self.db.select(f"SELECT * FROM {TABLE} WHERE dh_id = ANY(%s)", [ids])
+        found: Dict[int, Dict[str, Any]] = {}
+        for row in rows:
+            clean = normalise(row)
+            key = _as_int(clean.get("dh_id"))
+            if key is not None:
+                found[key] = clean
+        return found
 
     @staticmethod
     def _where(

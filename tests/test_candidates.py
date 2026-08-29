@@ -421,3 +421,71 @@ def test_a_store_that_fails_is_a_named_gap_and_not_an_exception():
 
     assert found.candidates == []
     assert any("could not be read" in gap for gap in found.gaps)
+
+
+# --- only one kind of account ------------------------------------------------------
+
+
+class KindDb:
+    """A visit table that answers `dealers_of_kind` and nothing else."""
+
+    def __init__(self, allowed, fails=False):
+        self.allowed = set(allowed)
+        self.fails = fails
+
+    def dealers_of_kind(self, dealer_ids, account_type_id):
+        if self.fails:
+            raise RuntimeError("dealer_master went away")
+        return {d for d in dealer_ids if d in self.allowed}
+
+
+def _picked(index, dealer):
+    from app.core.candidates import Candidate
+
+    return Candidate(index=index, source_url=f"s3://c{index}.jpg",
+                     image_id=f"img-{index}", dealer_id=dealer)
+
+
+def test_candidates_are_narrowed_to_one_account_kind():
+    from app.core.candidates import _of_kind
+
+    gaps = []
+    kept = _of_kind(
+        [_picked(1, "IHB1"), _picked(2, "MASON1"), _picked(3, "IHB2")],
+        10, KindDb({"IHB1", "IHB2"}), gaps,
+    )
+
+    assert [one.dealer_id for one in kept] == ["IHB1", "IHB2"]
+    # Counted, not dropped quietly: "nothing to compare against" and "eleven, all
+    # of them masons" are different facts about one upload.
+    assert any("not of the kind" in gap for gap in gaps)
+
+
+def test_a_candidate_with_no_account_is_dropped():
+    """It cannot be shown to be of the wanted kind, and letting it through would
+    put the filter's weakest case in front of the model as though it passed."""
+    from app.core.candidates import _of_kind
+
+    kept = _of_kind([_picked(1, "IHB1"), _picked(2, None)], 10, KindDb({"IHB1"}), [])
+    assert [one.dealer_id for one in kept] == ["IHB1"]
+
+
+def test_no_kind_asked_for_keeps_everything():
+    from app.core.candidates import _of_kind
+
+    everything = [_picked(1, "A"), _picked(2, "B")]
+    assert _of_kind(everything, 0, KindDb(set()), []) == everything
+    assert _of_kind(everything, None, KindDb(set()), []) == everything
+
+
+def test_a_failed_lookup_keeps_the_candidates_and_says_so():
+    """Losing every candidate because `dealer_master` was briefly unreachable
+    would turn an outage into a page of `no_evidence` verdicts that read as
+    findings."""
+    from app.core.candidates import _of_kind
+
+    gaps = []
+    everything = [_picked(1, "A"), _picked(2, "B")]
+
+    assert _of_kind(everything, 10, KindDb(set(), fails=True), gaps) == everything
+    assert any("could not be read" in gap for gap in gaps)

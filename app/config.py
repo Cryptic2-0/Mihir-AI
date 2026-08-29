@@ -146,6 +146,119 @@ class Settings(BaseSettings):
     # corpus fit was 225px.
     quality_gate_min_edge: int = 96
 
+    # --- The intake check ---------------------------------------------------
+    # The front door of the second pipeline: one small generateContent that
+    # decides whether a photograph is fit to enter at all -- legible, of
+    # construction, not a selfie, and showing the whole building from the ground
+    # to the top. See app/core/intake_model.py for the questionnaire and
+    # app/core/intake_gate.py for the two layers it runs in.
+    #
+    # It is a separate call from the layer-two questionnaire and not a slice of
+    # it, because the point is to decide BEFORE the $0.0025 is spent, not to read
+    # the same facts out of the answer that cost it. Seven fields against
+    # fifty-eight puts this at roughly $0.0003, a ninth of what it stands in
+    # front of, so it pays for itself the moment it refuses more than about one
+    # image in nine.
+    #
+    # Off, nothing calls it: the route answers 503 and the existing pipeline is
+    # untouched.
+    intake_enabled: bool = True
+    # Blank falls back to GEMINI_VISION_MODEL, so the two questionnaires are
+    # asked of the same model unless there is a reason to split them -- and there
+    # may be: this is a much easier question than the fifty-eight-field one, and
+    # a cheaper model that can answer it would change the arithmetic above.
+    gemini_intake_model: str = ""
+    # Thought tokens bill at the output rate. On a call whose honest answer is
+    # eighty tokens, leaving this unset is not a surcharge, it is a multiplier.
+    intake_thinking: str = "0"
+    intake_temperature: float = 0.0
+    # The one failure a hotter rung is known to fix -- a repetition loop inside
+    # the free-text field. Blank disables the retry.
+    intake_retry_temperatures: str = "0.5"
+    # A ceiling, not a reservation. Six scalars and one 200-character sentence
+    # is under 120 tokens; anything past this cap is a repetition loop, and what
+    # the cap decides is what that loop costs.
+    intake_max_output_tokens: int = 400
+    # The free local look, in front of the paid one. Separate from
+    # QUALITY_GATE_ENABLED because the two guard different spends: that gate
+    # stands in front of a $0.0025 questionnaire, this one in front of a $0.0003
+    # check, and the case for letting the model decide gets stronger as the call
+    # gets cheaper. Turning this off does not turn the gate off for ingestion.
+    intake_local_gate: bool = True
+    # The three refusals that are policy rather than fact, each switchable
+    # without a code change. `intake_require_whole_building` is the one most
+    # likely to want moving: it is the strictest rule in the table and the only
+    # one that refuses a photograph which is otherwise perfectly good evidence.
+    intake_require_construction: bool = True
+    intake_reject_selfies: bool = True
+    intake_require_whole_building: bool = True
+    # One row per check in `image_intake`, accepts included. The accepts are the
+    # point: three of the five rules are policy, and a policy is only
+    # re-fittable against the answers behind the photographs that got THROUGH.
+    # Keeping only refusals is what forced docs/quality_gate.md to go back to the
+    # corpus and pay for readings it had already bought. See
+    # app/core/intake_record.py. Writing is never fatal -- a failed insert is
+    # logged and the verdict still reaches the caller.
+    intake_log_enabled: bool = True
+    # A thumbnail of every photograph the front door looked at, so the Turned away
+    # screen can show the picture a refusal is about.
+    #
+    # **This is the one place the service keeps bytes, and it is deliberate.**
+    # Everywhere else the link is the copy: an ingested photograph lives in S3 and
+    # `image_urls` records where. A REFUSED one has no link -- it arrived as an
+    # upload, was read, judged and dropped, which is what makes a refusal cost
+    # $0.0006 and leave nothing behind. Measured on the live log: 3 of 709 intake
+    # rows could be resolved to a link anywhere in the database, so the other 706
+    # were a verdict about a photograph nobody could look at.
+    #
+    # A thumbnail and not the original: scaled to INTAKE_PHOTO_PX on the long
+    # edge and re-encoded JPEG, 10-25 KB a row. It is for a person judging whether
+    # the refusal was right, not for re-running the check. `image_id` stays the
+    # hash of the ORIGINAL bytes and nothing re-derives a verdict from this.
+    #
+    # Off keeps the old behaviour exactly -- no bytes, and the screen says the
+    # link was not kept. Turn it off where holding a copy of a rejected
+    # photograph is not wanted; the log row is unaffected either way.
+    intake_photo_enabled: bool = True
+    # The long edge, in pixels. 320 is enough to see what the photograph is of and
+    # to judge a framing call, which is the only question this picture is here to
+    # answer. Raising it multiplies the storage roughly with the square.
+    intake_photo_px: int = 320
+    # Keep the bytes exactly as the checker received them, beside the thumbnail.
+    #
+    # ON for now, deliberately. A 320px copy is enough to SEE what a photograph is
+    # of and not enough to re-run a framing or a blur call against it -- and 61%
+    # of refusals are currently one policy rule (`building_incomplete`), so that
+    # rule is going to be re-fitted against the photographs it decided about.
+    # Without the originals that re-fit would mean paying to collect the corpus
+    # again.
+    #
+    # Costs storage: 6-90 KB a check, median 18 KB, against 10-25 KB for the
+    # thumbnail alone. `IntakePhotoStore.drop_originals()` releases them in one
+    # statement when the testing phase ends, leaving the thumbnails and the log
+    # untouched.
+    intake_keep_original: bool = True
+    # **The gate in front of the corpus.** On, no image is embedded or put
+    # through the fifty-eight-field questionnaire until the intake check has
+    # accepted it: `EmbeddingService.ingest_image` runs the check on every image
+    # that is new to the corpus and returns `status="refused"` without spending
+    # anything further. That covers every path in -- the routes, the dealerhistory
+    # batch, the watcher, the area fill-in -- because they all funnel through
+    # that one method.
+    #
+    # Only an accepted image carries the answers: `IntakeResult.to_metadata()`
+    # writes `intake_*` onto the vector, and a refused photograph has no vector
+    # to write onto. Its refusal is in `image_intake` and nowhere else.
+    #
+    # It does NOT replace a call, it adds one. An accepted image costs
+    # $0.000582 + $0.002828; a refused one costs $0.000582 and stops. So the
+    # gate is only worth its place if it refuses more than about one image in
+    # five -- measure with `image_intake.reason_counts()` before assuming it.
+    #
+    # A check that ERRORS does not refuse. An outage must not read as a corpus
+    # of bad photography, so the image goes on to ingest as it did before.
+    intake_gate_ingest: bool = True
+
     # --- The record database ------------------------------------------------
     # Where the URL log, the match log and the scene log live. This is
     # `uzi_image_analysis` on PostgreSQL, a database this service OWNS and
@@ -691,6 +804,92 @@ class Settings(BaseSettings):
     # `judge=false` on a manual `POST /compare`. Has no effect when JUDGE_ENABLED
     # is off -- that setting still governs whether layer three exists at all.
     auto_watcher_judge: bool = True
+    # Kept as an override for the watcher alone. 0 means "use ACCOUNT_TYPE_ID",
+    # which is the service-wide rule and what a deployment should set. This
+    # exists only because the watcher had the setting first and an install that
+    # set it must not silently lose it.
+    auto_watcher_account_type_id: int = 0
+
+    # --- The only kind of account this service uses -----------------------------
+    # 10 is IHB OWNER: an individual house builder, one house going up, which is
+    # what this check is about. `account_type_tbl` holds twelve kinds and IHB is
+    # 351,874 of the 566,934 accounts; a mason (4) works many sites at once, a
+    # dealer (1) is a shop, and setting a photograph of a shop counter against a
+    # photograph of a house is not the comparison this service makes.
+    #
+    # **Nothing of another kind is read, embedded, compared or judged.** It is
+    # enforced at every door into the visit table rather than in one place,
+    # because each door would otherwise let another kind in on its own:
+    #
+    #   * `latest_urls` -- bulk ingestion. THE ONE THAT MATTERS FOR MONEY: a
+    #     photograph never selected is never embedded and never probed, at
+    #     $0.002828 each.
+    #   * `visits_in_box` -- the circle. Neighbours found by place.
+    #   * `dealers_of_type` -- the dropdown offers no other kind to pick.
+    #   * `candidates.gather` -- what a verdict is set against, which catches a
+    #     photograph the corpus already held from before this rule.
+    #   * the watcher's poll -- which uploads are picked up at all.
+    #
+    # This is `account_type_tbl.account_type_id`, the account's KIND. It is NOT
+    # `dealer_master.dealer_type`, which is the account's standing (Active,
+    # Dormant, Rejected) -- the names are confusingly alike and the columns are
+    # unrelated.
+    #
+    # An account `dealer_master` has no row for is excluded: its kind cannot be
+    # established, and letting it through would leak exactly where the data is
+    # worst. 0 turns the whole filter off and reads every kind, which is what
+    # this service did before the rule existed.
+    account_type_id: int = 10
+
+    # --- No building work in the picture is itself a finding --------------------
+    # An IHB OWNER is one house going up. A visit photograph filed against one
+    # that the questionnaire read as having NO construction in it -- a shop
+    # interior, an office, a person against a blank wall -- is not a verdict of
+    # "nothing wrong"; it is a photograph that does not show what the visit says
+    # it shows. This raises such a pair to `suspected` whatever the cosine did.
+    #
+    # **It only raises, never lowers.** A `fraud` the model reached on its own
+    # stands, and so does the kind it gave.
+    #
+    # Measured on the corpus, 2026-08-28, which is why it is scoped to IHB and
+    # not switched on for everything:
+    #
+    #   IHB OWNER      52 of  356 photographs read no construction --  14.6%
+    #   another kind  604 of  732                                  --  82.5%
+    #
+    # 82% is not an anomaly rate, it is a description: a dealer visit is a shop
+    # counter and an office, and there is no building work to see. Inside the IHB
+    # scope 14.6% is a queue worth reading. On the 332 verdicts now stored this
+    # takes the flagged count from 4 to 43, or 13% of rows.
+    #
+    # **A missing reading is not a negative one.** `construction_present` null,
+    # or no `image_scenes` row at all, means the question was never reached --
+    # 40 of those 332 verdicts -- and those are left alone and noted in `gaps`.
+    # Flagging them would make "we did not look" indistinguishable from "we
+    # looked and there was nothing there".
+    suspect_without_construction: bool = True
+
+    # --- The decoy visit table --------------------------------------------------
+    # `POST /api/v1/decoy/uploads`. A table this service owns, shaped like
+    # `dealerhistory`, that a person can file a photograph link into -- and a
+    # `source=decoy` mode on the watcher that polls it instead of the CRM's.
+    #
+    # It exists because the watcher cannot otherwise be shown working. Uploads
+    # arrive when a field user logs a visit, this service holds SELECT on that
+    # table and nothing else, and on a quiet afternoon a correct watcher and a
+    # broken one produce the identical screen. Filing a decoy row is the only way
+    # to make one arrive on demand.
+    #
+    # ONLY the poll is decoyed. The circle drawn round the photograph, the
+    # neighbours it is compared against and every visit row read for them still
+    # come from the real `dealerhistory` -- so the link filed should be a real
+    # `selfieimage_s3` value, and the run that follows is a real finding rather
+    # than a rehearsal.
+    #
+    # Needs RECORD_DB_HOST, since the table lives in `uzi_image_analysis`. Turn
+    # it off in a deployment where nobody should be able to make the watcher
+    # spend on an upload of their choosing.
+    decoy_enabled: bool = True
 
     # --- Brand rollup ---------------------------------------------------------
     # `GET /api/v1/brands/*`. The rollup collapses the corpus with one GROUP BY

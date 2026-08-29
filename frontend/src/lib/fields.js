@@ -392,6 +392,7 @@ export const AUTO_COLUMNS = [
   ["compared", "num", "Compared"],
   ["judged", "num", "Judged"],
   ["embedded", "num", "Added"],
+  ["embed_wrong_kind", "num", "Wrong account kind"],
   ["post_user", "id", "Logged by"],
   ["location", "id", "Where"],
   ["radius_m", "num", "Radius (m)"],

@@ -795,3 +795,127 @@ def test_an_unanswered_judgement_still_serialises_lists_as_lists():
     assert blank["safety_observations"] == []
     assert blank["candidate"] is None
     assert blank["by_identity"] is False
+
+
+# --- no building work in the picture is a finding ----------------------------------
+#
+# `SUSPECT_WITHOUT_CONSTRUCTION`. An IHB OWNER is one house going up; a visit
+# photograph filed against one with no construction in it does not show what the
+# visit says it shows. Measured before it was built: 14.6% of IHB photographs read
+# no construction, against 82.5% of every other kind -- which is why the rule is
+# only defensible inside the IHB scope.
+
+
+def _brief_reading(**fields):
+    from app.core.candidates import Candidate, CandidateSet
+    from app.core.judgement import build_brief
+
+    from app.config import get_settings
+
+    return build_brief(
+        CandidateSet(
+            upload=Candidate(index=0, source_url="s3://up.jpg", image_id="img-up",
+                             dealer_id="D1", fields=dict(fields)),
+            candidates=[Candidate(index=1, source_url="s3://c.jpg", image_id="img-c",
+                                  similarity=0.80, dealer_id="D1", fields={})],
+        ),
+        get_settings(),
+    )
+
+
+def _on():
+    from app.config import get_settings
+
+    return get_settings().model_copy(update={"suspect_without_construction": True})
+
+
+def _off():
+    from app.config import get_settings
+
+    return get_settings().model_copy(update={"suspect_without_construction": False})
+
+
+def test_no_construction_raises_the_pair_to_suspected():
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "close", "fraud": "no_evidence", "fraud_confidence": 0.0,
+              "reason": "Nothing here says fraud."}
+    gaps = _raise_without_construction(
+        answer, _brief_reading(construction_present=False,
+                              primary_subject="dealer_shop_interior"), _on()
+    )
+
+    assert answer["fraud"] == "suspected"
+    assert answer["fraud_kind"] == "staged_or_unrelated"
+    assert answer["fraud_confidence"] == 0.5
+    # The reason names the reading a reviewer can go and check.
+    assert "no building work" in answer["reason"]
+    assert "dealer_shop_interior" in answer["reason"]
+    # A finding, not an absence -- so it does not land in `gaps`.
+    assert gaps == []
+
+
+def test_construction_seen_changes_nothing():
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "close", "fraud": "no_evidence", "fraud_confidence": 0.0}
+    assert _raise_without_construction(
+        answer, _brief_reading(construction_present=True), _on()
+    ) == []
+    assert answer["fraud"] == "no_evidence"
+    assert "fraud_kind" not in answer
+
+
+def test_a_missing_reading_is_not_a_negative_one():
+    """40 of the 332 stored verdicts have no questionnaire on the upload. Flagging
+    those would make "we did not look" indistinguishable from "we looked and there
+    was nothing there"."""
+    from app.core.judgement import _raise_without_construction
+
+    for fields in ({"construction_present": None}, {}):
+        answer = {"pair": "close", "fraud": "no_evidence", "fraud_confidence": 0.0}
+        gaps = _raise_without_construction(answer, _brief_reading(**fields), _on())
+
+        assert answer["fraud"] == "no_evidence", fields
+        # Said out loud rather than silently skipped.
+        assert gaps and "never read" in gaps[0] or "did not answer" in gaps[0]
+
+
+def test_it_only_ever_raises():
+    """A `fraud` the model reached on its own stands, with the kind it gave -- this
+    is a floor under the call, not a replacement for it."""
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "same_photo", "fraud": "fraud", "fraud_kind": "reused_photograph",
+              "fraud_confidence": 0.95}
+    _raise_without_construction(
+        answer, _brief_reading(construction_present=False), _on()
+    )
+
+    assert answer["fraud"] == "fraud"
+    assert answer["fraud_kind"] == "reused_photograph"
+    assert answer["fraud_confidence"] == 0.95
+
+
+def test_an_existing_suspected_keeps_its_kind():
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "close", "fraud": "suspected", "fraud_kind": "wrong_time",
+              "fraud_confidence": 0.7}
+    _raise_without_construction(
+        answer, _brief_reading(construction_present=False), _on()
+    )
+
+    assert answer["fraud"] == "suspected"
+    assert answer["fraud_kind"] == "wrong_time"
+    assert answer["fraud_confidence"] == 0.7
+
+
+def test_the_rule_can_be_switched_off():
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "close", "fraud": "no_evidence", "fraud_confidence": 0.0}
+    assert _raise_without_construction(
+        answer, _brief_reading(construction_present=False), _off()
+    ) == []
+    assert answer["fraud"] == "no_evidence"

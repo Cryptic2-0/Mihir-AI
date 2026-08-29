@@ -27,6 +27,7 @@ import {
   ImageFrame,
   Modal,
   Notice,
+  Pager,
   Section,
   Segmented,
   Select,
@@ -519,31 +520,26 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
         />
 
         <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-          <span className="text-[11px] text-muted-foreground leading-relaxed max-w-[80ch]">
-            Click a row for photos and details. Empty verdict isn't a pass — just means none of the
-            four checks found anything.
+          {/* The "not a pass" half stays however short this gets: an empty
+              verdict column read as a clean bill is the one misreading this
+              screen has to prevent. */}
+          <span className="text-[11px] text-muted-foreground">
+            Click a row for details. An empty verdict is not a pass.
           </span>
-          {total > PAGE && (
-            <div className="flex items-center gap-2 shrink-0">
-              <GhostButton
-                size="sm"
-                onClick={() => narrow({ offset: Math.max(0, offset - PAGE) })}
-                active={offset > 0}
-              >
-                Newer
-              </GhostButton>
-              <span className="text-[11px] text-muted-foreground tabular-nums">
-                {count(offset + 1)}–{count(Math.min(offset + PAGE, total))} of {count(total)}
-              </span>
-              <GhostButton
-                size="sm"
-                onClick={() => narrow({ offset: offset + PAGE < total ? offset + PAGE : offset })}
-                active={offset + PAGE < total}
-              >
-                Older
-              </GhostButton>
-            </div>
-          )}
+          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
+            {total
+              ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
+              : null}
+          </span>
+          {/* Through `narrow`, not straight to a setter: every filter on this
+              screen goes through it so the offset and the filters are written in
+              one update, and paging cannot race a filter change. */}
+          <Pager
+            total={total}
+            limit={PAGE}
+            offset={offset}
+            onOffset={(next) => narrow({ offset: next })}
+          />
         </div>
       </Section>
 

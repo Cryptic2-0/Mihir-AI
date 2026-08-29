@@ -483,6 +483,10 @@ class VisitDatabase:
         # matches everything.
         floor = str(getattr(self.settings, "db_min_date", "") or "").strip()
         self.min_date: Optional[date] = window_date(floor, "DB_MIN_DATE") if floor else None
+        # The only kind of account this service reads. 0 reads every kind. See
+        # `_kind` below, and `ACCOUNT_TYPE_ID` in app/config.py for why it is
+        # enforced at each door rather than once at the top.
+        self.account_kind: int = int(getattr(self.settings, "account_type_id", 0) or 0)
         # link -> the visit, or None for "asked, and there is no row". Insertion
         # ordered, so eviction is oldest-first. See `details_for_urls`.
         self._cache: "OrderedDict[str, Optional[VisitDetail]]" = OrderedDict()
@@ -508,6 +512,45 @@ class VisitDatabase:
             return [], []
         prefix = f"{alias}." if alias else ""
         return [f"{prefix}`{self.order_column}` >= %s"], [self.min_date]
+
+    def _kind(self, alias: str = "") -> Tuple[List[str], List[Any]]:
+        """The clause that keeps every selection to one kind of account.
+
+        `ACCOUNT_TYPE_ID`, 10 being IHB OWNER. Held in one place and added by
+        each read below so a new one cannot forget it -- the same argument
+        `_floor` makes, and for a stronger reason: the floor keeps out old rows,
+        this keeps out photographs the service has decided are not its business,
+        and one forgotten door lets them all back in.
+
+        An `EXISTS` against `dealer_master`, not a JOIN: the master's key is
+        unique so a join could not duplicate rows, but `EXISTS` says what is
+        meant -- narrow these rows, do not fetch anything from over there --
+        and it lets the planner stop at the first match. `dealerhistory.
+        dealer_id` is indexed and `dealer_master.dealer_id` is the primary key,
+        so this is a lookup per candidate row rather than a scan.
+
+        A visit whose account has no `dealer_master` row is excluded. Its kind
+        cannot be established, and the filter would otherwise leak exactly where
+        the data is worst -- see `ACCOUNT_TYPE_ID` in app/config.py.
+        """
+        if self.account_kind <= 0:
+            return [], []
+        # **The outer column MUST be qualified.** `dealer_master` has a
+        # `dealer_id` of its own, so a bare `dealer_id` inside this subquery
+        # resolves to the INNER table's -- the condition becomes
+        # `k.dealer_id = k.dealer_id`, which is true for every row, and the
+        # EXISTS passes the whole table through while looking like a filter.
+        # Measured: it returned all 819,356 visits and every account kind.
+        # Falling back to the table name rather than to "" is what stops that.
+        outer = alias or self.table
+        return (
+            [
+                f"EXISTS (SELECT 1 FROM `{self.master_table}` k "
+                f"WHERE k.`{self.master_dealer_column}` = `{outer}`.`{self.dealer_column}` "
+                f"AND k.`{self.master_account_type_column}` = %s)"
+            ],
+            [self.account_kind],
+        )
 
     def _window(
         self,
@@ -549,6 +592,12 @@ class VisitDatabase:
         if post_user is not None and str(post_user).strip():
             clauses.append(f"`{self.user_column}` = %s")
             params.append(str(post_user).strip())
+
+        # Last, so the cheap equality and range tests narrow the row set before
+        # the per-row lookup into `dealer_master` runs.
+        kind_clauses, kind_params = self._kind()
+        clauses += kind_clauses
+        params += kind_params
 
         return " AND ".join(clauses), params
 
@@ -844,15 +893,17 @@ class VisitDatabase:
         )
         selected = ", ".join(f"`{name}`" for name in columns)
         floor_clauses, floor_params = self._floor()
+        kind_clauses, kind_params = self._kind()
         sql = (
             f"SELECT {selected} FROM `{self.table}` "
             f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
             f"AND CAST(`{self.lat_column}` AS DECIMAL(12,8)) BETWEEN %s AND %s "
             f"AND CAST(`{self.lon_column}` AS DECIMAL(12,8)) BETWEEN %s AND %s"
-            + "".join(f" AND {clause}" for clause in floor_clauses)
+            + "".join(f" AND {clause}" for clause in floor_clauses + kind_clauses)
         )
         params: Tuple[Any, ...] = (
-            float(min_lat), float(max_lat), float(min_lon), float(max_lon), *floor_params,
+            float(min_lat), float(max_lat), float(min_lon), float(max_lon),
+            *floor_params, *kind_params,
         )
         if limit and int(limit) > 0:
             sql += f" ORDER BY `{self.order_column}` DESC LIMIT %s"
@@ -1169,6 +1220,54 @@ class VisitDatabase:
             )
         return profiles
 
+    def dealers_of_kind(self, dealer_ids: Iterable[str], account_type_id: int) -> set:
+        """Which of these accounts are of one kind. Returns the numbers that are.
+
+        The watcher's filter, and it is asked three times per upload -- of the
+        uploads a poll returned, of the neighbours the circle wants to pay to
+        ingest, and of the candidates a verdict would be set against. One
+        `IN (...)` against `dealer_master`'s primary key each time, so it is a
+        lookup and not a scan; `dealer_profiles` would answer the same question
+        by reading seventeen columns for rows that are about to be discarded.
+
+        An id `dealer_master` has no row for is **not** in the answer. That is
+        deliberate: `dealerhistory` holds visits against accounts the master no
+        longer has, and an account whose kind cannot be established is not an
+        account of the wanted kind. The alternative -- letting unknowns through
+        -- would make the filter leak exactly where the data is worst.
+
+        `account_type_id` of 0 or less means no filter was asked for, and every
+        id given comes back, so a caller does not have to branch.
+        """
+        wanted: List[str] = []
+        seen = set()
+        for value in dealer_ids:
+            number = str(value or "").strip()
+            if not number or number in seen:
+                continue
+            seen.add(number)
+            wanted.append(number)
+        if not wanted:
+            return set()
+        try:
+            kind = int(account_type_id)
+        except (TypeError, ValueError):
+            raise VisitDatabaseError(
+                f"An account type is one of the ids `account_type_tbl` lists; "
+                f"got {account_type_id!r}"
+            ) from None
+        if kind <= 0:
+            return set(wanted)
+
+        placeholders = ", ".join(["%s"] * len(wanted))
+        sql = (
+            f"SELECT `{self.master_dealer_column}` FROM `{self.master_table}` "
+            f"WHERE `{self.master_account_type_column}` = %s "
+            f"AND `{self.master_dealer_column}` IN ({placeholders})"
+        )
+        rows = self._select(sql, (kind, *wanted))
+        return {number for number in (_to_text(row[0]) for row in rows) if number}
+
     def dealer_types(self) -> List[DealerType]:
         """What a dealer can *be*, and how many of the master are each.
 
@@ -1200,6 +1299,12 @@ class VisitDatabase:
         for row in self._select(sql, ()):
             title = _to_text(row[1])
             if row[0] is None or not title:
+                continue
+            # Offer nothing this service will not read. A dropdown listing
+            # Mason/Contractor when every search over it comes back empty is
+            # worse than a dropdown of one -- it invites a question the service
+            # has already decided not to answer.
+            if self.account_kind > 0 and int(row[0]) != self.account_kind:
                 continue
             found.append(
                 DealerType(
@@ -1249,6 +1354,17 @@ class VisitDatabase:
                 f"An account type is one of the ids `account_type_tbl` lists; "
                 f"got {account_type_id!r}"
             ) from None
+
+        # A caller asking for another kind is answered with nothing rather than
+        # with that kind's dealers. The route takes an id from the dropdown, and
+        # the dropdown offers one -- but a hand-made request must not be the way
+        # round the rule.
+        if self.account_kind > 0 and wanted != self.account_kind:
+            logger.info(
+                "Refusing to list account type %d; this service reads %d only",
+                wanted, self.account_kind,
+            )
+            return []
 
         clauses = [f"m.`{self.master_account_type_column}` = %s"]
         params: List[Any] = [wanted]
