@@ -45,14 +45,21 @@ def detailed_image(width: int = 400, height: int = 400) -> bytes:
 
 
 # A photograph that passes every rule: legible, construction, no selfie, whole
-# building. Each test below changes exactly one field of it, so the field under
-# test is the only thing that can have caused the verdict.
+# building, the work readable in the frame. Each test below changes exactly one
+# field of it, so the field under test is the only thing that can have caused
+# the verdict.
+#
+# `work_framing` has to be set here rather than left out. `coerce` fills a
+# missing enum with the LAST member, which for this one is `one_detail_only` --
+# the refusing end, deliberately, because that is the safe reading of an answer
+# nobody could parse. Omitted, every test below would be measuring that fallback.
 GOOD = {
     "legibility": "clear",
     "frame_has_content": True,
     "shows_construction": True,
     "selfie_framing": "not_a_selfie",
     "building_framing": "whole_building",
+    "work_framing": "site_view",
     "confidence": 0.9,
     "intake_note": None,
 }
@@ -126,11 +133,117 @@ def test_a_photograph_that_is_not_construction_is_sent_back():
 
 
 @pytest.mark.parametrize("framing", ["top_cut_off", "base_cut_off",
-                                     "top_and_base_cut_off", "close_up_detail",
-                                     "no_building"])
-def test_a_building_not_shown_whole_is_sent_back(framing):
-    reasons = reasons_for(answer(building_framing=framing))
-    assert [r["rule"] for r in reasons] == ["building_incomplete"]
+                                     "top_and_base_cut_off"])
+def test_a_building_cut_by_the_frame_is_sent_back_only_when_that_is_asked_for(framing):
+    """The rule names the three values it refuses, and it is OFF by default.
+
+    It used to test `!= "whole_building"`, which refused five of the six answers
+    -- so a photograph of a site with nothing standing on it yet had no answer
+    that let it through, and an ordinary close-in field shot had none either.
+    """
+    on = get_settings().model_copy(update={"intake_require_whole_building": True})
+    fired = reasons_for(answer(building_framing=framing), on)
+    assert [r["rule"] for r in fired] == ["building_incomplete"]
+    assert verdict_for(answer(building_framing=framing)) == ACCEPT
+
+
+# --- the two defects the framing rule had -------------------------------------
+#
+# Measured on 908 logged checks: 551 refusals carried `building_incomplete`, and
+# every one of them was a legible photograph of construction, not a selfie,
+# tripping no other rule. These tests are those photographs.
+
+
+def test_a_foundation_stage_site_with_no_building_yet_is_accepted():
+    """The reported case, and the one the old rule could not express.
+
+    At excavation and plinth level there is no structure standing, so "complete
+    from where it meets the ground to its highest point" has no answer -- and a
+    site at that stage is exactly the evidence this pipeline exists to read.
+    The photograph that prompted this: footing pits dug in a row, rebar cages
+    standing in them, spoil heaps, a mixer on site, the whole footprint in frame.
+    """
+    assert verdict_for(answer(building_framing="groundworks_no_building_yet",
+                              work_framing="site_view")) == ACCEPT
+
+
+@pytest.mark.parametrize("framing", ["top_cut_off", "base_cut_off",
+                                     "top_and_base_cut_off"])
+def test_an_ordinary_close_in_field_photograph_is_accepted(framing):
+    """493 of the 551 were this: the building running past the edge of the frame.
+
+    A field officer photographing a site usually has nowhere to stand back to.
+    The frame cutting the building is not evidence of a bad photograph, and the
+    work is still readable in it.
+    """
+    assert verdict_for(answer(building_framing=framing,
+                              work_framing="part_of_the_work")) == ACCEPT
+
+
+def test_a_close_up_of_one_detail_is_still_sent_back():
+    """The gate did not simply open. One wall face with nothing around it to say
+    what is being built is still not evidence of a site's progress."""
+    reasons = reasons_for(answer(building_framing="close_up_detail",
+                                 work_framing="one_detail_only"))
+    assert [r["rule"] for r in reasons] == ["close_up_only"]
+
+
+def test_a_close_up_is_told_to_step_back_before_it_is_told_about_the_framing():
+    """When both fire, `primary_reason` is the first rule in the table -- and the
+    useful instruction is the one that fixes both."""
+    on = get_settings().model_copy(update={"intake_require_whole_building": True})
+    reasons = reasons_for(answer(building_framing="top_and_base_cut_off",
+                                 work_framing="one_detail_only"), on)
+    assert [r["rule"] for r in reasons] == ["close_up_only", "building_incomplete"]
+
+
+def test_the_close_up_rule_can_be_switched_off():
+    off = get_settings().model_copy(update={"intake_require_work_in_frame": False})
+    assert verdict_for(answer(work_framing="one_detail_only"), off) == ACCEPT
+
+
+def test_a_photograph_with_no_building_at_all_is_still_caught():
+    """`no_building` lost its own rule when the framing test stopped being
+    `!= whole_building`. This names what catches it instead, so that it is a
+    decision on the record rather than a gap nobody noticed."""
+    detail = reasons_for(answer(building_framing="no_building",
+                                work_framing="one_detail_only"))
+    assert [r["rule"] for r in detail] == ["close_up_only"]
+
+    not_a_site = reasons_for(answer(building_framing="no_building",
+                                    shows_construction=False,
+                                    work_framing="site_view"))
+    assert [r["rule"] for r in not_a_site] == ["not_construction"]
+
+
+def test_an_unparseable_framing_still_falls_back_to_a_refusing_value():
+    """`image_fields._as_enum` returns `allowed[-1]` for a value it cannot parse.
+
+    So the LAST member of each framing enum decides what a garbled answer means,
+    and both of them must be values that refuse. Put a passing value last and
+    every unreadable answer from the model becomes an accept, silently.
+    """
+    from app.core.intake_model import BUILDING_FRAMINGS, WORK_FRAMINGS
+
+    assert BUILDING_FRAMINGS[-1] == "no_building"
+    assert WORK_FRAMINGS[-1] == "one_detail_only"
+    garbled = coerce(answer(building_framing="sort_of_whole"))
+    assert garbled["building_framing"] == "no_building"
+    assert coerce(answer(work_framing="mostly"))["work_framing"] == "one_detail_only"
+
+
+def test_the_prompt_and_the_schema_both_carry_the_new_question():
+    from app.core.intake_model import RESPONSE_SCHEMA, build_prompt
+
+    prompt = build_prompt()
+    assert "work_framing" in prompt
+    assert "groundworks_no_building_yet" in prompt
+    assert "work_framing" in RESPONSE_SCHEMA["required"]
+    framings = RESPONSE_SCHEMA["properties"]["building_framing"]["enum"]
+    assert "groundworks_no_building_yet" in framings
+    assert RESPONSE_SCHEMA["properties"]["work_framing"]["enum"] == [
+        "site_view", "part_of_the_work", "one_detail_only",
+    ]
 
 
 def test_a_blurred_photograph_is_sent_back():
@@ -156,6 +269,7 @@ def test_a_terminal_rule_is_reported_alone():
     reasons = reasons_for(answer(
         legibility="unreadable", shows_construction=False,
         selfie_framing="selfie", building_framing="no_building",
+        work_framing="one_detail_only",
     ))
     assert [r["rule"] for r in reasons] == ["unreadable"]
 
@@ -176,8 +290,12 @@ def test_every_reason_carries_a_message_for_the_person_reshooting():
 
 
 def test_the_whole_building_rule_can_be_switched_off():
-    settings = get_settings().model_copy(update={"intake_require_whole_building": False})
-    assert verdict_for(answer(building_framing="close_up_detail"), settings) == ACCEPT
+    """`top_and_base_cut_off` and not `close_up_detail`: the latter no longer
+    trips this rule at all, so it would pass here for the wrong reason."""
+    on = get_settings().model_copy(update={"intake_require_whole_building": True})
+    assert verdict_for(answer(building_framing="top_and_base_cut_off"), on) == REUPLOAD
+    off = get_settings().model_copy(update={"intake_require_whole_building": False})
+    assert verdict_for(answer(building_framing="top_and_base_cut_off"), off) == ACCEPT
 
 
 def test_the_selfie_rule_can_be_switched_off():
@@ -342,6 +460,7 @@ def test_the_route_accepts_a_good_photograph(client, fake_intake):
     assert body["reupload_required"] is False
     assert body["reasons"] == []
     assert body["answer"]["building_framing"] == "whole_building"
+    assert body["answer"]["work_framing"] == "site_view"
 
 
 def test_the_route_refuses_something_that_is_not_an_image(client, fake_intake):
@@ -357,7 +476,8 @@ def test_the_rules_route_lists_every_refusal(client):
     assert response.status_code == 200
     body = response.json()
     assert [rule["rule"] for rule in body["rules"]] == [
-        "unreadable", "blurred", "not_construction", "selfie", "building_incomplete",
+        "unreadable", "blurred", "not_construction", "selfie",
+        "close_up_only", "building_incomplete",
     ]
     assert body["enabled"] is True
 

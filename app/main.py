@@ -226,9 +226,61 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=502, content={"detail": str(exc)})
 
     @app.get("/health", tags=["Health"])
-    async def health_check():
-        """Health check endpoint."""
-        return {"status": "healthy", "service": "image-embedding-api"}
+    async def health_check(deep: bool = False):
+        """Is the service up, and -- with `deep` -- can it reach its databases.
+
+        Shallow by default and deliberately: this is what a load balancer polls,
+        and a check that opened two database connections every few seconds would
+        be the heaviest thing running against them.
+
+        `deep=true` is what a screen asks before deciding *why* it is empty. An
+        empty worklist has three quite different causes -- nothing has been
+        filed, the record database is unreachable, or the CRM's is -- and from
+        the browser they are the same blank table. Each probe is one round trip
+        and each failure is reported rather than raised: the point is to say
+        which half is down, so a 500 here would defeat it.
+        """
+        status = {"status": "healthy", "service": "image-embedding-api"}
+        if not deep:
+            return status
+
+        settings = get_settings()
+        databases = {}
+
+        # Ours: the logs, the verdicts, the vectors.
+        if not settings.record_db_host:
+            databases["record"] = {"state": "not_configured",
+                                   "detail": "RECORD_DB_HOST is not set, so nothing is kept."}
+        else:
+            try:
+                from app.core.record_db import get_record_db
+
+                await run_in_threadpool(get_record_db().scalar, "SELECT 1")
+                databases["record"] = {"state": "up"}
+            except Exception as exc:  # noqa: BLE001 -- a probe reports, never raises
+                databases["record"] = {"state": "down", "detail": str(exc)[:300]}
+
+        # Theirs: the CRM's visit table, which this service only reads.
+        if not settings.db_host:
+            databases["visit"] = {"state": "not_configured",
+                                  "detail": "DB_HOST is not set, so there is no visit table."}
+        else:
+            try:
+                from app.core.visit_db import get_visit_db
+
+                await run_in_threadpool(get_visit_db().latest_dh_id)
+                databases["visit"] = {"state": "up"}
+            except Exception as exc:  # noqa: BLE001
+                databases["visit"] = {"state": "down", "detail": str(exc)[:300]}
+
+        status["databases"] = databases
+        # `degraded`, not `unhealthy`: with a database down the service still
+        # answers, still checks a photograph and still reports a verdict -- it
+        # keeps no record of having done so. Reporting that as dead would take a
+        # working front door out of a load balancer.
+        if any(one["state"] == "down" for one in databases.values()):
+            status["status"] = "degraded"
+        return status
 
     return app
 

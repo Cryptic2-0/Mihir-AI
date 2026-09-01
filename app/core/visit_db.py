@@ -258,14 +258,18 @@ class VisitDetail:
     dealer_id: Optional[str] = None
     post_user: Optional[str] = None
     location: Optional[str] = None
-    # --- filled in only by `site_visits` ------------------------------------
+    # --- filled in only by the queries that ask for them ---------------------
     #
-    # The four below are read by the progress reader and by nothing else, and
-    # they default to None so every existing construction of this class -- the
-    # match path, the area search, every test fixture -- is unchanged. A None
-    # here means "this row was read by a query that did not ask for the
-    # column", which is why `selfie_status` is not defaulted to 0: 0 is a real
-    # value of that column and means Pending.
+    # They default to None so every existing construction of this class -- the
+    # area search, every test fixture -- is unchanged. A None here means "this
+    # row was read by a query that did not ask for the column", which is why
+    # `selfie_status` is not defaulted to 0: 0 is a real value of that column
+    # and means Pending.
+    #
+    # `dh_id` is filled by BOTH `site_visits` and `details_for_urls`: the
+    # progress reader needs it to tell two visits filed on one date apart, and
+    # the intake record keeps it as the link back to the CRM row. The other
+    # three are read by the progress reader and by nothing else.
     dh_id: Optional[int] = None
     visit_call: Optional[str] = None
     selfie_status: Optional[int] = None
@@ -765,6 +769,16 @@ class VisitDatabase:
             self.dealer_column,
             self.user_column,
             self.location_column,
+            # The row's own key. Selected here and not only by `site_visits`
+            # because the intake record keeps it as the link back to the CRM
+            # row, and `_visit_identity` reads it off exactly this lookup --
+            # left out, that read is a `getattr` on a field this query never
+            # filled, so it was silently None on every check.
+            #
+            # A literal rather than a configured identifier, like the one in
+            # `site_visits`: `dh_id` is the primary key of `dealerhistory` and
+            # is not one of the columns the deployment gets to rename.
+            "dh_id",
         )
         selected = ", ".join(f"`{name}`" for name in columns)
         placeholders = ", ".join(["%s"] * len(wanted))
@@ -788,6 +802,7 @@ class VisitDatabase:
                 dealer_id=_to_text(row[5]),
                 post_user=_to_text(row[6]),
                 location=_to_text(row[7]),
+                dh_id=_to_int(row[8]),
             )
             # The same link can appear on more than one visit row. Whichever has
             # a fix wins, because a distance is the thing being asked for and a
@@ -1267,6 +1282,93 @@ class VisitDatabase:
         )
         rows = self._select(sql, (kind, *wanted))
         return {number for number in (_to_text(row[0]) for row in rows) if number}
+
+    def dealers_matching(self, query: str, limit: int = 500) -> List[DealerOption]:
+        """Accounts a search box's text refers to, by NUMBER or by NAME.
+
+        **Which one is decided by the text, not by matching both.** All digits is
+        a number and is matched as a prefix; anything else is a name and is
+        matched anywhere inside it. `dealers_of_type` learned this the hard way
+        and says so in its own docstring: a box that tried both returned, for
+        "33", dealers whose number does not contain 33 at all -- because the
+        digits turned up in somebody's name or code. One field, one meaning.
+
+        A name search is an unindexed scan of 566,934 master rows, which is why
+        `limit` is here and is low: it bounds the `IN (...)` the caller builds
+        from this, and a name typed as one letter should not return a quarter of
+        the table.
+
+        Narrowed to `ACCOUNT_TYPE_ID` like every other read here, so a search
+        cannot reach an account the rest of the service will not look at.
+        """
+        text = str(query or "").strip()
+        if not text:
+            return []
+
+        # `%` and `_` are escaped, so a search for "50%" is those three
+        # characters rather than everything.
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        if text.isdigit():
+            clause = f"CAST(m.`{self.master_dealer_column}` AS CHAR) LIKE %s"
+            pattern = f"{escaped}%"
+        else:
+            clause = f"m.`{self.master_name_column}` LIKE %s"
+            pattern = f"%{escaped}%"
+
+        clauses = [clause]
+        params: List[Any] = [pattern]
+        if self.account_kind > 0:
+            clauses.append(f"m.`{self.master_account_type_column}` = %s")
+            params.append(self.account_kind)
+
+        sql = (
+            f"SELECT m.`{self.master_dealer_column}`, m.`{self.master_name_column}`, "
+            f"m.`{self.master_code_column}` FROM `{self.master_table}` m "
+            f"WHERE {' AND '.join(clauses)} "
+            f"ORDER BY m.`{self.master_dealer_column}` DESC LIMIT %s"
+        )
+        params.append(max(1, int(limit)))
+
+        found: List[DealerOption] = []
+        for row in self._select(sql, tuple(params)):
+            number = _to_text(row[0])
+            if number:
+                found.append(
+                    DealerOption(dealer_id=number, dealer_name=_to_text(row[1]),
+                                 dealer_code=_to_text(row[2]))
+                )
+        return found
+
+    def dealer_names(self, dealer_ids: Iterable[str]) -> Dict[str, str]:
+        """Just the names, keyed by number. One indexed lookup for a whole page.
+
+        `dealer_profiles` answers the same question by reading seventeen columns
+        and building a dataclass; a screen printing "233107804 · SAI TRADERS"
+        wants one string per row.
+        """
+        wanted: List[str] = []
+        seen = set()
+        for value in dealer_ids:
+            number = str(value or "").strip()
+            if not number or number in seen:
+                continue
+            seen.add(number)
+            wanted.append(number)
+        if not wanted:
+            return {}
+        placeholders = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT `{self.master_dealer_column}`, `{self.master_name_column}` "
+            f"FROM `{self.master_table}` "
+            f"WHERE `{self.master_dealer_column}` IN ({placeholders})",
+            tuple(wanted),
+        )
+        names: Dict[str, str] = {}
+        for row in rows:
+            number, name = _to_text(row[0]), _to_text(row[1])
+            if number and name:
+                names[number] = name
+        return names
 
     def dealer_types(self) -> List[DealerType]:
         """What a dealer can *be*, and how many of the master are each.

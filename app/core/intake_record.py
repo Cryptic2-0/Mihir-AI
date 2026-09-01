@@ -70,6 +70,13 @@ INTAKE_COLUMNS = [
     "dh_id",
     "dealer_id",
     "post_user",
+    # When the field user actually logged the visit, off `dealerhistory`. NOT
+    # `checked_at`, which is when this service looked at the photograph -- a
+    # backfilled row was checked months after it was uploaded, and a screen that
+    # showed only the second would date every one of them to the day the batch
+    # ran. Kept as the text the CRM stores it as, like `visit_date` everywhere
+    # else in this codebase.
+    "visit_date",
     # --- the verdict ---------------------------------------------------------
     "status",
     "verdict",
@@ -83,6 +90,12 @@ INTAKE_COLUMNS = [
     "shows_construction",
     "selfie_framing",
     "building_framing",
+    # How much of the WORK is in frame, asked separately from whether any
+    # building is whole. A site at foundation level has no building to frame at
+    # all, and a field photograph of one that does is usually taken close in --
+    # so `building_framing` alone could not tell a photograph of the whole job
+    # from a photograph of one brick, and refused both.
+    "work_framing",
     "confidence",
     "intake_note",
     # --- what the free local look measured, on passes too --------------------
@@ -123,6 +136,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   dh_id                   BIGINT           NULL,
   dealer_id               TEXT             NOT NULL DEFAULT '',
   post_user               TEXT             NOT NULL DEFAULT '',
+  visit_date              TEXT             NOT NULL DEFAULT '',
   status                  TEXT             NOT NULL DEFAULT '',
   verdict                 TEXT             NOT NULL DEFAULT '',
   reupload_required       SMALLINT         NULL,
@@ -134,6 +148,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   shows_construction      SMALLINT         NULL,
   selfie_framing          TEXT             NOT NULL DEFAULT '',
   building_framing        TEXT             NOT NULL DEFAULT '',
+  work_framing            TEXT             NOT NULL DEFAULT '',
   confidence              DOUBLE PRECISION NULL,
   intake_note             TEXT             NOT NULL DEFAULT '',
   quality_status          TEXT             NOT NULL DEFAULT '',
@@ -244,7 +259,7 @@ _FLOAT_COLUMNS = (
 )
 _ENUM_COLUMNS = (
     "verdict", "status", "stage", "primary_reason", "legibility", "selfie_framing",
-    "building_framing", "quality_status", "intake_model",
+    "building_framing", "work_framing", "quality_status", "intake_model",
 )
 
 
@@ -302,6 +317,7 @@ def to_row(result, *, image_id: str = "", source_url: str = "",
         "dh_id": _as_int(identity.get("dh_id")),
         "dealer_id": _text(identity.get("dealer_id"), 64),
         "post_user": _text(identity.get("post_user"), 64),
+        "visit_date": _text(identity.get("visit_date"), 32),
         "status": _text(result.status, 32),
         "verdict": _text(result.verdict, 32),
         "reupload_required": _as_smallint(result.reupload_required),
@@ -318,6 +334,7 @@ def to_row(result, *, image_id: str = "", source_url: str = "",
         if "shows_construction" in fields else None,
         "selfie_framing": _text(fields.get("selfie_framing"), 32),
         "building_framing": _text(fields.get("building_framing"), 32),
+        "work_framing": _text(fields.get("work_framing"), 32),
         "confidence": _as_number(fields.get("confidence")),
         "intake_note": _text(fields.get("intake_note"), 200),
         "quality_status": _text(quality.get("quality_status"), 32),
@@ -351,7 +368,53 @@ class IntakeRecordStore:
         if self._db is None:
             self._db = get_record_db()
         self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
+        self._ensure_columns(self._db)
         return self._db
+
+    # Columns added to this table after it first shipped, oldest first. A new
+    # one goes on the end rather than into `CREATE_TABLE_SQL` alone, because a
+    # deployment that already has the table never re-runs the CREATE.
+    _ADDED_COLUMNS = (
+        ("visit_date", "TEXT NOT NULL DEFAULT ''"),
+        ("work_framing", "TEXT NOT NULL DEFAULT ''"),
+    )
+
+    @staticmethod
+    def _ensure_columns(db) -> None:
+        """Add the later columns to a table that predates them.
+
+        `ensure_table` only creates a table that is missing; it does not reshape
+        one already there. One pass per process, each probe a `LIMIT 0` -- the
+        same shape `intake_photo._ensure_columns` uses.
+
+        **A failure here is quiet and the consequence is not.** If the ALTER
+        cannot run -- the login is not a member of the owning role, which is the
+        `uzi_app` / `uzi_image_ana` split -- this logs a warning and carries on,
+        and then every INSERT fails on the unknown column and is swallowed by
+        `put()`. The log simply stops recording. After deploying a new column,
+        check it is really on the table before trusting what the table says.
+        """
+        if getattr(db, "_intake_columns_ensured", False):
+            return
+        from app.core.record_db import RecordDatabaseError
+
+        try:
+            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            # No table yet. Not memoised: `ensure_table` creates it with every
+            # column and a later caller must find them.
+            return
+        for column, kind in IntakeRecordStore._ADDED_COLUMNS:
+            try:
+                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
+            except RecordDatabaseError:
+                try:
+                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {kind}")
+                    logger.info("Added %s.%s to an older table", TABLE, column)
+                except RecordDatabaseError as exc:
+                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
+        # Set only after the whole loop: a run that died halfway must probe again.
+        db._intake_columns_ensured = True
 
     # --- writing --------------------------------------------------------------
 
@@ -420,6 +483,7 @@ class IntakeRecordStore:
         reason: Optional[str] = None,
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -439,9 +503,19 @@ class IntakeRecordStore:
         if reason:
             clauses.append("primary_reason = %s")
             params.append(str(reason).strip())
-        if dealer_id:
-            clauses.append("dealer_id = %s")
-            params.append(str(dealer_id).strip())
+        if dealer_ids is not None:
+            # See `comparison_record._where`: a name search resolves against the
+            # CRM's master and arrives here as a set of numbers. An empty set
+            # means the name matched nothing and must narrow to nothing.
+            ids = [str(one).strip() for one in dealer_ids if str(one or "").strip()]
+            if not ids:
+                clauses.append("1 = 0")
+            else:
+                clauses.append("dealer_id = ANY(%s)")
+                params.append(ids)
+        elif dealer_id:
+            clauses.append("dealer_id LIKE %s")
+            params.append(str(dealer_id).strip().replace("%", "") + "%")
         if since:
             clauses.append("checked_at >= %s")
             params.append(str(since).strip())
@@ -457,6 +531,7 @@ class IntakeRecordStore:
         reason: Optional[str] = None,
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -464,7 +539,7 @@ class IntakeRecordStore:
         one that just came back. `intake_id` breaks the tie so two checks in one
         second still come back in the order they happened.
         """
-        where, params = self._where(verdict, status, reason, dealer_id, since)
+        where, params = self._where(verdict, status, reason, dealer_id, since, dealer_ids)
         sql = (
             f"SELECT * FROM {TABLE} {where} "
             f"ORDER BY checked_at IS NULL, checked_at DESC, intake_id DESC"
@@ -484,10 +559,41 @@ class IntakeRecordStore:
         reason: Optional[str] = None,
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
     ) -> int:
         """How many rows the same filter matches, for the pager."""
-        where, params = self._where(verdict, status, reason, dealer_id, since)
+        where, params = self._where(verdict, status, reason, dealer_id, since, dealer_ids)
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
+
+    def dealer_ids(self) -> List[str]:
+        """Every dealer number that appears on a check, once each.
+
+        The universe a state filter can narrow: the states worth offering are the
+        ones these accounts are in. Distinct rather than one per row, because the
+        CRM lookup that follows is keyed by account and asking about the same
+        account four hundred times would be four hundred times the `IN (...)`.
+        """
+        rows = self.db.select(
+            f"SELECT DISTINCT dealer_id FROM {TABLE} "
+            f"WHERE dealer_id IS NOT NULL AND TRIM(dealer_id) <> ''"
+        )
+        return [str(row["dealer_id"]).strip() for row in rows]
+
+    def recent_dealers(self, limit: int = 10) -> List[str]:
+        """The dealers checked most recently, newest first, once each.
+
+        What the search box offers before anything is typed. Grouped by account
+        and ordered by each one's own newest check, so ten slots are ten
+        accounts -- a screen where one dealer filed forty photographs in a
+        morning would otherwise fill the whole list with that dealer.
+        """
+        rows = self.db.select(
+            f"SELECT dealer_id, MAX(checked_at) AS newest FROM {TABLE} "
+            f"WHERE dealer_id IS NOT NULL AND TRIM(dealer_id) <> '' "
+            f"GROUP BY dealer_id ORDER BY newest DESC NULLS LAST LIMIT %s",
+            [int(limit)],
+        )
+        return [str(row["dealer_id"]).strip() for row in rows]
 
     def verdict_mix(self, since: Optional[str] = None) -> List[Dict[str, Any]]:
         """How many checks reached each verdict, commonest first.

@@ -12,7 +12,7 @@ import pytest
 
 from app.core.comparison_record import COMPARISON_COLUMNS, comparison_id
 from app.core.image_fields import MODEL_FIELDS
-from app.core.visit_db import VisitDetail
+from app.core.visit_db import DealerOption, VisitDetail
 
 LEFT = "https://example.invalid/left.png"
 RIGHT = "https://example.invalid/right.png"
@@ -41,6 +41,30 @@ class FakeVisitDb:
 
     def details_for_urls(self, urls):
         return {url: self._details[url] for url in urls if url in self._details}
+
+    # The dealer box resolves anything that is not all digits as a NAME, against
+    # the CRM's master -- see `app.core.dealer_search.resolve`. The ids in this
+    # file are "D1"/"D2", which are not digits, so every dealer filter here takes
+    # that path and needs a master to ask. Matched the way the real one does:
+    # case-insensitively, anywhere inside the text.
+    def dealers_matching(self, query, limit=500):
+        text = str(query or "").strip().lower()
+        found = {
+            detail.dealer_id
+            for detail in self._details.values()
+            if detail.dealer_id and text in detail.dealer_id.lower()
+        }
+        return [DealerOption(dealer_id=one, dealer_name=one) for one in sorted(found)][:limit]
+
+    def dealer_names(self, dealer_ids):
+        return {}
+
+    # The list route asks this for the registered address and the state mix.
+    # Answering with an empty map rather than leaving it off: absent, it raises
+    # inside `dealer_search`, which is caught and logged, and every test in this
+    # file would print a warning about a failure that is really just a fake.
+    def dealer_profiles(self, dealer_ids):
+        return {}
 
 
 def visit(url, day="2026-08-01", lat=22.5726, lon=88.3639, dealer="D1", user="U1"):
@@ -1042,6 +1066,31 @@ def test_the_reason_and_the_dealer_and_together(client, judging):
     assert client.get(
         "/api/v1/compare", params={"dealer_id": "D9", "flag": "too_similar"}
     ).json()["total"] == 0
+
+
+def test_the_reason_counters_are_narrowed_by_the_dealer_too(client, judging):
+    """They do not move with `flagged` or `flag` -- but the dealer is not one of
+    those, and `flagged_total` beside them IS narrowed by it.
+
+    `dealer_search.resolve` answers a NAME with a list of numbers and leaves the
+    number unset, and the state filter narrows to a list too, clearing the number
+    as it intersects. So a `flag_mix` that took only the number counted the whole
+    table under every name and every state while the total beside it counted the
+    dealer's own rows -- and a reason could be reported as raised by more rows
+    than the filter admitted existed.
+    """
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    save(client)  # dealer D1, and flagged
+
+    mine = client.get("/api/v1/compare", params={"dealer_id": "D1"}).json()
+    assert mine["flagged_total"] == 1
+    assert sum(one["rows"] for one in mine["flag_mix"]) >= 1
+
+    # D9 is nobody. The filter admits no rows at all, so no reason may claim one.
+    nobody = client.get("/api/v1/compare", params={"dealer_id": "D9"}).json()
+    assert nobody["total"] == 0
+    assert nobody["flagged_total"] == 0
+    assert all(one["rows"] == 0 for one in nobody["flag_mix"])
 
 
 def test_the_counters_do_not_move_with_the_reason_filter(client, judging):

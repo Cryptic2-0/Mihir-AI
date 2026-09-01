@@ -313,8 +313,20 @@ def test_the_limit_still_counts_rows_after_the_window():
 
 
 def _visit_row(url, lat, lon, dealer="D1"):
-    """One row in the eight-column order both new reads select."""
+    """One row in the eight-column order the area reads select."""
     return (url, "2026-08-01", "2026-08-01 10:00:00", lat, lon, dealer, "U1", "Kolkata")
+
+
+def _linked_visit_row(url, lat, lon, dealer="D1", dh_id=1):
+    """The same eight, plus the row's own key.
+
+    `details_for_urls` selects one column more than the area reads do: the
+    intake record keeps `dh_id` as its link back to the CRM row, so the lookup
+    that resolves a link has to bring it back. A fixture is per-query and not
+    per-table for exactly this reason -- a row wider than its own SELECT would
+    let a missing column pass.
+    """
+    return _visit_row(url, lat, lon, dealer) + (dh_id,)
 
 
 def test_fixes_for_dealer_filters_on_the_dealer_column_by_parameter():
@@ -447,7 +459,7 @@ def test_the_floor_bounds_the_bounding_box():
 def test_the_floor_does_not_touch_a_lookup_by_link():
     """`details_for_urls` reads the visit behind links already chosen. Filtering
     it would strip the date and distance off a match rather than narrow it."""
-    db, statements, _ = floored([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db, statements, _ = floored([_linked_visit_row("https://x/a.png", "22.5", "88.3")])
     db.details_for_urls(["https://x/a.png"])
 
     sql, params = statements[0]

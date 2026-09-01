@@ -374,8 +374,20 @@ class EmbeddingService:
         true and the first half was simply not passed down, which left every row
         written by this path with no way back to its photograph.
 
-        `dealer_id` and `post_user` stay empty and should: ingestion genuinely
-        does not know who filed the visit, and inventing one is worse than a null.
+        **The dealer comes from the CRM, by the link.** Ingestion is not told who
+        filed the visit -- but the link it already has IS the join: the visit
+        table is keyed on `selfieimage_s3`, so the dealer, the visit id and the
+        field user can all be read back from it rather than invented. That
+        lookup is `details_for_urls`, which batches and caches per process,
+        misses included; the watcher and the area fill have almost always
+        resolved the same link moments earlier, so this is normally free. On a
+        genuine miss it is one unindexed scan, paid once for that link and never
+        again -- see `VisitDatabase.details_for_urls`.
+
+        A caller that already knows the identity passes it on the metadata and is
+        believed without asking; nothing here overwrites what it was told. With
+        no link and no identity the three fields stay empty, which remains the
+        honest answer -- inventing one would be worse than a null.
 
         Never fatal, and never the caller's problem: an ingest that fell over
         because a log was unreachable would be a worse failure than a missing row.
@@ -386,6 +398,7 @@ class EmbeddingService:
         image_id = content_id(image_bytes)
         try:
             row = to_intake_row(result, image_id=image_id, source_url=link,
+                                identity=self._visit_identity(metadata, link),
                                 settings=self.settings)
             key = get_intake_record_store().put(row)
         except Exception as exc:  # noqa: BLE001 -- a log must not fail an ingest
@@ -406,6 +419,57 @@ class EmbeddingService:
                 )
             except Exception as exc:  # noqa: BLE001 -- a picture must not fail an ingest
                 logger.warning("Could not store the intake photograph: %s", exc)
+
+    def _visit_identity(self, metadata: Optional[Dict[str, Any]], link: str) -> Dict[str, Any]:
+        """Who filed the photograph: what the caller said, else what the link says.
+
+        The caller wins where it answered. A watcher run holds the `VisitDetail`
+        it is working from and can say so outright, and re-deriving that from the
+        database would be slower and no more true.
+
+        Never raises and never blocks the check: a gate that failed because the
+        CRM was unreachable would refuse photographs for a reason that has
+        nothing to do with them.
+        """
+        meta = metadata or {}
+        given = meta.get("identity") or {}
+
+        # Two shapes, because two callers grew them separately: the routes pass a
+        # nested `identity={...}`, and `area_embed._embed_one` puts `dealer_id`
+        # flat on the metadata beside `source_url`. The nested one wins where
+        # both answer. Reading only the first is what left every photograph
+        # embedded for a circle -- and every decoy -- with a blank dealer on the
+        # Turned away screen, findable by nothing.
+        def _pick(name):
+            for value in (given.get(name), meta.get(name)):
+                if str(value or "").strip():
+                    return value
+            return None
+
+        known = {
+            "dh_id": _pick("dh_id"),
+            "dealer_id": _pick("dealer_id"),
+            "post_user": _pick("post_user"),
+            "visit_date": _pick("visit_date"),
+        }
+        if any(known.values()) or not link:
+            return known
+
+        try:
+            from app.core.visit_db import get_visit_db
+
+            found = get_visit_db().details_for_urls([link]).get(link)
+        except Exception as exc:  # noqa: BLE001 -- the CRM must not fail a check
+            logger.debug("Could not read the visit behind %s: %s", link, exc)
+            return known
+        if found is None:
+            return known
+        return {
+            "dh_id": getattr(found, "dh_id", None),
+            "dealer_id": getattr(found, "dealer_id", None),
+            "post_user": getattr(found, "post_user", None),
+            "visit_date": getattr(found, "visit_date", None),
+        }
 
     def _refused(self, image_id: str, intake, usage: Usage) -> EmbedResult:
         """The third outcome: the photograph was not allowed into the corpus.

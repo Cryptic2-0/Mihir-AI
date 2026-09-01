@@ -35,7 +35,7 @@ owns the upload, and none of it is in this service yet. What exists is the
 question answered and the answer in a shape that flow can be built on.
 """
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
@@ -47,6 +47,13 @@ from app.core.intake_gate import IntakeResult, check_intake
 from app.core.intake_model import rule_catalogue
 from app.core.intake_record import get_intake_record_store, to_row
 from app.core.intake_photo import get_intake_photo_store
+from app.core.dealer_search import (
+    dealers_in_states,
+    names_for,
+    places_for,
+    resolve as resolve_dealer,
+    states_present,
+)
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.models.schemas import (
@@ -249,7 +256,19 @@ async def list_checks(
         description="The rule that carried the refusal, by its stable name. "
                     "`GET /intake/rules` lists them.",
     ),
-    dealer_id: Optional[str] = Query(default=None),
+    dealer_id: Optional[str] = Query(
+        default=None,
+        description="A dealer NUMBER or a dealer NAME. Digits are matched as a prefix on the "
+                    "number; anything else is resolved against `dealer_master` and filtered by "
+                    "the numbers it returns. Never both at once -- see app/core/dealer_search.py.",
+    ),
+    state: Optional[List[int]] = Query(
+        default=None,
+        description="One or more `dealer_master.state_id` values -- repeat the parameter to "
+                    "give several, and a check matches if its dealer is in ANY of them. The "
+                    "states worth offering, with a count each, come back as `state_mix` on "
+                    "this same response. ANDs with `dealer_id`.",
+    ),
     since: Optional[str] = Query(default=None, description="Checked at or after this timestamp"),
 ):
     """Every photograph the front door looked at, and what it decided.
@@ -273,25 +292,53 @@ async def list_checks(
     if not record_db_enabled(settings):
         return IntakeChecksResponse(
             limit=limit, offset=offset, verdict=verdict, status=status_filter,
-            reason=reason, dealer_id=dealer_id, since=since,
+            reason=reason, dealer_id=dealer_id, since=since, state=state or None,
             enabled=bool(settings.intake_enabled), saving=False,
             message="RECORD_DB_HOST is not set, so no intake check is kept.",
         )
     if not settings.intake_log_enabled:
         return IntakeChecksResponse(
             limit=limit, offset=offset, verdict=verdict, status=status_filter,
-            reason=reason, dealer_id=dealer_id, since=since,
+            reason=reason, dealer_id=dealer_id, since=since, state=state or None,
             enabled=bool(settings.intake_enabled), saving=False,
             message="INTAKE_LOG_ENABLED is off, so no intake check is kept.",
         )
 
     try:
         store = get_intake_record_store()
+        number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+
+        # The states on offer, read off the accounts that actually appear on a
+        # check rather than off all 566,934 in the master.
+        checked_dealers = await run_in_threadpool(store.dealer_ids)
+        state_mix = await run_in_threadpool(states_present, checked_dealers)
+
+        # What the dealer box offers before anything is typed, with names: a list
+        # of bare account numbers is not something anybody can choose from.
+        latest = await run_in_threadpool(store.recent_dealers, 10)
+        latest_names = await run_in_threadpool(names_for, [{"dealer_id": one} for one in latest])
+        recent_dealers = [
+            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
+        ]
+
+        # A state narrows to a set of numbers exactly as a name does, so the two
+        # INTERSECT. Asking for a dealer AND a state they are not in is correctly
+        # empty; without this it would silently answer only one of the two.
+        if state:
+            in_states = await run_in_threadpool(dealers_in_states, checked_dealers, state)
+            if ids is not None:
+                ids = sorted(set(ids) & set(in_states))
+            elif number:
+                ids = sorted(one for one in in_states if one.startswith(number))
+                number = None
+            else:
+                ids = in_states
+
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, status_filter, reason, dealer_id, since
+            store.all, limit, offset, verdict, status_filter, reason, number, since, ids
         )
         total = await run_in_threadpool(
-            store.matching, verdict, status_filter, reason, dealer_id, since
+            store.matching, verdict, status_filter, reason, number, since, ids
         )
         verdicts = await run_in_threadpool(store.verdict_mix, since)
         reasons = await run_in_threadpool(store.reason_mix, since)
@@ -300,22 +347,30 @@ async def list_checks(
         with_photo = await run_in_threadpool(
             get_intake_photo_store().have, [row["intake_id"] for row in rows]
         )
+        names = await run_in_threadpool(names_for, rows)
+        places = await run_in_threadpool(places_for, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
     return IntakeChecksResponse(
         checks=[
-            IntakeCheck(**row, has_photo=row["intake_id"] in with_photo) for row in rows
+            IntakeCheck(**row, has_photo=row["intake_id"] in with_photo,
+                        dealer_name=names.get(row.get("dealer_id") or ""),
+                        dealer_place=places.get(row.get("dealer_id") or ""))
+            for row in rows
         ],
         total=total,
         verdict_mix=verdicts,
         reason_mix=reasons,
+        state_mix=state_mix,
+        recent_dealers=recent_dealers,
         limit=limit,
         offset=offset,
         verdict=verdict,
         status=status_filter,
         reason=reason,
         dealer_id=dealer_id,
+        state=state or None,
         since=since,
         enabled=bool(settings.intake_enabled),
         saving=True,

@@ -84,6 +84,16 @@ function query(params) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params || {})) {
     if (value === undefined || value === null || value === "") continue;
+    // An array is a repeated parameter — `state=5&state=3` — which is what
+    // FastAPI reads a `List[int]` from. `String([5, 3])` would send `state=5,3`,
+    // one value that parses as neither number and quietly matches nothing.
+    if (Array.isArray(value)) {
+      for (const one of value) {
+        if (one === undefined || one === null || one === "") continue;
+        search.append(key, String(one));
+      }
+      continue;
+    }
     search.append(key, String(value));
   }
   const text = search.toString();
@@ -91,6 +101,26 @@ function query(params) {
 }
 
 // --- what the header's connection pill asks -----------------------------------
+
+/**
+ * Is the service up, and can it reach its databases.
+ *
+ * `deep` opens one connection to each and reports which is down. Ask for it when
+ * deciding WHY a screen is empty — nothing filed, our database unreachable, or
+ * the CRM's — because from the browser all three are the same blank table. The
+ * shallow form is what a load balancer polls and touches no database at all.
+ *
+ * `status` is `degraded`, not `unhealthy`, when a database is down: the service
+ * still answers and still reaches a verdict, it simply keeps no record of it.
+ */
+export function getHealth(base, { deep = false } = {}, signal) {
+  // `/health` sits at the root, not under /api/v1 — the one route in this file
+  // that does, because it is what a load balancer polls.
+  return send(`${normaliseBase(base)}/health${deep ? "?deep=true" : ""}`, {
+    method: "GET",
+    signal,
+  });
+}
 
 export function getStats(base, signal) {
   return send(v1(base, "/stats"), { method: "GET", signal });

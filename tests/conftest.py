@@ -409,6 +409,19 @@ class _NoVisits:
     def details_for_urls(self, urls):
         return {}
 
+    # What `app.core.dealer_search` asks for. Every worklist route now resolves
+    # its dealers' names, addresses and states through that module, so a stub
+    # missing these lets the real remote MySQL back in through a door the
+    # `main_api` patch does not cover -- see `no_live_clients`.
+    def dealer_profiles(self, dealer_ids):
+        return {}
+
+    def dealer_names(self, dealer_ids):
+        return {}
+
+    def dealers_matching(self, query, limit=500):
+        return []
+
 
 @pytest.fixture(autouse=True)
 def no_live_clients(monkeypatch):
@@ -436,6 +449,15 @@ def no_live_clients(monkeypatch):
     monkeypatch.setattr("app.services.embedding_service.get_url_record_store", blocked)
     monkeypatch.setattr("app.services.embedding_service.get_match_record_store", blocked)
     monkeypatch.setattr("app.api.v1.main_api.get_visit_db", lambda: _NoVisits())
+    # The SAME hazard through the other door. `app.core.dealer_search` imports
+    # `get_visit_db` from `app.core.visit_db` at call time, so patching the
+    # `main_api` name above does not cover it -- and every worklist route calls
+    # into that module now, for the dealer names, the registered addresses and
+    # the state mix. Unpatched, each of those opens a real connection to the
+    # remote MySQL, whose failure `dealer_search` then swallows by design: the
+    # test passes, slowly, over the corporate network. A test that wants the
+    # lookups installs its own fake, as `tests/test_comparison_api.py` does.
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: _NoVisits())
     # The intake log resolves its own store, and the endpoint swallows a failed
     # write on purpose -- so without this a route test would write a row into
     # whatever RECORD_DB_NAME points at, silently, and still pass. That is the

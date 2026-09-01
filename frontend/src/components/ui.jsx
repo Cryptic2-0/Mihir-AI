@@ -287,6 +287,281 @@ const BTN_SIZES = {
   lg: "h-10 px-4 text-sm",
 };
 
+/**
+ * Several of a named list at once, as a button that opens a panel of tickboxes.
+ *
+ * A `<select multiple>` would be the platform control, and it is the wrong one:
+ * it draws a permanently-open scrolling box that takes as much room as its
+ * longest six options, and choosing two non-adjacent entries needs a modifier
+ * key most people do not know is there. This is a button that says what is
+ * chosen and a panel that opens under it.
+ *
+ * Closed state says the SELECTION, not the field's name: "Bihar, Odisha" and
+ * "3 states" are both answers to "what am I looking at", and a control reading
+ * "State ▾" makes you open it to find out whether it is doing anything.
+ *
+ * @param options  `[{ value, label, note }]` — `note` is drawn dim beside the
+ *   label, for a count.
+ * @param value    Array of chosen values. Empty means no filter, which is why
+ *   the empty label is "All states" rather than "None".
+ */
+export function MultiSelect({
+  options,
+  value = [],
+  onChange,
+  empty = "All",
+  word = "chosen",
+  className = "",
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  // Close on a click anywhere else, and on Escape. Both, because a panel that
+  // only closes by pressing its own button is one people leave open over the
+  // thing they were reading.
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (event) => {
+      if (boxRef.current && !boxRef.current.contains(event.target)) setOpen(false);
+    };
+    const key = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
+  const chosen = options.filter((one) => value.includes(one.value));
+  const label =
+    chosen.length === 0
+      ? empty
+      : chosen.length <= 2
+        ? chosen.map((one) => one.label).join(", ")
+        : `${chosen.length} ${word}`;
+
+  function toggle(one) {
+    const has = value.includes(one);
+    onChange(has ? value.filter((v) => v !== one) : [...value, one]);
+  }
+
+  return (
+    <div ref={boxRef} className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((was) => !was)}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        className={`${BTN_BASE} ${BTN_SIZES.md} max-w-56 ${
+          chosen.length
+            ? "bg-primary/10 text-primary border-primary/40"
+            : "bg-card text-foreground border-border hover:bg-muted"
+        }`}
+      >
+        <span className="truncate">{label}</span>
+        <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0" fill="none"
+             stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-multiselectable="true"
+          className="absolute z-30 mt-1 min-w-56 max-h-72 overflow-y-auto scroll-thin
+            bg-card border border-border rounded-md shadow-lg p-1"
+        >
+          {options.length === 0 ? (
+            <p className="m-0 px-2.5 py-2 text-[11px] text-muted-foreground">Nothing to choose.</p>
+          ) : (
+            <>
+              {options.map((one) => {
+                const on = value.includes(one.value);
+                return (
+                  <button
+                    key={one.value}
+                    type="button"
+                    role="option"
+                    aria-selected={on}
+                    onClick={() => toggle(one.value)}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-sm text-xs
+                      text-left cursor-pointer transition-colors hover:bg-muted ${
+                        on ? "text-foreground font-medium" : "text-muted-foreground"
+                      }`}
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 shrink-0 grid place-items-center rounded-[3px] border ${
+                        on ? "bg-primary border-primary text-primary-foreground" : "border-input"
+                      }`}
+                    >
+                      {on && (
+                        <svg viewBox="0 0 24 24" className="w-2.5 h-2.5" fill="none"
+                             stroke="currentColor" strokeWidth="3.5" aria-hidden="true">
+                          <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      )}
+                    </span>
+                    <span className="truncate flex-1">{one.label}</span>
+                    {one.note !== undefined && one.note !== null && (
+                      <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {one.note}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {chosen.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChange([])}
+                  className="w-full mt-1 pt-1.5 border-t border-divider px-2 pb-1 text-[11px]
+                    text-muted-foreground hover:text-foreground text-left cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The dealer box: a search field that offers the recent ones when you click it.
+ *
+ * The box takes a number OR a name and the server decides which — so it cannot
+ * be a plain dropdown, and it must not stop anybody typing something the list
+ * does not hold. This is the field, unchanged, with a panel of suggestions under
+ * it: the accounts most recently checked, which is what somebody coming back to
+ * a screen is usually after.
+ *
+ * **Picking one fills in the NUMBER, never the name.** A name goes to the CRM to
+ * be resolved and can match several accounts; the number is exact and needs no
+ * round trip. Having just picked one account from a list, the filter that runs
+ * has to be for that account.
+ *
+ * The suggestions narrow as you type, on the number and the name alike, and the
+ * panel closes when nothing matches — at that point the field is a search box
+ * again and the server's answer is the one that counts.
+ */
+export function DealerSearch({
+  value,
+  onChange,
+  options = [],
+  placeholder = "dealer number or name",
+  className = "w-40",
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (event) => {
+      if (boxRef.current && !boxRef.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+
+  const typed = String(value || "").trim().toLowerCase();
+  const shown = typed
+    ? options.filter(
+        (one) =>
+          String(one.dealer_id || "").toLowerCase().includes(typed) ||
+          String(one.dealer_name || "").toLowerCase().includes(typed),
+      )
+    : options;
+
+  function choose(one) {
+    onChange(one.dealer_id);
+    setOpen(false);
+    setActive(-1);
+  }
+
+  function onKeyDown(event) {
+    if (event.key === "Escape") {
+      setOpen(false);
+      setActive(-1);
+      return;
+    }
+    if (!open || !shown.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActive((current) => (current + step + shown.length) % shown.length);
+    } else if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(shown[active]);
+    }
+  }
+
+  return (
+    <div ref={boxRef} className={`relative ${className}`}>
+      <input
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+        placeholder={placeholder}
+        spellCheck="false"
+        autoComplete="off"
+        role="combobox"
+        aria-expanded={open && shown.length > 0}
+        aria-autocomplete="list"
+        className={`${fieldClass} w-full`}
+      />
+      {open && shown.length > 0 && (
+        <div
+          role="listbox"
+          className="absolute z-30 mt-1 w-72 max-h-72 overflow-y-auto scroll-thin
+            bg-card border border-border rounded-md shadow-lg p-1"
+        >
+          {!typed && (
+            <p className="m-0 px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+              Recently checked
+            </p>
+          )}
+          {shown.map((one, index) => (
+            <button
+              key={one.dealer_id}
+              type="button"
+              role="option"
+              aria-selected={index === active}
+              // `onMouseDown`, not `onClick`: the input's blur fires first and
+              // would close the panel out from under the pointer.
+              onMouseDown={(event) => {
+                event.preventDefault();
+                choose(one);
+              }}
+              onMouseEnter={() => setActive(index)}
+              className={`w-full flex items-baseline gap-2 px-2 py-1.5 rounded-sm text-left
+                cursor-pointer transition-colors ${index === active ? "bg-muted" : ""}`}
+            >
+              <span className="font-mono text-[11px] text-foreground shrink-0">
+                {one.dealer_id}
+              </span>
+              <span className="text-[11px] text-muted-foreground truncate">
+                {one.dealer_name || "no name on file"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Btn({
   kind = "secondary",
   size = "md",
@@ -444,11 +719,75 @@ export function Endpoint({ children }) {
  *     backdrop scrolls the table behind it and the row a reviewer came from is
  *     somewhere else when they close it.
  */
-export function Modal({ open, onClose, title, aside, children, maxWidth = "900px" }) {
+/**
+ * One of the two side buttons that step through the list behind an overlay.
+ *
+ * Translucent and over the backdrop rather than in the card: it is a control of
+ * the *list*, not of the row on screen, and putting it inside the panel would
+ * have it scroll away with the content it is meant to replace.
+ *
+ * Disabled at the ends rather than hidden. A button that vanishes at the last
+ * row moves the other one under the pointer, and somebody clicking through
+ * twenty rows would have the target shift on the last click.
+ */
+function StepButton({ side, onClick, label }) {
+  const off = !onClick;
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick?.();
+      }}
+      disabled={off}
+      aria-label={label}
+      title={`${label} (${side === "left" ? "←" : "→"})`}
+      className={`fixed top-1/2 -translate-y-1/2 z-10 w-10 h-10 grid place-items-center
+        rounded-full border-none backdrop-blur-sm transition-colors text-background
+        ${side === "left" ? "left-2 sm:left-4" : "right-2 sm:right-4"}
+        ${off
+          ? "bg-foreground/15 text-background/40 cursor-not-allowed"
+          : "bg-foreground/45 hover:bg-foreground/70 cursor-pointer"}`}
+    >
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+           strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={side === "left" ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} />
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * @param onPrev,onNext  Step to the neighbouring row. Give either one and both
+ *   buttons are drawn, the unavailable side disabled; give neither and there are
+ *   no buttons at all. Bound to the arrow keys as well — the whole point of a
+ *   stepper is not having to aim at anything.
+ */
+export function Modal({
+  open, onClose, title, aside, children, maxWidth = "900px", onPrev, onNext,
+}) {
+  const steps = Boolean(onPrev || onNext);
   useEffect(() => {
     if (!open) return undefined;
     function onKey(event) {
-      if (event.key === "Escape") onClose?.();
+      if (event.key === "Escape") {
+        onClose?.();
+        return;
+      }
+      // Never steal an arrow from a field. Nothing in these overlays takes text
+      // today, but one added later would otherwise find its caret jumping rows.
+      const node = event.target;
+      const typing =
+        node?.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(node?.tagName);
+      if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "ArrowLeft" && onPrev) {
+        event.preventDefault();
+        onPrev();
+      } else if (event.key === "ArrowRight" && onNext) {
+        event.preventDefault();
+        onNext();
+      }
     }
     window.addEventListener("keydown", onKey);
     const held = document.body.style.overflow;
@@ -457,7 +796,7 @@ export function Modal({ open, onClose, title, aside, children, maxWidth = "900px
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = held;
     };
-  }, [open, onClose]);
+  }, [open, onClose, onPrev, onNext]);
 
   if (!open) return null;
 
@@ -471,6 +810,12 @@ export function Modal({ open, onClose, title, aside, children, maxWidth = "900px
       }}
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/45 p-4 sm:p-8 backdrop-blur-[2px]"
     >
+      {steps && (
+        <>
+          <StepButton side="left" onClick={onPrev} label="Previous" />
+          <StepButton side="right" onClick={onNext} label="Next" />
+        </>
+      )}
       <div
         className="w-full bg-card text-card-foreground border border-divider rounded-lg shadow-lg my-auto min-w-0"
         style={{ maxWidth }}
@@ -785,6 +1130,105 @@ export function Pager({ total, limit, offset, onOffset, className = "" }) {
         </svg>
       </button>
     </nav>
+  );
+}
+
+/**
+ * The page when there is no page: nothing loaded, and why.
+ *
+ * Four states, and the reason they are one component is that a reviewer has to
+ * be able to tell them apart at a glance. A blank screen means the same thing
+ * whatever caused it, and the three causes here need three different actions:
+ *
+ *   loading   the first check has not come back. No action; do not offer one.
+ *   offline   nothing is answering at the address in the rail. Their fix is the
+ *             address or the server, so both are named.
+ *   database  the API answers and a database does not. The service still works
+ *             -- it simply keeps no record -- so this says which half is down
+ *             rather than implying the whole thing is.
+ *   empty     everything is up and there is genuinely nothing. The one state
+ *             that is not a fault, and the only one drawn without a retry.
+ *
+ * Deliberately the same card, radius and shadow as every other panel: a fault
+ * is still part of the product, and a differently-shaped page for it reads as a
+ * crash rather than as a state.
+ */
+const STATE_ART = {
+  loading: (
+    <>
+      <circle cx="24" cy="24" r="15" opacity="0.18" />
+      <path d="M39 24a15 15 0 0 0-15-15" strokeLinecap="round">
+        <animateTransform attributeName="transform" type="rotate" from="0 24 24"
+                          to="360 24 24" dur="0.9s" repeatCount="indefinite" />
+      </path>
+    </>
+  ),
+  offline: (
+    <>
+      <path d="M6 18a26 26 0 0 1 36 0" opacity="0.3" strokeLinecap="round" />
+      <path d="M13 26a16 16 0 0 1 22 0" opacity="0.5" strokeLinecap="round" />
+      <path d="M19.5 33.5a7 7 0 0 1 9 0" strokeLinecap="round" />
+      <circle cx="24" cy="40" r="1.6" fill="currentColor" stroke="none" />
+      <path d="M9 9 39 39" strokeLinecap="round" />
+    </>
+  ),
+  database: (
+    <>
+      <ellipse cx="24" cy="12" rx="14" ry="4.5" />
+      <path d="M38 12v10c0 2.5-6.3 4.5-14 4.5S10 24.5 10 22V12" />
+      <path d="M38 24v10c0 2.5-6.3 4.5-14 4.5S10 36.5 10 34V24" opacity="0.45" />
+      <path d="M17 17 31 31" strokeLinecap="round" />
+    </>
+  ),
+  empty: (
+    <>
+      <rect x="9" y="11" width="30" height="26" rx="3" opacity="0.35" />
+      <path d="M9 30l8-7 6 5 5-4 10 8" opacity="0.55" />
+      <circle cx="18" cy="19" r="2.5" opacity="0.55" />
+    </>
+  ),
+};
+
+export function PageState({ kind = "empty", title, detail, action, onRetry, children }) {
+  const fault = kind === "offline" || kind === "database";
+  return (
+    <div className="flex-1 grid place-items-center py-16 px-5">
+      <div
+        className={`w-full max-w-md flex flex-col items-center gap-4 text-center
+          bg-card border rounded-lg shadow-sm px-8 py-10 ${
+            fault ? "border-destructive/30" : "border-divider"
+          }`}
+      >
+        <svg
+          viewBox="0 0 48 48"
+          className={`w-12 h-12 ${fault ? "text-destructive/70" : "text-muted-foreground/60"}`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          {STATE_ART[kind] || STATE_ART.empty}
+        </svg>
+
+        <div className="flex flex-col gap-1.5">
+          <h2 className="m-0 text-base font-semibold text-foreground">{title}</h2>
+          {detail && (
+            <p className="m-0 text-xs text-muted-foreground leading-relaxed max-w-[46ch]">
+              {detail}
+            </p>
+          )}
+        </div>
+
+        {children}
+
+        {onRetry && (
+          <Btn kind="secondary" onClick={onRetry}>
+            {action || "Try again"}
+          </Btn>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -88,14 +88,31 @@ REUPLOAD = "reupload"
 
 LEGIBILITIES = ["clear", "soft", "blurred", "unreadable"]
 
+# `groundworks_no_building_yet` is sixth and `no_building` stays LAST, and that
+# order is load-bearing rather than tidy. `image_fields._as_enum` falls back to
+# `allowed[-1]` for a value it cannot parse, on the principle that the last
+# member is the indeterminate end -- and the last member is currently one that
+# REFUSES. Putting a passing value there would turn every unparseable framing
+# answer into an accept, silently. See the test that pins this.
 BUILDING_FRAMINGS = [
     "whole_building",
     "top_cut_off",
     "base_cut_off",
     "top_and_base_cut_off",
     "close_up_detail",
+    "groundworks_no_building_yet",
     "no_building",
 ]
+
+# Three values and two of them pass, for the same reason `SELFIE_FRAMINGS` has
+# three. "Is the whole building in the frame" answered against a site has no way
+# to record the common and perfectly good case -- an ordinary field photograph,
+# taken close in because there is nowhere to stand back to -- so every one of
+# them fell into the refusing bucket. Measured: 493 of 551 refusals on that rule
+# were legible construction photographs cut by the frame and nothing else wrong
+# with them. Naming the middle case is what stops a close-in shot of the whole
+# job reading as a close-up of one brick.
+WORK_FRAMINGS = ["site_view", "part_of_the_work", "one_detail_only"]
 
 # Three values and two of them pass, which is the whole point of asking it as an
 # enum rather than as a boolean. "Is this a selfie" answered true/false has no
@@ -148,8 +165,25 @@ FIELDS: List[Dict[str, Any]] = [
               "top_cut_off, base_cut_off, top_and_base_cut_off: a building is the "
               "subject but the frame cuts it. close_up_detail: a wall, a column, a "
               "beam, a joint, a stack of material -- the photograph is of a part, and "
-              "there is no whole building in it to judge. no_building: there is no "
-              "building or structure in the photograph at all"),
+              "there is no whole building in it to judge. groundworks_no_building_yet: "
+              "excavation, footing pits, rebar cages standing in them, a raft, a pile "
+              "cap, column stubs at plinth level -- work has started and no structure "
+              "is standing yet, so there is no building to frame. no_building: there is "
+              "no building or structure in the photograph at all"),
+
+    # --- is the work itself legible -------------------------------------------
+    enum("work_framing", WORK_FRAMINGS, null=False,
+         note="how much of the WORK is in the frame, judged separately from whether "
+              "any building is whole. site_view: the work and enough of its "
+              "surroundings are both in frame -- an excavation with its pits and spoil "
+              "heaps, a frame with its columns and slabs, a wall being raised with the "
+              "building it belongs to around it. part_of_the_work: the work fills the "
+              "frame and is cut by it, and you can still say what stage it has reached "
+              "-- this is the ordinary field photograph, taken close in because there "
+              "is nowhere to stand back to, and it is ACCEPTABLE. one_detail_only: one "
+              "wall face, a beam-column joint, a bundle of rods, a heap of sand, a "
+              "close-up of brickwork, with nothing around it to say what is being "
+              "built or how far it has got"),
 
     # --- how sure, and one sentence for whoever has to reshoot -----------------
     number("confidence", low=0.0, high=1.0, null=False,
@@ -223,9 +257,25 @@ REUPLOAD_RULES: List[Rule] = [
         "picture are fine.",
         setting="intake_reject_selfies",
     ),
+    # Ahead of `building_incomplete` on purpose. `primary_reason` is the first
+    # rule that fires, and when both fire this is the one worth saying: stepping
+    # back fixes the framing too.
+    Rule(
+        "close_up_only",
+        lambda a, s: a.get("work_framing") == "one_detail_only",
+        "This is a close-up of one part. Step back so the work and enough of the "
+        "site around it are both in the frame.",
+        setting="intake_require_work_in_frame",
+    ),
+    # Names the three values it refuses rather than testing `!= "whole_building"`.
+    # That is the whole repair: the old test refused five of six answers, so a
+    # value added to the enum was refused by default and a site with no building
+    # standing on it had no answer that let it through. Enumerated positively, a
+    # member added later passes unless someone decides otherwise.
     Rule(
         "building_incomplete",
-        lambda a, s: a.get("building_framing") != "whole_building",
+        lambda a, s: a.get("building_framing") in (
+            "top_cut_off", "base_cut_off", "top_and_base_cut_off"),
         "The whole building is not in the frame. Step back and take it again so the "
         "building is complete from the ground to the top.",
         setting="intake_require_whole_building",
@@ -274,7 +324,7 @@ def rule_catalogue(settings=None) -> List[Dict[str, Any]]:
 
 PROMPT_HEADER = """You are the intake check on a photograph before it enters a construction-monitoring system. You are not describing the photograph and you are not assessing the building. You are deciding one thing: is this photograph fit to be used as evidence of construction work, or does the person who took it need to take it again.
 
-These photographs are taken by field staff of a steel and construction-materials business, visiting sites where their customers are building. What is wanted is a clear, whole view of the building under construction. What arrives instead is often a selfie taken at the visit, a close-up of one wall, a shot with the top of the building cut off, a photograph of the dealer's shop rather than the site, or a picture too dark or too shaken to read.
+These photographs are taken by field staff of a steel and construction-materials business, visiting sites where their customers are building. What is wanted is a clear view of the work being done -- the building under construction, or the ground being prepared for one before any of it is standing. What arrives instead is often a selfie taken at the visit, a close-up of one wall, a photograph of the dealer's shop rather than the site, or a picture too dark or too shaken to read.
 
 Be strict, and be strict in one direction only. Sending back a usable photograph costs a field visit; letting through an unusable one puts a wrong reading into a permanent record. Where you genuinely cannot tell, say so through `confidence` rather than by guessing the answer that lets the photograph through.
 
@@ -284,7 +334,9 @@ How to answer:
 - Judge only what is in this photograph. Do not allow for what the person might have meant to photograph.
 - A true/false field is never null. false means you looked and it is not so.
 - Workers, engineers and bystanders in a site photograph are normal and acceptable. A photograph is only a selfie when the person holding the camera is the subject of it.
-- "The whole building" means the structure is complete within the frame: you can see where it meets the ground and you can see its highest point, and neither is cut off by the edge of the picture. A building that continues past the edge of the frame is not whole, however much of it is showing.
+- At the earliest stages there is no building yet. An excavation, a row of footing pits, rebar cages standing in them, a raft, a pile cap, column stubs at plinth level: that is a construction site with no structure standing on it, and "is the whole building in the frame" has no answer there. Record it as `groundworks_no_building_yet`. It is not a close-up and it is not an empty frame. Answer it about the work being done, not about any finished building that happens to stand nearby -- an existing house beside a new foundation is background, not the subject.
+- "The whole building" means the structure is complete within the frame: you can see where it meets the ground and you can see its highest point, and neither is cut off by the edge of the picture. A building that continues past the edge of the frame is not whole, however much of it is showing. Record what the frame actually holds -- whether a cut-off view is acceptable evidence is decided after you answer, and is not yours to weigh.
+- `work_framing` is a different question from `building_framing` and is answered separately. Ask only whether someone could say from this photograph what stage the work has reached. A building cut off at the top can still be a plain `site_view` of the work; a whole building photographed from far away can still be `one_detail_only` if nothing of the work is visible on it.
 - Do not identify anyone, and do not transcribe any phone number or GST number.
 
 The fields:

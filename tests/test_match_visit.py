@@ -225,6 +225,7 @@ class RecordingDb:
 
         self.rows = rows
         self.queries = 0
+        self.last_sql = None
         self.db = VisitDatabase.__new__(VisitDatabase)
         settings = get_settings()
         self.db.settings = settings
@@ -242,11 +243,17 @@ class RecordingDb:
 
     def _select(self, sql, params):
         self.queries += 1
+        self.last_sql = sql
         return [self.rows[link] for link in params if link in self.rows]
 
 
-def _row(url, lat="23.3441", lon="85.3096"):
-    return (url, "2026-08-01", "2026-08-01 09:30:00", lat, lon, "d-1", "4668", "Site")
+def _row(url, lat="23.3441", lon="85.3096", dh_id=11696382):
+    """One row in the order `details_for_urls` selects.
+
+    Nine columns, not eight: the lookup brings the row's own key back as well,
+    because the intake record keeps it as the link to the CRM row.
+    """
+    return (url, "2026-08-01", "2026-08-01 09:30:00", lat, lon, "d-1", "4668", "Site", dh_id)
 
 
 def test_a_link_is_scanned_for_once_and_then_remembered():
@@ -269,6 +276,18 @@ def test_only_the_links_it_does_not_know_are_asked_for():
 
     assert recorder.queries == 2
     assert set(both) == {SAMPLE_URL, OTHER_URL}
+
+
+def test_the_lookup_brings_back_the_rows_own_key():
+    """`dh_id` is what the intake record keeps as its link to the CRM row. The
+    query has to SELECT it: read off a row that never carried the column, it is
+    silently None on every check and the record loses the only handle it has on
+    the visit it came from."""
+    recorder = RecordingDb({SAMPLE_URL: _row(SAMPLE_URL, dh_id=11696382)})
+
+    detail = recorder.db.details_for_urls([SAMPLE_URL])[SAMPLE_URL]
+    assert detail.dh_id == 11696382
+    assert "`dh_id`" in recorder.last_sql
 
 
 def test_a_link_with_no_row_is_remembered_too():

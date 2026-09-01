@@ -12,22 +12,25 @@
  * than fact, and how often a rule fired is only half of whether it is set right —
  * the other half is what the photos that passed looked like.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
   Badge,
   Chip,
+  DealerSearch,
   GhostButton,
   ImageFrame,
   Modal,
+  MultiSelect,
   Notice,
+  PageState,
   Pager,
   Section,
   Segmented,
+  Spinner,
   Stat,
   StatRow,
-  fieldClass,
 } from "../components/ui.jsx";
 import { getIntakeChecks, intakePhotoUrl } from "../api.js";
 import { EMPTY, count, humanize, shortDate, usd } from "../lib/format.js";
@@ -57,8 +60,13 @@ const COLUMNS = [
   ["verdict", "badge", "Verdict"],
   ["primary_reason", "id", "Why"],
   ["stage", "id", "Decided by"],
+  // When the field user logged the visit, off `dealerhistory` -- and next to
+  // "Checked", which is when this service looked at it. The two are months apart
+  // on a backfilled row, and a screen showing only the second dates every
+  // photograph to the day the batch ran.
+  ["visit_date", "date", "Uploaded"],
   ["checked_at", "date", "Checked"],
-  ["dealer_id", "id", "Dealer"],
+  ["dealer", "id", "Dealer"],
   ["source_url", "id", "Photo"],
   ["message", "id", "Message"],
 ];
@@ -152,7 +160,7 @@ function PhotoGrid({ checks, baseUrl, onOpen, emptyMessage }) {
                 {check.primary_reason || "no rule fired"}
               </span>
               <span className="text-[10px] text-muted-foreground truncate">
-                {shortDate(check.checked_at)}
+                {check.visit_date ? `uploaded ${check.visit_date}` : shortDate(check.checked_at)}
               </span>
             </span>
           </button>
@@ -187,13 +195,28 @@ function yesNo(value) {
  * frame says so rather than showing a broken image, and the readings underneath
  * are the whole of what survives for those.
  */
-function CheckDetail({ check, onClose, baseUrl }) {
+function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading }) {
+  // Held open while the next page is fetched. Stepping off the end of a page
+  // asks the server for the next one, and closing the overlay for that second
+  // would throw somebody out of the thing they were reading.
+  if (!check && loading) {
+    return (
+      <Modal open onClose={onClose} maxWidth="820px" title="Loading…">
+        <div className="py-16 grid place-items-center gap-3 text-muted-foreground">
+          <Spinner className="w-5 h-5" />
+          <span className="text-xs">Fetching the next page.</span>
+        </div>
+      </Modal>
+    );
+  }
   if (!check) return null;
   const accepted = check.verdict === "accept";
   return (
     <Modal
       open
       onClose={onClose}
+      onPrev={onPrev}
+      onNext={onNext}
       maxWidth="820px"
       title={
         <span className="flex items-center gap-3 min-w-0">
@@ -265,6 +288,7 @@ function CheckDetail({ check, onClose, baseUrl }) {
             <Line label="shows construction">{yesNo(check.shows_construction)}</Line>
             <Line label="selfie framing">{check.selfie_framing}</Line>
             <Line label="building framing">{check.building_framing}</Line>
+            <Line label="work framing">{check.work_framing}</Line>
             <Line label="confidence">
               {check.confidence === null || check.confidence === undefined
                 ? null
@@ -294,8 +318,15 @@ function CheckDetail({ check, onClose, baseUrl }) {
 
           <div className="flex flex-wrap gap-1.5">
             <Chip label="decided by">{STAGE_WORD[check.stage] || check.stage || EMPTY}</Chip>
+            {check.visit_date && <Chip label="uploaded">{check.visit_date}</Chip>}
             <Chip label="checked">{shortDate(check.checked_at)}</Chip>
-            {check.dealer_id && <Chip label="dealer">{check.dealer_id}</Chip>}
+            {check.dealer_id && (
+              <Chip label="dealer">
+                {check.dealer_name ? `${check.dealer_id} · ${check.dealer_name}` : check.dealer_id}
+              </Chip>
+            )}
+            {/* Where the account is registered, not where the photo was taken. */}
+            {check.dealer_place && <Chip label="registered">{check.dealer_place}</Chip>}
             {check.dh_id && <Chip label="visit">{check.dh_id}</Chip>}
             {check.intake_model && <Chip label="model">{check.intake_model}</Chip>}
             {check.total_tokens ? <Chip label="tokens">{count(check.total_tokens)}</Chip> : null}
@@ -323,16 +354,53 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
   const [reasonMix, setReasonMix] = useState([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  // Whether the first answer has come back. Every counter on this screen starts
+  // at zero, so drawing it before then shows a complete, wrong report -- "0
+  // turned away, 0 let through, nothing checked yet" -- that reads as a finding
+  // rather than as a screen that has not loaded. Set once and never cleared:
+  // later refreshes and filter changes redraw the numbers in place, and putting
+  // the loading card back on every keystroke in the dealer box would be worse
+  // than the stale figure it replaces.
+  const [loaded, setLoaded] = useState(false);
+  // A fetch is out. Only meaningful after the first one: before that the whole
+  // screen is the loading card. Paging is a round trip to the database and the
+  // rows on screen belong to the page you just left, so without this the table
+  // sits there looking answered while the answer is still coming.
+  const [busy, setBusy] = useState(false);
 
   const [verdict, setVerdict] = useState("reupload");
   const [reason, setReason] = useState("");
   const [dealerId, setDealerId] = useState("");
+  const [states, setStates] = useState([]);
+  const [stateMix, setStateMix] = useState([]);
+  const [recentDealers, setRecentDealers] = useState([]);
+  // `load` keys on this rather than on the array: a fresh `[]` every render would
+  // rebuild the callback each time and the effect would refetch for ever.
+  const stateKey = states.join(",");
   const [offset, setOffset] = useState(0);
+  // Which page `checks` actually holds. Not the same as `offset`, which changes
+  // the moment somebody pages: the two differ for exactly as long as a fetch is
+  // out, and that gap is what tells a pending page turn whether its rows have
+  // landed yet.
+  const [loadedOffset, setLoadedOffset] = useState(0);
+  // A step that ran off the end of the page: which page it is waiting for, and
+  // which end of it to open when it arrives.
+  const [stepTo, setStepTo] = useState(null);
   const [sort, setSort] = useState({ key: null, dir: "desc" });
   // The row whose photograph and readings are open. Held by id rather than by the
   // object, so a refresh behind the overlay reopens the fresh row instead of
   // pinning the one that was on screen when it was clicked.
   const [openId, setOpenId] = useState(null);
+  // The same id, written synchronously. `openId` is only visible to the next
+  // render, so two arrow presses inside one frame -- which is what holding the
+  // key down does -- both read the index of the row BEFORE either of them, and
+  // the second is silently lost. Every open goes through `openRow` so the ref
+  // and the state cannot disagree.
+  const openIdRef = useRef(null);
+  const openRow = useCallback((id) => {
+    openIdRef.current = id;
+    setOpenId(id);
+  }, []);
   // Table or wall. Kept in localStorage because it is a reading preference, not
   // a filter — somebody who works in the grid should not have to choose it again
   // every time they come back to the screen.
@@ -344,6 +412,7 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
   const load = useCallback(
     (signal) => {
       if (!live) return;
+      setBusy(true);
       getIntakeChecks(
         baseUrl,
         {
@@ -352,6 +421,9 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
           verdict: verdict || undefined,
           reason: reason || undefined,
           dealer_id: dealerId.trim() || undefined,
+          // Repeated once per state by `query()`. Undefined when nothing is
+          // chosen: `state=` would filter for the state whose id is blank.
+          state: stateKey ? stateKey.split(",").map(Number) : undefined,
         },
         signal,
       )
@@ -360,16 +432,28 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
           setTotal(body.total || 0);
           setVerdictMix(body.verdict_mix || []);
           setReasonMix(body.reason_mix || []);
+          setStateMix(body.state_mix || []);
+          setRecentDealers(body.recent_dealers || []);
           setEnabled(body.enabled !== false);
           setSaving(body.saving !== false);
           setMessage(body.message || "");
           setError("");
+          setLoaded(true);
+          setLoadedOffset(offset);
         })
         .catch((exc) => {
+          // `loaded` is deliberately NOT set here. A first load that failed has
+          // no numbers to show, and the screen says so on its own card instead
+          // of drawing zeroes with an error strip above them.
           if (exc.name !== "AbortError") setError(exc.message);
+        })
+        // Not cleared on abort: an aborted request has a live one behind it, and
+        // clearing here would blink the spinner off between two keystrokes.
+        .finally(() => {
+          if (!signal?.aborted) setBusy(false);
         });
     },
-    [baseUrl, live, offset, verdict, reason, dealerId],
+    [baseUrl, live, offset, verdict, reason, dealerId, stateKey],
   );
 
   useEffect(() => {
@@ -387,25 +471,87 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
   const accepted = byVerdict.accept || 0;
   const errored = byVerdict.error || 0;
   const checked = refused + accepted + errored;
-  const spent = checks.reduce((sum, row) => sum + (row.cost_usd || 0), 0);
 
   // Anything narrowing the list away from what it opens on. `reason` is included
   // even though nothing on screen sets it any more: the API still takes it, and a
   // filter that cannot be cleared is worse than one that cannot be set.
-  const filtered = verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim());
+  const filtered =
+    verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0;
 
   function clearFilters() {
     setVerdict("reupload");
     setReason("");
     setDealerId("");
+    setStates([]);
     setOffset(0);
   }
+
+  // Only the states something is actually filed in. Empty until checks carry a
+  // dealer number: a check written without one cannot be placed anywhere, and
+  // the dropdown says so rather than offering states that match nothing.
+  const stateOptions = stateMix.map((one) => ({
+    value: one.state_id,
+    label: one.label,
+    note: one.dealers,
+  }));
+
+  // Where the open check sits in the page. By index rather than by id alone,
+  // because the stepper needs its neighbours -- and it is recomputed from
+  // `checks` on every load, so a refresh behind the overlay steps through the
+  // fresh page rather than the one that was on screen when it was opened.
+  const openAt = checks.findIndex((row) => row.intake_id === openId);
+  const pages = Math.max(Math.ceil(total / PAGE), 1);
+  const page = Math.floor(offset / PAGE);
+
+  /**
+   * Step one check, turning the page when the step runs off the end of it.
+   *
+   * The list is paged, so a stepper confined to the loaded rows stops every
+   * twenty-five -- which is not what "next" means to somebody working through a
+   * queue. Going off either end asks for the neighbouring page and remembers
+   * which end of it to open: forwards lands on its first row, backwards on its
+   * last, so the sequence reads the same as if the whole list were in hand.
+   */
+  function step(by) {
+    const at = checks.findIndex((row) => row.intake_id === openIdRef.current);
+    const next = at + by;
+    if (next >= 0 && next < checks.length) {
+      openRow(checks[next].intake_id);
+      return;
+    }
+    const toPage = page + by;
+    if (toPage < 0 || toPage >= pages) return;
+    const toOffset = toPage * PAGE;
+    setStepTo({ offset: toOffset, edge: by > 0 ? "first" : "last" });
+    setOffset(toOffset);
+  }
+
+  // The page a step asked for has landed: open the end it was walking towards.
+  // Keyed on `loadedOffset` rather than on `offset`, because `offset` changes
+  // when the fetch STARTS -- resolving on that would open a row of the page
+  // being left behind.
+  useEffect(() => {
+    if (!stepTo || loadedOffset !== stepTo.offset) return;
+    if (!checks.length) {
+      setStepTo(null);
+      return;
+    }
+    const at = stepTo.edge === "first" ? 0 : checks.length - 1;
+    openRow(checks[at].intake_id);
+    setStepTo(null);
+  }, [stepTo, loadedOffset, checks, openRow]);
 
   const rows = checks.map((row) => ({
     ...row,
     verdict: row.verdict || "error",
     primary_reason: row.primary_reason || EMPTY,
     stage: STAGE_WORD[row.stage] || row.stage || EMPTY,
+    // Number and name in one cell: the number is what the row stores and the
+    // name is what a person recognises, and a column of either alone sends
+    // somebody to the other screen to look it up.
+    dealer: row.dealer_id
+      ? `${row.dealer_id}${row.dealer_name ? ` · ${row.dealer_name}` : ""}`
+      : EMPTY,
   }));
 
   const columns = COLUMNS.map((column) => {
@@ -431,6 +577,26 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
     }
     return column;
   });
+
+  // Before the first answer: the card, not the screen. Placed after every hook,
+  // so the order of hooks is the same on both branches.
+  if (!loaded) {
+    return error ? (
+      <PageState
+        kind="database"
+        title="The intake log did not load"
+        detail={error}
+        action="Try again"
+        onRetry={() => load()}
+      />
+    ) : (
+      <PageState
+        kind="loading"
+        title="Loading checks…"
+        detail="Reading what the front door has been sent."
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -488,15 +654,23 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
               setOffset(0);
             }}
           />
-          <input
+          <DealerSearch
             value={dealerId}
-            onChange={(event) => {
-              setDealerId(event.target.value);
+            onChange={(next) => {
+              setDealerId(next);
               setOffset(0);
             }}
-            placeholder="dealer number"
-            spellCheck="false"
-            className={`${fieldClass} w-40`}
+            options={recentDealers}
+          />
+          <MultiSelect
+            options={stateOptions}
+            value={states}
+            onChange={(next) => {
+              setStates(next);
+              setOffset(0);
+            }}
+            empty="All states"
+            word="states"
           />
           {filtered && (
             <GhostButton size="sm" onClick={clearFilters}>
@@ -514,9 +688,12 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
             value={view}
             onChange={setView}
           />
-          <span className="ml-auto text-[11px] text-muted-foreground font-mono">
-            {usd(spent, 6)} on this page
-          </span>
+          {busy && (
+            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <Spinner />
+              Loading…
+            </span>
+          )}
         </div>
 
         {!enabled && (
@@ -537,12 +714,22 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
           </div>
         )}
 
+        {/* Dimmed, not blanked, while the next page is out. The rows on screen
+            are the page you just left — greying them says so without throwing
+            away the only thing there is to look at, and without the table
+            collapsing to nothing and jumping the page under the cursor. */}
+        <div
+          className={`transition-opacity duration-150 motion-reduce:transition-none ${
+            busy ? "opacity-45" : "opacity-100"
+          }`}
+          aria-busy={busy}
+        >
         {view === "grid" ? (
           <div className="max-h-[60vh] overflow-y-auto scroll-thin">
             <PhotoGrid
               checks={checks}
               baseUrl={baseUrl}
-              onOpen={setOpenId}
+              onOpen={openRow}
               emptyMessage={
                 saving
                   ? "Nothing checked yet."
@@ -556,7 +743,7 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
             rows={rows}
             sort={sort}
             onSort={(key) => setSort((current) => nextSort(current, key))}
-            onSelectRow={(row) => setOpenId(row.intake_id)}
+            onSelectRow={(row) => openRow(row.intake_id)}
             rowKey={(row) => row.intake_id}
             maxHeight="60vh"
             plain
@@ -567,6 +754,7 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
             }
           />
         )}
+        </div>
 
         <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
           <span className="text-[11px] text-muted-foreground">
@@ -588,9 +776,23 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
       </Section>
 
       <CheckDetail
-        check={checks.find((row) => row.intake_id === openId) || null}
+        check={openAt >= 0 ? checks[openAt] : null}
         baseUrl={baseUrl}
-        onClose={() => setOpenId(null)}
+        loading={Boolean(stepTo)}
+        onClose={() => {
+          openRow(null);
+          setStepTo(null);
+        }}
+        // Disabled while a page turn is in flight: a second press would queue a
+        // step against rows that are about to be replaced.
+        onPrev={stepTo ? null : openAt > 0 || page > 0 ? () => step(-1) : null}
+        onNext={
+          stepTo
+            ? null
+            : openAt >= 0 && (openAt < checks.length - 1 || page < pages - 1)
+              ? () => step(1)
+              : null
+        }
       />
     </div>
   );

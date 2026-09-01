@@ -56,7 +56,7 @@ readings are already on screen in the Side by side table. See the note above
 the questionnaire's own field list.
 """
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
@@ -72,6 +72,13 @@ from app.core.comparison import (
 )
 from app.core.comparison_record import get_comparison_record_store
 from app.core.judgement import judge_enabled, judge_pair
+from app.core.dealer_search import (
+    dealers_in_states,
+    names_for,
+    places_for,
+    resolve as resolve_dealer,
+    states_present,
+)
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.verdict_model import FLAG_KEYS, VERDICT_FIELDS, flags_for
 from app.models.schemas import (
@@ -235,7 +242,9 @@ def _from_comparison(
     )
 
 
-def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None) -> ComparisonVerdict:
+def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
+              dealer_name: Optional[str] = None,
+              dealer_place: Optional[str] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
@@ -285,6 +294,8 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None)
         left_url=row.get("left_url") or "",
         right_url=row.get("right_url") or "",
         dealer_id=row.get("dealer_id") or None,
+        dealer_name=dealer_name or None,
+        dealer_place=dealer_place or None,
         left_visit_date=row.get("left_visit_date") or None,
         right_visit_date=row.get("right_visit_date") or None,
         left_post_user=row.get("left_post_user") or None,
@@ -432,7 +443,20 @@ async def list_verdicts(
     verdict: Optional[str] = Query(
         None, description="Only one kind: same_photo, same_place, close, different, not_comparable"
     ),
-    dealer_id: Optional[str] = Query(None, description="Only comparisons filed under one account"),
+    dealer_id: Optional[str] = Query(
+        None,
+        description="A dealer NUMBER or a dealer NAME. Digits are matched as a prefix on the "
+                    "number; anything else is resolved against `dealer_master` and filtered by "
+                    "the numbers it returns. Never both at once -- see app/core/dealer_search.py.",
+    ),
+    state: Optional[List[int]] = Query(
+        None,
+        description="One or more `dealer_master.state_id` values -- repeat the parameter to "
+                    "give several, and a row matches if its dealer is in ANY of them. The "
+                    "states worth offering, with a count each, come back as `state_mix` on "
+                    "this same response. ANDs with `dealer_id`: giving both asks for that "
+                    "dealer AND that state, which is empty unless the dealer is in it.",
+    ),
     fraud: Optional[str] = Query(
         None,
         description="Layer three's fraud call: fraud, suspected, no_evidence or "
@@ -501,7 +525,11 @@ async def list_verdicts(
     if not record_db_enabled(settings):
         return ComparisonVerdictsResponse(
             limit=limit, offset=offset, verdict=verdict, dealer_id=dealer_id,
-            fraud=fraud, stage=stage, flagged=flagged, flag=flag, saving=False,
+            fraud=fraud, stage=stage, flagged=flagged, flag=flag,
+            # Echoed here too. The field is documented as "the state filter this
+            # page was read with", and a request that supplied one and is told
+            # `null` is being told something untrue about its own request.
+            state=state or None, saving=False,
         )
 
     cap = int(settings.comparison_page_max)
@@ -514,36 +542,92 @@ async def list_verdicts(
 
     try:
         store = get_comparison_record_store()
+        # Resolved once: a name becomes a set of numbers on the CRM's database,
+        # and every count below has to be narrowed by the same set or the
+        # counters would describe a different list from the one on screen.
+        number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+
+        # The states on offer, read off the accounts that actually appear on a
+        # saved row rather than off all 566,934 in the master.
+        saved_dealers = await run_in_threadpool(store.dealer_ids)
+        state_mix = await run_in_threadpool(states_present, saved_dealers)
+
+        # What the dealer box offers before anything is typed. Names resolved in
+        # the same one lookup shape as the page's, because a list of bare account
+        # numbers is not something anybody can choose from.
+        latest = await run_in_threadpool(store.recent_dealers, 10)
+        latest_names = await run_in_threadpool(names_for, [{"dealer_id": one} for one in latest])
+        recent_dealers = [
+            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
+        ]
+
+        # A state narrows the same way a name does -- to a set of numbers -- so
+        # the two INTERSECT rather than one overriding the other. Asking for a
+        # dealer AND a state they are not in is correctly empty; without the
+        # intersection it would silently answer one of the two questions.
+        if state:
+            in_states = await run_in_threadpool(dealers_in_states, saved_dealers, state)
+            if ids is not None:
+                keep = set(ids) & set(in_states)
+                ids = sorted(keep)
+            elif number:
+                ids = sorted(one for one in in_states if one.startswith(number))
+                number = None
+            else:
+                ids = in_states
+
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, dealer_id, fraud, stage, flagged, flag
+            store.all, limit, offset, verdict, number, ids, fraud, stage, flagged, flag
         )
         total = await run_in_threadpool(
-            store.count, verdict, dealer_id, fraud, stage, flagged, flag
+            store.count, verdict, number, ids, fraud, stage, flagged, flag
         )
         mix = await run_in_threadpool(store.verdict_mix)
         fraud_mix = await run_in_threadpool(store.fraud_mix)
-        flag_mix = await run_in_threadpool(store.flag_mix, dealer_id)
+        # Both halves of the dealer answer, not just the number: `resolve` sets
+        # `ids` and not `number` for a name, and the state block above clears
+        # `number` as it intersects. Passing only the number counted the whole
+        # table under either filter while `flagged_total` below was narrowed.
+        flag_mix = await run_in_threadpool(store.flag_mix, number, ids)
         # Narrowed by the dealer and by nothing else, to match `flag_mix`. The
         # counters answer "how much work is there", and a count that moved with
         # the filter would only ever tell a reviewer what they already selected.
         flagged_total = await run_in_threadpool(
-            store.count, None, dealer_id, None, None, True
+            store.count, None, number, ids, None, None, True
+        )
+        # The denominator for that, narrowed by the dealer and by nothing else so
+        # the two agree. `mix` counts the whole table, so it cannot be the whole
+        # here: a share of it would exceed 100% as soon as a dealer was searched.
+        checked_total = await run_in_threadpool(
+            store.count, None, number, ids, None, None, None
         )
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
         approvals = await run_in_threadpool(
             get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]
         )
+        names = await run_in_threadpool(names_for, rows)
+        # Where the account is registered, which is not where the photograph was
+        # taken. One primary-key lookup for the whole page, like the names.
+        places = await run_in_threadpool(places_for, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
     return ComparisonVerdictsResponse(
-        verdicts=[_from_row(row, approval=approvals.get(row["comparison_id"])) for row in rows],
+        verdicts=[
+            _from_row(row, approval=approvals.get(row["comparison_id"]),
+                      dealer_name=names.get(row.get("dealer_id") or ""),
+                      dealer_place=places.get(row.get("dealer_id") or ""))
+            for row in rows
+        ],
         total=total,
         mix=mix,
         fraud_mix=fraud_mix,
         flag_mix=flag_mix,
+        state_mix=state_mix,
+        recent_dealers=recent_dealers,
         flagged_total=flagged_total,
+        checked_total=checked_total,
         limit=limit,
         offset=offset,
         verdict=verdict,
@@ -552,6 +636,7 @@ async def list_verdicts(
         stage=stage,
         flagged=flagged,
         flag=flag,
+        state=state or None,
         saving=True,
     )
 

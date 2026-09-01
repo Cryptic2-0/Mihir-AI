@@ -582,6 +582,7 @@ class ComparisonRecordStore:
     def _where(
         verdict: Optional[str] = None,
         dealer_id: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
@@ -613,9 +614,22 @@ class ComparisonRecordStore:
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
-        if dealer_id:
-            clauses.append("dealer_id = %s")
-            params.append(str(dealer_id).strip())
+        if dealer_ids is not None:
+            # A name search resolves to a set of numbers on the OTHER database,
+            # so it arrives as a list rather than as a clause. An empty list is
+            # "the name matched no account", which is a real answer and must
+            # narrow to nothing rather than be ignored.
+            ids = [str(one).strip() for one in dealer_ids if str(one or "").strip()]
+            if not ids:
+                clauses.append("1 = 0")
+            else:
+                clauses.append("dealer_id = ANY(%s)")
+                params.append(ids)
+        elif dealer_id:
+            # Digits typed straight into the box: a prefix on the number, so
+            # "2331" finds 233107804 without a round trip to the master.
+            clauses.append("dealer_id LIKE %s")
+            params.append(str(dealer_id).strip().replace("%", "") + "%")
         if fraud:
             clauses.append("LOWER(fraud) = %s")
             params.append(str(fraud).strip().lower())
@@ -639,12 +653,13 @@ class ComparisonRecordStore:
         offset: int = 0,
         verdict: Optional[str] = None,
         dealer_id: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        where, params = self._where(verdict, dealer_id, fraud, stage, flagged, flag)
+        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, stage, flagged, flag)
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
@@ -658,12 +673,13 @@ class ComparisonRecordStore:
         self,
         verdict: Optional[str] = None,
         dealer_id: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
         stage: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
     ) -> int:
-        where, params = self._where(verdict, dealer_id, fraud, stage, flagged, flag)
+        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, stage, flagged, flag)
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def verdict_mix(self) -> List[Dict[str, Any]]:
@@ -684,7 +700,44 @@ class ComparisonRecordStore:
         """
         return self._mix("fraud", key="fraud")
 
-    def flag_mix(self, dealer_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def dealer_ids(self) -> List[str]:
+        """Every dealer number that appears on a saved row, once each.
+
+        The universe a state filter can narrow: the states worth offering are the
+        ones these accounts are in, and the ids to test against `dealer_master`
+        are these and no others. Distinct rather than one row per comparison
+        because the CRM lookup that follows is keyed by account -- 347 saved
+        rows are 20-odd accounts, and asking about the same account seventeen
+        times would be seventeen times the `IN (...)`.
+        """
+        rows = self.db.select(
+            f"SELECT DISTINCT dealer_id FROM {TABLE} "
+            f"WHERE dealer_id IS NOT NULL AND TRIM(dealer_id) <> ''"
+        )
+        return [str(row["dealer_id"]).strip() for row in rows]
+
+    def recent_dealers(self, limit: int = 10) -> List[str]:
+        """The dealers checked most recently, newest first, once each.
+
+        What the search box offers before anything is typed. Ordered by each
+        account's OWN most recent comparison -- `MAX(compared_at)` per dealer,
+        not the newest rows -- because a page of ten rows is often three
+        accounts, and a suggestion list that repeated one of them seven times
+        would offer three choices in ten slots.
+        """
+        rows = self.db.select(
+            f"SELECT dealer_id, MAX(compared_at) AS newest FROM {TABLE} "
+            f"WHERE dealer_id IS NOT NULL AND TRIM(dealer_id) <> '' "
+            f"GROUP BY dealer_id ORDER BY newest DESC NULLS LAST LIMIT %s",
+            [int(limit)],
+        )
+        return [str(row["dealer_id"]).strip() for row in rows]
+
+    def flag_mix(
+        self,
+        dealer_id: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
         """How many rows raise each of the four reasons, in `FLAG_RULES` order.
 
         One row per rule and always all four, including the zeroes: "0 rows where
@@ -695,9 +748,18 @@ class ComparisonRecordStore:
         `flagged` is the number of rows raising **at least one** — deliberately
         not the sum of the four, because a row can raise three and the sum would
         report more work than exists.
+
+        Narrowed by the dealer the same way `count` is, and that means by BOTH
+        halves of the answer `dealer_search.resolve` gives. It returns exactly
+        one of them: a number when digits were typed, a list of numbers when a
+        name was -- and the state filter narrows to a list too, clearing the
+        number as it does. Taking only `dealer_id` therefore counted the whole
+        table under a name or a state while `flagged_total` beside it was
+        narrowed by the list, so the reason buttons contradicted their own
+        denominator and a share could exceed 100%.
         """
         rows: List[Dict[str, Any]] = []
-        base, base_params = self._where(dealer_id=dealer_id)
+        base, base_params = self._where(dealer_id=dealer_id, dealer_ids=dealer_ids)
         for rule in FLAG_RULES:
             predicate, values = _rule_predicate(rule)
             joiner = "AND" if base else "WHERE"

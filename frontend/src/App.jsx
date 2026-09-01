@@ -33,8 +33,8 @@ import MatchPage from "./pages/MatchPage.jsx";
 import SideBySidePage from "./pages/SideBySidePage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
 import Sidebar, { Icon } from "./components/Sidebar.jsx";
-import { PageHeading } from "./components/ui.jsx";
-import { DEFAULT_BASE, getStats } from "./api.js";
+import { Notice, PageHeading, PageState } from "./components/ui.jsx";
+import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
 
 const STORAGE_KEY = "vv.prefs";
 
@@ -98,6 +98,23 @@ export default function App() {
   const [screen, setScreen] = useState("decoy");
   const [baseUrl, setBaseUrl] = useState(saved.baseUrl || DEFAULT_BASE);
   const [connection, setConnection] = useState("checking");
+  // Which database is unreachable, when one is. Null until asked. Only the
+  // failure path asks: a deep probe opens a connection to each database, and
+  // polling that every few seconds would be the heaviest thing running
+  // against them.
+  const [databases, setDatabases] = useState(null);
+  // Whether that probe has come back yet — `databases` cannot say so on its own,
+  // because a probe that FAILS also leaves it null. Without this the app renders
+  // a screen the instant the shallow check passes, and a screen whose database is
+  // down draws a full set of zeroes for as long as the deep probe takes.
+  const [probed, setProbed] = useState(false);
+  // What re-runs the probe below, bumped by the retry buttons on the fault
+  // cards and by nothing else. It is deliberately NOT `revision`: that is the
+  // signal every screen fires after a save, and `probed` now gates the screens
+  // themselves — so re-probing on a save cleared the flag, swapped the whole
+  // <main> for the loading card, and unmounted the screen that had just saved,
+  // taking its filters, its paging and its results down with it.
+  const [reprobe, setReprobe] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
   // Desktop-only: the rail is `fixed` at every breakpoint now, so retracting it is a
   // transform, not a flex-flow change — see the note on the `aside` in Sidebar.jsx.
@@ -133,15 +150,68 @@ export default function App() {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setConnection("checking");
+      setProbed(false);
       getStats(baseUrl, controller.signal)
-        .then(() => setConnection("live"))
-        .catch(() => setConnection("offline"));
+        .then(() => {
+          setConnection("live");
+          // Asked once per successful connection, not on a clock: it says which
+          // half is down so a screen can explain an empty list, and that answer
+          // does not change between polls.
+          getHealth(baseUrl, { deep: true }, controller.signal)
+            .then((health) => setDatabases(health?.databases || null))
+            .catch((exc) => {
+              // A superseded probe must not wipe the answer the last good one
+              // gave while its replacement is still in flight.
+              if (exc?.name !== "AbortError" && !controller.signal.aborted) {
+                setDatabases(null);
+              }
+            })
+            // Marked done on BOTH paths. A probe that never answers must not
+            // leave the app on the loading card for ever -- if it cannot say
+            // which database is down, the screen goes on as before. Skipped when
+            // this run was superseded: an abort settles in a microtask, i.e.
+            // AFTER the next run's `setProbed(false)`, and would clear the
+            // loading state of a check that is still in flight.
+            .finally(() => {
+              if (!controller.signal.aborted) setProbed(true);
+            });
+        })
+        .catch((exc) => {
+          // A cancelled request is not a dead server. `send` re-throws the
+          // AbortError unchanged for exactly this (see the note in api.js), and
+          // every page-level handler already guards on it — this one did not,
+          // so superseding a probe painted the full-page "Nothing is answering"
+          // card over a server that was answering every other request.
+          if (exc?.name === "AbortError" || controller.signal.aborted) return;
+          setConnection("offline");
+          setDatabases(null);
+          setProbed(true);
+        });
     }, 350);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [baseUrl, revision]);
+  }, [baseUrl, reprobe]);
+
+  // A save cannot change which databases are up, so it does not re-probe — it
+  // re-asks only the cheap question the header pill draws, which is all
+  // `revision` did here before the deep probe existed. `baseUrl` is deliberately
+  // not a dependency: the debounced probe above owns it, and re-running this per
+  // keystroke would be the un-debounced request that debounce exists to avoid.
+  // Skipped at 0, because the probe above is already asking on first render.
+  useEffect(() => {
+    if (!revision) return undefined;
+    const controller = new AbortController();
+    getStats(baseUrl, controller.signal)
+      .then(() => setConnection("live"))
+      .catch((exc) => {
+        if (exc?.name !== "AbortError" && !controller.signal.aborted) {
+          setConnection("offline");
+        }
+      });
+    return () => controller.abort();
+  }, [revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const live = connection === "live";
   const offline = connection === "offline";
@@ -162,7 +232,30 @@ export default function App() {
     setScreen("match");
   }, []);
 
-  const shared = { baseUrl, live, onChanged: changed, revision };
+  const shared = { baseUrl, live, onChanged: changed, revision, databases };
+
+  // Nothing loaded, and why. The RECORD half is held apart from the screens
+  // because it replaces them: with nothing readable there is no list to head,
+  // and a screen drawing its own filters over an empty table invites somebody
+  // to fiddle with the filters.
+  //
+  // The CRM's visit table is NOT that, and blanking the app for it was wrong.
+  // It is a separate remote box, this service only ever reads it, and most of
+  // what the panel draws -- saved verdicts, turned-away checks, decoy uploads,
+  // the corpus -- comes off the record database and loads perfectly without it.
+  // The card shown for it said so itself ("Saved verdicts still load") while
+  // standing in front of the screen that loads them. So it is a banner over the
+  // screens now, not a wall in front of them: the same sentence, and the lists
+  // it describes still there to read.
+  const down = Object.entries(databases || {})
+    .filter(([, one]) => one.state === "down")
+    .map(([name]) => name);
+  const recordDown = down.includes("record");
+  const visitDown = down.includes("visit");
+  // Only the probe: the screens are unmounted behind whichever fault card is
+  // showing this button, so bumping `revision` for them would be a signal to
+  // nobody — they refetch on mount when the probe lets them back.
+  const retry = () => setReprobe((n) => n + 1);
   const [title, blurb] = SCREENS[screen];
 
   return (
@@ -231,6 +324,48 @@ export default function App() {
             {blurb}
           </PageHeading>
 
+          {offline ? (
+            <PageState
+              kind="offline"
+              title="Nothing is answering"
+              detail={`No reply from ${baseUrl}. The address is editable in the rail — check it, and that the API is running.`}
+              action="Try again"
+              onRetry={retry}
+            />
+          ) : !probed ? (
+            <PageState
+              kind="loading"
+              title={live ? "Loading…" : "Connecting…"}
+              detail={
+                live
+                  ? "Checking that both databases are reachable before drawing anything."
+                  : "Asking the API whether it is there."
+              }
+            />
+          ) : recordDown ? (
+            <PageState
+              kind="database"
+              title="The record database is unreachable"
+              detail="The service is up and still checks photos — it just cannot read or keep anything. Every list will be empty until the database is back."
+              action="Check again"
+              onRetry={retry}
+            />
+          ) : (
+            <>
+          {/* A flex item of `main`, so its own `gap-7` does the spacing. */}
+          {visitDown && (
+            <Notice tone="warn">
+              The CRM's visit table cannot be read, so dealers, dates and locations
+              are missing from the lists below. Saved verdicts still load.{" "}
+              <button
+                type="button"
+                onClick={retry}
+                className="underline underline-offset-2 hover:text-primary"
+              >
+                Check again
+              </button>
+            </Notice>
+          )}
           {screen === "check" && (
             <IngestCheckPage {...shared} onCheckRun={setCheckRun} onOpenMatch={openMatch} />
           )}
@@ -244,6 +379,8 @@ export default function App() {
           {screen === "decoy" && <DecoyPage {...shared} />}
           {screen === "intake" && <IntakeLogPage {...shared} />}
           {screen === "corpus" && <CorpusPage {...shared} />}
+            </>
+          )}
         </main>
 
         <footer className="flex items-center justify-between flex-wrap gap-4 px-5 sm:px-9 py-4 bg-card border-t border-border">

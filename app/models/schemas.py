@@ -2343,6 +2343,20 @@ class ComparisonVerdict(BaseModel):
 
     # --- what the visit table says, which is what makes the result legible ----
     dealer_id: Optional[str] = None
+    dealer_name: Optional[str] = Field(
+        default=None,
+        description="The account's name from `dealer_master`, resolved for the page. "
+                    "Null when the CRM could not be read or has no row for the number -- the number is on the row either way.",
+    )
+    dealer_place: Optional[str] = Field(
+        default=None,
+        description="Where the account is REGISTERED -- area, city and pin off "
+                    "`dealer_master`, not the handset fix the photograph was filed "
+                    "with. For an IHB OWNER that address is the house being built. "
+                    "Null where the account carries none: `pin_no` is filled on "
+                    "89.8% of them and `area` on 74.7%, so this is usually "
+                    "\"AREA 846001\" and sometimes a bare pin code.",
+    )
     left_visit_date: Optional[str] = None
     right_visit_date: Optional[str] = None
     left_post_user: Optional[str] = None
@@ -2425,6 +2439,31 @@ class ComparisonVerdictsResponse(BaseModel):
                     "`flag_mix`: one row can raise three, and the sum would report more "
                     "work than exists.",
     )
+    state_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The states the saved rows' dealers are registered in, commonest first: "
+                    "`state_id`, a `label` and how many `dealers` are in it. What the state "
+                    "dropdown is built from -- only states actually represented, because a "
+                    "list offering thirty-six when the table holds eight is mostly dead ends. "
+                    "`label` is derived from PIN codes (there is no state table on that "
+                    "connection); `state_id` is exact and is what the filter uses.",
+    )
+    recent_dealers: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The ten dealers checked most recently, newest first, each with its "
+                    "`dealer_id` and `dealer_name`. What the search box offers before "
+                    "anything is typed. Grouped by account and ordered by that account's own "
+                    "newest row, so ten slots are ten dealers rather than one dealer's ten "
+                    "most recent comparisons.",
+    )
+    checked_total: int = Field(
+        default=0,
+        description="Every saved row, narrowed by `dealer_id` and by nothing else -- the "
+                    "denominator `flagged_total` is a share of. Narrowed the same way on "
+                    "purpose: `mix` and `fraud_mix` count the whole table, so dividing "
+                    "one of those into a dealer-narrowed `flagged_total` would report a "
+                    "share of the wrong whole the moment somebody searched a dealer.",
+    )
     limit: int = 0
     offset: int = 0
     verdict: Optional[str] = None
@@ -2437,6 +2476,9 @@ class ComparisonVerdictsResponse(BaseModel):
         default=None,
         description="The worklist filter this page was read with. True is only the rows "
                     "raising a reason, false only the rows raising none, null everything.",
+    )
+    state: Optional[List[int]] = Field(
+        default=None, description="The state filter this page was read with, echoed back"
     )
     flag: Optional[str] = Field(
         default=None,
@@ -2739,7 +2781,22 @@ class DecoyUpload(BaseModel):
                     "are numbered above anything the CRM will ever issue, so an "
                     "`auto_watcher_runs` row can never be replaced by a demonstration."
     )
-    source_url: str = ""
+    source_url: str = Field(
+        default="",
+        description="Where the photograph is. A `decoy://<dh_id>` value means it was filed as "
+                    "a FILE rather than a link and is stored on the row itself -- serve it from "
+                    "`GET /decoy/uploads/{dh_id}/photo`, which is what `has_photo` marks.",
+    )
+    has_photo: bool = Field(
+        default=False,
+        description="Whether this row carries the photograph itself, rather than a link to one.",
+    )
+    photo_mime: str = ""
+    force: bool = Field(
+        default=False,
+        description="Filed to run whatever account it is on. The watcher waives the account "
+                    "filter for this upload and for the neighbours in its circle.",
+    )
     dealer_id: Optional[str] = None
     post_user: Optional[str] = None
     visit_date: Optional[str] = None
@@ -3025,6 +3082,7 @@ class IntakeCheck(BaseModel):
     shows_construction: Optional[bool] = None
     selfie_framing: Optional[str] = None
     building_framing: Optional[str] = None
+    work_framing: Optional[str] = None
     confidence: Optional[float] = None
     intake_note: str = ""
 
@@ -3038,6 +3096,23 @@ class IntakeCheck(BaseModel):
     quality_pixels: str = ""
 
     # --- provenance and what it cost ------------------------------------------
+    dealer_name: Optional[str] = Field(
+        default=None,
+        description="The account's name from `dealer_master`, resolved for the page. "
+                    "Null when the CRM could not be read or has no row for the number -- the number is on the row either way.",
+    )
+    dealer_place: Optional[str] = Field(
+        default=None,
+        description="Where the account is REGISTERED -- area, city and pin off "
+                    "`dealer_master`, not where the photograph was taken. Null where "
+                    "the account carries no address.",
+    )
+    visit_date: Optional[str] = Field(
+        default=None,
+        description="When the field user logged the visit, off `dealerhistory`. NOT "
+                    "`checked_at`, which is when this service looked at the photograph -- "
+                    "on a backfilled row those are months apart.",
+    )
     intake_model: Optional[str] = None
     answer_temperature: Optional[float] = None
     truncated: Optional[bool] = None
@@ -3072,12 +3147,30 @@ class IntakeChecksResponse(BaseModel):
         description="How often each rule was the PRIMARY reason for a refusal, commonest "
                     "first. This is the number that says whether a policy rule is set right.",
     )
+    state_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The states the checked dealers are registered in, commonest first: "
+                    "`state_id`, a `label` and how many `dealers`. What the state dropdown "
+                    "is built from -- only states actually represented. `label` is derived "
+                    "from PIN codes (there is no state table on that connection); "
+                    "`state_id` is exact and is what the filter uses.",
+    )
+    recent_dealers: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The ten dealers checked most recently, newest first, each with its "
+                    "`dealer_id` and `dealer_name`. What the search box offers before "
+                    "anything is typed. Grouped by account, so ten slots are ten dealers "
+                    "rather than one dealer's ten most recent checks.",
+    )
     limit: int = 0
     offset: int = 0
     verdict: Optional[str] = None
     status: Optional[str] = None
     reason: Optional[str] = None
     dealer_id: Optional[str] = None
+    state: Optional[List[int]] = Field(
+        default=None, description="The state filter this page was read with, echoed back"
+    )
     since: Optional[str] = None
     enabled: bool = Field(
         default=True, description="False when INTAKE_ENABLED is off, so nothing new is written"
@@ -3108,7 +3201,18 @@ class IntakeAnswerModel(BaseModel):
     )
     building_framing: Optional[str] = Field(
         default=None, description="whole_building, top_cut_off, base_cut_off, "
-                                  "top_and_base_cut_off, close_up_detail, no_building"
+                                  "top_and_base_cut_off, close_up_detail, "
+                                  "groundworks_no_building_yet, no_building. "
+                                  "groundworks_no_building_yet is work started with "
+                                  "nothing standing yet, and it is acceptable -- there "
+                                  "is no building there to frame."
+    )
+    work_framing: Optional[str] = Field(
+        default=None, description="site_view, part_of_the_work, one_detail_only. Asked "
+                                  "separately from building_framing: whether enough of "
+                                  "the WORK is in frame to say what stage it has "
+                                  "reached. part_of_the_work is acceptable -- an "
+                                  "ordinary close-in field photograph."
     )
     confidence: Optional[float] = None
     intake_note: Optional[str] = None

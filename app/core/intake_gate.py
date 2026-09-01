@@ -125,7 +125,7 @@ class IntakeResult:
             return {}
         data: Dict[str, Any] = {"intake_verdict": self.verdict, "intake_stage": self.stage}
         for name in ("legibility", "shows_construction", "selfie_framing",
-                     "building_framing", "confidence"):
+                     "building_framing", "work_framing", "confidence"):
             value = self.fields.get(name)
             if value is not None:
                 data[f"intake_{name}"] = value

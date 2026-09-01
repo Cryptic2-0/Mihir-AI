@@ -185,13 +185,34 @@ class Settings(BaseSettings):
     # check, and the case for letting the model decide gets stronger as the call
     # gets cheaper. Turning this off does not turn the gate off for ingestion.
     intake_local_gate: bool = True
-    # The three refusals that are policy rather than fact, each switchable
-    # without a code change. `intake_require_whole_building` is the one most
-    # likely to want moving: it is the strictest rule in the table and the only
-    # one that refuses a photograph which is otherwise perfectly good evidence.
+    # The four refusals that are policy rather than fact, each switchable without
+    # a code change.
+    #
+    # `intake_require_whole_building` is OFF, and both that and the rule that
+    # replaced it were fitted rather than guessed. 213 checks were replayed from
+    # `image_intake_photos.original` against the current questionnaire -- see
+    # `scripts/refit_intake_framing.py`, and image_data/refit_all.csv for the run:
+    #
+    #   * 106 of 107 `building_incomplete` refusals are now accepted. Every one of
+    #     them was already legible, construction, not a selfie, and tripping no
+    #     other rule. The one still refused is a close-up of material.
+    #   * The other four rules did not move: 0 of 65 `not_construction`, 0 of 27
+    #     `selfie`, 0 of 6 `unreadable` and 0 of 5 `blurred` became accepts, and
+    #     all 3 photographs the gate had already accepted stayed accepted.
+    #   * 37 of those 107 came back `groundworks_no_building_yet` -- five times the
+    #     number whose old note mentioned a foundation. The old enum had no way to
+    #     say "no building is standing yet", so those sites were being recorded as
+    #     badly framed buildings, and the log said so too.
+    #   * Accept rate 51.2% with these defaults, 18.8% with the old rule on.
+    #
+    # `intake_require_work_in_frame` is what took over the job, and it is ON. The
+    # thing actually worth refusing was never "the frame cuts the building" -- it
+    # was "there is not enough here to say what has been built", and that is a
+    # different question, asked separately as `work_framing`.
     intake_require_construction: bool = True
     intake_reject_selfies: bool = True
-    intake_require_whole_building: bool = True
+    intake_require_whole_building: bool = False
+    intake_require_work_in_frame: bool = True
     # One row per check in `image_intake`, accepts included. The accepts are the
     # point: three of the five rules are policy, and a policy is only
     # re-fittable against the answers behind the photographs that got THROUGH.
@@ -251,9 +272,16 @@ class Settings(BaseSettings):
     # to write onto. Its refusal is in `image_intake` and nowhere else.
     #
     # It does NOT replace a call, it adds one. An accepted image costs
-    # $0.000582 + $0.002828; a refused one costs $0.000582 and stops. So the
-    # gate is only worth its place if it refuses more than about one image in
-    # five -- measure with `image_intake.reason_counts()` before assuming it.
+    # $0.000776 + $0.002828; a refused one costs $0.000776 and stops. So the
+    # gate is only worth its place if it refuses more than about 27% of what it
+    # sees -- measure with `image_intake.reason_counts()` before assuming it.
+    #
+    # That $0.000776 is measured over 213 replayed checks (1,872 input and 86
+    # output tokens) and is up from $0.000582: the framing re-fit added a field
+    # and three clauses to the questionnaire, which moved the break-even from
+    # about 21% to about 27%. On the replayed sample the gate still refuses
+    # 48.8%, so it clears that bar with room -- but the margin is now a thing to
+    # watch rather than a thing to assume, and another field would narrow it.
     #
     # A check that ERRORS does not refuse. An outage must not read as a corpus
     # of bad photography, so the image goes on to ingest as it did before.
