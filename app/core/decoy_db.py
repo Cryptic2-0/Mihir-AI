@@ -54,8 +54,11 @@ __all__ = [
     "DECOY_DH_ID_BASE",
     "DecoyStore",
     "TABLE",
+    "PHOTO_SCHEME",
     "get_decoy_store",
     "is_decoy",
+    "photo_dh_id",
+    "photo_url",
     "normalise",
     "reset_decoy_store",
 ]
@@ -90,15 +93,64 @@ DECOY_COLUMNS: List[str] = [
     # only the first proves anything.
     "filled_from",
     "note",
+    # Run this upload whatever the account behind it is. The watcher narrows the
+    # CRM's flood to one kind of account before it spends; a row filed by hand is
+    # not that flood, and this is the switch that says so per upload -- see
+    # `AutoWatcher._of_kind`.
+    "force",
+    # The photograph itself, for an upload filed as a FILE rather than a link.
+    # Kept here rather than in a table of its own: one decoy row is one upload is
+    # at most one photograph, and a join for a column that is null on every
+    # link-filed row buys nothing.
+    "photo",
+    "photo_mime",
 ]
 
 TIMESTAMP_COLUMNS = ("filed_at",)
 FLOAT_COLUMNS = ("latitude", "longitude")
+BOOL_COLUMNS = ("force",)
+BYTES_COLUMNS = ("photo",)
+
+# The scheme a file-filed decoy carries instead of a link.
+#
+# **Not an http:// URL back at this service.** The pipeline downloads what it is
+# given through `image_fetch.fetch_image`, which refuses any address that is not
+# globally routable -- that guard is what stops a caller pointing this service at
+# `http://169.254.169.254/`, and loosening it so a decoy could fetch itself would
+# trade a real protection for a round trip we do not need. `fetch_image`
+# recognises this scheme and reads the bytes straight out of the row.
+#
+# Everything downstream treats it as an opaque string, which is all a URL ever is
+# to `image_urls`, `compare_pair` and the vector store.
+PHOTO_SCHEME = "decoy"
+
+
+def photo_url(dh_id: int) -> str:
+    """The stand-in link for a decoy filed as a file: `decoy://900000003`."""
+    return f"{PHOTO_SCHEME}://{int(dh_id)}"
+
+
+def photo_dh_id(url: str) -> Optional[int]:
+    """The decoy id behind a `decoy://` link, or None for anything else."""
+    text = str(url or "").strip()
+    prefix = f"{PHOTO_SCHEME}://"
+    if not text.lower().startswith(prefix):
+        return None
+    try:
+        return int(text[len(prefix):])
+    except ValueError:
+        return None
 
 
 def _column_type(column: str) -> str:
     if column == "dh_id":
         return "BIGINT NOT NULL"
+    if column in BOOL_COLUMNS:
+        return "BOOLEAN NOT NULL DEFAULT FALSE"
+    if column in BYTES_COLUMNS:
+        return "BYTEA NULL"
+    if column == "photo_mime":
+        return "VARCHAR(64) NOT NULL DEFAULT ''"
     if column in TIMESTAMP_COLUMNS:
         return "TIMESTAMP NULL"
     if column in FLOAT_COLUMNS:
@@ -198,7 +250,15 @@ def _now() -> str:
 
 def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     """One stored row in the shape the API hands out."""
-    out: Dict[str, Any] = {column: row.get(column) for column in DECOY_COLUMNS}
+    # Every column except the photograph. `photo` is the image itself -- up to a
+    # few megabytes of BYTEA -- and this shape is what the list route serialises
+    # to JSON for every row on the page. It is served by its own endpoint
+    # instead, and what the row carries is whether there is one to serve.
+    out: Dict[str, Any] = {
+        column: row.get(column) for column in DECOY_COLUMNS if column not in BYTES_COLUMNS
+    }
+    out["has_photo"] = row.get("photo") is not None
+    out["force"] = bool(row.get("force"))
     out["dh_id"] = _as_int(out.get("dh_id"))
     for column in FLOAT_COLUMNS:
         out[column] = _as_float(out.get(column))
@@ -210,7 +270,7 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     # and those look like different facts.
     for column in ("dealer_id", "post_user", "visit_date", "entry_timestamp", "location"):
         out[column] = (str(out.get(column) or "").strip() or None)
-    for column in ("filled_from", "note", "source_url"):
+    for column in ("filled_from", "note", "source_url", "photo_mime"):
         out[column] = str(out.get(column) or "").strip()
     return out
 
@@ -256,7 +316,42 @@ class DecoyStore:
         if self._db is None:
             self._db = get_record_db()
         self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
+        self._ensure_columns(self._db)
         return self._db
+
+    @staticmethod
+    def _ensure_columns(db) -> None:
+        """Add the force and photograph columns to a table that predates them.
+
+        `ensure_table` only creates a table that is missing; it does not reshape
+        one that is already there, and this table shipped before an upload could
+        be filed as a file or forced past the account filter. One pass per
+        process, each probe a `LIMIT 0` -- the same shape
+        `intake_photo._ensure_columns` uses.
+        """
+        if getattr(db, "_decoy_columns_ensured", False):
+            return
+        from app.core.record_db import RecordDatabaseError
+
+        try:
+            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            # No table yet. Not memoised: `ensure_table` creates it with every
+            # column and a later caller must find them rather than find this
+            # having declared victory.
+            return
+        for column in ("force", "photo", "photo_mime"):
+            try:
+                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
+            except RecordDatabaseError:
+                try:
+                    db.execute(
+                        f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}"
+                    )
+                    logger.info("Added %s.%s to an older table", TABLE, column)
+                except RecordDatabaseError as exc:
+                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
+        db._decoy_columns_ensured = True
 
     # --- filing ---------------------------------------------------------------
 
@@ -278,12 +373,23 @@ class DecoyStore:
         outside this module has to know about `DECOY_DH_ID_BASE` to avoid
         colliding with a real upload.
         """
+        photo = record.get("photo")
         link = _text(record.get("source_url"), MAX_URL_LENGTH)
-        if not link:
-            raise ValueError("A decoy upload needs the link to the photograph")
+        if not link and not photo:
+            raise ValueError(
+                "A decoy upload needs the link to the photograph, or the photograph itself"
+            )
+
+        dh_id = _as_int(record.get("dh_id")) or self.next_dh_id()
+        # A file-filed row stands in its own link, which needs the id it has just
+        # been given. `new_since` only returns rows carrying one, so a row that
+        # somehow reached the table without either is invisible to the poll
+        # rather than a crash inside it.
+        if not link and photo:
+            link = photo_url(dh_id)
 
         row: Dict[str, Any] = {
-            "dh_id": _as_int(record.get("dh_id")) or self.next_dh_id(),
+            "dh_id": dh_id,
             "source_url": link,
             "dealer_id": _text(record.get("dealer_id")),
             "post_user": _text(record.get("post_user")),
@@ -295,9 +401,37 @@ class DecoyStore:
             "filed_at": _as_timestamp(record.get("filed_at")) or _now(),
             "filled_from": _text(record.get("filled_from")) or "typed",
             "note": _text(record.get("note")),
+            "force": bool(record.get("force")),
+            "photo": photo,
+            "photo_mime": _text(record.get("photo_mime"), 64),
         }
         self.db.execute(_INSERT_SQL, [row[column] for column in DECOY_COLUMNS])
         return normalise(row)
+
+    def photo(self, dh_id: int):
+        """`(bytes, mime_type)` for a file-filed decoy, or `(None, "")`.
+
+        What `image_fetch` resolves a `decoy://` link with, and what the endpoint
+        serving the picture to the screen reads. Selected by name rather than
+        with `*`: this is the one read that wants the bytes, and every other read
+        in this module must not carry them.
+        """
+        key = _as_int(dh_id)
+        if key is None:
+            return None, ""
+        rows = self.db.select(
+            f"SELECT photo, photo_mime FROM {TABLE} WHERE dh_id = %s", (key,)
+        )
+        if not rows or rows[0].get("photo") is None:
+            return None, ""
+        return bytes(rows[0]["photo"]), str(rows[0].get("photo_mime") or "")
+
+    def forced(self, dh_id: int) -> bool:
+        """Whether this upload was filed to run whatever account it is on."""
+        key = _as_int(dh_id)
+        if key is None:
+            return False
+        return bool(self.db.scalar(f"SELECT force FROM {TABLE} WHERE dh_id = %s", (key,), False))
 
     def remove(self, dh_id: int) -> bool:
         key = _as_int(dh_id)

@@ -135,6 +135,29 @@ def guard_url(url: str) -> str:
     return host
 
 
+def _decoy_photo(url: str) -> Optional[Tuple[bytes, str]]:
+    """The bytes behind a `decoy://` link, or None if it is not one.
+
+    Imported inside the function: `decoy_db` reaches the record database, and
+    this module is used by paths that have none configured.
+    """
+    try:
+        from app.core.decoy_db import photo_dh_id
+    except Exception:  # pragma: no cover - the record layer is optional
+        return None
+    dh_id = photo_dh_id(url)
+    if dh_id is None:
+        return None
+    from app.core.decoy_db import get_decoy_store
+
+    data, mime = get_decoy_store().photo(dh_id)
+    if not data:
+        raise ImageFetchError(
+            f"Decoy upload {dh_id} was filed as a file, but its photograph is no longer stored."
+        )
+    return data, (mime or "image/jpeg")
+
+
 async def fetch_image(url: str) -> Tuple[bytes, str]:
     """Download an image and return (bytes, mime_type).
 
@@ -149,6 +172,15 @@ async def fetch_image(url: str) -> Tuple[bytes, str]:
     current = (url or "").strip()
     if not current:
         raise ImageFetchError("Empty URL")
+
+    # A decoy filed as a FILE rather than a link. Read straight out of the row
+    # instead of over HTTP: the alternative is this service fetching itself on
+    # loopback, which the private-address guard below exists to refuse -- and
+    # relaxing that guard so one feature can reach itself would give every
+    # caller-supplied URL the same reach. See `app/core/decoy_db.py`.
+    local = _decoy_photo(current)
+    if local is not None:
+        return local
 
     async with httpx.AsyncClient(
         timeout=settings.image_fetch_timeout_seconds, verify=verify, follow_redirects=False

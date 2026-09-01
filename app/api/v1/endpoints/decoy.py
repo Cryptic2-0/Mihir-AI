@@ -33,14 +33,16 @@ starting leaves the row waiting, and `GET /decoy/uploads` reports how many are.
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Form, HTTPException, Query, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.endpoints.auto import current_status
 from app.config import get_settings
 from app.core.auto_watch import get_watcher
 from app.core.auto_watch_record import get_auto_run_store
-from app.core.decoy_db import get_decoy_store
+from app.core.decoy_db import get_decoy_store, photo_url
+from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
@@ -118,6 +120,77 @@ async def _lookup(url: str) -> Dict[str, Any]:
     }
 
 
+# What a forced upload borrows when it was filed without a place of its own.
+# Derived once per process: finding it reads the CRM's visit table, which is the
+# ~4s unindexed scan every other lookup here pays, and the answer does not change
+# between one filing and the next.
+_STAND_IN: Dict[str, Any] = {}
+
+
+def _stand_in() -> Dict[str, Any]:
+    """A real dealer and a real fix for an upload that arrived without either.
+
+    **A photograph off a phone has no visit behind it.** It carries no dealer
+    number and no GPS, and the watcher needs both -- a number to search around
+    and a fix to centre the circle on -- or it records `no_circle` and stops
+    before anything is compared. Asking somebody to paste a dealer number and two
+    coordinates before they can try a photograph is the friction that made this
+    feature unusable.
+
+    So a forced upload borrows them, and it borrows REAL ones: the account of the
+    most recently compared pair, and the coordinates of the visit its photograph
+    came from. That matters more than it sounds. A made-up fix in the middle of
+    the sea draws a circle round nothing, every candidate list comes back empty,
+    and the run says `done` having compared the photograph against absolutely
+    nothing -- which looks like a working pipeline and proves less than a failure
+    would. Borrowing a place where visits actually are is what makes the check
+    real: the photograph is set against what is genuinely filed nearby.
+
+    Empty when the corpus holds nothing to borrow from, and the caller says so on
+    the row rather than inventing a coordinate.
+    """
+    if _STAND_IN:
+        return _STAND_IN
+    try:
+        from app.core.comparison_record import get_comparison_record_store
+
+        rows = get_comparison_record_store().db.select(
+            "SELECT dealer_id, left_url FROM image_comparisons "
+            "WHERE dealer_id IS NOT NULL AND TRIM(dealer_id) <> '' "
+            "ORDER BY compared_at DESC LIMIT 25"
+        )
+    except Exception as exc:  # noqa: BLE001 -- a default must not fail a filing
+        logger.warning("Could not choose a stand-in dealer for forced uploads: %s", exc)
+        return {}
+
+    for row in rows:
+        link = str(row.get("left_url") or "").strip()
+        number = str(row.get("dealer_id") or "").strip()
+        if not link or not number:
+            continue
+        try:
+            detail = get_visit_db().details_for_urls([link]).get(link)
+        except VisitDatabaseError as exc:
+            logger.warning("Could not read the stand-in visit: %s", exc)
+            return {}
+        # Only one with a fix will do: the fix is the whole reason for borrowing.
+        if detail is not None and detail.has_fix:
+            _STAND_IN.update({
+                "dealer_id": number,
+                "latitude": detail.latitude,
+                "longitude": detail.longitude,
+                "post_user": detail.post_user,
+                "visit_date": detail.visit_date,
+                "location": detail.location,
+            })
+            logger.info(
+                "Forced decoy uploads will stand in dealer %s at %.5f, %.5f",
+                number, float(detail.latitude), float(detail.longitude),
+            )
+            return _STAND_IN
+    return {}
+
+
 def _with_runs(rows: List[Dict[str, Any]]) -> List[DecoyUpload]:
     """Each filed upload joined to what the watcher made of it.
 
@@ -167,7 +240,7 @@ def _pending(store) -> tuple:
 @router.post("/uploads", response_model=DecoyFiled, status_code=status.HTTP_200_OK, tags=[TAG])
 async def file_upload(
     url: str = Form(
-        ...,
+        "",
         description="The photograph. Use a real `dealerhistory.selfieimage_s3` link: the "
                     "pipeline looks it up, draws the circle where it was actually taken and "
                     "compares it against what is actually filed nearby. A link from anywhere "
@@ -204,6 +277,22 @@ async def file_upload(
                                 "Ignored when one is already running -- it is fixed for the "
                                 "whole session."
     ),
+    force: bool = Form(
+        False,
+        description="Run this upload whatever account it is on. The watcher narrows the CRM's "
+                    "uploads to one kind of account before it spends anything; a row filed by "
+                    "hand is not that flood, and this says so for this upload and its "
+                    "neighbours. Without it an upload on an account of another kind -- or on "
+                    "one `dealer_master` has no row for at all -- is skipped in silence.",
+    ),
+    file: Optional[UploadFile] = File(
+        None,
+        description="The photograph itself, instead of a link. Use this for an image that is "
+                    "not in the CRM's S3 bucket -- one off a phone, or a test shot. It is "
+                    "stored on the row and the pipeline reads it from there, so nothing has to "
+                    "be publicly reachable. A file with no `dealer_id` and no coordinates has "
+                    "no circle to draw, so give both if you want it compared against anything.",
+    ),
 ):
     """File one photograph into the decoy table, as if the CRM had received it.
 
@@ -227,11 +316,25 @@ async def file_upload(
     _require_enabled(settings)
 
     link = (url or "").strip()
-    if not link:
-        raise HTTPException(status_code=400, detail="Supply the link to the photograph")
+    photo: Optional[bytes] = None
+    photo_mime = ""
+    if file is not None and (file.filename or "").strip():
+        try:
+            photo = await read_upload(file)
+            validate_image(photo)
+        except UploadValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        photo_mime = (file.content_type or "").split(";")[0].strip() or "image/jpeg"
+    if not link and photo is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Supply the link to the photograph, or the photograph itself",
+        )
 
+    # Only a link can be looked up. A file has no row in `dealerhistory` to read
+    # a dealer and a fix off, which is why both are worth typing beside it.
     found: Dict[str, Any] = {"lookup": "skipped"}
-    if lookup:
+    if lookup and link:
         found = await _lookup(link)
 
     def _pick(typed, looked_up):
@@ -254,7 +357,31 @@ async def file_upload(
         # lookup actually returned a row -- a link the CRM has no row for was
         # filled in by hand however the fields got there.
         "filled_from": "dealerhistory" if found.get("lookup") == "found" else "typed",
+        "force": force,
+        "photo": photo,
+        "photo_mime": photo_mime,
     }
+
+    # --- a forced upload borrows a place, if it arrived without one ----------
+    #
+    # Only the fields still empty, and only when forced. A number or a fix that
+    # was typed, or read off a real `dealerhistory` row, always wins -- borrowing
+    # over an answer somebody gave would quietly check a different site from the
+    # one they asked about.
+    borrowed: List[str] = []
+    if force:
+        stand_in = await run_in_threadpool(_stand_in)
+        for field in ("dealer_id", "latitude", "longitude", "post_user", "visit_date", "location"):
+            if stand_in.get(field) in (None, "") or record.get(field) not in (None, ""):
+                continue
+            record[field] = stand_in[field]
+            borrowed.append(field)
+        if borrowed:
+            # Said on the row, not only in the reply. `filled_from` is what the
+            # screen reads to know whether a demonstration was against a real
+            # visit; a borrowed place is a third answer and reading it as either
+            # of the other two would overstate what the run proves.
+            record["filled_from"] = "decoy"
 
     store = get_decoy_store()
     try:
@@ -279,6 +406,24 @@ async def file_upload(
             "No dealer number, so no area can be searched. The lookup found no `dealerhistory` "
             "row for this link -- type the number if you know it."
         )
+    if photo is not None:
+        notes.append(
+            f"Filed as a file, not a link, so it is stored on the row and read from there "
+            f"as {row['source_url']}."
+        )
+    if force:
+        notes.append("Forced: the account filter is waived for this upload and its neighbours.")
+    if borrowed:
+        notes.append(
+            f"No {', '.join(borrowed[:3])} of its own, so it borrowed dealer "
+            f"{record['dealer_id']}'s place -- a real account with real visits nearby, so the "
+            f"photograph is compared against what is genuinely filed around it."
+        )
+    elif force and not (row.get("dealer_id") or "").strip():
+        notes.append(
+            "Forced, but nothing could be borrowed: no saved comparison carries a dealer with "
+            "a GPS fix, so there is still no circle to draw. Type a dealer number and a fix."
+        )
 
     if start:
         if watcher.running and watcher.state.source == "decoy":
@@ -286,10 +431,28 @@ async def file_upload(
                 f"Already watching the decoy table; this will be picked up within "
                 f"{float(settings.auto_watcher_poll_interval_s):.0f}s."
             )
+        elif watcher.running and force:
+            # Forced means "check this photograph". A session pointed at the CRM
+            # will never reach a decoy row, so the request would otherwise file
+            # something and quietly guarantee nothing happens to it. Stopping is
+            # not a cancel -- `stop` lets the upload in flight finish -- and the
+            # switch is reported rather than done behind the operator's back.
+            try:
+                await watcher.stop()
+                await watcher.start(source="decoy", radius_m=radius_m, start_at=watermark or 0)
+                started = True
+                notes.append(
+                    f"The watcher was on the live CRM table; it was moved to the decoy table "
+                    f"from upload {watermark or 0} so this one is picked up. "
+                    f"{pending} upload(s) to go through."
+                )
+            except (VisitDatabaseError, RecordDatabaseError) as exc:
+                notes.append(f"Filed, but the watcher would not move to the decoy table: {exc}")
         elif watcher.running:
             notes.append(
                 "The watcher is running on the live CRM table, so this was filed but nothing "
-                "will pick it up. Stop it first, then file again or press start on the decoy."
+                "will pick it up. Stop it first, file again with force, or press start on the "
+                "decoy."
             )
         else:
             try:
@@ -327,6 +490,35 @@ async def file_upload(
         lookup=str(found.get("lookup") or ""),
         message=" ".join([f"Filed as upload {row['dh_id']}.", lookup_said] + notes),
         watcher=current_status(),
+    )
+
+
+@router.get("/uploads/{dh_id}/photo", tags=[TAG])
+async def upload_photo(dh_id: int):
+    """The photograph of a decoy filed as a file.
+
+    For the screen. The pipeline does not come through here -- it reads the same
+    bytes straight out of the row, because fetching them over HTTP would mean
+    this service calling itself on loopback, which `image_fetch` refuses on
+    purpose. See `app/core/decoy_db.py`.
+    """
+    settings = get_settings()
+    _require_enabled(settings)
+    try:
+        data, mime = await run_in_threadpool(get_decoy_store().photo, dh_id)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if not data:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Decoy upload {dh_id} has no stored photograph -- it was filed as a link.",
+        )
+    # Immutable: a decoy row's photograph is written once when it is filed and
+    # never rewritten, so the browser may keep it for as long as it likes.
+    return Response(
+        content=data,
+        media_type=mime or "image/jpeg",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
 
 

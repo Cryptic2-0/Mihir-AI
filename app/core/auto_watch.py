@@ -603,6 +603,29 @@ class AutoWatcher:
             self._idle()
             self.state.current_dh_id = None
 
+    # Whether the upload in flight was filed to run whatever account it is on.
+    # Held on the instance rather than threaded through six call sites: one
+    # upload runs at a time, so there is only ever one answer -- see the module
+    # docstring on why this loop is sequential.
+    _forced: bool = False
+
+    def _is_forced(self, visit: VisitDetail) -> bool:
+        """Was this upload filed with `force`? Only a decoy can have been.
+
+        The CRM's table has no such column and never will -- this service holds
+        SELECT on it. A failure to read the flag is a `False`: the filters then
+        apply, which is the safe direction.
+        """
+        if (self.state.source or "live").strip().lower() != "decoy" or visit.dh_id is None:
+            return False
+        try:
+            from app.core.decoy_db import get_decoy_store
+
+            return bool(get_decoy_store().forced(visit.dh_id))
+        except Exception as exc:  # noqa: BLE001 -- a flag must not fail an upload
+            logger.warning("Could not read the force flag for upload %s: %s", visit.dh_id, exc)
+            return False
+
     def _account_kind(self) -> int:
         """The only kind of account this session looks at.
 
@@ -630,6 +653,13 @@ class AutoWatcher:
         """
         wanted = self._account_kind()
         if wanted <= 0 or not links:
+            return links
+        # A forced upload is compared against whatever is nearby, whoever it
+        # belongs to. Without this the upload runs and its circle comes back
+        # empty, which looks identical to the skip that `force` was pressed to
+        # get past -- the gate simply moves one step down the pipeline.
+        if self._forced:
+            logger.info("Forced upload: the circle's %d neighbour(s) were not filtered", len(links))
             return links
 
         loop = asyncio.get_running_loop()
@@ -684,6 +714,22 @@ class AutoWatcher:
         if wanted <= 0 or not rows:
             return every, 0
 
+        # **Never on the decoy table.** The filter is there to stop the watcher
+        # spending on the CRM's flood of uploads from accounts this check is not
+        # about -- it is a bound on a firehose nobody chose. A decoy row is the
+        # opposite: one link, typed by a person, filed on purpose, because they
+        # want *that photograph* checked now. Filtering it answers a question
+        # nobody asked and leaves the screen showing a watcher that polls, skips,
+        # and reports nothing -- which is the exact failure the decoy table was
+        # built to cure.
+        #
+        # The IHB rule still holds where it costs money: `_links_of_kind` filters
+        # the circle's neighbours and `candidates.gather` filters what the verdict
+        # is set against, and both still run on a decoy upload. What is waived is
+        # only the gate on the upload a person hand-picked.
+        if (self.state.source or "live").strip().lower() == "decoy":
+            return every, 0
+
         try:
             allowed = await asyncio.get_running_loop().run_in_executor(
                 None,
@@ -709,6 +755,7 @@ class AutoWatcher:
         docstring on why a failure has to leave a trace.
         """
         started = time.perf_counter()
+        self._forced = self._is_forced(visit)
         self.state.current_dh_id = visit.dh_id
         self.state.doing = f"upload {visit.dh_id} (dealer {visit.dealer_id or '?'})"
         self.state.step = _STEPS[0][0]
@@ -854,6 +901,11 @@ class AutoWatcher:
                     reference_url=link,
                     sort_by="distance",
                     allow_embed=True,
+                    # A decoy's photograph is deliberately not one of this
+                    # dealer's visits -- that is what makes it a decoy. On the
+                    # live table it always is one, and a link that is not stays
+                    # the refusal it has always been.
+                    foreign_reference=(self.state.source or "live").strip().lower() == "decoy",
                 ),
             )
         except AreaSearchError as exc:

@@ -122,6 +122,15 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
   // the three overrides are for the link the CRM has no row for, and for the
   // deliberate "what if this had been taken thirty kilometres away".
   const [url, setUrl] = useState("");
+  // A photograph off this machine rather than a link. The two are alternatives:
+  // whichever is set is what gets filed, and picking a file clears the link so
+  // the form cannot say two things at once.
+  const [file, setFile] = useState(null);
+  // Run it whatever account it lands on, and let it borrow a real dealer and a
+  // real fix when it has none. On by default for a file, because a photograph
+  // off a phone has neither and without them the watcher records `no_circle`
+  // and stops before anything is compared.
+  const [force, setForce] = useState(true);
   const [lookup, setLookup] = useState(true);
   const [start, setStart] = useState(true);
   const [overriding, setOverriding] = useState(false);
@@ -202,14 +211,19 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
     };
   }, [running, live]);
 
-  async function file() {
-    if (busy || !url.trim()) return;
+  async function send() {
+    if (busy || (!url.trim() && !file)) return;
     setBusy(true);
     setError("");
     setSaid("");
     try {
       const body = await fileDecoyUpload(baseUrl, {
-        url: url.trim(),
+        // Sent as multipart the moment a File is in here — `form()` builds a
+        // FormData, and a File appended to one is an upload. The endpoint takes
+        // either, and refuses only when neither is given.
+        file: file || undefined,
+        url: url.trim() || undefined,
+        force,
         lookup,
         start,
         // Only sent when the override panel is open. An empty box is not an
@@ -360,15 +374,64 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
             )
           }
         >
-          <Field label="Visit photo link" hint="A real one — the check that follows is real.">
+          {/* A photograph off this machine. First, because it is the one that
+              needs nothing else filled in: forced, it borrows a real dealer and
+              a real fix and goes straight through the same pipeline. */}
+          <Field
+            label="Photo from this computer"
+            hint={
+              file
+                ? `${file.name} — ${Math.round(file.size / 1024)} KB`
+                : "Any image. It is stored on the row, so it needs no public link."
+            }
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(event) => {
+                  const chosen = event.target.files?.[0] || null;
+                  setFile(chosen);
+                  // One or the other, never both: the endpoint takes either and
+                  // a form showing a link beside a chosen file says two things.
+                  if (chosen) setUrl("");
+                }}
+                className="block w-full text-[11px] text-muted-foreground
+                  file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-border
+                  file:text-[11px] file:font-medium file:bg-card file:text-foreground
+                  hover:file:bg-muted file:cursor-pointer cursor-pointer"
+              />
+              {file && (
+                <GhostButton size="sm" onClick={() => setFile(null)} title="Clear the file">
+                  Clear
+                </GhostButton>
+              )}
+            </div>
+          </Field>
+
+          <Field
+            label={file ? "Visit photo link (using the file instead)" : "Visit photo link"}
+            hint="A real one — the check that follows is real."
+          >
             <input
               value={url}
-              onChange={(event) => setUrl(event.target.value)}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                if (event.target.value.trim()) setFile(null);
+              }}
               placeholder="https://…/image/…"
               spellCheck="false"
-              className={`${fieldClass} font-mono text-[11px]`}
+              disabled={Boolean(file)}
+              className={`${fieldClass} font-mono text-[11px] disabled:opacity-50`}
             />
           </Field>
+
+          <Toggle
+            label="Force it through"
+            note="Runs whatever account it lands on, and borrows a real dealer and fix when it has none of its own."
+            checked={force}
+            onChange={setForce}
+          />
 
           <Toggle
             label="Look up the visit behind this link"
@@ -455,7 +518,11 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
             </Notice>
           )}
 
-          <PrimaryButton onClick={file} busy={busy} disabled={!live || !url.trim() || !enabled}>
+          <PrimaryButton
+            onClick={send}
+            busy={busy}
+            disabled={!live || (!url.trim() && !file) || !enabled}
+          >
             {busy ? "Filing…" : start ? "File it and watch" : "File it"}
           </PrimaryButton>
 

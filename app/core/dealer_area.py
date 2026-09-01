@@ -273,6 +273,7 @@ def plan_area(
     reference_url: Optional[str] = None,
     sort_by: str = "score",
     allow_embed: bool = False,
+    foreign_reference: bool = False,
     visit_db=None,
     url_store=None,
     vector_store=None,
@@ -292,6 +293,16 @@ def plan_area(
     `sort_by` is validated here and carried on the report rather than used here,
     because this function does not rank -- `rank_area` does, and it may be a
     separate call with an embedding step in between. One of `AREA_SORTS`.
+
+    `foreign_reference` lets the pinned reference be a photograph that is NOT one
+    of this dealer's visits. Off by default, and that default is the safe one: a
+    link that belongs to nobody here is nearly always a mistake, and comparing a
+    dealer's area against somebody else's photograph answers a question nobody
+    asked. It is on for a **decoy** upload, where the photograph deliberately
+    comes from outside `dealerhistory` -- a file off a phone, a test shot -- and
+    the whole exercise is "what is filed near this dealer that looks like this".
+    The reference is then embedded like any other unindexed one, so it still has
+    to pass the front door before it can be compared against anything.
 
     `allow_embed` softens the two reference failures. Without it, a dealer whose
     photographs have never been ingested is an `AreaSearchError` -- there is
@@ -383,7 +394,7 @@ def plan_area(
             # ingested is a plan, because the reviewer picked it off a list this
             # service drew and the answer to "that one has no vector yet" is to
             # quote deriving it, not to reject the choice.
-            if pinned not in {(link or "").strip() for link in dealer_links}:
+            if pinned not in {(link or "").strip() for link in dealer_links} and not foreign_reference:
                 raise AreaSearchError(
                     f"{pinned} is not a visit of dealer {report.dealer_id!r}, so it cannot be "
                     "the photograph this dealer's area is compared against."

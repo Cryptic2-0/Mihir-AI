@@ -99,10 +99,28 @@ pids_on_port() {
   fi
 }
 
+# taskkill /T has no direct POSIX twin: `kill PID` reaches only the parent, and
+# `npm run dev` exiting while its node child keeps port 5173 is exactly the case
+# that blocks the next start. Each server is launched under setsid where it
+# exists, so its pid leads a process group of its own and the negative pid
+# reaches the whole tree. OUR_PGID guards the degenerate case -- no setsid, so
+# the server sits in this script's own group, where -PGID would kill the script
+# mid-stop -- by falling back to signalling the single process.
+OUR_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+
+signal_tree() {
+  local pid="$1" sig="$2" pgid
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ] && [ "$pgid" != "${OUR_PGID:-}" ]; then
+    kill "-$sig" "-$pgid" 2>/dev/null && return 0
+  fi
+  kill "-$sig" "$pid" 2>/dev/null || true
+}
+
 stop_port() {
   local port="$1" name="$2" pids
   if [ "$HAVE_PORT_TOOL" = 0 ]; then
-    echo "  $name: cannot check port $port (no lsof or ss) — relying on logs/*.pid"
+    echo "  $name: cannot check port $port (no lsof or ss) — relying on logs/*.pid and the command-line sweep"
     return 0
   fi
   pids="$(pids_on_port "$port")"
@@ -114,7 +132,7 @@ stop_port() {
     echo "  $name: stopping pid $pid on port $port"
     # SIGTERM first: uvicorn closes its socket and Vite cleans up its cache,
     # and a process killed with -9 can leave the port in TIME_WAIT.
-    kill "$pid" 2>/dev/null || true
+    signal_tree "$pid" TERM
   done
   for _ in $(seq 1 20); do
     [ -z "$(pids_on_port "$port")" ] && return 0
@@ -122,13 +140,50 @@ stop_port() {
   done
   for pid in $(pids_on_port "$port"); do
     echo "  $name: pid $pid ignored SIGTERM, forcing"
-    kill -9 "$pid" 2>/dev/null || true
+    signal_tree "$pid" KILL
   done
   for _ in $(seq 1 20); do
     [ -z "$(pids_on_port "$port")" ] && return 0
     sleep 0.25
   done
   echo "  WARNING: port $port is still bound"
+}
+
+# --- kill leftovers the port scan missed (dead parent, live child) ----------
+# The counterpart to the .bat's command-line sweep, and the only check that
+# works at all on a box with neither lsof nor ss.
+#
+# Matching on the command line alone is not safe -- an editor or a grep carrying
+# the pattern in its own arguments would match too -- so a match has to name
+# something only the real server has. $2 is that second condition, and it is
+# compared literally with `grep -F`: the checkout can sit under a directory with
+# spaces, dots or brackets in its name, none of which survive being pasted into
+# a regex. `pgrep -f node` alone would hit every node on the box, including a
+# sibling checkout's dev server; the same call plus this checkout's own
+# node_modules hits only ours. pgrep never matches itself, and $$ is skipped so
+# the sweep cannot kill the script that is running it.
+stop_matching() {
+  local pattern="$1" must="$2" name="$3" pid cmd hits=""
+  command -v pgrep >/dev/null 2>&1 || return 0
+  for pid in $(pgrep -f "$pattern" 2>/dev/null || true); do
+    [ "$pid" = "$$" ] && continue
+    if [ -n "$must" ]; then
+      cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+      printf '%s' "$cmd" | grep -qF -- "$must" || continue
+    fi
+    hits="$hits $pid"
+  done
+  [ -n "$hits" ] || return 0
+  for pid in $hits; do
+    echo "  $name: stopping pid $pid"
+    signal_tree "$pid" TERM
+  done
+  sleep 0.5
+  for pid in $hits; do
+    kill -0 "$pid" 2>/dev/null || continue
+    echo "  $name: pid $pid ignored SIGTERM, forcing"
+    signal_tree "$pid" KILL
+  done
 }
 
 # The pid this script recorded when it started the server. Covers the process
@@ -162,13 +217,13 @@ stop_pidfile() {
   fi
 
   echo "  $name: stopping pid $pid"
-  kill "$pid" 2>/dev/null || true
+  signal_tree "$pid" TERM
   for _ in $(seq 1 20); do
     kill -0 "$pid" 2>/dev/null || { rm -f "$file"; return 0; }
     sleep 0.25
   done
   echo "  $name: pid $pid ignored SIGTERM, forcing"
-  kill -9 "$pid" 2>/dev/null || true
+  signal_tree "$pid" KILL
   for _ in $(seq 1 20); do
     kill -0 "$pid" 2>/dev/null || { rm -f "$file"; return 0; }
     sleep 0.25
@@ -210,16 +265,21 @@ WANT_WEB=1
 # --- stop -------------------------------------------------------------------
 echo
 echo "=== Stopping ==="
-# Recorded pid first, port second. The pid is the parent -- uvicorn, or the npm
-# that runs Vite -- and signalling it lets it shut its own children down. The
-# port sweep afterwards catches whatever survived that, which is the case the
-# pid alone cannot cover: npm exiting while its node child keeps the socket.
+# Recorded pid, then port, then command line. The pid is the parent -- uvicorn,
+# or the npm that runs Vite -- and signalling its group shuts its children down
+# with it. The port sweep catches whatever survived that, which is the case the
+# pid alone cannot cover: npm exiting while its node child keeps the socket. The
+# command-line sweep catches the last one neither covers, and is the only check
+# that works at all on a box with no lsof and no ss: a child that outlived its
+# parent without ever holding the socket.
 stop_pidfile "$LOG_DIR/api.pid" "API" "uvicorn"
 stop_port "$API_PORT" "API"
+stop_matching "uvicorn app\.main:app" "" "API (orphan)"
 # `npm run dev`, so the recorded command says npm; vite covers a node child if
 # the pid file was ever written by a different launcher.
 stop_pidfile "$LOG_DIR/web.pid" "Web" "npm|vite|node"
 stop_port "$WEB_PORT" "Web"
+stop_matching "node" "$WEB_DIR/node_modules" "Web (orphan)"
 
 if [ "$MODE" = "stop" ]; then
   echo
@@ -245,17 +305,25 @@ RELOAD=()
 [ "$MODE" = "reload" ] && RELOAD=(--reload)
 
 # --- start ------------------------------------------------------------------
+# setsid gives each server a process group of its own, which is what lets the
+# stop above signal a whole tree. A background job in a non-interactive shell is
+# never already a group leader, so setsid execs in place instead of forking and
+# $! stays the server's own pid. Stock macOS has no setsid: there the launch is
+# plain nohup, and the port and command-line sweeps do the cleanup instead.
+SETSID=""
+command -v setsid >/dev/null 2>&1 && SETSID="setsid"
+
 echo
 echo "=== Starting ==="
 echo "  API   -> $API_URL"
 echo "  Docs  -> $API_URL/docs"
-( cd "$ROOT" && nohup "$PY" -m uvicorn app.main:app \
+( cd "$ROOT" && nohup $SETSID "$PY" -m uvicorn app.main:app \
     --host 127.0.0.1 --port "$API_PORT" "${RELOAD[@]}" \
     > "$LOG_DIR/api.log" 2>&1 & echo $! > "$LOG_DIR/api.pid" )
 
 if [ "$WANT_WEB" = 1 ]; then
   echo "  Web   -> $WEB_URL"
-  ( cd "$WEB_DIR" && nohup npm run dev \
+  ( cd "$WEB_DIR" && nohup $SETSID npm run dev \
       > "$LOG_DIR/web.log" 2>&1 & echo $! > "$LOG_DIR/web.pid" )
 fi
 
