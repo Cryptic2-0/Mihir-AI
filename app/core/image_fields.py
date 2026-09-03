@@ -134,6 +134,30 @@ def objects(name, fields, *, max_items=8, note=""):
             "fields": fields, "max_items": max_items, "note": note}
 
 
+# The construction-stage vocabulary, named once because TWO fields ask it:
+# `construction_stage` for the building as a whole and `floor_stages[].stage` per
+# floor. They have to be the same closed set -- a per-floor rung the whole-building
+# field cannot express would be unorderable and uncountable.
+#
+# Deliberately a literal here and NOT imported from `app/core/stage_model.py`,
+# even though it is that module's `LADDER + OFF_LADDER`. The two lists are
+# independent on purpose: `tests/test_stage_model.py` asserts they agree, and that
+# assertion stops checking anything the moment one is derived from the other. A
+# rung added there and forgotten here is exactly what it exists to catch.
+CONSTRUCTION_STAGES = (
+    "not_started", "excavation_foundation", "plinth", "structural_frame",
+    # `slab_cast`, NOT `roof_slab`, and the rename is the whole point rather than
+    # tidying. A slab cast over the second floor of a planned G+3 and a slab that
+    # IS the roof are the same photograph -- the distinction is positional, not
+    # visual, and no amount of prompt would let a model see it. Asking it to
+    # anyway produced a rung that was wrong on every building still going up.
+    #
+    # So this field now records only what is in the frame: a slab being formed,
+    # reinforced or cast. Whether that slab is the ROOF is arithmetic done later,
+    # against the CRM's planned floor count -- see `app/core/floor_stage.py`.
+    "slab_cast", "plaster_finishing", "complete", "renovation", "indeterminate",
+)
+
 SUBJECTS = [
     "construction_site", "dealer_shop_exterior", "dealer_shop_interior",
     "material_stock", "office_indoor", "office_outdoor", "person_only",
@@ -161,12 +185,128 @@ FIELDS: List[Dict[str, Any]] = [
 
     # --- C. construction state ----------------------------------------------
     flag("construction_present", note="any building work, finished or not, visible"),
+    # The seven rungs are `app/core/stage_model.LADDER`, in that order, and the
+    # rest are its `OFF_LADDER`. The note spells each rung out because the words
+    # alone do not separate them: `plinth` and `excavation_foundation` are both
+    # "below the floor" to a model reading a pile of earth, and `slab_cast` and
+    # `plaster_finishing` both show a building with walls up.
+    #
+    # **The definitions below are not invented, and the discriminators are the
+    # point.** Each rung is worded around what is VISIBLE in one photograph
+    # rather than around what is structurally true, because the model has one
+    # frame and no site diary. Sources, all read 2026-09-03:
+    #
+    #   sequence, and the RCC order columns -> beams -> slab
+    #     https://arsgroup.in/blog/house-construction-process-in-india.html
+    #     https://housewise.in/blog/house-construction-process-india/
+    #     https://www.moit.gov.bt/wp-content/uploads/2019/02/
+    #       Guideline-for-Construction-of-RCC-building.pdf
+    #   plinth beam as the RCC band tying the columns at ground level, and the
+    #   DPC laid on top of it -- the pair that separates `plinth` from the
+    #   foundation below it (IS 456:2000; IS 3067:1988 for damp-proofing)
+    #     https://www.bricknbolt.com/blogs-and-articles/construction-guide/
+    #       plinth-beam-designs
+    #     https://www.bangurcement.com/blog/
+    #       damp-proof-course-building-foundation-retaining-wall
+    #   shuttering and de-shuttering, IS 456:2000 clause 11.3.1 -- soffit forms
+    #   at 7 days, props to 14 days on spans over 4.5 m
+    #     https://www.ultratechcement.com/for-homebuilders/
+    #       home-building-explained-single/descriptive-articles/
+    #       understanding-deshuttering
+    #     https://civilplanets.com/deshuttering-time/
+    #   roof slab versus intermediate floor slab -- a POSITIONAL distinction and
+    #   not a visual one, which is why this field no longer asks for it
+    #     https://ibmct.bmtpc.org/roofing.html
+    #
+    # The de-shuttering periods are the reason `slab_cast` explicitly covers a
+    # slab still standing on props. Forms and props stay up for 7 to 14 days
+    # after the pour, so a propped soffit is the COMMONEST photograph of this
+    # rung -- and read as "walls up, ceiling on" it looks like finishing, which
+    # is two rungs further on. `formwork_present` is asked separately and
+    # corroborates it.
     enum("construction_stage",
-         ["not_started", "excavation_foundation", "structural_frame", "walls_masonry",
-          "roofing_slab", "plastering_finishing", "complete", "renovation", "indeterminate"],
-         note="null when construction_present is false"),
+         list(CONSTRUCTION_STAGES),
+         note="how far the building work has got. Judge it by what is in the frame, and where "
+              "two rungs could both apply, the LATER one is the one whose work has actually "
+              "started.\n"
+              "not_started: a cleared, levelled or marked-out plot with no work in it. Pegs, "
+              "string lines or a boundary wall alone are still not_started.\n"
+              "excavation_foundation: everything BELOW ground level -- pits or trenches dug, a "
+              "plain-concrete levelling bed poured, footing reinforcement tied, column starter "
+              "bars standing up out of footings. The defining sight is that you are looking "
+              "down into the work.\n"
+              "plinth: the base course at or just above ground level -- the concrete band tying "
+              "the columns together at the bottom, the backfilled and levelled platform, the "
+              "damp-proof layer on top of it. The defining sight is a flat platform at your "
+              "feet with nothing yet rising off it.\n"
+              "structural_frame: the load path going up -- columns cast or being cast, beams "
+              "spanning between them, or load-bearing walls being raised to carry a floor "
+              "above. Vertical work in progress, with no slab over it yet at this level.\n"
+              "slab_cast: a slab at this level being formed, reinforced or poured -- shuttering "
+              "and props underneath it, a deck of reinforcement laid out, a fresh pour, or "
+              "roof sheeting going on. A slab still standing on its props is STILL this rung: "
+              "forms stay up for one to two weeks after the pour. Record it whether or not you "
+              "think the building continues above -- whether this slab is the roof is not "
+              "something a photograph can show, and is not being asked here.\n"
+              "plaster_finishing: the building is closed in and the work is no longer "
+              "structural -- brick or block infill between the columns, plaster or render "
+              "going on, flooring, painting, doors, windows, fittings.\n"
+              "complete: finished and in use, with no work outstanding.\n"
+              "renovation: work on a building that already stands, which is not a point on "
+              "this sequence.\n"
+              "indeterminate: work is visible and you genuinely cannot tell which of these it "
+              "is. null when construction_present is false"),
     count("storeys_visible", null=True,
           note="storeys you can actually count; null if not countable"),
+
+    # --- C1. the same question, floor by floor -------------------------------
+    #
+    # `construction_stage` above is ONE rung for the whole building, and on a
+    # multi-storey site that is a lossy summary of the thing people actually want
+    # to know. A four-storey frame with the ground floor plastered, the first two
+    # framed and the fourth being cast is at four different rungs at once, and any
+    # single answer to it is either the earliest (which reads as a stalled site)
+    # or the latest (which reads as a nearly finished one).
+    #
+    # So this asks per floor, and `app/core/floor_stage.py` resolves the array
+    # into the headline a reader wants: the topmost floor with work outstanding,
+    # against the floor count the CRM recorded when the IHB was created. The rule
+    # that makes it work is that a COMPLETED lower floor is dropped when a higher
+    # floor is still going -- a finished ground floor under an active third floor
+    # says nothing about where the site is.
+    #
+    # **Additive, and `construction_stage` is untouched.** Every image already
+    # ingested carries that field and nothing carries this one, so a null-safe
+    # fallback to the whole-building rung is the ordinary path and not a
+    # degradation. An empty array is the honest answer for a close-up, a
+    # shopfront, or any frame where the floors cannot be told apart.
+    #
+    # `floor_index` is a count from the ground and NOT a storey tally:
+    # `storeys_visible` above says how tall the building is, this says which floor
+    # a piece of work is on, and the two disagree the moment a photograph is taken
+    # from the road. Negative is allowed for a basement, which is why the low
+    # bound is -3 rather than `count`'s default 0 -- filing a basement as the
+    # ground floor would put below-ground work on top of the building.
+    objects("floor_stages", [
+        count("floor_index", null=False, low=-3, high=20,
+              note="which floor this row is about. 0 is the ground floor, 1 the floor above "
+                   "it, -1 a basement. Count from the ground, never from the top"),
+        enum("stage", list(CONSTRUCTION_STAGES), null=False,
+             note="the rung THIS floor is at, from the same list as construction_stage"),
+        flag("work_complete",
+             note="true only when this floor looks finished and has no work outstanding on "
+                  "it -- plastered, floored, fitted out. A cast slab with bare walls above "
+                  "it is not complete"),
+        text("evidence", max_len=80,
+             note="what is visible that puts this floor at that rung, in a few words -- "
+                  "'shuttering under the slab', 'plaster on the north face'. Null if you "
+                  "cannot point at anything"),
+    ], max_items=8,
+       note="one entry per floor you can ACTUALLY SEE separately, ground floor first. Do not "
+            "invent a floor you cannot see, do not repeat one floor, and do not pad the list "
+            "up to the building's height -- an empty list is correct when the floors cannot "
+            "be told apart in this photograph, which is the common case for a close-up. "
+            "Empty when construction_present is false"),
 
     # --- C2. how big the project is ------------------------------------------
     # The scope, and it is a SIZE. `construction_stage` above says how far the
@@ -200,10 +340,11 @@ FIELDS: List[Dict[str, Any]] = [
                "floor to come. Null when there is no such evidence -- do not simply "
                "repeat storeys_visible"),
     # Not scope -- it says nothing about how big the building is. Asked here
-    # because reading the STAGE needs it: in a load-bearing house the walls
-    # carry the roof and raising them is the structural work, and in an RCC
-    # frame the same wall is an infill panel inside a skeleton that already
-    # stands. See app/core/scope_model.py.
+    # because reading the STAGE needs it: in a load-bearing house the slab lands
+    # on finished walls and closing the building in is what casting it does, and
+    # in an RCC frame the same slab is cast WITH the skeleton and is the
+    # structural work itself. That one swap is the only thing this field decides.
+    # See app/core/scope_model.py.
     enum("structural_system",
          ["load_bearing_masonry", "rcc_frame", "steel_frame", "indeterminate"],
          note="what carries the load. rcc_frame means concrete columns and beams with "
@@ -338,6 +479,11 @@ INT_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "int"]
 BOOL_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "bool"]
 TEXT_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "text"]
 ENUM_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "enum"]
+# The bounded arrays of objects. Named because they are the one kind a delimited
+# cell cannot carry -- `"; ".join` over a list of dicts writes Python reprs -- so
+# every store that persists this questionnaire has to special-case them as JSON.
+# See `app/core/scene_record.OBJECT_COLUMNS`.
+OBJECT_FIELDS = [f["name"] for f in FIELDS if f["kind"] == "objects"]
 
 
 # --- schema and prompt, both generated from FIELDS ---------------------------

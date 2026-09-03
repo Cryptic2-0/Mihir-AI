@@ -105,7 +105,15 @@ function toRow(upload) {
   };
 }
 
-export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
+export default function DecoyPage({
+  baseUrl,
+  live,
+  onChanged,
+  revision,
+  returnTo,
+  onReturn,
+  onNavigate,
+}) {
   const [status, setStatus] = useState(null);
   const [uploads, setUploads] = useState([]);
   const [total, setTotal] = useState(0);
@@ -241,6 +249,11 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
       loadUploads();
       // Verdicts start landing on the other screens the moment it is picked up.
       onChanged?.();
+      // Somebody who came here from the Workflow screen came to file a photo and
+      // then watch it go through. Leaving them on this list would be leaving the
+      // errand half done -- so go back, and let that screen read the row that
+      // now exists. Only when a screen actually asked to be returned to.
+      if (returnTo && onReturn) onReturn(returnTo);
     } catch (exc) {
       setError(exc.message);
     } finally {
@@ -289,6 +302,29 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
   const rows = uploads.map(toRow);
   const checked = total - pending;
 
+  /**
+   * A row with no run is one of TWO things, and calling both "waiting" is a lie.
+   *
+   * The watcher starts *from now* by default: the watermark is set to the newest
+   * upload, so only photographs filed after that moment are ever looked at (see
+   * `auto_watch.py` — "from now (the default)"). It then advances the watermark
+   * past every row it sees, processed or skipped. So a row whose `dh_id` is at or
+   * below the watermark has been passed over permanently — the watcher is not
+   * going to come back for it, and telling somebody it is "waiting to be picked
+   * up" leaves them watching a queue that will never move.
+   *
+   * Null watermark means the watcher has not said yet, and then "waiting" is the
+   * honest answer rather than a claim in either direction.
+   */
+  const watermark = status?.watermark ?? null;
+  const passedOver = (row) =>
+    onDecoy && watermark !== null && row.dh_id !== null && row.dh_id !== undefined
+      && Number(row.dh_id) <= Number(watermark);
+  // What the watcher genuinely still has to do, as opposed to what merely has no
+  // run row. `status.behind` is the watcher's own count of the same thing.
+  const stillComing = rows.filter((row) => !row.run_status && !passedOver(row)).length;
+  const strandedCount = rows.filter((row) => !row.run_status && passedOver(row)).length;
+
   // The first column carries the link and the remove control; the rest is what
   // the watcher made of the row.
   const columns = [
@@ -302,6 +338,36 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
           <GhostButton size="sm" onClick={() => remove(row.dh_id)} title="Take it off the list">
             Remove
           </GhostButton>
+          {/* The same photograph, followed through the whole pipeline -- the same
+              handover Verdict, Stage detection and Turned away offer.
+
+              Handed over as a LINK and not a corpus id, because this table has
+              not got one: it is keyed by `dh_id`, and a photograph has no
+              `image_id` until it has been READ. The server resolves the link
+              against the comparisons and then the intake log, which keeps the
+              browser out of the business of guessing which corpus row a link
+              belongs to.
+
+              Only once the watcher has run it. Before that there is genuinely
+              nothing to follow, and offering the link would promise a pipeline
+              that has not happened. */}
+          {onNavigate && row.run_status && row.source_url && (
+            <GhostButton
+              size="sm"
+              title="Follow this photograph through the pipeline"
+              onClick={() =>
+                onNavigate("workflow", {
+                  subject: {
+                    source_url: row.source_url,
+                    comparison_ids: row.run?.comparison_ids || [],
+                    label: `Decoy ${row.dh_id}`,
+                  },
+                })
+              }
+            >
+              Workflow →
+            </GhostButton>
+          )}
         </span>
       ),
     ],
@@ -311,6 +377,18 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
       "Outcome",
       (row) => {
         if (!row.run_status) {
+          if (passedOver(row)) {
+            return (
+              <span
+                className="text-[11px] text-muted-foreground"
+                title={`The watcher is past this one — its watermark is ${watermark}. `
+                  + "It starts from the newest upload, so anything filed before it "
+                  + "started is never looked at. Re-file it to have it checked."}
+              >
+                passed over
+              </span>
+            );
+          }
           return (
             <span className="text-[11px] text-muted-foreground">
               {onDecoy ? "waiting to be picked up" : "not checked yet"}
@@ -362,6 +440,23 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Said before they fill the form, not after they are moved: a screen that
+          navigates away without warning reads as having lost the page. */}
+      {strandedCount > 0 && (
+        <Notice tone="warn">
+          {count(strandedCount)} upload{strandedCount === 1 ? "" : "s"} on the list below
+          {strandedCount === 1 ? " was" : " were"} filed before the watcher started, so it
+          never looked at {strandedCount === 1 ? "it" : "them"} and never will — its watermark
+          is {watermark}. They are marked <em>passed over</em>, not waiting. File the photo
+          again to have it checked, or remove the row.
+        </Notice>
+      )}
+      {returnTo && (
+        <Notice tone="warn">
+          Filing one from here goes back to the workflow screen, so the photograph can be
+          watched through the pipeline it has just been put into.
+        </Notice>
+      )}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(340px,420px)_minmax(0,1fr)] gap-6 items-start">
         {/* ── The form ─────────────────────────────────────────────────────── */}
         <Section
@@ -562,8 +657,11 @@ export default function DecoyPage({ baseUrl, live, onChanged, revision }) {
             />
             <Stat
               label="Waiting"
-              value={count(pending)}
-              note={onDecoy ? "being worked through" : "nothing watching them"}
+              // `stillComing`, not `pending`. `pending` is every row with no run
+              // row, which counts the ones the watcher has already gone past --
+              // so it read 9 while the watcher's own `behind` said 2.
+              value={count(onDecoy ? stillComing : pending)}
+              note={onDecoy ? "the watcher still has these" : "nothing watching them"}
               tone={pending > 0 && !onDecoy ? "muted" : "default"}
             />
             <Stat

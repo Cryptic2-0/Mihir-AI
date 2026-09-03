@@ -321,13 +321,13 @@ def test_the_majority_stage_wins():
     reading = _reading([
         scene(stage="structural_frame"),
         scene(stage="structural_frame"),
-        scene(stage="walls_masonry"),
+        scene(stage="slab_cast"),
     ])
     assert reading.stage == "structural_frame"
     assert reading.images_read == 3
     assert reading.images_counted == 3
     assert reading.confidence == pytest.approx(2 / 3)
-    assert reading.votes == {"structural_frame": 2.0, "walls_masonry": 1.0}
+    assert reading.votes == {"structural_frame": 2.0, "slab_cast": 1.0}
 
 
 def test_full_agreement_is_confidence_one():
@@ -338,12 +338,12 @@ def test_full_agreement_is_confidence_one():
 def test_a_low_confidence_blurry_photograph_weighs_less_than_a_sharp_certain_one():
     """The two self-assessments the questionnaire already makes, used as weight."""
     reading = _reading([
-        scene(stage="walls_masonry", confidence="high", quality="sharp"),
+        scene(stage="slab_cast", confidence="high", quality="sharp"),
         scene(stage="structural_frame", confidence="low", quality="very_blurry"),
         scene(stage="structural_frame", confidence="low", quality="very_blurry"),
     ])
-    assert reading.stage == "walls_masonry"
-    assert reading.votes["walls_masonry"] == pytest.approx(
+    assert reading.stage == "slab_cast"
+    assert reading.votes["slab_cast"] == pytest.approx(
         CONFIDENCE_WEIGHT["high"] * QUALITY_WEIGHT["sharp"]
     )
     assert reading.votes["structural_frame"] == pytest.approx(
@@ -358,47 +358,47 @@ def test_recency_is_measured_from_the_newest_photograph_not_from_today():
     confidence for the sole reason that nobody had been, which is a statement
     about the visit schedule and not about the building.
     """
-    records = [scene(stage="structural_frame"), scene(stage="walls_masonry")]
+    records = [scene(stage="structural_frame"), scene(stage="slab_cast")]
     # Two photographs a year apart, and the whole set is two years old. The
     # newer one still wins by the full half-life ratio.
     reading = _reading(records, half_life=30, days=["2024-08-01", "2025-08-01"])
-    assert reading.stage == "walls_masonry"
+    assert reading.stage == "slab_cast"
     assert reading.confidence > 0.99
 
 
 def test_the_decay_lets_a_newer_photograph_outvote_two_older_ones():
     reading = _reading(
         [scene(stage="structural_frame"), scene(stage="structural_frame"),
-         scene(stage="walls_masonry")],
+         scene(stage="slab_cast")],
         half_life=30,
         days=["2026-05-01", "2026-05-01", "2026-08-01"],
     )
-    assert reading.stage == "walls_masonry"
+    assert reading.stage == "slab_cast"
 
 
 def test_the_decay_can_be_switched_off():
     days = ["2026-05-01", "2026-05-01", "2026-08-01"]
     records = [scene(stage="structural_frame"), scene(stage="structural_frame"),
-               scene(stage="walls_masonry")]
+               scene(stage="slab_cast")]
     assert _reading(records, half_life=0, days=days).stage == "structural_frame"
     assert _reading(records, half_life=None, days=days).stage == "structural_frame"
 
 
 def test_one_half_life_halves_the_weight():
     reading = _reading(
-        [scene(stage="walls_masonry"), scene(stage="structural_frame")],
+        [scene(stage="slab_cast"), scene(stage="structural_frame")],
         half_life=30,
         # 30 days older exactly.
         days=["2026-07-02", "2026-08-01"],
     )
-    assert reading.votes["walls_masonry"] == pytest.approx(0.5)
+    assert reading.votes["slab_cast"] == pytest.approx(0.5)
     assert reading.votes["structural_frame"] == pytest.approx(1.0)
 
 
 def test_a_tie_goes_to_the_more_advanced_stage():
-    """Walls are still visible while the slab is poured, because they are there."""
-    reading = _reading([scene(stage="walls_masonry"), scene(stage="roofing_slab")])
-    assert reading.stage == "roofing_slab"
+    """The frame is still visible while the slab is poured, because it is there."""
+    reading = _reading([scene(stage="structural_frame"), scene(stage="slab_cast")])
+    assert reading.stage == "slab_cast"
     assert reading.confidence == pytest.approx(0.5)
 
 
@@ -427,7 +427,7 @@ def test_every_drop_reason_is_present_with_a_zero():
 
 
 def test_completion_is_absent_until_it_is_configured(monkeypatch):
-    reading = _reading([scene(stage="roofing_slab")])
+    reading = _reading([scene(stage="slab_cast")])
     assert reading.completion_pct is None
     assert reading.completion_basis == "unconfigured"
     # And the ordinal position is still reported, because that needs no
@@ -438,11 +438,11 @@ def test_completion_is_absent_until_it_is_configured(monkeypatch):
     from app.config import Settings
 
     monkeypatch.setattr(
-        "app.config.get_settings", lambda: Settings(stage_completion_pct="roofing_slab=72")
+        "app.config.get_settings", lambda: Settings(stage_completion_pct="slab_cast=72")
     )
     stage_model.reset_completion_model()
     try:
-        configured = _reading([scene(stage="roofing_slab")])
+        configured = _reading([scene(stage="slab_cast")])
         assert configured.completion_pct == 72.0
         assert configured.completion_basis == "stage_completion_pct"
         assert "72% complete" in configured.message
@@ -509,7 +509,7 @@ def test_the_timeline_is_oldest_first_and_one_point_per_day():
 
 
 def test_two_photographs_on_one_day_are_one_point():
-    points = _timeline([("2026-08-01", "walls_masonry"), ("2026-08-01", "walls_masonry")])
+    points = _timeline([("2026-08-01", "structural_frame"), ("2026-08-01", "structural_frame")])
     assert len(points) == 1
     assert points[0].images_counted == 2
     assert points[0].confidence == pytest.approx(1.0)
@@ -519,20 +519,20 @@ def test_the_reached_curve_is_monotonic():
     """A building does not un-build itself, so the curve a chart plots cannot dip."""
     points = _timeline([
         ("2026-06-01", "excavation_foundation"),
-        ("2026-07-01", "roofing_slab"),
-        ("2026-08-01", "walls_masonry"),
+        ("2026-07-01", "slab_cast"),
+        ("2026-08-01", "structural_frame"),
     ])
     assert [point.stage for point in points] == [
-        "excavation_foundation", "roofing_slab", "walls_masonry",
+        "excavation_foundation", "slab_cast", "structural_frame",
     ]
     assert [point.reached for point in points] == [
-        "excavation_foundation", "roofing_slab", "roofing_slab",
+        "excavation_foundation", "slab_cast", "slab_cast",
     ]
 
 
 def test_a_step_backwards_is_flagged_and_the_first_sighting_is_not():
     points = _timeline([
-        ("2026-06-01", "walls_masonry"),
+        ("2026-06-01", "structural_frame"),
         ("2026-07-01", "excavation_foundation"),
     ])
     assert points[0].regressed is False
@@ -665,27 +665,27 @@ def test_read_dealer_reports_the_stage_of_each_site_separately():
     ]
     ids = {"a1": "i1", "a2": "i2", "b1": "i3"}
     records = {
-        "i1": scene(stage="walls_masonry"),
-        "i2": scene(stage="walls_masonry"),
+        "i1": scene(stage="slab_cast"),
+        "i2": scene(stage="slab_cast"),
         "i3": scene(stage="excavation_foundation"),
     }
     report, _, _, _ = _read(visits, ids, records)
     assert [site.site_id for site in report.sites] == ["233150871-1", "233150871-2"]
-    assert report.sites[0].reading.stage == "walls_masonry"
+    assert report.sites[0].reading.stage == "slab_cast"
     assert report.sites[1].reading.stage == "excavation_foundation"
 
 
 def test_the_unlocated_bucket_is_reported_and_is_not_a_site():
     visits = [visit("a"), visit("b", lat=None, lon=None)]
     ids = {"a": "i1", "b": "i2"}
-    records = {"i1": scene(stage="walls_masonry"), "i2": scene(stage="roofing_slab")}
+    records = {"i1": scene(stage="structural_frame"), "i2": scene(stage="slab_cast")}
     report, _, _, _ = _read(visits, ids, records)
     assert len(report.sites) == 1
-    assert report.sites[0].reading.stage == "walls_masonry"
+    assert report.sites[0].reading.stage == "structural_frame"
     assert report.unlocated is not None
     assert report.unlocated.index == 0
     assert report.unlocated.site_id.endswith("-unlocated")
-    assert report.unlocated.reading.stage == "roofing_slab"
+    assert report.unlocated.reading.stage == "slab_cast"
     # And it is kept out of the located site's numbers.
     assert report.sites[0].visits == 1
 
@@ -728,10 +728,10 @@ def test_a_failed_profile_read_does_not_cost_the_reading():
         "233150871",
         visit_db=visit_db,
         url_store=FakeUrlStore({"a": "i1"}),
-        scene_store=FakeSceneStore({"i1": scene(stage="walls_masonry")}),
+        scene_store=FakeSceneStore({"i1": scene(stage="slab_cast")}),
     )
     assert report.profile is None
-    assert report.sites[0].reading.stage == "walls_masonry"
+    assert report.sites[0].reading.stage == "slab_cast"
 
 
 def test_an_account_with_no_visits_says_so():
@@ -780,7 +780,7 @@ def test_stage_summary_counts_images_and_says_which_denominator(scene_records, r
     every share, which is why `on_ladder_images` is reported separately."""
     _put_scene(scene_records, "i1", "structural_frame")
     _put_scene(scene_records, "i2", "structural_frame")
-    _put_scene(scene_records, "i3", "walls_masonry")
+    _put_scene(scene_records, "i3", "slab_cast")
     _put_scene(scene_records, "i4", None, present=False)
     _put_scene(scene_records, "i5", "indeterminate")
     _put_scene(scene_records, "i6", "renovation")
@@ -795,7 +795,7 @@ def test_stage_summary_counts_images_and_says_which_denominator(scene_records, r
     by_stage = {row["stage"]: row for row in found["stages"]}
     assert by_stage["structural_frame"]["images"] == 2
     assert by_stage["structural_frame"]["share"] == pytest.approx(2 / 3)
-    assert by_stage["walls_masonry"]["share"] == pytest.approx(1 / 3)
+    assert by_stage["slab_cast"]["share"] == pytest.approx(1 / 3)
     # Every rung is listed, including the empty ones.
     assert by_stage["complete"]["images"] == 0
     assert found["completion_configured"] is False
@@ -804,7 +804,7 @@ def test_stage_summary_counts_images_and_says_which_denominator(scene_records, r
 
 def test_stage_summary_buckets_by_month(scene_records, record_tables):
     _put_scene(scene_records, "i1", "structural_frame", created="2026-07-15 09:00:00")
-    _put_scene(scene_records, "i2", "walls_masonry", created="2026-08-02 09:00:00")
+    _put_scene(scene_records, "i2", "slab_cast", created="2026-08-02 09:00:00")
     found = stage_summary(db=record_tables)
     assert [bucket["month"] for bucket in found["by_month"]] == ["2026-07", "2026-08"]
     assert found["by_month"][0]["stages"] == {"structural_frame": 1}
@@ -812,7 +812,7 @@ def test_stage_summary_buckets_by_month(scene_records, record_tables):
 
 def test_stage_summary_honours_the_window(scene_records, record_tables):
     _put_scene(scene_records, "i1", "structural_frame", created="2026-07-15 09:00:00")
-    _put_scene(scene_records, "i2", "walls_masonry", created="2026-08-02 09:00:00")
+    _put_scene(scene_records, "i2", "slab_cast", created="2026-08-02 09:00:00")
     found = stage_summary(date_from="2026-08-01", db=record_tables)
     assert found["images"] == 1
     assert found["on_ladder_images"] == 1

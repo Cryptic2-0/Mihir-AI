@@ -65,7 +65,7 @@ _READ = (
     "left_image_id", "right_image_id", "left_dealer_id", "right_dealer_id",
     "left_visit_date", "right_visit_date", "distance_m", "days_apart",
     "pair", "pair_reason", "same_site", "fraud", "fraud_kind", "fraud_confidence",
-    "fraud_reasons", "progress", "progress_note", "stage", "summary", "message",
+    "fraud_reasons", "progress", "progress_note", "summary", "message",
 )
 
 

@@ -65,16 +65,16 @@ def observation(
 def test_mapping_then_voting_beats_voting_then_mapping():
     """The measurement quoted in `consolidate_slots`'s docstring.
 
-    Nine photographs of one load-bearing house, five reading `structural_frame`
-    and four `walls_masonry`. Both rungs are the structural work under that
-    scope, so the photographs never disagreed -- and rung-first reports a 5-4
-    split anyway.
+    Nine photographs of one RCC frame, five reading `structural_frame` and four
+    `slab_cast`. Both rungs are the structural work under that scope -- the slab
+    is cast with the skeleton it sits on -- so the photographs never disagreed,
+    and rung-first reports a 5-4 split anyway.
     """
     observations = [
-        observation(f"f{i}", "2026-03-01", "structural_frame", system="load_bearing_masonry")
+        observation(f"f{i}", "2026-03-01", "structural_frame", system="rcc_frame")
         for i in range(5)
     ] + [
-        observation(f"w{i}", "2026-03-01", "walls_masonry", system="load_bearing_masonry")
+        observation(f"w{i}", "2026-03-01", "slab_cast", system="rcc_frame")
         for i in range(4)
     ]
     scope = scope_for(observations)
@@ -90,13 +90,18 @@ def test_mapping_then_voting_beats_voting_then_mapping():
 
 
 def test_the_same_photographs_read_differently_under_a_frame():
-    """The scope, not the pixels, is what moves the answer."""
+    """The scope, not the pixels, is what moves the answer.
+
+    The slab is the only rung this is still true of. `slab_cast` was the
+    other and the rung is gone: raising load-bearing walls IS `structural_frame`
+    on the current ladder, and infill between standing frames is not a rung.
+    """
     def build(system):
-        obs = [observation(f"a{i}", "2026-03-01", "walls_masonry", system=system) for i in range(3)]
+        obs = [observation(f"a{i}", "2026-03-01", "slab_cast", system=system) for i in range(3)]
         return consolidate_slots(obs, scope_for(obs))
 
-    assert build("load_bearing_masonry").slot == "structure"
-    assert build("rcc_frame").slot == "envelope"
+    assert build("load_bearing_masonry").slot == "envelope"
+    assert build("rcc_frame").slot == "structure"
 
 
 def test_a_renovation_photograph_gets_no_stage():
@@ -113,14 +118,14 @@ def test_a_renovation_photograph_gets_no_stage():
 
 def test_a_stage_with_no_position_leaves_the_reading_empty():
     """Weight without a mappable rung -- the path where votes come back empty."""
-    one = observation("i1", "2026-03-01", "walls_masonry")
+    one = observation("i1", "2026-03-01", "slab_cast")
     one.stage = "indeterminate"
     reading = consolidate_slots([one], Scope())
     assert reading.slot is None
 
 
 def test_no_counted_photograph_gives_no_stage_but_still_says_there_are_four():
-    observations = [observation("x", "2026-03-01", "walls_masonry", weight=0.0)]
+    observations = [observation("x", "2026-03-01", "slab_cast", weight=0.0)]
     reading = consolidate_slots(observations, Scope())
     assert reading.slot is None
     assert reading.count == 4
@@ -128,10 +133,13 @@ def test_no_counted_photograph_gives_no_stage_but_still_says_there_are_four():
 
 
 def test_recency_decay_lets_the_newer_photograph_win():
+    # Load-bearing, so the slab reads `envelope`. Under an RCC frame it reads
+    # `structure` -- the slab is cast with the skeleton -- and no rung on the
+    # current ladder maps to `envelope` at all. See SLOT_RUNGS.
     observations = [
-        observation("old1", "2026-01-01", "walls_masonry"),
-        observation("old2", "2026-01-01", "walls_masonry"),
-        observation("new", "2026-06-01", "plastering_finishing"),
+        observation("old1", "2026-01-01", "slab_cast", system="load_bearing_masonry"),
+        observation("old2", "2026-01-01", "slab_cast", system="load_bearing_masonry"),
+        observation("new", "2026-06-01", "plaster_finishing", system="load_bearing_masonry"),
     ]
     scope = scope_for(observations)
     assert consolidate_slots(observations, scope, half_life_days=None).slot == "envelope"
@@ -140,8 +148,8 @@ def test_recency_decay_lets_the_newer_photograph_win():
 
 def test_a_tie_goes_to_the_later_slot():
     observations = [
-        observation("a", "2026-03-01", "walls_masonry"),
-        observation("b", "2026-03-01", "plastering_finishing"),
+        observation("a", "2026-03-01", "slab_cast"),
+        observation("b", "2026-03-01", "plaster_finishing"),
     ]
     scope = scope_for(observations)
     assert consolidate_slots(observations, scope, half_life_days=None).slot == "finishing"
@@ -151,11 +159,14 @@ def test_a_tie_goes_to_the_later_slot():
 
 
 def _history():
+    # Load-bearing throughout, so this history walks substructure -> structure ->
+    # envelope. Under an RCC frame the slab is `structure` and the walk would
+    # stop there: no rung on the current ladder maps to `envelope` under a frame.
     return [
-        observation("a", "2026-04-02", "excavation_foundation"),
-        observation("b", "2026-05-18", "structural_frame"),
-        observation("c", "2026-07-06", "structural_frame"),
-        observation("d", "2026-08-11", "walls_masonry"),
+        observation("a", "2026-04-02", "excavation_foundation", system="load_bearing_masonry"),
+        observation("b", "2026-05-18", "structural_frame", system="load_bearing_masonry"),
+        observation("c", "2026-07-06", "structural_frame", system="load_bearing_masonry"),
+        observation("d", "2026-08-11", "slab_cast", system="load_bearing_masonry"),
     ]
 
 
@@ -178,13 +189,15 @@ def test_observed_spans_count_only_stages_the_site_was_seen_to_leave():
 
 
 def test_a_site_photographed_once_has_no_measured_pace():
-    observations = [observation("a", "2026-04-02", "walls_masonry")]
+    observations = [observation("a", "2026-04-02", "slab_cast")]
     points = slot_timeline(observations, scope_for(observations))
     assert observed_slot_days(points) == {}
 
 
 def test_days_in_current_slot_is_measured_to_the_last_visit():
-    observations = _history() + [observation("e", "2026-09-20", "walls_masonry")]
+    observations = _history() + [
+        observation("e", "2026-09-20", "slab_cast", system="load_bearing_masonry")
+    ]
     points = slot_timeline(observations, scope_for(observations))
     assert days_in_current_slot(points) == 40
 
@@ -224,7 +237,7 @@ def test_the_brief_names_every_stage_the_completion_estimate_must_cover():
 
 
 def test_the_brief_shouts_when_the_size_could_not_be_read():
-    observations = [observation("u", "2026-03-01", "walls_masonry", band="indeterminate")]
+    observations = [observation("u", "2026-03-01", "slab_cast", band="indeterminate")]
     cluster = SiteCluster(site_id="900-5", dealer_id="900", index=5, details=[])
     cluster.observations = observations
     cluster.reading = consolidate(observations)
@@ -268,7 +281,7 @@ def test_an_unread_size_is_NOT_a_refusal():
     """A duration for a site of unknown size is a wide range with a stated
     reason, which beats silence. Only a missing STAGE stops the call.
     """
-    observations = [observation("u", "2026-03-01", "walls_masonry", band="indeterminate")]
+    observations = [observation("u", "2026-03-01", "slab_cast", band="indeterminate")]
     cluster = SiteCluster(site_id="900-4", dealer_id="900", index=4, details=[])
     cluster.observations = observations
     cluster.reading = consolidate(observations)

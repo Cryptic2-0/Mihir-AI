@@ -11,14 +11,31 @@
  * one click away and are not padding: three of the five rules are POLICY rather
  * than fact, and how often a rule fired is only half of whether it is set right —
  * the other half is what the photos that passed looked like.
+ *
+ * **It is also where a refusal gets argued with.** The gate is the one decision in
+ * this service with nobody in it: a photograph is sent back by arithmetic and a
+ * third of a cent of model time, and the only party who was actually at the site
+ * never gets a say. The objection recorded here is that say, and it now RELEASES
+ * the photograph -- the verdict stands exactly as the gate reached it, because it
+ * is the evidence the rules get re-fitted against and nothing on this screen may
+ * touch it, and the photograph goes into `image_ingest_queue` all the same, to be
+ * embedded and probed with the front door skipped.
+ *
+ * So an objection draws TWO facts and neither is allowed to stand for the other:
+ * what the gate decided, which does not change, and how far the photograph got
+ * afterwards, which comes from the queue and from nowhere on this page. Both are
+ * three-state and null is not "no" in either -- see `ReleaseBadge` and
+ * `QueueBadge`, which draw nothing at all where the row says nothing.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import {
   Badge,
+  Btn,
   Chip,
   DealerSearch,
+  Field,
   GhostButton,
   ImageFrame,
   Modal,
@@ -31,8 +48,15 @@ import {
   Spinner,
   Stat,
   StatRow,
+  areaClass,
+  fieldClass,
 } from "../components/ui.jsx";
-import { getIntakeChecks, intakePhotoUrl } from "../api.js";
+import {
+  challengeIntake,
+  getIntakeChecks,
+  intakePhotoUrl,
+  withdrawIntakeChallenge,
+} from "../api.js";
 import { EMPTY, count, humanize, shortDate, usd } from "../lib/format.js";
 
 const PAGE = 25;
@@ -50,6 +74,35 @@ const VERDICT_WORD = { reupload: "Turned away", accept: "Let through", error: "C
 
 /** Which layer decided. The free look at the bytes costs nothing; the model does. */
 const STAGE_WORD = { quality: "local look", model: "model", disabled: "off" };
+
+// What the SECOND phase has done with a released photograph, in two lengths: a
+// word for the table, where the column has to fit beside a button, and a sentence
+// for the overlay, where somebody is asking what actually happened to it.
+//
+// The tones are the ones this app already has rather than four new ones.
+// `waiting` and `running` take the neutral badge because work in hand is not a
+// finding; `done` takes `indexed`, whose documented meaning on the ingest log is
+// exactly this -- the row landed in the index; and only a failed ingest takes the
+// fault tone, because it is the only one of the four that is a fault.
+const QUEUE_WORD = {
+  waiting: "queued",
+  running: "ingesting",
+  done: "ingested",
+  error: "ingest failed",
+};
+const QUEUE_TONE = { waiting: "near", running: "near", done: "indexed", error: "error" };
+const QUEUE_NOTE = {
+  waiting: "In the ingest queue, waiting for the worker to reach it.",
+  running: "Being embedded and probed right now.",
+  done: "Embedded and probed -- the photograph is in the corpus.",
+  error: "The ingest was tried and failed. The row is kept so somebody can see why.",
+};
+
+// What releasing one photograph costs, measured: $0.002828 for the embed and the
+// fifty-eight-field probe, against the $0.000776 the front door spent refusing it.
+// Quoted on the form rather than in a docstring because that is where somebody
+// reads a number before pressing a button.
+const INGEST_COST_USD = 0.002828;
 
 // What a refusal is scanned for, and nothing else. The model's name, its
 // confidence, what the call cost and what the free local look measured are all
@@ -195,7 +248,7 @@ function yesNo(value) {
  * frame says so rather than showing a broken image, and the readings underneath
  * are the whole of what survives for those.
  */
-function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading }) {
+function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading, onNavigate }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
   // would throw somebody out of the thing they were reading.
@@ -218,6 +271,29 @@ function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading }) {
       onPrev={onPrev}
       onNext={onNext}
       maxWidth="820px"
+      aside={
+        /* The same photograph, followed through all four steps. A refused one is
+           worth following too: the workflow shows where it stopped and why, which
+           is the question somebody reading a refusal actually has. */
+        onNavigate && check.image_id ? (
+          <GhostButton
+            size="sm"
+            title="Follow this photograph through the whole pipeline"
+            onClick={() =>
+              onNavigate("workflow", {
+                subject: {
+                  image_id: check.image_id,
+                  source_url: check.source_url || "",
+                  comparison_ids: [],
+                  label: check.dealer_id ? `dealer ${check.dealer_id}` : "this photo",
+                },
+              })
+            }
+          >
+            View in workflow →
+          </GhostButton>
+        ) : null
+      }
       title={
         <span className="flex items-center gap-3 min-w-0">
           <Badge word={VERDICT_TONE[check.verdict || "error"] || "none"}>
@@ -345,7 +421,7 @@ function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading }) {
   );
 }
 
-export default function IntakeLogPage({ baseUrl, live, revision }) {
+export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   const [checks, setChecks] = useState([]);
   const [total, setTotal] = useState(0);
   const [verdictMix, setVerdictMix] = useState([]);
@@ -778,6 +854,7 @@ export default function IntakeLogPage({ baseUrl, live, revision }) {
       <CheckDetail
         check={openAt >= 0 ? checks[openAt] : null}
         baseUrl={baseUrl}
+        onNavigate={onNavigate}
         loading={Boolean(stepTo)}
         onClose={() => {
           openRow(null);

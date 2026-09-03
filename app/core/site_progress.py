@@ -825,18 +825,17 @@ def consolidate_slots(
     from voting on rungs and then mapping the winner, and it is the correct one
     whenever two rungs share a stage.
 
-    Measured on nine synthetic photographs of one load-bearing house, five
-    reading `structural_frame` and four reading `walls_masonry`: rung-first
-    reports `structural_frame` at 0.56 agreement, because it sees a 5-4 split.
-    Slot-first reports `structure` at 1.00, because under a load-bearing system
-    both rungs ARE the structural work -- the lintels and the walls that carry
-    the roof -- and the nine photographs agree completely about what the
-    building is doing. The 0.56 is an artefact of asking at the wrong
-    resolution, and a reading carrying it would look contested when nothing was
-    in dispute.
+    Measured on nine synthetic photographs of one RCC frame, five reading
+    `structural_frame` and four reading `slab_cast`: rung-first reports
+    `structural_frame` at 0.56 agreement, because it sees a 5-4 split. Slot-first
+    reports `structure` at 1.00, because under a frame both rungs ARE the
+    structural work -- the slab is cast with the skeleton it sits on -- and the
+    nine photographs agree completely about what the building is doing. The 0.56
+    is an artefact of asking at the wrong resolution, and a reading carrying it
+    would look contested when nothing was in dispute.
 
-    `scope` is read only for its `structural_system`, which decides whether a
-    masonry wall is holding the building up or filling in a frame. The SIZE
+    `scope` is read only for its `structural_system`, which decides whether
+    casting the slab is holding the building up or closing it in. The SIZE
     plays no part in reading a stage -- it is what the forecast multiplies by
     afterwards.
     """

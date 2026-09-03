@@ -408,6 +408,49 @@ class DecoyStore:
         self.db.execute(_INSERT_SQL, [row[column] for column in DECOY_COLUMNS])
         return normalise(row)
 
+    def home(self) -> Dict[str, Any]:
+        """The place forced decoys are filed at, taken from the first one filed.
+
+        **This is what makes them a set rather than a scatter.** A forced upload
+        carries no dealer and no fix of its own, so it borrows a place; borrowing
+        a fresh one each time put every forced upload somewhere else, and two runs
+        a day apart were compared against different neighbours and were not
+        evidence of the same thing. The earliest forced row that has both a dealer
+        and a fix defines the place, and every later forced upload joins it.
+
+        Taken from the TABLE rather than held in memory on purpose: it has to
+        survive a restart, and the row is already durable. `dh_id` ascends with
+        filing order -- `next_dh_id` allocates from a counter -- so the lowest one
+        is the first, and the answer does not move as more are filed.
+
+        Both halves or neither. A dealer number picks the account to search and
+        the fix centres the circle; one without the other draws a circle round
+        nothing, which is the failure `_stand_in` exists to avoid.
+
+        Empty when no forced upload has been filed yet, which is the ordinary
+        state of a fresh install -- the caller borrows a real place instead, and
+        that first filing becomes the answer here from then on.
+        """
+        row = self.db.select_one(
+            f"SELECT dealer_id, latitude, longitude, post_user, visit_date, location, dh_id "
+            f"FROM {TABLE} "
+            f"WHERE force = TRUE AND dealer_id IS NOT NULL AND TRIM(dealer_id) <> '' "
+            f"  AND latitude IS NOT NULL AND longitude IS NOT NULL "
+            f"ORDER BY dh_id ASC LIMIT 1"
+        )
+        if not row:
+            return {}
+        clean = normalise(dict(row))
+        return {
+            "dealer_id": clean.get("dealer_id") or "",
+            "latitude": clean.get("latitude"),
+            "longitude": clean.get("longitude"),
+            "post_user": clean.get("post_user") or "",
+            "visit_date": clean.get("visit_date") or "",
+            "location": clean.get("location") or "",
+            "from_dh_id": clean.get("dh_id"),
+        }
+
     def photo(self, dh_id: int):
         """`(bytes, mime_type)` for a file-filed decoy, or `(None, "")`.
 

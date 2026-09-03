@@ -46,7 +46,9 @@ from app.core.image_fields import (
     INT_FIELDS as FIELD_INTS,
     LIST_FIELDS as FIELD_LISTS,
     MODEL_FIELDS,
+    OBJECT_FIELDS as FIELD_OBJECTS,
 )
+import json
 from app.core.record_db import RecordDatabaseError, get_record_db
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,15 @@ SCENE_COLUMNS = [
 LIST_SEPARATOR = "; "
 
 LIST_COLUMNS = ("equipment", "materials", *FIELD_LISTS)
+# The questionnaire's bounded arrays of OBJECTS, stored as JSON in a TEXT cell.
+#
+# They cannot go through `LIST_COLUMNS`' delimiter and this is not a preference:
+# `"; ".join` over a list of dicts writes `{'floor_index': 0, ...}` as a Python
+# repr, which nothing can parse back and which silently loses every value.
+# `floor_stages` is one of these -- four values per floor that only mean anything
+# together -- so it is dumped and loaded as JSON, and `normalise` hands it back as
+# a list of dicts rather than as a string.
+OBJECT_COLUMNS = tuple(FIELD_OBJECTS)
 INT_COLUMNS = (
     "people_count",
     *[name for name in FIELD_INTS if name != "people_count"],
@@ -222,6 +233,8 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
         out[column] = _as_float(out.get(column))
     for column in LIST_COLUMNS:
         out[column] = split_list(out.get(column))
+    for column in OBJECT_COLUMNS:
+        out[column] = _as_objects(out.get(column))
     for column in BOOL_COLUMNS:
         out[column] = _as_bool(out.get(column))
     for column in TIMESTAMP_COLUMNS:
@@ -247,9 +260,54 @@ def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
             row[column] = _as_int(value)
         elif column in FLOAT_COLUMNS:
             row[column] = _as_float(value)
+        elif column in OBJECT_COLUMNS:
+            row[column] = _object_cell(value)
         else:
             row[column] = _cell(value)
     return row
+
+
+def _object_cell(value) -> str:
+    """One bounded array of objects as the JSON that goes into its TEXT cell.
+
+    `""` and not `"[]"` for an empty answer, so the column keeps the
+    `NOT NULL DEFAULT ''` shape every other text column here has and a row
+    written before the field existed reads back the same as one that answered
+    with nothing. `_as_objects` maps both to `[]`.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        # Already JSON, or already garbage; either way, do not double-encode.
+        return value.strip()
+    if not isinstance(value, (list, tuple)):
+        return ""
+    rows = [entry for entry in value if isinstance(entry, dict)]
+    if not rows:
+        return ""
+    return json.dumps(rows, separators=(",", ":"), sort_keys=True)
+
+
+def _as_objects(value) -> list:
+    """The stored JSON back as a list of dicts. Never None, never a string.
+
+    A cell that will not parse comes back `[]` rather than raising: a malformed
+    array is one field of eighty, and losing the other seventy-nine to it would
+    be the trade `salvage_json` exists to refuse.
+    """
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple)):
+        return [entry for entry in value if isinstance(entry, dict)]
+    try:
+        parsed = json.loads(str(value))
+    except (TypeError, ValueError):
+        return []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        return []
+    return [entry for entry in parsed if isinstance(entry, dict)]
 
 
 def _as_int(value) -> Optional[int]:

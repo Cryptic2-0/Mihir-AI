@@ -148,9 +148,63 @@ def _stand_in() -> Dict[str, Any]:
 
     Empty when the corpus holds nothing to borrow from, and the caller says so on
     the row rather than inventing a coordinate.
+
+    **Three sources, and the order is the whole point.** Forced uploads all go to
+    ONE place, so that a sequence of them is evidence about one site rather than a
+    series of unrelated demonstrations -- the same circle, the same real
+    neighbours, and each new one set against the ones already filed there.
+
+      `settings`  DECOY_HOME_DEALER_ID + the two coordinates. An explicit choice,
+                  and it wins outright.
+      `decoy`     the place the earliest forced upload was filed at, read back
+                  off the table. This is what makes the set self-establishing:
+                  nothing to configure, and it survives a restart because the row
+                  does.
+      `borrowed`  a real dealer with a real fix off the most recent comparisons.
+                  Only when neither of the above has an answer -- and that first
+                  borrow becomes the `decoy` answer above from then on, which is
+                  what stops the drift.
+
+    The memo is still per-process, but it no longer decides anything: every source
+    above is stable, so re-reading them would give the same answer.
     """
     if _STAND_IN:
         return _STAND_IN
+
+    settings = get_settings()
+    number = str(getattr(settings, "decoy_home_dealer_id", "") or "").strip()
+    latitude = getattr(settings, "decoy_home_latitude", None)
+    longitude = getattr(settings, "decoy_home_longitude", None)
+    # Both halves or neither: a number without a fix draws a circle round nothing,
+    # and a fix without a number has no account to search.
+    if number and latitude is not None and longitude is not None:
+        _STAND_IN.update({
+            "dealer_id": number,
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "location": str(getattr(settings, "decoy_home_location", "") or ""),
+            "source": "settings",
+        })
+        logger.info(
+            "Forced decoy uploads are pinned by DECOY_HOME_* to dealer %s at %.5f, %.5f",
+            number, float(latitude), float(longitude),
+        )
+        return _STAND_IN
+
+    # The place the set already established for itself.
+    try:
+        established = get_decoy_store().home()
+    except Exception as exc:  # noqa: BLE001 -- a default must not fail a filing
+        logger.warning("Could not read the established decoy home: %s", exc)
+        established = {}
+    if established:
+        _STAND_IN.update({**established, "source": "decoy"})
+        logger.info(
+            "Forced decoy uploads join the set at dealer %s (from decoy %s)",
+            established.get("dealer_id"), established.get("from_dh_id"),
+        )
+        return _STAND_IN
+
     try:
         from app.core.comparison_record import get_comparison_record_store
 
@@ -182,6 +236,10 @@ def _stand_in() -> Dict[str, Any]:
                 "post_user": detail.post_user,
                 "visit_date": detail.visit_date,
                 "location": detail.location,
+                # The first forced upload filed here fixes the place for every
+                # later one, through `DecoyStore.home`. So this branch runs once
+                # in the life of an install and never again.
+                "source": "borrowed",
             })
             logger.info(
                 "Forced decoy uploads will stand in dealer %s at %.5f, %.5f",
@@ -362,18 +420,35 @@ async def file_upload(
         "photo_mime": photo_mime,
     }
 
-    # --- a forced upload borrows a place, if it arrived without one ----------
+    # --- a forced upload is filed at the set's own place ---------------------
     #
-    # Only the fields still empty, and only when forced. A number or a fix that
-    # was typed, or read off a real `dealerhistory` row, always wins -- borrowing
-    # over an answer somebody gave would quietly check a different site from the
-    # one they asked about.
+    # **Typed beats the home, and the home beats the lookup.** That middle step is
+    # the point of forcing: without it a forced upload whose link HAS a real
+    # `dealerhistory` row keeps that row's place, and forced uploads scatter
+    # across the country again -- which is exactly what stops a sequence of them
+    # being evidence about one site.
+    #
+    # A value somebody TYPED still wins, because overriding an answer a person
+    # gave would quietly check a different site from the one they asked about. So
+    # the pin is a default for forced uploads, not a cage.
+    typed = {
+        "dealer_id": (dealer_id or "").strip(),
+        "latitude": latitude,
+        "longitude": longitude,
+        "post_user": (post_user or "").strip(),
+        "visit_date": (visit_date or "").strip(),
+        "location": (location or "").strip(),
+    }
     borrowed: List[str] = []
     if force:
         stand_in = await run_in_threadpool(_stand_in)
         for field in ("dealer_id", "latitude", "longitude", "post_user", "visit_date", "location"):
-            if stand_in.get(field) in (None, "") or record.get(field) not in (None, ""):
+            if stand_in.get(field) in (None, ""):
                 continue
+            if typed.get(field) not in (None, ""):
+                continue  # somebody said otherwise, and they win
+            if record.get(field) == stand_in[field]:
+                continue  # already there; nothing was overridden
             record[field] = stand_in[field]
             borrowed.append(field)
         if borrowed:
@@ -414,10 +489,16 @@ async def file_upload(
     if force:
         notes.append("Forced: the account filter is waived for this upload and its neighbours.")
     if borrowed:
+        where = {
+            "settings": "the place DECOY_HOME_* pins forced uploads to",
+            "decoy": "the place this set of forced uploads was established at",
+            "borrowed": "a real account with real visits nearby, borrowed for the first time",
+        }.get(stand_in.get("source", ""), "a real account with real visits nearby")
         notes.append(
-            f"No {', '.join(borrowed[:3])} of its own, so it borrowed dealer "
-            f"{record['dealer_id']}'s place -- a real account with real visits nearby, so the "
-            f"photograph is compared against what is genuinely filed around it."
+            f"Filed at dealer {record['dealer_id']}'s place -- {where}. Every forced upload "
+            f"goes to the same spot, so this photograph is compared against the same real "
+            f"neighbours as the ones filed before it, and against those uploads themselves. "
+            f"Set from the lookup or by hand: {', '.join(borrowed[:4])}."
         )
     elif force and not (row.get("dealer_id") or "").strip():
         notes.append(

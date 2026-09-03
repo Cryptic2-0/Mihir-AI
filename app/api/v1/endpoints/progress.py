@@ -34,7 +34,12 @@ from app.core.site_progress import (
     read_dealer,
     stage_summary,
 )
-from app.core.stage_model import OFF_LADDER, STAGE_COUNT, completion_model
+from app.core.stage_model import (
+    LEGACY_STAGES,
+    OFF_LADDER_ANSWERS,
+    STAGE_COUNT,
+    completion_model,
+)
 from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
     DealerProfileModel,
@@ -119,7 +124,12 @@ async def stages():
     return StageMasterResponse(
         stages=[StageMasterRow(**row) for row in model.table()],
         stage_count=STAGE_COUNT,
-        off_ladder=list(OFF_LADDER),
+        # The ANSWERABLE half only. `OFF_LADDER` also carries the legacy rungs
+        # now, and a caller building a stage filter off this list would offer
+        # `roof_slab` as a live choice for a question the model no longer
+        # answers -- so the two are served apart.
+        off_ladder=list(OFF_LADDER_ANSWERS),
+        legacy_stages=list(LEGACY_STAGES),
         completion_configured=model.configured,
         completion_basis=model.basis,
         problems=list(model.problems),

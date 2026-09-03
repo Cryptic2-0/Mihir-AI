@@ -3,16 +3,48 @@
 Everything the service does is reachable through two calls:
 
 * **POST /api/v1/main/ingest** -- put images into the database. Takes URLs (one
-  or many), downloads each one, embeds it, reads its scene with the vision
-  probe, embeds that description too, and stores both vectors in Pinecone.
-  The image bytes are *not* kept: the URL is the copy, recorded on the vector
-  and as a row in `image_urls`. The bytes themselves are never kept.
+  or many) and downloads each one. What happens after that is now in two
+  phases: the request runs the intake check -- the front door, one small model
+  call -- and answers, and the embed and the fifty-eight-field vision probe
+  happen afterwards off `image_ingest_queue`. The image bytes are *not* kept:
+  the URL is the copy, recorded on the image vector as `source_url` and as a
+  row in `image_urls`.
 * **POST /api/v1/main/match** -- ask what the database already holds that looks
   like the image at this URL. Same input. Nothing is added to the corpus: the
   image is downloaded, embedded, compared and dropped. The *check* is recorded
   though -- one row per candidate in `image_matches`, joined to the ingest side
   by `candidate_image_id`, because "what did we compare this against, and what
   did we answer" is the question this service exists to be asked later.
+
+**Ingest answers at the door, and the rest happens off a queue.** The caller
+waits for the intake check and nothing else -- $0.000776 and one round trip,
+where it used to wait for the check, an `embedContent` call and a probe whose
+truncation retry is the long tail of this whole service, $0.002828 and three
+round trips. An accepted photograph gets a row in `image_ingest_queue` and
+comes back `status="queued"`, and ONE sequential worker drains that table in
+`queued_at` order. A refused photograph is deliberately NOT queued: it waits
+behind the door until a field executive objects, and `POST
+/intake/{intake_id}/challenge` is what releases it into the same queue. A check
+that could not be RUN is queued like an accept -- an outage must not be
+recorded as a corpus of bad photography.
+
+**The drainer runs with the auto watcher**, started and stopped by the same
+switch, because both are background loops over one rate-limited Gemini account
+and two switches is two ways to have half a pipeline running while a screen says
+it is on. The consequence is the sentence an operator needs and nobody thinks to
+write down: with the watcher off, `/main/ingest` still answers `queued`, the
+rows still land, and not one of them is ever drained. `defer=0` on the request,
+or INGEST_DEFER off, puts the whole ingest back inside the request.
+
+Deferral is the ROUTE's decision and never the service's.
+`EmbeddingService.ingest_image` still ingests in full and in line and still
+answers `success` | `error` | `refused`; the fourth word, `queued`, is minted
+here by the route that chose to defer. That division is load-bearing rather than
+tidy: the auto watcher and the area fill-in call `ingest_image` and then COMPARE
+immediately afterwards, so they need the vector present when the call returns,
+and an empty circle does not read as a deferral -- it reads as a clean
+photograph with no neighbours, which is the answer this service exists not to
+give wrongly.
 
 Both tables, and `image_scenes` beside them, live in `uzi_image_analysis`, the
 PostgreSQL database this service owns; see app/core/record_db.py and
@@ -56,6 +88,8 @@ from app.core.image_fetch import ImageFetchError, fetch_image, parse_urls
 from app.core.geo import haversine_m
 from app.core.image_fields import FIELDS
 from app.core.image_id import InvalidImageIdError, content_id, validate_image_id
+from app.core.ingest_queue import STATE_DONE, STATE_WAITING, get_ingest_queue_store
+from app.core.intake_reuse import check_intake_once, last_check
 from app.core.match_record import SELF_MATCH_MIN_SCORE
 from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.uploads import UploadValidationError, validate_image
@@ -194,6 +228,266 @@ def _batch_usage(results: List[Any]) -> UsageReport:
 # --- API 1: ingest -----------------------------------------------------------
 
 
+# What `image_ingest_queue.released_by` records about who put the row in the
+# line. There is a third value, `challenge`, written by
+# POST /intake/{intake_id}/challenge -- the only one that ever releases a
+# REFUSED photograph. These two are the ordinary front door's, and they are kept
+# apart because they answer different questions afterwards. `intake_accept` is a
+# photograph new to the corpus that the door let through (or could not judge at
+# all, which is queued the same way and told apart by its `image_intake` row's
+# status, not by this column). `scene_fill` is the door never having spoken: the
+# corpus already holds the vector and only the probe is outstanding, which is
+# the half-ingest `ingest_image` completes for the price of its missing half --
+# see `EmbeddingService._already_held`. Without the distinction, a count of what
+# the gate admitted would silently include images the gate never saw.
+_RELEASED_BY_DOOR = "intake_accept"
+_RELEASED_BY_SCENE_FILL = "scene_fill"
+
+
+def _stored_intake_id(image_id: str) -> str:
+    """The `image_intake` key for the check just recorded, or ''.
+
+    `_record_intake` writes the row and hands back nothing, and the key cannot
+    be computed here instead: `intake_record` hashes (image_id, checked_at,
+    source_url) and `checked_at` is stamped inside that write, so a second
+    arrival of the same bytes gets a different `intake_id` and there is no way
+    to guess which. So it is read back -- `last_check` is the newest row for
+    this photograph and no new SQL belongs here.
+
+    It buys the join, which is the only reason to spend the select: with
+    `intake_id` on the queue row, a photograph waiting in the line can be traced
+    to the verdict that let it in, and that is what
+    `image_ingest_queue_idx_intake` exists for.
+
+    Blank on any failure, and blank is a legal value for the column. A row with
+    no `intake_id` still drains, because for this route the worker always has
+    `source_url` to fetch the bytes from and the stored original is only the
+    fallback a challenged UPLOAD needs. Losing an audit join is not worth
+    failing an ingest over.
+    """
+    try:
+        row = last_check(image_id)
+    except Exception as exc:  # noqa: BLE001 -- a missing join must not fail an ingest
+        logger.warning("Could not read back the intake row for image_id=%s: %s", image_id, exc)
+        return ""
+    # CHAR(64), so Postgres blank-pads it on read and an absent id comes back as
+    # sixty-four spaces rather than ''. Stripped here for the same reason
+    # `ingest_queue.normalise` strips it: an unstripped value is truthy.
+    return str((row or {}).get("intake_id") or "").strip()
+
+
+async def _ingest_at_the_door(
+    service: EmbeddingService,
+    image_bytes: bytes,
+    mime_type: str,
+    image_id: Optional[str],
+    url: str,
+    metadata: Dict[str, Any],
+    with_scene: Optional[bool],
+    settings,
+) -> EmbedResult:
+    """Phase one of a deferred ingest: decide, record, queue, and answer.
+
+    Everything the caller waits for, and nothing it does not. The order is the
+    economy, and each step is there to stop the next one being paid for:
+
+        already in the corpus?   -> `reused`, zero bill, nothing queued
+        the door, ONCE ever      -> one model call, $0.000776
+        refused                  -> `refused`, and NOT queued
+        accepted, or errored     -> queued, `queued`
+        the queue will not take  -> ingested in line, with the door skipped
+
+    **The corpus is asked with the service's own method, not a copy of it.**
+    `_already_held` and `_reused` are reached into deliberately. The question
+    "does this photograph already have a vector and a scene" has one right
+    answer and one implementation, and the failure mode of a second copy here is
+    not a crash but a slow drift in which the route and the service disagree
+    about what the corpus holds. Calling `ingest_image` instead would give the
+    same answer -- it returns `_reused` before spending anything -- but it would
+    ask the two stores a second time, and with a Pinecone backend that lookup is
+    a remote call against an egress cap this project has already exhausted once.
+    One lookup, two private methods, and the coupling stated rather than hidden.
+
+    **A half-held photograph skips the door.** Vector present, scene missing:
+    `ingest_image` runs the probe and not the embed, and the gate does not run
+    at all because the image is not new to the corpus (`_intake(new=...)`). That
+    outstanding probe is the expensive, slow half, so it is queued like any
+    other work -- under `scene_fill`, because nothing about the door was decided
+    here and a queue row claiming otherwise would be a lie in an audit column.
+
+    **An errored check is queued, not refused.** `check_intake_once` turns a
+    Gemini outage into `status="error"` with no verdict, and this treats that
+    exactly as an accept. A refusal is a finding about the photograph; an outage
+    is a finding about the network, and filing the second as the first is how a
+    bad afternoon becomes a corpus of supposedly bad photography that somebody
+    later re-fits thresholds against.
+
+    **A queue that will not take the row must not lose the photograph.** If the
+    enqueue raises -- no record database, the table unreachable, the login not a
+    member of the owning role -- this falls back to a full in-line ingest with
+    `with_intake=False`, because the door has already run and been paid for and
+    running it again would spend $0.000776 to be told the same thing. The caller
+    then waits longer than it asked to, which is the right way round: a slow
+    answer is recoverable and a photograph nobody ever embeds is not.
+
+    **A `done` row for a photograph the corpus does not hold is requeued.** The
+    queue's PRIMARY KEY is the photograph and not the event, so `enqueue`
+    deliberately leaves a finished row alone -- otherwise every re-submission of
+    a link would buy the embed again. But the two stores have just been asked
+    and they do not hold this vector, so a `done` row here is the record of an
+    ingest that did not survive, and without the requeue that photograph could
+    never be put in the line again by anything.
+
+    The returned `EmbedResult` is the service's own shape for three of the four
+    outcomes -- `_reused` and `_refused` build them -- so no caller sees a new
+    shape for an old outcome. Only `queued` is minted here, and it carries
+    `embedded=False`, no `dimensions` and no `scene`, because none of those
+    exists yet.
+    """
+    # Two ids, and they are not always the same one. `resolved_id` is what the
+    # corpus and the queue file this photograph under, which honours a caller's
+    # supplied `image_ids`; `content_key` is the hash of the bytes, and it is
+    # what `_record_intake` writes into `image_intake.image_id` whatever the
+    # caller asked for. So the door's lookup has to use the hash: pass a
+    # supplied id to `check_intake_once` and it finds no stored row, re-buys the
+    # check on every arrival, and the "once per photograph, ever" guarantee
+    # quietly stops holding.
+    content_key = content_id(image_bytes)
+    resolved_id = image_id or content_key
+
+    # The same expression `ingest_image` uses. `with_scene` can only ever switch
+    # the probe off -- a request cannot turn on a vision client the install was
+    # started without -- so this is what decides whether a missing scene counts
+    # as work outstanding.
+    want_scene = with_scene is not False and bool(settings.scene_analysis_enabled)
+    held, stored_scene = await service._already_held(resolved_id, want_scene)
+    if held is not None and (stored_scene is not None or not want_scene):
+        # Nothing to queue and nothing to buy. Answered off what is stored,
+        # exactly as an in-line ingest answers it.
+        return service._reused(resolved_id, held, stored_scene, want_scene)
+
+    intake = None
+    if held is None and settings.intake_gate_ingest:
+        # The gate in front of the corpus, on bytes new to it. `check_intake_once`
+        # is the difference between this and the in-line path: the same
+        # photograph arriving under a second link is answered from the stored
+        # row, at `stage="reused"` and a bill of nothing, instead of paying
+        # $0.000776 to be told the same thing again.
+        intake, reused_verdict = await check_intake_once(
+            image_bytes, mime_type, settings, image_id=content_key
+        )
+        if intake.status == "disabled":
+            # INTAKE_ENABLED off. The service reads that as "no gate applies",
+            # and so does this: a disabled door has no verdict to act on.
+            intake = None
+        elif not reused_verdict:
+            # `image_intake` counts CHECKS, and a reused verdict was not one --
+            # its row is already there, and a second copy would inflate every
+            # refusal rate computed off that table. Called rather than copied:
+            # the method is forty lines of identity resolution and thumbnail
+            # handling. In a threadpool because it writes a row, may store the
+            # original bytes, and can reach the CRM over the network to resolve
+            # who filed the visit; it swallows its own failures.
+            await run_in_threadpool(
+                service._record_intake, intake, image_bytes, mime_type, metadata
+            )
+
+    if intake is not None and intake.reupload_required:
+        # The photograph stops here. Not an error -- the check ran, answered, and
+        # the answer was no -- and NOT queued: it waits behind the door until
+        # somebody objects, and POST /intake/{intake_id}/challenge is what
+        # releases it into the queue. Built by the service so that a refusal off
+        # the deferred path is byte-identical to one off the in-line path.
+        return service._refused(resolved_id, intake, Usage(estimated=False) + intake.usage)
+
+    usage = Usage(estimated=False)
+    if intake is not None:
+        usage = usage + intake.usage
+    # `held is not None` at this point means vector-yes, scene-no: the door was
+    # never asked, so the row must not claim it was.
+    released_by = _RELEASED_BY_SCENE_FILL if held is not None else _RELEASED_BY_DOOR
+    intake_id = ""
+    if intake is not None:
+        intake_id = await run_in_threadpool(_stored_intake_id, content_key)
+
+    try:
+        row = await run_in_threadpool(
+            get_ingest_queue_store().enqueue,
+            {
+                "image_id": resolved_id,
+                "intake_id": intake_id,
+                "source_url": url,
+                "mime_type": mime_type,
+                "released_by": released_by,
+                # Three-state on purpose. None is written NULL and means "the row
+                # never said", which the worker reads as "follow
+                # SCENE_ANALYSIS_ENABLED"; passing False where the caller said
+                # nothing would turn every queued ingest into the $0.000181
+                # vector-only path instead of the $0.002828 full one.
+                "want_scene": with_scene,
+                # The caller's own metadata, carried through so the worker's
+                # ingest writes the same record onto the vector that an in-line
+                # ingest would have -- `source_url`, the identity a watcher run
+                # already resolved, and whatever else the request supplied.
+                "meta": metadata,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 -- a slow answer beats a lost photograph
+        logger.warning(
+            "Could not queue image_id=%s; ingesting it in line instead: %s", resolved_id, exc
+        )
+        return await service.ingest_image(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            image_id=image_id,
+            metadata=metadata,
+            with_scene=with_scene,
+            # Load-bearing. The door has already run on these bytes and been
+            # paid for; without this the gate runs a second time -- the image is
+            # still new to the corpus, so the `not new` guard does not save us --
+            # and on a released photograph it would refuse the very image
+            # somebody has just won an argument about.
+            with_intake=False,
+        )
+
+    state = str((row or {}).get("state") or STATE_WAITING)
+    if state == STATE_DONE:
+        try:
+            if await run_in_threadpool(get_ingest_queue_store().requeue, resolved_id):
+                state = STATE_WAITING
+        except Exception as exc:  # noqa: BLE001 -- never fatal; the row is reported either way
+            logger.warning("Could not requeue the finished row for %s: %s", resolved_id, exc)
+
+    logger.info("image_id=%s queued for the second phase (%s, %s)", resolved_id, state, released_by)
+    message = None
+    if intake is not None and intake.status == "error":
+        # The one queued outcome a person has to be told about: the door could not
+        # be run at all. Said on the result rather than only in a log, because the
+        # photograph is going into the corpus unjudged and whoever reads this
+        # answer is the last person in a position to notice.
+        message = (
+            "The intake check could not be run (%s); the photograph was queued anyway."
+            % (intake.message or "no reason given")
+        )
+    return EmbedResult(
+        image_id=resolved_id,
+        status="queued",
+        queued=True,
+        queue_state=state,
+        # No `embedContent` call was made and there is no vector, so there are no
+        # `dimensions` and no `scene` either. A caller reading `embedded` as "is
+        # there anything to search against yet" gets the right answer.
+        embedded=False,
+        message=message,
+        source_url=url,
+        url=url,
+        # What the door cost, which for a reused verdict is a genuine zero. The
+        # embed and the probe are not counted here because they have not happened
+        # yet; the queue row is where the rest of the bill gets spent.
+        usage=usage_report(usage, settings),
+    )
+
+
 @router.post(
     "/ingest",
     response_model=EmbedResponse,
@@ -226,27 +520,90 @@ async def ingest(
                     "SCENE_ANALYSIS_ENABLED. False is the vector-only path, about "
                     "one fifteenth of the cost. It can only switch the probe off.",
     ),
+    defer: Optional[bool] = Form(
+        default=None,
+        json_schema_extra={"default": get_settings().ingest_defer},
+        description="Answer as soon as the intake check has decided and leave the embed and the "
+                    "vision probe to the background worker; defaults to INGEST_DEFER. What the "
+                    "caller gains is the wait -- one small model call, $0.000776, instead of an "
+                    "embed and a fifty-eight-field probe at $0.002828. What it gives up is the "
+                    "vector: a deferred image comes back status=`queued` with no `dimensions` "
+                    "and no `scene`, and cannot be searched against until the drainer reaches "
+                    "it. False ingests in line and returns the whole answer, which is what a "
+                    "caller that compares against the corpus immediately afterwards needs. "
+                    "Unlike `scene` this can switch its phase ON as well as off -- deferring "
+                    "needs nothing the install might not have -- but it is ignored when "
+                    "INGEST_QUEUE_ENABLED is off, because then there is nothing to drain the "
+                    "row.",
+    ),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
-    """Download images from URLs and store them in the vector database.
+    """Check images at the front door and queue them for the vector database.
 
     One URL or many, in one field, e.g.
     `https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/SELFI_4110-1782879050-9501.png`
 
-    Each image is processed independently: it is downloaded, embedded, the
-    vision probe reads what is in it, that description is embedded as a second
-    vector, and both are written to Pinecone -- the image vector in the default
-    namespace, the scene vector in its own.
+    **What the caller waits for is the front door and nothing more.** Each image
+    is downloaded, its bytes hashed, and the intake check run on it -- one small
+    model call, $0.000776 -- and then the answer goes out. The embed and the
+    fifty-eight-field vision probe do not happen in this request any more: an
+    accepted photograph gets a row in `image_ingest_queue` and comes back
+    `status="queued"`, and one sequential background worker does the rest in
+    `queued_at` order. That is the difference between waiting on three model
+    calls and waiting on one, and it matters because the caller on the other end
+    is a field executive holding a phone at a site whose only question is
+    whether the photograph was any good.
+
+    So a queued result has **no vector and no scene yet**: `dimensions` and
+    `scene` are empty and the image cannot be searched against until the worker
+    reaches it, normally within the minute. `defer=0` puts the whole ingest back
+    inside the request, which is what a caller that intends to compare against
+    the corpus immediately afterwards has to ask for.
+
+    The intake check is paid for **once per photograph, ever.** `image_id` is a
+    hash of the bytes, so the same picture arriving under a second link -- which
+    in this corpus is not an edge case but the thing the service exists to find
+    -- is answered from the `image_intake` row already stored, at
+    `intake.stage="reused"` and a bill of nothing. A photograph the corpus
+    already holds does not even reach the door: it comes back `reused` with a
+    zero bill, exactly as before.
+
+    **A refusal is not queued.** The gate declining a photograph returns
+    `status="refused"` with the sentence written for whoever has to take it
+    again, and nothing is embedded or probed -- the photograph waits behind the
+    door. What releases it is a field executive objecting:
+    `POST /intake/{intake_id}/challenge` records the objection, leaves the
+    verdict exactly as it stands (the refusal is the evidence a re-fit reads)
+    and puts the photograph into the same queue. A check that could not be RUN
+    is a different thing and is queued like an accept: an outage must not be
+    recorded as a corpus of bad photography.
+
+    **The drainer runs with the auto watcher.** This is the sentence an operator
+    needs and nobody thinks to write down: the worker is started and stopped by
+    the auto watcher, so with the watcher off this route still answers `queued`,
+    the rows still land, and not one of them is ever drained. A run that reports
+    every image queued while the corpus never grows is that, and starting the
+    watcher is the fix.
 
     **The downloaded bytes are not kept.** The URL they came from is the copy,
     and it is recorded twice: on the vector as `source_url`, and as a row in the
     URL log. So `url` on each result is that same link -- where the image
-    actually lives -- and this server has no file route to offer instead.
+    actually lives -- and this server has no file route to offer instead. The
+    one exception is a photograph the door refused: with INTAKE_KEEP_ORIGINAL on
+    its bytes are kept in `image_intake_photos`, because a refused image is
+    never ingested and nothing else here will ever hold a copy of it -- and
+    because that copy is what makes a challenged upload ingestable at all once
+    its link has expired.
 
     One bad item does not fail the request. Every URL gets its own entry in
-    `results` with `status` "success" or "error", in the order it was
-    submitted, so a batch returns a partial success rather than nothing -- and
-    a dead link is still logged, which is the point of logging URLs at all.
+    `results`, in the order it was submitted, with `status` one of four words:
+    `success`, `error`, `refused` or `queued`. `total_processed` counts the
+    first and `total_failed` the second, and the two therefore **do not add up
+    to the number of results** -- `refused` and `queued` are counted by neither,
+    because neither is something having gone wrong and neither is a vector in
+    the index, and `EmbedResponse` has no field for them. Each result carries
+    its own `status`, which is the only place those two outcomes are counted. A
+    dead link is still logged, which is the point of logging URLs at all.
     """
     settings = get_settings()
     base_metadata = _parse_json_object(metadata, "metadata")
@@ -280,6 +637,23 @@ async def ingest(
                 raise HTTPException(status_code=400, detail=str(exc)) from None
         ids = list(supplied)
 
+    # Decided once for the whole request rather than per image: one field, one
+    # answer, and a batch whose items were half deferred would be reporting two
+    # different meanings under one `total_processed`.
+    deferring = settings.ingest_defer if defer is None else bool(defer)
+    if deferring and not settings.ingest_queue_enabled:
+        # Two switches that fail in different directions -- see
+        # INGEST_QUEUE_ENABLED in app/config.py. With no queue and no worker, a
+        # deferred photograph would be one accepted at the door and then
+        # dropped, so the whole ingest runs in line whatever INGEST_DEFER says.
+        # At warning because the caller asked for a behaviour it is not getting.
+        logger.warning(
+            "INGEST_DEFER is on but INGEST_QUEUE_ENABLED is off; "
+            "ingesting %d image(s) in line instead",
+            total,
+        )
+        deferring = False
+
     def label(index: int) -> str:
         """A name to report an item under when it failed before it got an id."""
         if ids[index]:
@@ -302,16 +676,33 @@ async def ingest(
             await service.record_url(url, failed, metadata=item_metadata)
             return failed
 
-        result = await service.ingest_image(
-            image_bytes=image_bytes,
-            mime_type=mime_type,
-            image_id=ids[index],
-            metadata=item_metadata,
-            with_scene=scene,
-        )
+        if deferring:
+            # Phase one only: the door decides, the row goes in the line, and the
+            # embed and the probe are the worker's problem. Deferral lives here
+            # and not in the service on purpose -- see the module docstring.
+            result = await _ingest_at_the_door(
+                service,
+                image_bytes=image_bytes,
+                mime_type=mime_type,
+                image_id=ids[index],
+                url=url,
+                metadata=item_metadata,
+                with_scene=scene,
+                settings=settings,
+            )
+        else:
+            result = await service.ingest_image(
+                image_bytes=image_bytes,
+                mime_type=mime_type,
+                image_id=ids[index],
+                metadata=item_metadata,
+                with_scene=scene,
+            )
         result.source_url = url
-        if result.status == "success":
-            # The URL is the copy. There is nothing else to point at.
+        if result.status in ("success", "queued"):
+            # The URL is the copy. There is nothing else to point at -- and a
+            # queued image needs it quite as much as an indexed one does, since
+            # the link is the only way back to the photograph while it waits.
             result.url = url
         await service.record_url(
             url,
@@ -332,11 +723,23 @@ async def ingest(
     # In order, so `results[i]` is `urls[i]` with no sort to get wrong.
     ordered = [await process(index) for index in range(total)]
 
+    # Four outcomes, and only two of them answer "did this work". `total_failed`
+    # counts errors and nothing else: it used to be `len(ordered) - succeeded`,
+    # which reported ten queued images as ten failures -- a working two-phase
+    # ingest rendering as a 100%-failure screen -- and reported a refusal as a
+    # failure too, though nothing went wrong there either and the answer was
+    # simply no. Folding `queued` the other way would be worse still: it would
+    # tell the caller a vector exists that it could search against. So these two
+    # numbers deliberately do not sum to `len(results)`, `EmbedResponse` carries
+    # no field for the other two, and each result's own `status` is where a
+    # queued or a refused image is counted. Said in the route docstring as well,
+    # because a screen adding the two up is the thing this breaks.
     succeeded = sum(1 for r in ordered if r.status == "success")
+    failed = sum(1 for r in ordered if r.status == "error")
     return EmbedResponse(
         results=ordered,
         total_processed=succeeded,
-        total_failed=len(ordered) - succeeded,
+        total_failed=failed,
         usage=_batch_usage(ordered),
     )
 

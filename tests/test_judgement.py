@@ -53,7 +53,7 @@ def scene(**overrides):
         "primary_subject": "building_under_construction",
         "subject_confidence": "high",
         "construction_present": True,
-        "construction_stage": "roofing_slab",
+        "construction_stage": "slab_cast",
         "storeys_visible": 2,
         "work_activity": "active_work",
         "people_count": 3,
@@ -102,7 +102,7 @@ def candidate_side(index=1, image_id="img_other", **overrides):
         visit_date=overrides.pop("visit_date", "2025-07-11"),
         dealer_id=overrides.pop("dealer_id", "33107"),
         post_user=overrides.pop("post_user", "U2"),
-        fields=overrides.pop("fields", scene(construction_stage="walls_masonry")),
+        fields=overrides.pop("fields", scene(construction_stage="structural_frame")),
         **overrides,
     )
 
@@ -317,14 +317,14 @@ async def test_the_gaps_lead_the_prompt(judging):
 
 
 async def test_only_six_fields_are_asked_for(judging):
-    """Eighteen of the twenty-four used to be bought from a model that had
+    """Seventeen of the twenty-three used to be bought from a model that had
     already been paid to answer them at ingest."""
     judge = FakeJudge()
     await judge_upload(found(), client=judge, settings=judging)
 
     schema = judge.payload["generationConfig"]["responseSchema"]
     assert set(schema["properties"]) == set(ASKED)
-    assert "stage" not in schema["properties"]
+    assert "progress" not in schema["properties"]
     assert "ppe" not in schema["properties"]
     assert "summary" not in schema["properties"]
 
@@ -345,7 +345,10 @@ async def test_the_derived_half_comes_from_the_stored_questionnaires(judging):
     judge = FakeJudge()
     result = await judge_upload(found(), client=judge, settings=judging)
 
-    assert result.get("stage") == "roofing_slab"
+    # The candidate is not a photograph of this site -- the fixture puts the two
+    # visits far apart -- so `progress` says there is nothing earlier to compare
+    # against, which is the honest answer and is emphatically not a finding.
+    assert result.get("progress") == "no_earlier_photograph"
     assert result.get("site_activity") == "active_work"
     assert result.get("workers_visible") == 3
     assert result.get("ppe") == "not_worn"
@@ -480,7 +483,7 @@ async def test_a_missing_decision_field_is_named(judging):
 
     named = " ".join(result.gaps)
     assert "pair" in named and "fraud" in named
-    assert "stage" not in named, "stage is derived, not asked"
+    assert "progress" not in named, "progress is derived, not asked"
 
 
 # --- the answer that costs nothing ------------------------------------------------
@@ -791,7 +794,7 @@ def test_an_unanswered_judgement_still_serialises_lists_as_lists():
     blank = Judgement(answered=False, unavailable="off").to_dict()
 
     assert blank["fraud_reasons"] == []
-    assert blank["indicators"] == []
+    assert blank["structural_observations"] == []
     assert blank["safety_observations"] == []
     assert blank["candidate"] is None
     assert blank["by_identity"] is False

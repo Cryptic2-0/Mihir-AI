@@ -1,0 +1,123 @@
+/**
+ * A compared pair, drawn the one way this app draws a compared pair.
+ *
+ * The two photographs side by side, and beside them the readings taken off the
+ * two together. It was the Verdict screen's own markup, defined inside
+ * `VerdictPage.jsx`, and the Workflow screen grew a second version of the same
+ * panel that showed a confidence percentage, some badges and **no photographs at
+ * all** — on a screen whose whole subject is whether two pictures are the same
+ * picture. The two drifted because they were two.
+ *
+ * So it lives here and both import it. "Matching the template" is then a
+ * structural fact rather than a thing somebody has to keep re-checking.
+ *
+ * **Both halves of the pair, never one.** A single photograph out of a pair says
+ * nothing about the finding: the whole claim is that these two are alike, and a
+ * reader has to be able to disagree with it by eye.
+ */
+import { ImageFrame } from "./ui.jsx";
+import { photoSrc } from "../api.js";
+import { days, dayOnly, metres } from "../lib/format.js";
+
+/**
+ * One `label: value` line, drawn only when there is a value.
+ *
+ * A dash where a number should be reads as "we measured nothing", which is a
+ * different claim from "this was never measured" — so an absent reading is left
+ * out entirely rather than rendered as an em dash.
+ */
+export function Line({ label, children }) {
+  if (children === null || children === undefined || children === "") return null;
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1 border-b border-divider last:border-0">
+      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="font-mono text-[11px] text-foreground/85 text-right">{children}</span>
+    </div>
+  );
+}
+
+/**
+ * One half of the pair: the photograph, and under it when it was taken and by whom.
+ *
+ * `4/3`, not the component's portrait default — these are site photographs and a
+ * 3/4 box banded every one of them with white above and below. The SAME box for
+ * both halves whatever the shot: two photographs drawn at two different sizes
+ * cannot be compared by eye, and comparing them is the whole point.
+ */
+export function Shot({ url, place, day, user, baseUrl }) {
+  return (
+    <figure className="flex flex-col gap-1.5 min-w-0 m-0">
+      <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
+      <ImageFrame
+        // Resolved, not passed straight through: a decoy filed as a file stands
+        // in its own link as `decoy://900000014`, which no browser can load.
+        src={photoSrc(baseUrl, url)}
+        alt={`Visit photograph, ${day || "undated"}`}
+        ratio="4/3"
+        maxHeight="320px"
+      />
+      <span className="font-mono text-[11px] text-muted-foreground truncate">
+        {dayOnly(day) || "undated"}
+        {user ? ` · by ${user}` : ""}
+      </span>
+    </figure>
+  );
+}
+
+/**
+ * The pair and the numbers that are about the pair rather than about either half.
+ *
+ * `row` is a saved comparison as `GET /compare` hands it out, so this takes the
+ * same object on both screens and neither has to reshape it.
+ *
+ * The two `false` checks are drawn in the destructive red and stay there: they
+ * are the only readings on this list that are themselves a finding. Everything
+ * else is a measurement.
+ */
+export default function PairView({ row, baseUrl }) {
+  if (!row) return null;
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(190px,240px)] gap-5">
+      <div className="grid grid-cols-2 gap-4 min-w-0">
+        <Shot
+          url={row.left_url}
+          place="First"
+          day={row.left_visit_date}
+          user={row.left_post_user}
+          baseUrl={baseUrl}
+        />
+        <Shot
+          url={row.right_url}
+          place="Second"
+          day={row.right_visit_date}
+          user={row.right_post_user}
+          baseUrl={baseUrl}
+        />
+      </div>
+
+      <div className="min-w-0">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          The two together
+        </span>
+        <Line label="alike">
+          {row.similarity_pct == null ? null : `${row.similarity_pct}%`}
+        </Line>
+        <Line label="taken">{row.days_apart == null ? null : days(row.days_apart)}</Line>
+        <Line label="apart">{row.distance_m == null ? null : metres(row.distance_m)}</Line>
+        <Line label="dealer">
+          {row.dealer_name ? `${row.dealer_id} · ${row.dealer_name}` : row.dealer_id}
+        </Line>
+        {row.same_user === false && (
+          <Line label="logged by">
+            <span className="text-destructive">two different people</span>
+          </Line>
+        )}
+        {row.same_dealer === false && (
+          <Line label="filed against">
+            <span className="text-destructive">two different dealers</span>
+          </Line>
+        )}
+      </div>
+    </div>
+  );
+}

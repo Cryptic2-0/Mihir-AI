@@ -470,6 +470,122 @@ def no_live_clients(monkeypatch):
     # rather than quietly bill a live account.
     monkeypatch.setattr("app.services.embedding_service.get_intake_record_store", blocked)
     monkeypatch.setattr("app.core.intake_gate.get_intake_client", blocked)
+    # The pipeline cursor and the head office queue, blocked for exactly the
+    # reason the intake log above is: both are resolved lazily inside the ingest
+    # path, and `_mark` is never-fatal by design, so an unblocked test writes
+    # rows into whatever RECORD_DB_NAME names -- the LIVE database on a
+    # developer's machine -- and still passes, silently.
+    #
+    # `image_pipeline` makes that worse than the others rather than the same,
+    # because it is the one MUTABLE table in the schema: a stray write does not
+    # add a row that can be spotted and deleted later, it MOVES a real
+    # photograph's state and resets the clock on how long it has been there. A
+    # test that quietly marked a production photograph `held` would take it out
+    # of the pipeline for good.
+    #
+    # A test that wants either installs its own store bound to `record_tables`,
+    # the way tests/test_intake_challenge.py::wired does.
+    monkeypatch.setattr("app.services.embedding_service.get_pipeline_store", blocked)
+    monkeypatch.setattr("app.core.pipeline_record.get_pipeline_store", blocked)
+    monkeypatch.setattr("app.core.review_record.get_review_store", blocked)
+    # **And the same names again, on the ENDPOINT modules that bound them.**
+    # Patching `app.core.x.get_y` does not reach a module that did
+    # `from app.core.x import get_y` at import time -- it holds its own
+    # reference, and the guard above sails straight past it. Every route module
+    # below binds these at module scope, so without these lines a route test
+    # reaches the live getters, and both the challenge and the release paths
+    # swallow their failures by design: rows filed into whatever RECORD_DB_NAME
+    # points at, silently, with the test still green.
+    #
+    # `get_intake_challenge_store` and `get_ingest_queue_store` are the two that
+    # bit: `POST /intake/{id}/challenge` and its DELETE both reach
+    # `_release_challenged`, which calls them through the module's own bindings.
+    for name in (
+        "app.api.v1.endpoints.intake.get_pipeline_store",
+        "app.api.v1.endpoints.intake.get_review_store",
+        "app.api.v1.endpoints.intake.get_intake_challenge_store",
+        "app.api.v1.endpoints.intake.get_ingest_queue_store",
+        "app.api.v1.endpoints.review.get_review_store",
+        "app.api.v1.endpoints.review.get_pipeline_store",
+        "app.api.v1.endpoints.pipeline.get_pipeline_store",
+    ):
+        try:
+            monkeypatch.setattr(name, blocked)
+        except AttributeError:
+            # A module that does not bind this name is not a failure -- the list
+            # is deliberately wider than any one module, so a name moving between
+            # them cannot quietly stop being blocked.
+            pass
+
+
+class _NoDecorations:
+    """An intake-page decoration store that knows nothing, quietly.
+
+    `GET /intake` hangs four lookups off each row -- the objection, the queue
+    state, the pipeline state, the review -- and each resolves its own store
+    inside the route. `no_live_clients` blocks all four on purpose, and the block
+    raises AssertionError, which the route's own `except RecordDatabaseError` does
+    not catch: the assertion escapes and fails the request. That is the guard
+    being loud, which is what it is for.
+
+    A test whose subject is the decoration installs a real store on the test
+    database. A test whose subject is the CHECK installs this instead, and gets
+    the page it was asking about with every decoration absent -- which is exactly
+    what the route renders for a row nobody has objected to or queued, so nothing
+    is being faked into a state the application cannot produce.
+    """
+
+    def for_ids(self, ids):
+        return {}
+
+    def have(self, ids):
+        return set()
+
+    def get(self, key):
+        return None
+
+
+@pytest.fixture
+def quiet_intake_decorations(monkeypatch):
+    """The four decoration lookups on `GET /intake`, answering nothing.
+
+    Use where the objection, the queue and the pipeline are not the subject. Where
+    one of them IS, install a real store bound to `record_tables` instead -- see
+    `tests/test_intake_challenge.py::wired`.
+    """
+    import app.api.v1.endpoints.intake as module
+
+    for name in ("get_intake_challenge_store", "get_ingest_queue_store",
+                 "get_pipeline_store", "get_review_store"):
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, lambda: _NoDecorations())
+    return module
+
+
+@pytest.fixture(autouse=True)
+def ingest_in_line(monkeypatch):
+    """`/main/ingest` ingests IN THE REQUEST for the suite, as it always did.
+
+    `INGEST_DEFER` ships on, so the route now answers `status="queued"` and leaves
+    the embed and the probe to the drainer. That is the right default for a field
+    executive holding a phone, and it is wrong for almost every test in this file's
+    neighbourhood: they ingest a photograph and then assert on what the corpus
+    holds -- a match, a scene row, a duplicate found under a second link -- and
+    with deferral on there is no vector to find, because nothing has drained yet.
+    Twenty-three of them failed that way, all with the same shape: "the fixture
+    itself must produce a match".
+
+    Turning it off here rather than in each of them is the honest framing. Those
+    tests are about WHAT an ingest produces, not about WHEN; the tests that are
+    about the when -- the queue, the worker, the release -- set it themselves and
+    are unaffected, because an explicit `monkeypatch.setattr` in a test body wins
+    over this.
+
+    It is also a real caller-facing consequence worth stating somewhere: any
+    client that ingests and then immediately matches gets nothing back until the
+    drainer runs, and the drainer only runs while the auto watcher is on.
+    """
+    monkeypatch.setattr(get_settings(), "ingest_defer", False)
 
 
 @pytest.fixture

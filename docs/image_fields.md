@@ -54,7 +54,7 @@ Meaningful only when `primary_subject = construction_site` (or secondary).
 | column | type | values | seen |
 |---|---|---|---|
 | `construction_present` | bool | | 85% family hit |
-| `construction_stage` | enum | `not_started`, `excavation_foundation`, `structural_frame`, `walls_masonry`, `roofing_slab`, `plastering_finishing`, `complete`, `renovation`, `indeterminate` | 35% (213 distinct free-text values -- must be forced to enum) |
+| `construction_stage` | enum | `not_started`, `excavation_foundation`, `plinth`, `structural_frame`, `slab_cast`, `plaster_finishing`, `complete`, `renovation`, `indeterminate` | 35% (213 distinct free-text values -- must be forced to enum) |
 | `storeys_visible` | int, nullable | | `multi-story building` was the single commonest `building_type` |
 | `scaffolding_present` | bool | | 13% |
 | `formwork_present` | bool | | 0.9% |

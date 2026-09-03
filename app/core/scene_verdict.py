@@ -1,51 +1,56 @@
 """The half of a verdict that was already bought, read back instead of re-asked.
 
-`app/core/verdict_model.py` declares twenty-four answers. Six of them are
+`app/core/verdict_model.py` declares twenty-three answers. Six of them are
 judgements over more than one photograph and a model decides those. **The other
-eighteen are properties of one image, and every one of them is already sitting in
+seventeen are properties of one image, and every one of them is already sitting in
 `image_scenes`**, written by the fifty-five-field questionnaire at ingest and paid
 for once:
 
     verdict field          what already answers it
-    stage                  construction_stage
     site_activity          work_activity
     workers_visible        people_count
     ppe                    ppe_observed
     quality_left / _right  image_quality, image_usable
     structural_observations steel_form, materials_present
-    indicators             equipment_present, materials_present
+    progress               construction_stage, on both sides, plus the two dates
 
 Layer three used to pay a model to derive all of that a second time, per pair, up
 to fifteen times per upload, from photographs it re-uploaded thirty times. Output
 tokens bill at 8.3x input, so re-deriving observations was not a rounding error on
 the bill -- it *was* the bill.
 
+**The construction stage itself is not derived here any more.** The rung, what the
+reading rested on, its confidence, the indicators behind it, the days at that
+stage and the floor level were all fields on this row once, and all six have gone
+to the screen that answers the same question properly: `app/core/site_progress.py`
+consolidates a rung from every photograph of a site, with a weighted vote, a
+per-image drop reason and a timeline, where this could only ever set one upload
+against one reference. What stayed of it is `progress` -- and that stayed because
+it is not a reading of the building but one of the four grounds for review.
+
 **Everything here is arithmetic over stored values.** No I/O, no model, no spend.
-`progress` -- has this site moved on since the earlier photographs of it -- looks
-like the one real judgement in the list and is not: both photographs carry a stage
-and a date, `stage_model.LADDER` puts the stages in the order the work happens,
-and comparing two positions on a ladder is subtraction.
+`progress` looks like the one real judgement in the list and is not: both
+photographs carry a stage and a date, `stage_model.LADDER` puts the stages in the
+order the work happens, and comparing two positions on a ladder is subtraction.
 
 **THE VERDICT IS ABOUT THE UPLOAD. The reference is not on trial.** Every
-observation field here -- the quality, the stage, the activity, the workforce, the
-protective equipment, the safety reading, the structure -- is read off the
-**upload alone**. The reference photograph is evidence about the upload and
-nothing else, and it contributes to exactly two answers: `progress`, which needs
-an earlier picture of the site by definition, and the pair verdict the model
-reaches. A reference is very often months old, filed by another field user,
-against a different visit, and folding its blur or its bare heads into this row
-would put the wrong visit on somebody's worklist -- a flag raised by a photograph
-nobody is being asked about. `quality_right` is filled and stored because the
-column exists, but `FLAG_RULES` reads only `quality_left`, and that asymmetry is
-the whole point.
+observation field here -- the quality, the activity, the workforce, the protective
+equipment, the safety reading, the structure -- is read off the **upload alone**.
+The reference photograph is evidence about the upload and nothing else, and it
+contributes to exactly two answers: `progress`, which needs an earlier picture of
+the site by definition, and the pair verdict the model reaches. A reference is
+very often months old, filed by another field user, against a different visit, and
+folding its blur or its bare heads into this row would put the wrong visit on
+somebody's worklist -- a flag raised by a photograph nobody is being asked about.
+`quality_right` is filled and stored because the column exists, but `FLAG_RULES`
+reads only `quality_left`, and that asymmetry is the whole point.
 
-**Three rules hold everywhere, and they are the reason these fields were worded
+**Two rules hold everywhere, and they are the reason these fields were worded
 the way they were.** A field the scene row does not carry derives
 `indeterminate`, never a positive finding -- absence of an answer is not an
-answer. `no_earlier_photograph` is not `no_change`: nothing to compare against is
-a different state from compared-and-unchanged, and only the second is a finding.
-And `floor_level` stays null unless the evidence genuinely reaches a level; see
-`_floor_level` for why counted storeys never do.
+answer. And `no_earlier_photograph` is not `no_change`: nothing to compare against
+is a different state from compared-and-unchanged, and only the second is a
+finding.
 
 **`progress` is the one answer here about a place rather than a photograph, and
 it is the one that needed the reference to be an earlier photograph OF THIS
@@ -70,13 +75,14 @@ from app.core.stage_model import is_ladder_stage, stage_index, stage_label
 
 __all__ = [
     "DERIVED_FIELDS",
+    "area_agreement_floor",
     "derive",
+    "derive_area_agreement",
     "derive_quality",
     "derive_progress",
+    "mismatch_bar",
     "same_ground",
     "site_radius_m",
-    "stage_days",
-    "stage_days_from_row",
 ]
 
 
@@ -88,15 +94,10 @@ DERIVED_FIELDS: Tuple[str, ...] = (
     "quality_right",
     "quality_note",
     "same_site",
-    "stage",
-    "stage_basis",
-    "stage_confidence",
-    "indicators",
     "progress",
     "progress_note",
-    "stage_days",
-    "floor_level",
-    "floor_level_note",
+    "area_agreement",
+    "area_note",
     "structural_observations",
     "safety_compliance",
     "ppe",
@@ -159,9 +160,11 @@ def _quality_note(reading: str, fields: Optional[Dict[str, Any]]) -> Optional[st
     return f"this photograph is {reading}"
 
 
-# --- the stage ------------------------------------------------------------------
-
-_CONFIDENCE = {"high": 0.8, "medium": 0.5, "low": 0.25}
+# --- which rung each side reads --------------------------------------------------
+#
+# What is left of the stage on this row. It feeds `progress` and nothing else: the
+# rung the site is AT is answered from every photograph of the site by
+# `app/core/site_progress.py`, not from a pair.
 
 
 def _stage_of(fields: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -174,25 +177,6 @@ def _stage_of(fields: Optional[Dict[str, Any]]) -> Optional[str]:
     return stage or None
 
 
-def _stage_confidence(upload: Optional[Dict[str, Any]], agreed: bool) -> float:
-    """How sure the upload's stage is, from its own `subject_confidence`.
-
-    Not the same question `subject_confidence` answers -- that is confidence in
-    *what the photograph is of* -- so the ceiling here is 0.8 and not 1.0: a
-    stage inherited from a subject reading is at best as good as that reading and
-    is never better.
-
-    `agreed` false halves it: the reference read a different stage, and a number
-    that stayed high while the evidence disagreed with itself would be reporting
-    corroboration that is not there. That is the reference doing the one thing it
-    is for -- informing the reading, never being read instead.
-    """
-    if not upload:
-        return 0.0
-    best = _CONFIDENCE.get(_text(upload.get("subject_confidence")), 0.0)
-    return round(best if agreed else best / 2.0, 2)
-
-
 _EQUIPMENT_PHRASES = {
     "mixer": "concrete mixer on site",
     "crane": "crane on site",
@@ -200,24 +184,6 @@ _EQUIPMENT_PHRASES = {
     "ladder": "ladder in use",
     "generator": "generator on site",
     "hand_tools": "hand tools in use",
-}
-
-_MATERIAL_PHRASES = {
-    "tmt_bars_rods": "TMT bars on site",
-    "steel_sections": "steel sections on site",
-    "steel_coils": "steel coils on site",
-    "wire_mesh": "wire mesh on site",
-    "roofing_sheets": "roofing sheets on site",
-    "cement_bags": "cement bags on site",
-    "bricks": "bricks on site",
-    "blocks": "blocks on site",
-    "sand": "sand on site",
-    "aggregate_gravel": "aggregate on site",
-    "tiles": "tiles on site",
-    "pipes": "pipes on site",
-    "timber": "timber on site",
-    "paint": "paint on site",
-    "hardware": "hardware on site",
 }
 
 _STRUCTURE_PHRASES = {
@@ -239,38 +205,6 @@ _STRUCTURAL_MATERIALS = {
     "roofing_sheets": "sheet roofing",
     "timber": "timber elements",
 }
-
-
-def _indicators(upload: Optional[Dict[str, Any]]) -> List[str]:
-    """What the upload's stage rests on, as short phrases. Only what it read.
-
-    The upload's own questionnaire and no other. An indicator lifted off a
-    reference would be a reviewer told "the stage rests on scaffolding standing"
-    about a photograph with no scaffolding in it.
-
-    Empty is the ordinary outcome for a photograph of a shopfront, and it means
-    the questionnaire recorded nothing visible to hang a stage on -- not that
-    somebody looked and found the site bare.
-    """
-    if not upload:
-        return []
-    found: List[str] = []
-    if upload.get("scaffolding_present") is True:
-        found.append("scaffolding standing")
-    if upload.get("formwork_present") is True:
-        found.append("formwork or shuttering in place")
-    for value in _list(upload.get("equipment_present")):
-        phrase = _EQUIPMENT_PHRASES.get(value)
-        if phrase:
-            found.append(phrase)
-    for value in _list(upload.get("materials_present")):
-        phrase = _MATERIAL_PHRASES.get(value)
-        if phrase:
-            found.append(phrase)
-    storeys = _int(upload.get("storeys_visible"))
-    if storeys:
-        found.append(f"{storeys} storey{'s' if storeys != 1 else ''} standing")
-    return _unique(found)[:8]
 
 
 def _structural_observations(upload: Optional[Dict[str, Any]]) -> List[str]:
@@ -325,6 +259,63 @@ def site_radius_m(given: Optional[float] = None) -> float:
         # The declared default. A missing settings object must not silently turn
         # the guard off -- that is the bug this function exists to stop.
         return 150.0
+
+
+def mismatch_bar(given: Optional[float] = None) -> float:
+    """Below this, two photographs of one spot look nothing like each other.
+
+    `FRAUD_MISMATCH_THRESHOLD`, and deliberately not a number of its own. It is
+    the only empirically fitted "these are not alike" line in the service:
+    `scripts/analyze_thresholds.py` reads it off the 1st percentile of the
+    same-user-FAR-APART similarity distribution -- how unlike two genuinely
+    unrelated visits normally look -- rather than guessing it. And `fraud_service`
+    stage 1 already draws this exact rule with it, worded "same location,
+    unrecognisable picture". A second number here would be a guess sitting beside
+    a measurement.
+
+    One caveat worth stating rather than assuming: it was fitted on the fraud
+    service's cosines, and this reads the comparison cosine over the mirrored
+    vectors. Almost certainly the same distribution, and
+    `scripts/area_disagreement_report.py` prints this corpus's own percentiles so
+    the line can be checked rather than trusted.
+    """
+    if given is not None:
+        try:
+            return float(given)
+        except (TypeError, ValueError):
+            pass
+    try:
+        from app.config import get_settings
+
+        return float(get_settings().fraud_mismatch_threshold)
+    except Exception:
+        return 0.55
+
+
+def area_agreement_floor(given: Optional[float] = None) -> float:
+    """How much of the questionnaire two photographs of one spot must agree on.
+
+    `VERDICT_AREA_AGREEMENT_FLOOR`, and it is the one number in this rule nobody
+    has measured -- the other two are reused precisely so that this is the only
+    one. It ships at the neutral half because a number invented here would be
+    indistinguishable from a fitted one, and
+    `scripts/area_disagreement_report.py` is what moves it.
+
+    0 turns the questionnaire half of the rule off. Since the cosine alone can
+    never reach `disagrees` -- it takes two signals -- 0 disables the finding
+    without touching `FLAG_RULES`.
+    """
+    if given is not None:
+        try:
+            return float(given)
+        except (TypeError, ValueError):
+            pass
+    try:
+        from app.config import get_settings
+
+        return float(get_settings().verdict_area_agreement_floor)
+    except Exception:
+        return 0.5
 
 
 def same_ground(
@@ -467,106 +458,318 @@ def derive_progress(
     )
 
 
-# --- how long it has been at that stage -----------------------------------------
+# --- same spot, and yet not the same place ---------------------------------------
+#
+# The inverse of `too_similar`, and the reason it needs three signals rather than
+# one: a low cosine on its own is the commonest thing in this corpus. Two
+# photographs of one frontage, one from the gate and one from the road, read 0.80.
+# Disagreeing questionnaires on their own are one shop read twice, from inside
+# once and outside once. Either alone would put most of the table on a worklist,
+# so a finding here takes TWO independent signals out of three.
+#
+# The three, and what each is worth:
+#
+#   the cosine       what layer two already measured. Cheap, and noisy at the
+#                    low end for reasons that have nothing to do with fraud.
+#   the place        what the questionnaire says the place IS. Durable across
+#                    visits -- a frontage does not become rural.
+#   the conditions   Section G. Two photographs at one spot ON ONE DAY cannot
+#                    disagree about the light, the sky, the weather or the
+#                    ground. Across two dates they can and routinely do, which
+#                    is why this signal is admissible on a same-date pair ONLY.
+
+# What the place IS. Compared by family rather than by equality, because a shop
+# photographed from the forecourt and from under its own awning is one place and
+# two different words for it.
+_SUBJECT_FAMILY = {
+    "dealer_shop_exterior": "shop",
+    "dealer_shop_interior": "shop",
+    "material_stock": "shop",
+    "construction_site": "site",
+    "completed_building": "site",
+    # These say nothing about a place, so they drop the field rather than
+    # disagreeing with whatever the other side said.
+    "person_only": None,
+    "document_or_screen": None,
+    "vehicle": None,
+    "other": None,
+    "unusable": None,
+}
+_SETTING_FAMILY = {
+    "outdoor": "outside",
+    "covered_outdoor": "outside",
+    "indoor": "inside",
+    "indeterminate": None,
+}
+# The capture conditions, likewise. A cloud passing is not a different place, and
+# rain turning `soil_earth` into `mud` is not either.
+_LIGHT_FAMILY = {
+    "daylight_bright": "day",
+    "daylight_overcast": "day",
+    "indoor_natural": "inside",
+    "indoor_artificial": "inside",
+    "dusk_dawn": "low",
+    "night_artificial": "dark",
+    "dark": "dark",
+}
+_SKY_FAMILY = {
+    "clear": "open",
+    "partly_cloudy": "open",
+    "overcast": "closed",
+    "hazy": "closed",
+    "not_visible": None,
+}
+_GROUND_FAMILY = {
+    "concrete": "paved",
+    "tiled": "paved",
+    "asphalt": "paved",
+    "soil_earth": "bare",
+    "mud": "bare",
+    "sand": "bare",
+    "gravel": "bare",
+    "grass": "green",
+    "indoor_floor": "inside",
+    "not_visible": None,
+}
+# Ordered, so neighbouring values agree: a partial view reads one band low, and
+# midday shades into afternoon.
+_FOOTPRINT_ORDER = (
+    "under_500_sqft", "500_1500_sqft", "1500_4000_sqft", "4000_10000_sqft",
+    "over_10000_sqft",
+)
+_TIME_ORDER = ("morning", "midday", "afternoon", "evening", "night")
 
 
-def stage_days(
-    upload_fields: Optional[Dict[str, Any]],
-    reference_fields: Optional[Dict[str, Any]],
-    upload_date: Optional[str] = None,
-    reference_date: Optional[str] = None,
+def _same_family(left: Any, right: Any, family: Dict[str, Optional[str]]) -> Optional[bool]:
+    """Whether two readings fall in one family. None when either says nothing."""
+    one, two = _text(left).lower(), _text(right).lower()
+    if not one or not two or one not in family or two not in family:
+        return None
+    first, second = family[one], family[two]
+    if first is None or second is None:
+        return None
+    return first == second
+
+
+def _same_exact(left: Any, right: Any, *, silent=("indeterminate",)) -> Optional[bool]:
+    """Equality, with the values that mean "could not tell" dropping the field."""
+    one, two = _text(left).lower(), _text(right).lower()
+    if not one or not two or one in silent or two in silent:
+        return None
+    return one == two
+
+
+def _adjacent(left: Any, right: Any, order: Tuple[str, ...], span: int = 1) -> Optional[bool]:
+    """Whether two ordered readings are within `span` rungs of each other."""
+    one, two = _text(left).lower(), _text(right).lower()
+    if one not in order or two not in order:
+        return None
+    return abs(order.index(one) - order.index(two)) <= span
+
+
+def _tokens(*values: Any) -> set:
+    """The words in a shop name or a signboard, lowercased, punctuation dropped.
+
+    Compared as a bag of words rather than as a string: the model transcribes the
+    same board with different spacing and different line breaks between two looks
+    at it, and none of that is a different shop.
+    """
+    found = set()
+    for value in values:
+        for word in "".join(
+            character if character.isalnum() else " " for character in _text(value).lower()
+        ).split():
+            if len(word) > 1:
+                found.add(word)
+    return found
+
+
+def _place_agreement(
+    upload: Dict[str, Any], reference: Dict[str, Any]
+) -> Tuple[Optional[float], List[str]]:
+    """How much the two questionnaires agree about what the place IS.
+
+    Every reading here is durable across visits, so this is admissible whatever
+    the two dates are. A field neither side answered drops out of the average
+    rather than scoring zero -- the lesson `scene_match.jaccard` already learnt:
+    fields that distinguished nothing were pulling the mean towards agreement and
+    the number stopped separating anything.
+    """
+    from app.core.scene_match import jaccard
+
+    scored: List[Tuple[str, Optional[bool]]] = [
+        ("primary_subject", _same_family(
+            upload.get("primary_subject"), reference.get("primary_subject"), _SUBJECT_FAMILY)),
+        ("setting", _same_family(
+            upload.get("setting"), reference.get("setting"), _SETTING_FAMILY)),
+        ("locale", _same_exact(upload.get("locale"), reference.get("locale"))),
+        ("structural_system", _same_exact(
+            upload.get("structural_system"), reference.get("structural_system"))),
+        ("footprint_band", _adjacent(
+            upload.get("footprint_band"), reference.get("footprint_band"), _FOOTPRINT_ORDER)),
+    ]
+
+    # The board is the strongest site-identity evidence there is, but a shop with
+    # no board is not a disagreement -- so an empty side drops the field.
+    left_words = _tokens(upload.get("shop_name_text"), upload.get("signboard_text"))
+    right_words = _tokens(reference.get("shop_name_text"), reference.get("signboard_text"))
+    if left_words and right_words:
+        overlap = len(left_words & right_words) / len(left_words | right_words)
+        scored.append(("signage_text", overlap >= 0.5))
+
+    brands = jaccard(upload.get("brands_visible"), reference.get("brands_visible"))
+    if brands is not None:
+        scored.append(("brands_visible", brands >= 0.5))
+
+    return _tally(scored)
+
+
+def _condition_agreement(
+    upload: Dict[str, Any], reference: Dict[str, Any]
+) -> Tuple[Optional[float], List[str]]:
+    """How much the two agree about the light, the sky, the weather, the ground.
+
+    **Only ever called for a pair filed on ONE date.** These readings are free to
+    move between two dates and routinely do: a morning photograph and an evening
+    photograph of one site disagree about three of them and are the same place.
+    Calling this on a two-date pair is the false positive this rule is most likely
+    to produce, which is why the date test is the caller's and not a flag in here.
+    """
+    scored: List[Tuple[str, Optional[bool]]] = [
+        ("lighting_condition", _same_family(
+            upload.get("lighting_condition"), reference.get("lighting_condition"),
+            _LIGHT_FAMILY)),
+        ("time_of_day_estimate", _adjacent(
+            upload.get("time_of_day_estimate"), reference.get("time_of_day_estimate"),
+            _TIME_ORDER)),
+        ("sky_condition", _same_family(
+            upload.get("sky_condition"), reference.get("sky_condition"), _SKY_FAMILY)),
+        ("weather_signs", _same_exact(
+            upload.get("weather_signs"), reference.get("weather_signs"))),
+        ("ground_surface", _same_family(
+            upload.get("ground_surface"), reference.get("ground_surface"), _GROUND_FAMILY)),
+        ("vegetation_present", _same_exact(
+            upload.get("vegetation_present"), reference.get("vegetation_present"), silent=())),
+    ]
+
+    # Shadows only mean something in daylight. Indoors and at night the answer is
+    # a property of the lighting, not of the place.
+    outdoors = (
+        _LIGHT_FAMILY.get(_text(upload.get("lighting_condition")).lower()) == "day"
+        and _LIGHT_FAMILY.get(_text(reference.get("lighting_condition")).lower()) == "day"
+    )
+    if outdoors:
+        scored.append(("shadows_visible", _same_exact(
+            upload.get("shadows_visible"), reference.get("shadows_visible"), silent=())))
+
+    return _tally(scored)
+
+
+def _tally(scored: List[Tuple[str, Optional[bool]]]) -> Tuple[Optional[float], List[str]]:
+    """The share of readable fields that agreed, and which ones did not."""
+    read = [(name, agreed) for name, agreed in scored if agreed is not None]
+    if not read:
+        return None, []
+    agreed = sum(1 for _, one in read if one)
+    return agreed / len(read), [name for name, one in read if not one]
+
+
+def _metres(distance_m: Optional[float]) -> str:
+    """A distance a person reads. Kilometres past a couple, metres below.
+
+    "891000 m apart" is a number a reviewer has to convert before it means
+    anything, and the note exists to be read at a glance.
+    """
+    try:
+        metres = float(distance_m)
+    except (TypeError, ValueError):
+        return "an unknown distance"
+    if metres >= 2000:
+        return f"{metres / 1000:.0f} km"
+    return f"{metres:.0f} m"
+
+
+def derive_area_agreement(
+    upload: Optional[Dict[str, Any]],
+    reference: Optional[Dict[str, Any]],
     *,
+    left_date: Optional[str] = None,
+    right_date: Optional[str] = None,
+    similarity: Optional[float] = None,
     distance_m: Optional[float] = None,
     radius_m: Optional[float] = None,
-) -> Optional[int]:
-    """How many days the site has been observed at the UPLOAD's stage. Subtraction.
+    bar: Optional[float] = None,
+    floor: Optional[float] = None,
+) -> Tuple[str, Optional[str]]:
+    """Whether two photographs logged at one spot are of one place.
 
-    `stage` on this row is the upload's own reading and nothing else -- see
-    `_stage` -- so this has to be a duration for *that* stage, never for whichever
-    of the two happens to be the more advanced. Three cases reach a number and
-    everything else is null:
+    **The distance runs the opposite way round here from `derive_progress`, and
+    that is deliberate.** There, the distance is a VETO on a finding that stands
+    on its own two stages, so a pair with no fix lets the reading through -- there
+    is a test pinning exactly that. Here closeness IS the premise: without a
+    measured distance there is no "same spot" to contradict, so no fix means no
+    finding. Anyone tempted to make the two consistent will invert this rule.
 
-      * **Both read the same rung.** The stage held across the gap, so the site
-        has been at it for at least that many days.
-      * **The reference is older and lower on the ladder.** The site arrived at
-        the upload's stage some time after that photograph and no later than this
-        one, so what is observed at the upload's stage is 0 days and counting.
-      * Anything else -- a reference that is NEWER and reads a different rung, a
-        regression, a side with no rung at all, one date or no dates -- is null.
-
-    **Every number here is a lower bound and none of them is a delay.** The work
-    began some time before the earlier photograph, and nothing in this service
-    knows how long a stage is meant to take: `stage_model` refuses to invent a
-    duration and `site_forecast` is the thing that asks the question. Null is
-    returned rather than a 0 wherever the pair cannot say, because a 0 standing in
-    for "cannot tell" reads as "the stage changed today", which is a finding.
-
-    **And it needs the two to be one site**, for `derive_progress`' reason: a gap
-    measured against a photograph of somewhere else is a duration for a building
-    nobody was asking about. Past the site radius this is null, which is the same
-    answer it gives for every other pair that cannot say.
-
-    The site-wide answer -- across every photograph of the site, not two of them
-    -- is `site_progress.days_in_current_stage`, and it is the better number
-    wherever a whole account is being read. This is what a single pair supports.
+    Takes two of three signals, never one. See the section comment above for why.
     """
-    if same_ground(distance_m, radius_m) is False:
-        return None
+    ground = same_ground(distance_m, radius_m)
+    if ground is False:
+        radius = site_radius_m(radius_m)
+        return "not_one_area", (
+            f"The two visits are {_metres(distance_m)} apart, further than the {radius:.0f} m "
+            f"a single site spans, so these are not two photographs of one spot and there is "
+            f"nothing here to disagree about."
+        )
+    if ground is None:
+        return "indeterminate", (
+            "Whether these two were logged at one spot cannot be told -- one of the visits "
+            "carries no fix. That is missing evidence, not a finding."
+        )
+    if not upload or not reference:
+        return "indeterminate", (
+            "One of the two photographs has no stored reading, so there is nothing to set "
+            "against the other."
+        )
 
-    upload_stage = _stage_of(upload_fields)
-    if not is_ladder_stage(upload_stage):
-        return None
+    place, place_differ = _place_agreement(upload, reference)
+    left_day, right_day = _day(left_date), _day(right_date)
+    same_day = bool(left_day) and left_day == right_day
+    conditions, condition_differ = (
+        _condition_agreement(upload, reference) if same_day else (None, [])
+    )
 
-    here, there = _day(upload_date), _day(reference_date)
-    if here is None or there is None or here == there:
-        return None
-    gap = abs(here.toordinal() - there.toordinal())
+    cut, line = mismatch_bar(bar), area_agreement_floor(floor)
+    signals = [
+        None if similarity is None else float(similarity) <= cut,
+        None if place is None else place < line,
+        None if conditions is None else conditions < line,
+    ]
+    read = [one for one in signals if one is not None]
+    if not read:
+        return "indeterminate", (
+            "Neither photograph carries enough of a reading, and there is no similarity "
+            "between them on file, so whether they are of one place cannot be told."
+        )
+    against = sum(1 for one in read if one)
 
-    reference_stage = _stage_of(reference_fields)
-    if reference_stage == upload_stage:
-        return gap
-    if not is_ladder_stage(reference_stage):
-        return None
-    if there > here:
-        # The reference is the later photograph and reads a different rung, so
-        # the upload's stage is not what the site is at now. Its duration is a
-        # question about a stage that has been left.
-        return None
-    if stage_index(upload_stage) < stage_index(reference_stage):
-        return None  # regressed: see `derive_progress` on what that usually is
-    return 0
+    metres = _metres(distance_m)
+    alike = "unknown" if similarity is None else f"{float(similarity) * 100:.0f}%"
+    differ = _unique(place_differ + condition_differ)[:3]
+    named = ", ".join(differ) if differ else "nothing in particular"
 
-
-def stage_days_from_row(row: Dict[str, Any]) -> Optional[int]:
-    """`stage_days` for a verdict saved before the column existed.
-
-    Ten thousand rows were written before this field, and every one of them holds
-    NULL. They are not re-judged to fill it -- that would be a `generateContent`
-    per row to recover a subtraction -- so the one case a stored row can answer
-    out of its own columns is answered here, and it is the case the field was
-    added for.
-
-    `progress` is `no_change` **exactly when** both photographs read the same rung
-    on two different dates, and `days_apart` is precisely the gap between those
-    two dates: the same `_days_between` over the same two `left_visit_date` and
-    `right_visit_date`. So the reconstruction is the rule, not an approximation
-    of it.
-
-    Nothing else is recoverable and nothing else is guessed. A progression needs
-    the reference's own rung to know the upload is the later of the two, and a
-    row does not carry it. A stored value is returned untouched: a row written
-    since the column exists has already had the whole rule applied, including its
-    deliberate nulls.
-    """
-    stored = _int(row.get("stage_days"))
-    if stored is not None:
-        return stored
-    if _text(row.get("progress")) != "no_change":
-        return None
-    if not is_ladder_stage(_text(row.get("stage"))):
-        return None
-    gap = _int(row.get("days_apart"))
-    return gap if gap is not None and gap >= 0 else None
+    if against >= 2:
+        return "disagrees", _text(
+            f"Logged {metres} apart, but the two photographs are {alike} alike and disagree "
+            f"about the place: {named}. Two photographs of one spot do not read like this. "
+            f"A reason to look, not proof of anything."
+        )[:240]
+    if against == 1:
+        return "partly_agrees", _text(
+            f"Logged {metres} apart and {alike} alike. One reading out of "
+            f"{len(read)} says these are not the same place ({named}); the rest do not agree "
+            f"with it, and one on its own is not a finding."
+        )[:240]
+    return "agrees", None
 
 
 def _day(value: Optional[str]) -> Optional[datetime]:
@@ -583,35 +786,6 @@ def _day(value: Optional[str]) -> Optional[datetime]:
         return datetime.strptime(text, "%Y-%m-%d")
     except ValueError:
         return None
-
-
-# --- the floor level ------------------------------------------------------------
-
-
-def _floor_level(upload: Optional[Dict[str, Any]]) -> Tuple[Optional[int], str]:
-    """Always null, and the note says why. This is deliberate.
-
-    The questionnaire counts `storeys_visible` -- how tall the building is -- and
-    a building of visible height is not a floor number. Reading a level off it
-    would mean assuming the work is at the top, which is an inference to fill a
-    field and is exactly what the standing rule forbids. Zero is the ground
-    floor and has a name, so a wrong zero here would file every roadside
-    photograph on the ground floor rather than reading as "cannot tell".
-
-    The count in the note is the **upload's**. A storey count off a reference is
-    a fact about a different photograph, and printing it here would answer "how
-    tall is this building" with somebody else's building.
-    """
-    storeys = _int(upload.get("storeys_visible")) if upload else None
-    if storeys:
-        return None, (
-            f"No floor level is given. {storeys} storey{'s are' if storeys != 1 else ' is'} "
-            f"visible, which is the building's height and not the level the work is at."
-        )
-    return None, (
-        "No floor level is given: nothing on file counts storeys, and no level can be read "
-        "from a photograph taken at street level."
-    )
 
 
 # --- people, activity, protective equipment --------------------------------------
@@ -759,29 +933,35 @@ def derive(
     reason: Optional[str] = None,
     distance_m: Optional[float] = None,
     radius_m: Optional[float] = None,
+    similarity: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Every derived field for one row. Pure, and free.
 
     **The first argument is the photograph being judged and the second is only
     evidence about it.** Every observation below reads `upload_fields`; the
     reference reaches exactly two answers -- `progress`, which needs an earlier
-    picture of the site to mean anything, and `stage_confidence`, which it can
-    only lower. `quality_right` is filled and stored because the column exists,
-    and `FLAG_RULES` does not read it.
+    picture of the site to mean anything, and `area_agreement`, which is a
+    contradiction between the two by definition. `quality_right` is filled and
+    stored because the column exists, and `FLAG_RULES` does not read it.
 
     `pair` and `reason` are the model's answers, folded in so `same_site` and
     `summary` restate the decision rather than inventing a second one. Both are
     optional: a pair the model never judged still derives its whole observation
-    half, which is what lets every comparison on an upload carry a full stage and
-    safety reading for nothing.
+    half, which is what lets every comparison on an upload carry a full safety and
+    activity reading for nothing.
 
     `distance_m` is the metres between the two visit fixes and it reaches exactly
-    two answers -- `progress` and `stage_days`, the two that are about a place
-    over time. **It deliberately does not touch `same_site`.** Whether the two
-    frames show one place is read off what is in them, and a photograph filed
-    twice from opposite ends of the country shows one place from two fixes; that
-    is the finding this service exists for, and a distance rule over `same_site`
-    would erase it.
+    two answers -- `progress`, which is about a place over time, and
+    `area_agreement`, which is about two photographs claiming one spot. **It deliberately does not touch `same_site`.** Whether the two frames
+    show one place is read off what is in them, and a photograph filed twice from
+    opposite ends of the country shows one place from two fixes; that is the
+    finding this service exists for, and a distance rule over `same_site` would
+    erase it. `area_agreement` reads the CONTRADICTION between the frames and the
+    fixes rather than overruling either, which is why it is a field of its own.
+
+    `similarity` is layer two's cosine, and it reaches `area_agreement` alone. It
+    is one of three signals there and never decides on its own -- see the section
+    comment over `derive_area_agreement`.
     """
     upload = upload_fields or None
     reference = reference_fields or None
@@ -789,13 +969,14 @@ def derive(
     quality_left = derive_quality(upload)
     quality_right = derive_quality(reference)
 
-    upload_stage, reference_stage = _stage_of(upload), _stage_of(reference)
-    stage, stage_basis = _stage(upload)
-    agreed = upload_stage == reference_stage or not (upload_stage and reference_stage)
     progress, progress_note = derive_progress(
         upload, reference, left_date, right_date, distance_m=distance_m, radius_m=radius_m
     )
-    floor_level, floor_note = _floor_level(upload)
+    area_agreement, area_note = derive_area_agreement(
+        upload, reference,
+        left_date=left_date, right_date=right_date,
+        similarity=similarity, distance_m=distance_m, radius_m=radius_m,
+    )
     activity, activity_note = _site_activity(upload)
     ppe, ppe_note = _ppe(upload)
     safety, safety_observations = _safety(ppe, activity, upload)
@@ -805,20 +986,10 @@ def derive(
         "quality_right": quality_right,
         "quality_note": _quality_note(quality_left, upload),
         "same_site": _SAME_SITE.get(_text(pair), "indeterminate"),
-        "stage": stage,
-        "stage_basis": stage_basis,
-        "stage_confidence": (
-            _stage_confidence(upload, agreed) if stage_basis != "no_visual_evidence" else 0.0
-        ),
-        "indicators": _indicators(upload) if stage != "not_a_construction_site" else [],
         "progress": progress,
         "progress_note": progress_note,
-        "stage_days": stage_days(
-            upload, reference, left_date, right_date,
-            distance_m=distance_m, radius_m=radius_m,
-        ),
-        "floor_level": floor_level,
-        "floor_level_note": floor_note,
+        "area_agreement": area_agreement,
+        "area_note": area_note,
         "structural_observations": _structural_observations(upload),
         "safety_compliance": safety,
         "ppe": ppe,
@@ -830,30 +1001,6 @@ def derive(
     }
     derived["summary"] = _summary(derived, reason, upload)
     return derived
-
-
-def _stage(upload: Optional[Dict[str, Any]]) -> Tuple[str, str]:
-    """The stage **this photograph** shows, and what it was read off.
-
-    The upload's own reading, always. It used to take the newer of the two on the
-    argument that the question is what the site is *at* -- but when the reference
-    is the newer one, that reported a stage nobody photographed at this visit, on
-    a row a reviewer reads as being about this visit. Whether the site moved on is
-    `progress`'s question and it has both readings to answer it with.
-
-    `stage_basis` is therefore `first_photograph` or `no_visual_evidence`, and
-    never the two values that named the other side.
-    """
-    stage = _stage_of(upload)
-    if stage is None:
-        return "indeterminate", "no_visual_evidence"
-    if stage == "not_a_construction_site":
-        return "not_a_construction_site", "first_photograph"
-    if is_ladder_stage(stage) or stage == "renovation":
-        return stage, "first_photograph"
-    # Read, but off the ladder and not a value this build knows -- reported as
-    # `indeterminate` rather than snapped onto a rung it has no position on.
-    return "indeterminate", "first_photograph"
 
 
 def _summary(
@@ -875,13 +1022,21 @@ def _summary(
     if subject:
         sentences.append(f"This photograph was read as {subject}.")
 
-    stage = derived["stage"]
-    if stage == "not_a_construction_site":
-        sentences.append("Neither shows building work.")
-    elif stage != "indeterminate":
-        sentences.append(f"The site reads as {stage_label(stage)}.")
-        if derived["progress"] in ("no_change", "regressed"):
-            sentences.append(derived["progress_note"])
+    # What rung the site is at is not on this row any more, so the summary does
+    # not claim one. What it still says is whether the site moved on, and only
+    # when the answer is one of the two that raise the flag: `progressed` and
+    # `no_earlier_photograph` are the ordinary outcomes and a paragraph reciting
+    # them reads as a finding to somebody skimming.
+    if derived["progress"] == "not_a_construction_site":
+        sentences.append("Neither photograph shows building work.")
+    elif derived["progress"] in ("no_change", "regressed") and derived["progress_note"]:
+        sentences.append(derived["progress_note"])
+
+    # Ahead of the safety reading: two photographs that are not of the same place
+    # is a finding about whether this record describes the visit at all, and that
+    # outranks what the photograph shows.
+    if derived["area_agreement"] == "disagrees" and derived["area_note"]:
+        sentences.append(derived["area_note"])
 
     if derived["ppe"] in ("not_worn", "partly_worn"):
         sentences.append(derived["ppe_note"] or "Protective equipment is not being worn.")

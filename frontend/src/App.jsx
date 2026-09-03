@@ -1,5 +1,5 @@
 /**
- * The shell: the CRM admin panel's rail, eight screens, a footer.
+ * The shell: the CRM admin panel's rail, thirteen screens, a footer.
  *
  * The rail is `fixed` at every breakpoint, so it never sits in flow — the content
  * column reserves its 16rem with a matching `md:ml-64` instead of a flex sibling.
@@ -30,21 +30,37 @@ import FraudResultsPage from "./pages/FraudResultsPage.jsx";
 import IngestCheckPage from "./pages/IngestCheckPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import MatchPage from "./pages/MatchPage.jsx";
+import PipelinePage from "./pages/PipelinePage.jsx";
+import ReviewPage from "./pages/ReviewPage.jsx";
 import SideBySidePage from "./pages/SideBySidePage.jsx";
+import StageDetectionPage from "./pages/StageDetectionPage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
+import WorkflowPage from "./pages/WorkflowPage.jsx";
 import Sidebar, { Icon } from "./components/Sidebar.jsx";
 import { Notice, PageHeading, PageState } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
 
 const STORAGE_KEY = "vv.prefs";
 
-/** Each screen's name and its one line. Held together so the five read as one set. */
+/** Each screen's name and its one line. Held together so the thirteen read as one set. */
 const SCREENS = {
+  workflow: [
+    "Workflow",
+    "One photograph, end to end: valid upload check, fraud check, floor construction stage. Open one from Verdict, Stage detection, Turned away or Decoy upload to follow that photograph.",
+  ],
+  pipeline: [
+    "Pipeline",
+    "Where every photograph got to across all six gates: the funnel over the whole table, what is stuck, and what failed trying to move it on.",
+  ],
   match: ["Match", "Nearest images already in the corpus, closest first."],
   side: ["Side by side", "Compare two photographs, with the full visit record underneath."],
   verdict: [
     "Verdict",
     "Flagged pairs — duplicate photo, unmoved site, missing PPE, unreadable image. Click a row for details.",
+  ],
+  review: [
+    "Head office",
+    "Gate 4 — fraud findings and objections waiting on a person, oldest first. Approve or uphold the flag, with a note; the photograph goes on to a floor reading, or it is closed.",
   ],
   watch: ["Auto watch", "Every new visit photo compared and judged automatically as it's filed."],
   decoy: [
@@ -54,6 +70,10 @@ const SCREENS = {
   intake: [
     "Turned away",
     "Photos the front door refused, before anything was embedded or indexed.",
+  ],
+  stage: [
+    "Stage detection",
+    "How far along a site is, read from every photograph of it — the ladder, the mix across the corpus, and one account's sites.",
   ],
   check: ["Ingest check", "Check whether the corpus already holds a visit link, single or in bulk."],
   fraud: ["Fraud results", "Results from ingest checks: matches, near matches, no matches."],
@@ -220,8 +240,41 @@ export default function App() {
   const closeNav = useCallback(() => setNavOpen(false), []);
   const toggleRail = useCallback(() => setRailCollapsed((v) => !v), []);
 
-  const navigate = useCallback((next) => {
+  // Where a screen should send the reviewer back to once it has done the thing
+  // they left to do. The Workflow screen sends them to Decoy to file a photo and
+  // wants them back to watch it go through; without this they file it and are
+  // left on a list, which is not what they came for.
+  const [returnTo, setReturnTo] = useState(null);
+
+  // WHICH photograph the Workflow screen is about, when somebody picked one.
+  //
+  // The screen used to anchor itself to "the newest" of something -- the newest
+  // decoy, or the newest watcher run -- and most of the bugs on it came from
+  // that: which upload it was showing depended on what had happened since, so
+  // the four steps could disagree with each other and with the row somebody had
+  // just been looking at. Handing it a subject makes it a detail view of ONE
+  // photograph, chosen deliberately, and the question "which upload is this
+  // about" stops having a clever answer.
+  //
+  // Cleared by ordinary rail navigation, like `returnTo`: clicking Workflow in
+  // the rail asks about the pipeline in general, not about whatever was last
+  // opened somewhere else.
+  const [subject, setSubject] = useState(null);
+
+  const navigate = useCallback((next, options) => {
     setScreen(next);
+    setNavOpen(false);
+    // Only ever set deliberately. Ordinary rail navigation clears it, so a
+    // return trip cannot outlive the errand that asked for one.
+    setReturnTo(options?.returnTo || null);
+    // `at` for the reason `handoff` carries one: the pages key on object
+    // identity, so asking for the same photograph twice has to be two objects.
+    setSubject(options?.subject ? { ...options.subject, at: Date.now() } : null);
+  }, []);
+
+  const goBackTo = useCallback((where) => {
+    setReturnTo(null);
+    setScreen(where);
     setNavOpen(false);
   }, []);
 
@@ -252,6 +305,7 @@ export default function App() {
     .map(([name]) => name);
   const recordDown = down.includes("record");
   const visitDown = down.includes("visit");
+  const stageDown = down.includes("stage");
   // Only the probe: the screens are unmounted behind whichever fault card is
   // showing this button, so bumping `revision` for them would be a signal to
   // nobody — they refetch on mount when the probe lets them back.
@@ -366,6 +420,21 @@ export default function App() {
               </button>
             </Notice>
           )}
+          {stageDown && screen === "stage" && (
+            <Notice tone="warn">
+              The stage detection database cannot be reached, so saved readings cannot be loaded.{" "}
+              <button
+                type="button"
+                onClick={retry}
+                className="underline underline-offset-2 hover:text-primary"
+              >
+                Check again
+              </button>
+            </Notice>
+          )}
+          {screen === "workflow" && (
+            <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />
+          )}
           {screen === "check" && (
             <IngestCheckPage {...shared} onCheckRun={setCheckRun} onOpenMatch={openMatch} />
           )}
@@ -374,10 +443,20 @@ export default function App() {
           )}
           {screen === "match" && <MatchPage {...shared} handoff={handoff} />}
           {screen === "side" && <SideBySidePage {...shared} />}
-          {screen === "verdict" && <VerdictPage {...shared} />}
+          {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
+          {screen === "review" && <ReviewPage {...shared} onNavigate={navigate} />}
+          {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
           {screen === "watch" && <AutoWatchPage {...shared} />}
-          {screen === "decoy" && <DecoyPage {...shared} />}
-          {screen === "intake" && <IntakeLogPage {...shared} />}
+          {screen === "decoy" && (
+            <DecoyPage
+              {...shared}
+              returnTo={returnTo}
+              onReturn={goBackTo}
+              onNavigate={navigate}
+            />
+          )}
+          {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
+          {screen === "stage" && <StageDetectionPage {...shared} onNavigate={navigate} />}
           {screen === "corpus" && <CorpusPage {...shared} />}
             </>
           )}

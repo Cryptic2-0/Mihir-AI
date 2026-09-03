@@ -116,7 +116,13 @@ def test_the_main_api_advertises_no_upload_field_at_all(client):
     ]["properties"]
     # Every field the ingest body may carry, listed exhaustively so that adding
     # one is a deliberate edit here rather than a silent widening of the surface.
-    assert set(ingest_fields) == {"urls", "image_ids", "metadata", "scene"}
+    #
+    # `defer` is the deliberate edit. It picks the two-phase path: on, the route
+    # answers as soon as the intake gate has ruled and leaves the embed and the
+    # probe to the drainer, so the caller waits for one small model call instead
+    # of three. None follows INGEST_DEFER. It is a plain boolean and, like the
+    # rest of this body, renders as no kind of file picker.
+    assert set(ingest_fields) == {"urls", "image_ids", "metadata", "scene", "defer"}
     assert "file" not in spec["components"]["schemas"][
         "Body_match_api_v1_main_match_post"
     ]["properties"]

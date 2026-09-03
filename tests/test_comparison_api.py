@@ -491,6 +491,68 @@ def test_clearing_goes_back_to_undecided(client):
     assert client.get(f"/api/v1/compare/{saved['comparison_id']}").json()["approved"] is None
 
 
+# --- a press settles stage detection ---------------------------------------
+#
+# A tick is one of the two ways into the stage gate and a cross keeps a
+# photograph out of it, but a stage reading is only ever produced by a RUN -- so
+# pressing Approve left the Stage detection screen showing nothing until somebody
+# happened to run the whole corpus. Measured on the live tables at the time: four
+# ticks, three readings, the missing one being the most recent press.
+
+
+@pytest.fixture
+def stage_presses(monkeypatch):
+    """Records which photographs stage detection was asked to re-decide about."""
+    asked = []
+    monkeypatch.setattr(
+        "app.core.floor_stage_source.refresh_for_image",
+        lambda image_id, **kwargs: asked.append(image_id) or {"image_id": image_id},
+    )
+    return asked
+
+
+def test_a_tick_asks_stage_detection_to_re_decide_about_that_photograph(client, stage_presses):
+    saved = save(client)
+    client.post(
+        f"/api/v1/compare/{saved['comparison_id']}/approve", data={"approved": True}
+    )
+    assert stage_presses, "pressing the tick asked stage detection nothing"
+
+
+def test_a_cross_asks_the_same_thing(client, stage_presses):
+    """The mirror case: a reading of a photograph the gate now refuses comes out."""
+    saved = save(client)
+    client.post(
+        f"/api/v1/compare/{saved['comparison_id']}/approve", data={"approved": False}
+    )
+    assert stage_presses
+
+
+def test_clearing_a_decision_asks_the_same_thing(client, stage_presses):
+    """Undecided is a third answer and the gate reads it differently from both."""
+    saved = save(client)
+    endpoint = f"/api/v1/compare/{saved['comparison_id']}/approve"
+    client.post(endpoint, data={"approved": True})
+    stage_presses.clear()
+    client.delete(endpoint)
+    assert stage_presses
+
+
+def test_a_broken_stage_refresh_does_not_fail_the_press(client, monkeypatch):
+    """The decision is already written and returned. A stage database that is down
+    must not turn a recorded review decision into an error the reviewer sees."""
+    def explode(image_id, **kwargs):
+        raise RuntimeError("the stage database is not answering")
+
+    monkeypatch.setattr("app.core.floor_stage_source.refresh_for_image", explode)
+    saved = save(client)
+    response = client.post(
+        f"/api/v1/compare/{saved['comparison_id']}/approve", data={"approved": True}
+    )
+    assert response.status_code == 200
+    assert response.json()["approved"] is True
+
+
 def test_clearing_something_never_decided_is_a_404(client):
     saved = save(client)
     assert client.delete(f"/api/v1/compare/{saved['comparison_id']}/approve").status_code == 404
@@ -519,12 +581,10 @@ JUDGED = {
     "same_site": "same_site",
     "pair": "same_place",
     "pair_reason": "the same frontage from two angles, three days apart",
-    "stage": "roofing_slab",
-    "stage_basis": "both_photographs",
-    "stage_confidence": 0.82,
-    "indicators": ["slab formwork in place", "rebar cage at column heads"],
-    "floor_level": 1,
-    "floor_level_note": "one level above the ground slab",
+    # `progress` is deliberately absent. It is one of the four flags, so putting a
+    # `no_change` in the shared fixture would raise `not_progressing` on every row
+    # every other test in this file saves -- which is what the flag tests below
+    # are counting. The tests that care set it themselves.
     "structural_observations": ["reinforced concrete frame"],
     "safety_compliance": "gaps_visible",
     "safety_observations": ["no helmets on the slab"],
@@ -576,20 +636,18 @@ def test_a_judged_verdict_carries_the_whole_scope(client, judging):
     # 1. quality, before anything is concluded.
     assert judgement["quality_left"] == "fit"
     assert judgement["quality_right"] == "marginal"
-    # 2. the stage, from one photograph or several.
-    assert judgement["stage"] == "roofing_slab"
-    assert judgement["stage_basis"] == "both_photographs"
-    # 3. the floor level, where the evidence supports it.
-    assert judgement["floor_level"] == 1
-    # 4. confidence, and the indicators behind it.
-    assert judgement["stage_confidence"] == pytest.approx(0.82)
-    assert judgement["indicators"] == ["slab formwork in place", "rebar cage at column heads"]
-    # 5. the structure, observed. The calculation is refused, in words.
+    # 2. whether the site moved on. The RUNG is not here -- it is answered on
+    #    the Stage detection screen, off every photograph of the site.
+    assert "progress" in judgement
+    assert "stage" not in judgement
+    assert "floor_level" not in judgement
+    assert "indicators" not in judgement
+    # 3. the structure, observed. The calculation is refused, in words.
     assert judgement["structural_observations"] == ["reinforced concrete frame"]
     assert "not performed" in judgement["structural_basis"]
-    # 6. safety compliance.
+    # 4. safety compliance.
     assert judgement["safety_compliance"] == "gaps_visible"
-    # 7. site activity and workforce.
+    # 5. site activity and workforce.
     assert judgement["site_activity"] == "active_work"
     assert judgement["workers_visible"] == 3
     # And the fraud determination.
@@ -621,14 +679,11 @@ def test_a_judged_verdict_survives_the_round_trip_through_the_table(client, judg
     for body in (fetched, listed):
         judgement = body["judgement"]
         assert judgement["answered"] is True
-        assert judgement["indicators"] == [
-            "slab formwork in place", "rebar cage at column heads",
-        ]
+        assert judgement["structural_observations"] == ["reinforced concrete frame"]
         assert judgement["fraud_reasons"] == JUDGED["fraud_reasons"]
         assert judgement["safety_observations"] == ["no helmets on the slab"]
         assert judgement["gaps"] == ["the nearby photographs could not be looked up"]
-        assert judgement["stage_confidence"] == pytest.approx(0.82)
-        assert judgement["floor_level"] == 1
+        assert judgement["fraud_confidence"] == pytest.approx(0.64)
         assert judgement["workers_visible"] == 3
         assert judgement["model"] == "fake-judge"
         assert judgement["images_sent"] == 2
@@ -667,14 +722,20 @@ def test_the_list_filters_by_the_fraud_call(client, judging):
     }
 
 
-def test_the_list_filters_by_stage(client, judging):
+def test_the_stage_filter_is_gone_and_is_not_silently_honoured(client, judging):
+    """The column went with the question. FastAPI ignores an unknown query
+    parameter, so the risk is a caller sending `stage=` and being handed the
+    whole table as though it had been narrowed -- which is why this asserts the
+    count is unnarrowed rather than asserting a 422."""
     save(client, LEFT, RIGHT)
-    judging["fields"] = {**JUDGED, "stage": "plastering_finishing"}
+    judging["fields"] = {**JUDGED, "structural_observations": ["load-bearing brick"]}
     save(client, LEFT, THIRD)
 
-    slab = client.get("/api/v1/compare", params={"stage": "roofing_slab"}).json()
-    assert slab["total"] == 1
-    assert slab["verdicts"][0]["judgement"]["stage"] == "roofing_slab"
+    everything = client.get("/api/v1/compare").json()
+    asked = client.get("/api/v1/compare", params={"stage": "slab_cast"}).json()
+    assert everything["total"] == 2
+    assert asked["total"] == everything["total"]
+    assert "stage" not in asked
 
 
 def test_the_two_filters_and_together(client, judging):
@@ -724,19 +785,19 @@ def test_judge_false_skips_the_layer_for_one_press(client, judging):
 
 def test_a_row_written_before_layer_three_reads_back_as_never_judged(client):
     """Every deployed row is one of these, and `answered: false` with a reason is
-    the honest shape for it -- not an empty stage and a blank fraud call."""
+    the honest shape for it -- not a blank progress and a blank fraud call."""
     saved = save(client)
     fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
     assert fetched["judgement"]["answered"] is False
     assert "switched off" in fetched["judgement"]["unavailable"]
-    assert fetched["judgement"]["stage"] is None
-    assert fetched["judgement"]["indicators"] == []
+    assert fetched["judgement"]["progress"] is None
+    assert fetched["judgement"]["structural_observations"] == []
     assert fetched["decided_by"] == "thresholds"
     assert fetched["band"] == "same_photo"
 
 
 def test_no_layer_three_field_leaks_to_the_top_level_of_a_response(client, judging):
-    """They are handed out nested, under `judgement`. A `stage` sitting beside
+    """They are handed out nested, under `judgement`. A `progress` sitting beside
     `verdict` at the top level would read as a column of the comparison rather
     than as part of one conclusion -- and `summary` and `pair` are generic enough
     at the top level to be mistaken for the comparison's own."""

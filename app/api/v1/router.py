@@ -3,18 +3,30 @@ from fastapi import APIRouter
 
 from app.api.v1 import main_api
 from app.api.v1.endpoints import (
-    area, auto, brands, compare, decoy, fraud, images, intake, match, progress,
-    scenes, search, takeoff,
+    area, auto, brands, compare, decoy, fraud, images, intake, match, pipeline,
+    progress, review, scenes, search, stage_detection, takeoff, workflow,
 )
 
 api_router = APIRouter()
 
-# The intake check: the front door of the second pipeline, and the only route
-# here that runs BEFORE an image is worth storing. One small model call decides
-# whether a photograph is legible, of construction, not a selfie, and shows the
-# whole building -- and sends it back to be taken again if not. It embeds
-# nothing, indexes nothing and writes no row, which is what makes a refusal
-# cost $0.0003 and leave nothing behind.
+# The intake check: gate 2, the front door. One small model call decides whether
+# a photograph is legible, of construction, not a selfie, and shows the work --
+# and sends it back to be taken again if not.
+#
+# **It is no longer the first thing that happens, and the comment that used to
+# stand here said it was.** These ROUTES still embed nothing and index nothing:
+# a caller with bytes and a question gets a verdict for $0.000776 and leaves
+# nothing behind, which is what they are for. But on the INGEST path
+# `INGEST_PROBE_BEFORE_GATE` now runs the free local look, then the embed and the
+# fifty-eight-field probe, and asks this question last -- so a refused photograph
+# arrives at the door already described, and a refusal costs the full $0.002828
+# rather than a third of a cent.
+#
+# That is the trade the reorder makes on purpose: a challenge becomes a flag flip
+# rather than a re-ingest, and every refusal carries the questionnaire a rule
+# re-fit needs. See app/config.py, and the laundering guard in
+# app/services/embedding_service.py, which is what stops the vector a refused
+# photograph now carries from reading as proof it got past this door.
 api_router.include_router(intake.router, prefix="/intake")
 
 # The two main APIs: /main/ingest and /main/match. Both take image URLs -- not
@@ -39,6 +51,18 @@ api_router.include_router(area.router, prefix="/area")
 # built to answer and could not, because every number on it was a similarity to
 # a third picture. The verdicts are kept, and the Verdict screen reads them back.
 api_router.include_router(compare.router, prefix="/compare")
+# Gate 4 -- head office. The last gate before a photograph becomes a permanent
+# floor reading, and the only surface in this service where a person overrules
+# the machine. Two quite different things arrive on it: a fraud finding, which
+# accuses a named field executive of filing somebody else's photograph, and a
+# released challenge, which is a field executive accusing the door of being
+# wrong about theirs. It is its own surface rather than another route on
+# /compare because it is keyed on the PHOTOGRAPH and /compare's approvals are
+# keyed on the pair -- and a photograph that reaches head office because it was
+# challenged may have no pair at all, a dealer with no neighbours producing no
+# comparison and so no id to approve. `image_approvals` keeps existing and keeps
+# its own meaning; these routes read and write `image_reviews`.
+api_router.include_router(review.router, prefix="/review")
 # The auto watcher: the same pipeline as /compare, run on every new upload
 # without anybody asking for it. The only routes here that start something that
 # outlives the request -- and the only ones that spend money with nobody
@@ -56,6 +80,23 @@ api_router.include_router(decoy.router, prefix="/decoy")
 # rather than about one photograph -- and they answer it from readings already
 # paid for, so nothing is embedded and nothing is probed.
 api_router.include_router(progress.router, prefix="/progress")
+# Per-floor stage detection: resolve and persist multi-storey construction
+# stages for uploads that passed the verdict stage, joined with CRM floor estimates.
+api_router.include_router(stage_detection.router, prefix="/progress")
+# One photograph's four stages, joined server-side. The screen used to do this
+# join in the browser and kept mixing rows from different photographs into one
+# plausible run -- see app/core/workflow_build.py.
+api_router.include_router(workflow.router, prefix="/workflow")
+# The cursor across all six gates, and the funnel over it. /workflow answers
+# "what happened to THIS photograph"; this answers "where is everything, and
+# which gate has stopped" -- nine counts over the whole table, in one statement,
+# which is the only view here that points at a stalled stage rather than at a
+# bad photograph. It is its own surface because it is not about a photograph at
+# all: it reads one derived row per image and writes nothing, every gate having
+# marked its own. And it is not a convenience -- with INGEST_PROBE_BEFORE_GATE
+# on, a refused photograph HAS a vector, so the vector store can no longer be
+# asked whether an image is past the door, and `state` is what answers instead.
+api_router.include_router(pipeline.router, prefix="/pipeline")
 # Brand recognition, counted. `brands_visible` has been on every ingested image
 # from the start; these are the routes that turn four spellings of one steel
 # brand into one number, and report the tail they could not place.

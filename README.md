@@ -1541,7 +1541,7 @@ be indistinguishable, in a report, from one that came from a quantity surveyor.
 So the machinery is complete and the numbers are absent:
 
 ```bash
-STAGE_COMPLETION_PCT=excavation_foundation=12,structural_frame=35,walls_masonry=55,roofing_slab=72,plastering_finishing=90,complete=100
+STAGE_COMPLETION_PCT=excavation_foundation=12,plinth=24,structural_frame=45,slab_cast=68,plaster_finishing=90,complete=100
 ```
 
 Set that and the same code answers with real percentages — no deployment, no
@@ -1553,8 +1553,8 @@ raised: a typo in one setting must not take the route down.
 What *is* always reported, because it needs no judgement, is `stage_index` and
 `stage_count` — where the site sits in the sequence of works, 2 of 7.
 
-The ladder is `not_started`, `excavation_foundation`, `structural_frame`,
-`walls_masonry`, `roofing_slab`, `plastering_finishing`, `complete`. It is a
+The ladder is `not_started`, `excavation_foundation`, `plinth`,
+`structural_frame`, `slab_cast`, `plaster_finishing`, `complete`. It is a
 subset of the closed `construction_stage` enum every image in the corpus was
 already asked against, and a test asserts it stays one — a rung nothing can land
 on is worse than no rung. `renovation` and `indeterminate` are the two enum

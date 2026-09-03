@@ -8,8 +8,9 @@ site is arithmetic rather than interpretation.
 Two things are separated here on purpose, and the separation is the whole file:
 
   * **The ladder** -- which stages come before which. This is not a judgement
-    call: excavation precedes the frame, the frame precedes the walls. It is
-    stated once, here, and everything that orders a stage reads it.
+    call: excavation precedes the plinth, the plinth precedes the frame, the
+    frame precedes the slab. It is stated once, here, and everything that orders
+    a stage reads it.
 
   * **The completion model** -- what percentage of a building is done when it
     reaches a given stage. This *is* a judgement call, it is a commercial one,
@@ -41,7 +42,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "LADDER",
+    "LEGACY_STAGES",
     "OFF_LADDER",
+    "OFF_LADDER_ANSWERS",
     "STAGE_COUNT",
     "CompletionModel",
     "completion_model",
@@ -57,19 +60,78 @@ __all__ = [
 # enum in app/core/image_fields.py, and it has to stay a subset: a value that
 # appears here and not there can never be observed, and one that appears there
 # and not here is handled by `OFF_LADDER` below.
+#
+# **These names were changed once, and the change is not backwards compatible.**
+# `plinth` was added between the foundation and the frame, `walls_masonry` was
+# dropped, and rungs were renamed twice: `roofing_slab` -> `roof_slab` ->
+# `slab_cast`,
+# `plastering_finishing` -> `plaster_finishing`. Every image already read carries
+# one of the OLD spellings in `image_scenes.construction_stage`, and this module
+# deliberately does not alias them -- an alias table would quietly answer a
+# question about a rung the photograph was never asked about. The stored values
+# are rewritten instead, by `scripts/rename_construction_stages.py`, and until
+# that has run an already-read image has no position on this ladder and reports
+# as such. `plinth` can only ever appear on an image read after the change.
 LADDER: Tuple[str, ...] = (
     "not_started",
     "excavation_foundation",
+    # Its own rung rather than the tail of the foundation. Plinth is where the
+    # substructure is signed off and the money moves -- the filled and levelled
+    # base course a field officer can photograph and point at -- and folding it
+    # into `excavation_foundation` made the longest, most-photographed part of a
+    # small house a single reading.
+    "plinth",
     "structural_frame",
-    "walls_masonry",
-    "roofing_slab",
-    "plastering_finishing",
+    # **`slab_cast`, and it used to be `roof_slab`.** The old name asked a
+    # question the photograph cannot answer: a slab cast over the second floor of
+    # a planned G+3 and a slab that is the roof look identical, because the
+    # difference between them is positional and not visual. The rung's PLACE on
+    # this ladder was always right -- for any one floor, the slab above it is
+    # cast after that floor's columns -- and only the name overreached.
+    #
+    # Whether a cast slab is the roof is decided in `app/core/floor_stage.py`,
+    # against the CRM's planned floor count, and only where that count is known.
+    "slab_cast",
+    "plaster_finishing",
     "complete",
 )
 
 # Observed values that are real answers but not positions on the ladder. See the
 # module docstring for why each one is excluded rather than slotted in.
-OFF_LADDER: Tuple[str, ...] = ("renovation", "indeterminate")
+#
+# **`roof_slab` is here because of the rename above, and it is not a permanent
+# member.** Every image read before the change carries it, and this module still
+# refuses to alias -- mapping it to `slab_cast` would answer a question about one
+# rung with a value the model gave to a differently-worded one, which is the same
+# mistake the `roofing_slab` rename declined to make. Listing it off-ladder is the
+# honest reading in the meantime: a real answer, from a real photograph, that no
+# longer names a position. Those rows report no rung until
+# `scripts/rename_construction_stages.py` is run over them -- and it deliberately
+# has not been. The decision was that new readings would be right from now on,
+# not that old ones would be rewritten.
+#
+# Split into the two things it holds, because they are not the same kind of fact
+# and the suite has to be able to tell them apart:
+#
+#   OFF_LADDER_ANSWERS  values the model may still give today. They are in
+#                       `image_fields.CONSTRUCTION_STAGES` and are real answers
+#                       about a photograph that simply do not sit on a sequence.
+#   LEGACY_STAGES       values the model may NO LONGER give, and that exist only
+#                       on rows read before a rename. They are deliberately NOT in
+#                       the questionnaire enum -- re-adding one there would put a
+#                       retired question back in front of the model -- but they
+#                       must still be recognised here, because the rows are real
+#                       and a value this module refuses to recognise reads as
+#                       corrupt rather than as old.
+#
+# `tests/test_stage_model.py` asserts the enum equals LADDER + OFF_LADDER_ANSWERS
+# exactly, and that LEGACY_STAGES is disjoint from the enum. That pair of
+# assertions is what the single equality used to buy, kept honest across a rename.
+OFF_LADDER_ANSWERS: Tuple[str, ...] = ("renovation", "indeterminate")
+
+LEGACY_STAGES: Tuple[str, ...] = ("roof_slab",)
+
+OFF_LADDER: Tuple[str, ...] = OFF_LADDER_ANSWERS + LEGACY_STAGES
 
 STAGE_COUNT = len(LADDER)
 
@@ -94,7 +156,7 @@ def stage_index(stage: Optional[str]) -> Optional[int]:
 
 
 def stage_label(stage: Optional[str]) -> str:
-    """`roofing_slab` -> `roofing slab`, for a heading or a chart axis."""
+    """`slab_cast` -> `slab cast`, for a heading or a chart axis."""
     return str(stage).replace("_", " ") if stage else ""
 
 
@@ -103,9 +165,9 @@ def later_stage(left: Optional[str], right: Optional[str]) -> Optional[str]:
 
     The tie-break behind every consolidated reading in
     `app/core/site_progress.py`: when two stages carry the same weight, the more
-    advanced one wins. A site whose photographs show both walls and a slab being
-    poured is at the slab -- the walls are still visible because they are still
-    there, not because the work went back to them.
+    advanced one wins. A site whose photographs show both a standing frame and a
+    slab being poured is at the slab -- the frame is still visible because it is
+    still there, not because the work went back to it.
     """
     left_index, right_index = stage_index(left), stage_index(right)
     if left_index is None:

@@ -433,6 +433,7 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         pair="same_photo",
         reason=reason,
         distance_m=named.distance_m,
+        similarity=named.similarity,
     )
     return Judgement(
         answered=True,
@@ -950,6 +951,7 @@ class GeminiJudgeClient(GeminiHTTPClient):
             pair=answer.get("pair"),
             reason=reason,
             distance_m=named.distance_m if named else None,
+            similarity=named.similarity if named else None,
         )
         judgement = Judgement(
             answered=True,

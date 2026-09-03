@@ -234,11 +234,11 @@ CREATE_TABLE_SQL = (
     + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_compared_at ON {TABLE} (compared_at);\n"
     + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);\n"
     + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);\n"
-    # The two columns the Verdict screen's new filters read. `fraud` is the
-    # worklist -- the reason anybody opens that screen -- and `stage` is what the
-    # progress question is asked of.
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_fraud ON {TABLE} (fraud);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_stage ON {TABLE} (stage);"
+    # The column the Verdict screen's fraud filter reads -- the worklist, and
+    # the reason anybody opens that screen. There was a second index here on
+    # `stage`; it went with the column, which the Stage detection screen answers
+    # off `image_scenes` now rather than off a verdict row.
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_fraud ON {TABLE} (fraud);"
 )
 
 # `first_saved_at` is not in the SET list -- see the module docstring. Everything
@@ -584,16 +584,15 @@ class ComparisonRecordStore:
         dealer_id: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
-        stage: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
-        `fraud` and `stage` are the third layer's own two filters. They are ANDed
-        with the rest rather than offered as an alternative mode, because "the
-        pairs this dealer's photographs were flagged fraudulent on" is one
-        question and not two.
+        `fraud` is the third layer's own filter. It is ANDed with the rest rather
+        than offered as an alternative mode, because "the pairs this dealer's
+        photographs were flagged fraudulent on" is one question and not two.
+        There was a `stage` filter beside it; it went with the column.
 
         `flagged` is the Verdict screen's default and the reason this method grew
         a fifth parameter rather than the screen filtering a page in the browser.
@@ -633,9 +632,6 @@ class ComparisonRecordStore:
         if fraud:
             clauses.append("LOWER(fraud) = %s")
             params.append(str(fraud).strip().lower())
-        if stage:
-            clauses.append("LOWER(stage) = %s")
-            params.append(str(stage).strip().lower())
         if flagged is not None:
             predicate, values = _flag_predicate()
             clauses.append(predicate if flagged else f"NOT ({predicate})")
@@ -655,11 +651,10 @@ class ComparisonRecordStore:
         dealer_id: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
-        stage: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, stage, flagged, flag)
+        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, flagged, flag)
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
@@ -675,11 +670,10 @@ class ComparisonRecordStore:
         dealer_id: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
         fraud: Optional[str] = None,
-        stage: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
     ) -> int:
-        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, stage, flagged, flag)
+        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, flagged, flag)
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def verdict_mix(self) -> List[Dict[str, Any]]:

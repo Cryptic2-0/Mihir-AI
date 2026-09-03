@@ -484,6 +484,8 @@ class IntakeRecordStore:
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
+        source_url: Optional[str] = None,
+        image_id: Optional[str] = None,
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -494,6 +496,24 @@ class IntakeRecordStore:
         """
         clauses: List[str] = []
         params: List[Any] = []
+        # One link, which is how a screen following a single upload asks what the
+        # front door made of it. Matched on the stored link rather than on
+        # `url_key`: the caller has the link, not its hash, and the column is what
+        # the row was written with.
+        # **The image, which is what a check is actually about.** A photograph
+        # filed twice has two links and ONE check: the front door runs as an image
+        # is ingested, and an image the corpus already holds is not ingested
+        # again. Measured: the same construction photo carries checks under
+        # `decoy://900000012` and no others, though it has been filed as
+        # 900000013 through 900000023 since. Looking it up by the CURRENT link
+        # finds nothing and reads as "never checked", which is wrong -- it was
+        # checked, and accepted, the first time it arrived.
+        if image_id:
+            clauses.append("image_id = %s")
+            params.append(str(image_id).strip())
+        if source_url:
+            clauses.append("source_url = %s")
+            params.append(str(source_url).strip())
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -532,6 +552,8 @@ class IntakeRecordStore:
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
+        source_url: Optional[str] = None,
+        image_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -539,7 +561,9 @@ class IntakeRecordStore:
         one that just came back. `intake_id` breaks the tie so two checks in one
         second still come back in the order they happened.
         """
-        where, params = self._where(verdict, status, reason, dealer_id, since, dealer_ids)
+        where, params = self._where(
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id
+        )
         sql = (
             f"SELECT * FROM {TABLE} {where} "
             f"ORDER BY checked_at IS NULL, checked_at DESC, intake_id DESC"
@@ -560,9 +584,13 @@ class IntakeRecordStore:
         dealer_id: Optional[str] = None,
         since: Optional[str] = None,
         dealer_ids: Optional[List[str]] = None,
+        source_url: Optional[str] = None,
+        image_id: Optional[str] = None,
     ) -> int:
         """How many rows the same filter matches, for the pager."""
-        where, params = self._where(verdict, status, reason, dealer_id, since, dealer_ids)
+        where, params = self._where(
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id
+        )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def dealer_ids(self) -> List[str]:

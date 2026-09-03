@@ -336,6 +336,14 @@ export function runCompare(base, fields) {
  * work, they are simply not kept, and the screen says so rather than showing an
  * empty list that looks like "nothing found".
  */
+/** One saved verdict by its comparison id. Exact, so no filter can miss it. */
+export function getVerdict(base, comparisonId, signal) {
+  return send(v1(base, `/compare/${encodeURIComponent(comparisonId)}`), {
+    method: "GET",
+    signal,
+  });
+}
+
 export function getVerdicts(base, params, signal) {
   return send(v1(base, `/compare${query(params)}`), { method: "GET", signal });
 }
@@ -450,6 +458,92 @@ export function getWatcherRuns(base, params, signal) {
   return send(v1(base, `/auto/runs${query(params)}`), { method: "GET", signal });
 }
 
+// --- The ingest queue: the second half of an ingest ---------------------------
+//
+// `POST /main/ingest` now answers as soon as the front door has decided -- one
+// small model call at $0.000776 -- and the embed and the fifty-eight-field probe
+// happen afterwards, off `image_ingest_queue`, drained by one sequential worker
+// that starts and stops with the watcher above. Which is why these three calls
+// live in the watcher's section rather than in the intake one: the queue is the
+// watcher's tail, not the front door's.
+//
+// **A caller told `queued` has not been told there is a vector.** That is the
+// whole point of the split and it is also the trap: a screen that ingests and
+// then immediately searches has to send `defer=0`, and a screen that only wants
+// the door's answer has to be able to see whether the rest ever happened. These
+// three are that visibility.
+
+/**
+ * What is waiting to be embedded, and whether anything is draining it.
+ *
+ * **Read `depth`, `oldest` and `running` before the rows.** The page is detail;
+ * those three are whether the thing is working. `depth` is waiting plus running
+ * across the whole table, so no filter and no small `limit` can make a backlog
+ * look shallow; `oldest` is when the longest-waiting photograph joined the line,
+ * and a depth of two hundred is healthy if that was ninety seconds ago and a
+ * broken service if it was on Tuesday. `running` false beside a non-zero depth is
+ * the failure these numbers exist for -- rows arriving and nothing taking them,
+ * which from the table alone looks exactly like a queue that is merely busy.
+ *
+ * `state` narrows it: `waiting` comes back oldest first, in the order the drainer
+ * will actually take it, and `running`, `done` and `error` are a log and come
+ * back newest first. `error` is the one worth opening -- those are the
+ * photographs nothing could ingest.
+ *
+ * Free: four counts and a page of rows out of our own Postgres. Nothing here
+ * spends and nothing here starts anything.
+ */
+export function getIngestQueue(base, params, signal) {
+  return send(v1(base, `/auto/queue${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * Work a bounded number of queued photographs off by hand, and wait for it.
+ *
+ * **This one spends, in this request, at about $0.002828 a photograph** -- an
+ * embed plus the fifty-eight-field probe. Ten is about three cents; the server's
+ * ceiling of 200 is about $0.57. It is also 20 to 60 seconds an image and
+ * strictly sequential, so a drain of a hundred is twenty minutes to an hour and a
+ * half of one HTTP request, which any proxy in front of this will cut long before
+ * the answer arrives -- the drain carries on regardless and `getIngestQueue` is
+ * then the only way to find out what it did. Press it again with a small number
+ * rather than sending a large one.
+ *
+ * Meant for a drainer that is stopped: after a restart left rows behind, or to
+ * watch one photograph go all the way through with the watcher off. Safe to press
+ * while the watcher's own drainer is running -- the two cannot be handed the same
+ * row -- but they are not sequential with each other, and two ingests in flight
+ * against one rate-limited account is the arrangement this service removed on
+ * purpose.
+ */
+export function drainIngestQueue(base, limit) {
+  return send(v1(base, "/auto/queue/drain"), {
+    method: "POST",
+    body: form({ limit }),
+  });
+}
+
+/**
+ * One finished queue row back into the line, at the back of it.
+ *
+ * For the two cases somebody asks for by hand: an ingest that errored and is
+ * worth another go now whatever broke is fixed, and a row marked `done` whose
+ * vector has since gone -- a re-indexed Pinecone, a wiped local mirror.
+ *
+ * The back of the line, so a retry cannot jump the photographs that arrived
+ * while it was failing; `attempts` is kept, so a drain can still give up on one
+ * that will never work. A `waiting` row is already in the line and a `running`
+ * one is being worked on, and both are declined rather than reset under whoever
+ * holds them -- the answer says `requeued: false` and `state` says which it
+ * found. Requeueing costs nothing by itself; the $0.002828 is spent when the
+ * drainer reaches it.
+ */
+export function requeueIngestItem(base, imageId) {
+  return send(v1(base, `/auto/queue/${encodeURIComponent(imageId)}/requeue`), {
+    method: "POST",
+  });
+}
+
 // --- Intake: what never got in ------------------------------------------------
 
 /**
@@ -486,6 +580,284 @@ export function getIntakeRules(base, signal) {
   return send(v1(base, "/intake/rules"), { method: "GET", signal });
 }
 
+/**
+ * A field executive objecting to a refusal, which now RELEASES the photograph.
+ *
+ * The intake gate is the one decision in this service with no person in it -- a
+ * photo is sent back by arithmetic and a third of a cent of model time, and
+ * whoever was actually at the site never gets a say. This is that say.
+ *
+ * **The verdict stands and the photograph goes on anyway. Those are two facts
+ * and the row keeps both.** This used to record the objection and nothing else,
+ * and that half is unchanged: the `image_intake` row is never touched, not now
+ * and not ever, because it is the evidence the rules get re-fitted against and a
+ * log of what people wanted rather than what happened would be worth nothing to
+ * fit anything to. So a check that said `reupload` still says `reupload`, with
+ * the same reasons it always had. What the objection now ADDS is a release --
+ * `released` and `released_at` on the objection, and a row in the ingest queue
+ * that gets embedded and probed with the front door SKIPPED, because asking the
+ * door a second time would refuse the very image this person has just won the
+ * argument about.
+ *
+ * So the answer is worth reading rather than discarding. It comes back as the
+ * whole freshly-read `IntakeCheck`: the untouched verdict, plus `released`,
+ * `released_at` and `queue_state`. **`released` is three-state.** Null means the
+ * question was never reached -- INTAKE_CHALLENGE_RELEASES or INGEST_QUEUE_ENABLED
+ * is off, or this was an objection to an ACCEPT, which asks for the photograph to
+ * be kept out and so releases nothing. False means a release was tried and could
+ * not be done: a refused UPLOAD with no link and no kept original has no bytes
+ * left to ingest. Null must not be drawn as "no".
+ *
+ * It costs the full $0.002828 rather than the $0.000776 the door costs, spent
+ * because somebody standing at the site says the machine is wrong -- which is the
+ * best evidence anything has at that point.
+ *
+ * `reason` is required and is the whole point: a button press cannot correct a
+ * rule. The server answers an empty one with a 400.
+ */
+export function challengeIntake(base, intakeId, reason, challenger) {
+  return send(v1(base, `/intake/${encodeURIComponent(intakeId)}/challenge`), {
+    method: "POST",
+    body: form({ reason, challenger }),
+  });
+}
+
+/**
+ * Withdraw an objection, back to nobody having said anything.
+ *
+ * It undoes the release too, as far as a release can be undone: the queue row is
+ * deleted, and only a row still `waiting` can be. So the answer reports what
+ * actually happened instead of claiming a withdrawal that did not take -- read
+ * `dequeued`, `queue_state` and `message`, and show the sentence the server sent
+ * rather than writing one here. A `running` row is being ingested right now and
+ * will finish; a `done` one is in the corpus whatever this table says, and
+ * deleting the row would only mean paying for the same photograph again on its
+ * next arrival. The objection itself is withdrawn in every one of those cases;
+ * only the second phase is not.
+ *
+ * 404 when there was no objection to withdraw.
+ */
+export function withdrawIntakeChallenge(base, intakeId) {
+  return send(v1(base, `/intake/${encodeURIComponent(intakeId)}/challenge`), {
+    method: "DELETE",
+  });
+}
+
+/** The objections queue — refusals somebody at the site says are wrong. */
+export function getIntakeChallenges(base, params, signal) {
+  return send(v1(base, `/intake/challenges${query(params)}`), { method: "GET", signal });
+}
+
+// --- Gate 4: the head office queue, and the funnel over every gate ------------
+//
+// Six calls, and **not one of them spends anything**. Everything they read was
+// paid for by the gate that wrote it -- $0.002828 to embed and describe,
+// $0.000776 at the door, between $0.0009 and $0.0045 to judge a pair -- and these
+// are indexed reads over what those gates recorded. So both screens refresh
+// rather than cache, and a reviewer re-reading the queue after every decision
+// costs the service nothing.
+//
+// The two tables behind them are `image_reviews`, keyed on `image_id` because a
+// challenged photograph may have no pair to key on, and `image_pipeline`, the one
+// mutable table in the service: one row per photograph, updated in place as it
+// moves. See app/core/review_record.py and app/core/pipeline_record.py -- the
+// state vocabulary is defined there once, as module constants, and neither screen
+// spells the strings again for the reason that file gives: a state name typed
+// twice is a funnel that silently loses a column.
+
+/**
+ * The head office queue: photographs waiting on a person, OLDEST first.
+ *
+ * The opposite order from the verdict log and the intake log, and the difference
+ * is the difference between a log and a worklist -- every undecided row is a
+ * photograph held out of `floor_readings` until somebody says something, so the
+ * row at the top is the one that has been held longest. A screen must not sort
+ * this list by default; the server's order IS the answer.
+ *
+ * `reason` narrows to one ground -- `challenge`, where the door refused a
+ * photograph and the person at the site objected their way past it, or `fraud`,
+ * where the fraud check flagged the pair. A row can carry BOTH and appears under
+ * either, which is why `reason` on a row is a list and not a word.
+ *
+ * `decided` omitted or false is the QUEUE, oldest first; true is the log of
+ * rulings already made, newest first. There is deliberately no both-at-once: a
+ * mixed list has no honest single order.
+ *
+ * **`counts`, `depth` and `oldest` are computed over the WHOLE table and not over
+ * the page**, so no filter and no small `limit` can make a backlog look shallow.
+ * `counts` carries `open`, `approved`, `rejected` and `total` plus a
+ * `<ground>_open` and `<ground>_total` per ground; the per-ground figures do NOT
+ * add up to the totals, because a photograph carrying both grounds is counted
+ * under both. `oldest` standing still while `depth` stays put is what an
+ * abandoned queue looks like from outside.
+ *
+ * `saving: false` is no record database at all -- there is no review table, so the
+ * queue is empty for that reason and not because nothing was ever flagged.
+ */
+export function getReviewQueue(base, params, signal) {
+  return send(v1(base, `/review${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * One photograph's review row, with the same six joins the list does.
+ *
+ * 404 is the ordinary answer for almost everything in the corpus: gate 4 is
+ * reached only by a fraud finding or by a released challenge. It is NOT the same
+ * as a photograph that was reviewed and let through -- that one has a row, with
+ * `decision` true.
+ *
+ * Worth calling after a decision rather than patching the row in place. The
+ * pipeline state is the server's answer and not something to guess at
+ * optimistically: the ruling is saved before the funnel row is moved, and that
+ * move is deliberately never fatal, so what the server holds afterwards is the
+ * only honest account of what happened -- including the case where the ruling
+ * stands and the funnel row could not be written.
+ */
+export function getReviewItem(base, imageId, signal) {
+  return send(v1(base, `/review/${encodeURIComponent(imageId)}`), {
+    method: "GET",
+    signal,
+  });
+}
+
+/**
+ * Head office rules: the photograph goes through, or the flag stands.
+ *
+ * **A blank note is a 400, and the screen must not let it get that far.** This
+ * row is the only record anywhere of why a flagged photograph was let through or
+ * why an objecting field executive was overruled -- there is no history table
+ * beside it. A rejection is final: gate 5 never sees the photograph and `closed`
+ * is the end of the line. So a `no` with no sentence behind it cannot be argued
+ * with by the person it lands on, nor fitted against later by anybody
+ * re-examining the rules, and it is also the only control there is on a queue
+ * with no authentication in front of it. Disable the button and say why in the
+ * placeholder, rather than letting the 400 come back as a mystery.
+ *
+ * The note goes in as a JSON body, which makes this the one write in this file
+ * that is not a `FormData`: the route takes a pydantic model (`ReviewDecision`),
+ * so form fields come back as a 422 about a missing body naming a field the
+ * screen never sent. `reviewer` is a name the caller types and not an
+ * authenticated identity -- accepted empty, because an unsigned decision is worth
+ * more than a decision nobody could record.
+ *
+ * 404 means there is no OPEN review, which covers two cases that read the same
+ * way from here: nothing ever queued this photograph, or it has already been
+ * decided. Deciding twice does not overwrite, on purpose -- a reversal is
+ * `reopenReview` and then deciding again, so that it is something somebody asked
+ * for rather than something that happened because a button was pressed twice.
+ *
+ * The answer is the freshly-read review row.
+ */
+export function decideReview(base, imageId, { approved, reviewer = "", note = "" }) {
+  return send(v1(base, `/review/${encodeURIComponent(imageId)}`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approved: Boolean(approved), reviewer, note }),
+  });
+}
+
+/**
+ * Take a decision off and put the photograph back on the queue. The explicit undo.
+ *
+ * `decideReview` refuses to overwrite, and something has to be able to reverse a
+ * ruling: a tick pressed on the wrong row, an approval a later visit changed the
+ * reading of, an upheld flag somebody wants a second opinion on.
+ *
+ * `opened_at` moves to now -- a photograph decided in March and reopened in
+ * September must not sit permanently at the head of a queue ordered by how long
+ * people have been waiting -- while `reviewer`, `note` and `decided_at` are left
+ * exactly where they were, because they are the only record anywhere that a
+ * ruling ever happened. A row with a null `decision` and a populated `decided_at`
+ * therefore reads correctly, and a screen must draw it that way: somebody ruled
+ * at that moment, and the ruling has since been taken off.
+ *
+ * `reason` is an extra ground to file the reopening under, WIDENED into the
+ * grounds already on the row rather than replacing them. Optional, and a query
+ * parameter rather than a body, which is why it goes through `query()` here.
+ *
+ * 404 means there is no decision to undo -- no row, or a row already open. The
+ * second is not an oversight: a photograph already waiting is already where a
+ * reopening would put it, and touching it would send a row queued since Tuesday
+ * to the back of the line for nothing.
+ */
+export function reopenReview(base, imageId, reason = "") {
+  return send(
+    v1(base, `/review/${encodeURIComponent(imageId)}/reopen${query({ reason })}`),
+    { method: "POST" },
+  );
+}
+
+/**
+ * Where every photograph got to, with the funnel over the whole table.
+ *
+ * **Read `counts` first and read it as a shape.** Nine numbers keyed by state, in
+ * pipeline order, computed in one statement over the ENTIRE table and never over
+ * the page -- so no filter and no small `limit` can make a stall look like an
+ * empty pipeline. A state with nothing in it comes back as a zero rather than
+ * absent, because a missing key draws as a hole in the funnel and a zero draws as
+ * an empty stage. Take the order from the response and not from a list written in
+ * a screen: the vocabulary lives in app/core/pipeline_record.py, and a screen
+ * holding its own copy is a funnel that quietly loses a column the day the
+ * backend gains one. `total` rides along on the same map and is deliberately NOT
+ * the sum of the nine -- buckets that do not add up are the only sign of a row
+ * holding a state nothing recognises.
+ *
+ * What the pile-ups mean: `described` is the door not being asked, and gate 1 has
+ * already paid $0.002828 for every row in it; `queued_fraud` is the drainer not
+ * running, so start the auto watcher; `held` is either the door doing its job --
+ * 56.6% of 875 live checks -- or refusing too much, and only the reason mix on
+ * the intake log can tell those apart; `in_review` is nobody working the head
+ * office queue, and every row in it is a photograph held out of a floor reading.
+ *
+ * `stuck_for_s` is the one filter with teeth. It excludes the three terminal
+ * states -- `rejected_local`, `closed` and `staged`, none of which is going
+ * anywhere -- and switches the order to OLDEST first, because that call is a
+ * worklist rather than a log. A row whose `entered_at` is missing is included
+ * whatever the window: a row no query can date is exactly what the filter is for.
+ * `total` on the answer is the count matching the filters, which on a page
+ * narrowed by dealer or by a window is not the same as `counts`.
+ *
+ * A `state` outside the nine returns NOTHING rather than everything -- a filter
+ * that was not honoured must not look like a filter that matched the table.
+ *
+ * **`saving: false` here is a warning about the install and not a quiet nothing.**
+ * With `INGEST_PROBE_BEFORE_GATE` on, a refused photograph HAS a vector, so the
+ * vector store can no longer be asked "is this one past the door" -- it answers
+ * yes about an image the door sent back. `state` is what answers it instead, and
+ * a deployment keeping no state is one where re-POSTing a refused link finds the
+ * vector, skips the door and returns success. Say so on the screen.
+ */
+export function getPipeline(base, params, signal) {
+  return send(v1(base, `/pipeline${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * One photograph's row: where it is, how long it has been there, and what failed.
+ *
+ * `seconds_in_state` is computed at read time against this service's own clock
+ * rather than being a column, and it is null when `entered_at` is null -- an
+ * unknown start is not an age of zero, and a null must not be drawn as "just
+ * now". A negative one is handed back as it is: it means the row was stamped by a
+ * clock ahead of this one, which makes every stuck window wrong by the difference
+ * and is worth seeing rather than flooring at zero.
+ *
+ * `last_error` is worth as much as `state`. It is what went wrong the last time
+ * something tried to move the row on, and it is kept BESIDE the state rather than
+ * replacing it: a photograph that failed and was then retried successfully still
+ * says where it is and also says what happened, because an error that erased its
+ * own message is how a recurring failure hides.
+ *
+ * **404 is not proof of anything.** `PIPELINE_STATE_ENABLED` off writes no rows,
+ * everything ingested before the table existed has none, and a gate whose own
+ * state write failed leaves none either -- all three look identical from here.
+ */
+export function getPipelineItem(base, imageId, signal) {
+  return send(v1(base, `/pipeline/${encodeURIComponent(imageId)}`), {
+    method: "GET",
+    signal,
+  });
+}
+
 // --- The decoy visit table ----------------------------------------------------
 //
 // The watcher above can only be shown working when an upload arrives, and uploads
@@ -520,6 +892,66 @@ export function fileDecoyUpload(base, fields) {
   return send(v1(base, "/decoy/uploads"), { method: "POST", body: form(fields) });
 }
 
+// --- Workflow: one photograph's four stages, joined server-side ---------------
+//
+// The screen used to ask four questions of four routes and stitch the answers
+// together here, and it kept stitching rows from different photographs into one
+// plausible-looking run. The join moved to the server, keyed by `image_id` --
+// the one identity every stage shares. See app/core/workflow_build.py.
+
+/** Everything the pipeline made of ONE photograph. */
+export function getWorkflow(base, imageId, params, signal) {
+  return send(
+    v1(base, `/workflow/${encodeURIComponent(imageId)}${query(params)}`),
+    { method: "GET", signal },
+  );
+}
+
+/**
+ * The same, for a screen that holds a LINK and not a corpus id.
+ *
+ * The decoy list is keyed by `dh_id` and a photograph has no `image_id` until it
+ * has been read, so filing precedes identity. The server resolves the link
+ * against the comparisons and then the intake log; doing it here would mean the
+ * browser guessing which corpus row a link belongs to, which is the failure the
+ * assembled workflow row exists to remove.
+ */
+export function getWorkflowByLink(base, sourceUrl, params, signal) {
+  return send(
+    v1(base, `/workflow/by-link${query({ source_url: sourceUrl, ...(params || {}) })}`),
+    { method: "GET", signal },
+  );
+}
+
+/** A page of assembled workflows, newest first. */
+export function getWorkflows(base, params, signal) {
+  return send(v1(base, `/workflow${query(params)}`), { method: "GET", signal });
+}
+
+/** The photograph of a decoy filed as a FILE rather than as a link. */
+export function decoyPhotoUrl(base, dhId) {
+  return v1(base, `/decoy/uploads/${encodeURIComponent(dhId)}/photo`);
+}
+
+/**
+ * A stored photo link an `<img>` can actually load.
+ *
+ * A decoy filed as a file has no public link, so it stands in its own with
+ * `decoy://900000014` -- see `decoy_db.photo_url`. That is a real identifier and
+ * the pipeline resolves it, but a browser cannot: `<img src="decoy://...">` is a
+ * broken frame, which is how the Verdict and Workflow screens came to show an
+ * empty box where the upload should be. Everything else passes through
+ * untouched, so an S3 link is unaffected.
+ */
+export function photoSrc(base, url) {
+  const link = String(url || "").trim();
+  if (!link) return "";
+  const prefix = "decoy://";
+  return link.startsWith(prefix)
+    ? decoyPhotoUrl(base, link.slice(prefix.length))
+    : link;
+}
+
 /**
  * Every decoy filed, newest first, each with what became of it.
  *
@@ -552,3 +984,101 @@ export function clearDecoyUploads(base) {
 export function getCorpus(base, signal) {
   return send(v1(base, "/main/corpus"), { method: "GET", signal });
 }
+
+// --- Stage detection ----------------------------------------------------------
+//
+// Three routes, and **none of them spends anything**. Every vision answer behind
+// these numbers was paid for once when the image was ingested and is read back
+// out of `image_scenes`; the only remote work is two indexed lookups into the
+// CRM's MySQL for one account's visits. So a reading can be re-asked as often as
+// somebody likes, which is why this screen refreshes rather than caching.
+
+/**
+ * The ladder itself, and whether anyone has priced it.
+ *
+ * Worth calling first, and the Stage detection screen does. It is where a caller
+ * learns that `completion_pct` will come back null on every rung —
+ * `STAGE_COMPLETION_PCT` ships blank because what a stage is worth as a
+ * percentage of a finished building is a commercial judgement nobody has made —
+ * rather than discovering it a hundred sites later. It also carries the vote
+ * weights, the four-stage collapse and the drop reasons, so the screen can show
+ * the arithmetic instead of asserting it.
+ */
+export function getStageLadder(base, signal) {
+  return send(v1(base, "/progress/stages"), { method: "GET", signal });
+}
+
+/**
+ * The stage mix across everything ingested, and month by month.
+ *
+ * One local `GROUP BY`, and it touches neither the CRM's database nor the visit
+ * table — which is the whole reason it exists: the same answer assembled by
+ * asking `/progress/dealer` for every account would be 450,000 lookups into
+ * somebody else's production MySQL.
+ *
+ * **It counts images, not sites**, and the response says so in `counts`. Read
+ * `on_ladder_images` before any share: it is the denominator every one of them is
+ * against, because half this corpus is shopfronts and offices with no
+ * construction in them at all.
+ *
+ * The window filters on when the image was READ, not on when the visit happened
+ * — `image_scenes` holds no visit date. A window on visits is `/progress/dealer`.
+ */
+export function getStageSummary(base, params, signal) {
+  return send(v1(base, `/progress/summary${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * One account's sites, each with a consolidated rung and its timeline.
+ *
+ * A site here is DERIVED, not read: the CRM holds no site identifier, so a site
+ * is one dealer plus one cluster of visit coordinates no wider than
+ * `cluster_radius_m`. That second half is not decoration — an IHB owner is one
+ * house and comes back with one cluster, while a mason works several at once and
+ * a year of their visits is several buildings.
+ *
+ * `forecast` is the ONLY part of this response that spends anything: one
+ * text-only call per site, and it is ignored entirely unless FORECAST_ENABLED is
+ * on. Left off here.
+ */
+export function getDealerProgress(base, params, signal) {
+  return send(v1(base, `/progress/dealer${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * List stored floor stage readings from the stage database.
+ */
+export function getFloorReadings(base, params, signal) {
+  return send(v1(base, `/progress/floor-readings${query(params)}`), { method: "GET", signal });
+}
+
+/**
+ * Get a single image's floor stage reading by its image_id.
+ */
+export function getFloorReading(base, imageId, signal) {
+  return send(v1(base, `/progress/floor-readings/${encodeURIComponent(imageId)}`), {
+    method: "GET",
+    signal,
+  });
+}
+
+/**
+ * Run the stage detection pipeline over passed verdict uploads.
+ */
+export function runStageDetection(base, params, signal) {
+  return send(v1(base, `/progress/floor-readings/run${query(params)}`), {
+    method: "POST",
+    signal,
+  });
+}
+
+/**
+ * Get CRM project floor estimate for a dealer.
+ */
+export function getDealerFloors(base, dealerId, signal) {
+  return send(v1(base, `/progress/dealers/${encodeURIComponent(dealerId)}/floors`), {
+    method: "GET",
+    signal,
+  });
+}
+

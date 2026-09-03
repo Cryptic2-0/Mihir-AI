@@ -14,18 +14,30 @@ already in hand:
     layer 3   this. ONE `generateContent` over the stored questionnaires and the
               match numbers. No photographs are sent.
 
-**Twenty-four fields, and the model answers six of them.** The split is
+**Twenty-three fields, and the model answers six of them.** The split is
 `ASKED_FIELDS` against `DERIVED_FIELDS` below, and it is the whole economy of
-this layer. Eighteen of these answers -- the stage, the safety reading, the
-activity, the workforce, the quality of each picture, what the structure is --
-are properties of ONE image, and every one of them was already written to
-`image_scenes` at ingest. Asking a model to derive them again, per pair, from
-photographs re-uploaded per pair, was not a rounding error on the bill: output
-tokens bill at 8.3x input, so it *was* the bill. `app/core/scene_verdict.py`
-computes all eighteen from the stored rows for nothing.
+this layer. Seventeen of these answers -- the safety reading, the activity, the
+workforce, the quality of each picture, what the structure is -- are properties
+of ONE image, and every one of them was already written to `image_scenes` at
+ingest. Asking a model to derive them again, per pair, from photographs
+re-uploaded per pair, was not a rounding error on the bill: output tokens bill at
+8.3x input, so it *was* the bill. `app/core/scene_verdict.py` computes all
+seventeen from the stored rows for nothing.
 
 What is left is the only question that genuinely needs evidence from more than
 one photograph: is this one reused, and why.
+
+**The construction stage is not answered here any more, and that is the point of
+the split.** The rung a site has reached, what the reading rests on, how sure it
+is, how many days it has been there and which floor the work is on were all
+fields on this row once. They were the weakest answers on it: a rung consolidated
+from one upload and one reference, drawn on a screen about fraud where nobody
+read it, when `app/core/site_progress.py` already answers the same question from
+every photograph of the site with a vote, a confidence and a timeline behind it.
+They live on their own screen now -- `GET /progress/dealer` and
+`GET /progress/summary`. What stayed is `progress`, and it stayed because it is
+not a reading of the building but one of the four grounds for review: a site no
+further on than the earlier photographs of it is a visit worth checking.
 
 **Why a model decides and not a threshold.** The bands this replaces --
 `COMPARISON_SAME_THRESHOLD` at 0.95, place at 0.90, close at 0.75 -- turn one
@@ -43,20 +55,18 @@ still records what the thresholds would have said, on every row, precisely so
 the two can be set against each other: a judge that systematically disagrees
 with the arithmetic is a finding about the judge.
 
-**Seven questions, and the seventh is a refusal.** The scope this implements
-asks for automated quality assessment, the most probable construction stage from
-one or several images of a site, the floor level where the evidence supports it,
-confidence with the visual indicators behind it, safety-compliance detection,
-general site activity and workforce recognition -- and structural design or
-safety calculation of any kind. Six of those are questions about a photograph.
-The seventh is not: a load path, a section capacity or a safety factor needs
-drawings, specified materials and dimensions, and no photograph carries any of
-them. `structural_observations` therefore asks for what is *visible* -- "columns
-appear to be reinforced concrete", "brick infill between frames" -- and
-`STRUCTURAL_CALCULATION_BASIS` states in one sentence that no calculation was
-performed and why. That is the same refusal `app/core/stage_model.py` makes about
-completion percentages, for the same reason: a number that came out of this file
-would be indistinguishable, in a report, from one that came from an engineer.
+**One of the questions in the scope is a refusal.** It asks for automated
+quality assessment, safety-compliance detection, general site activity and
+workforce recognition -- and structural design or safety calculation of any kind.
+The first three are questions about a photograph. The last is not: a load path, a
+section capacity or a safety factor needs drawings, specified materials and
+dimensions, and no photograph carries any of them. `structural_observations`
+therefore asks for what is *visible* -- "columns appear to be reinforced
+concrete", "brick infill between frames" -- and `STRUCTURAL_CALCULATION_BASIS`
+states in one sentence that no calculation was performed and why. That is the
+same refusal `app/core/stage_model.py` makes about completion percentages, for
+the same reason: a number that came out of this file would be indistinguishable,
+in a report, from one that came from an engineer.
 
 **Four of these answers are grounds for review; the rest explain them.** A
 questionnaire this long would put twenty things on a worklist if every field
@@ -69,7 +79,7 @@ raising none of the four is the ordinary outcome, and it means nothing here said
 otherwise -- never that the visit was sound.
 
 **Every name here is prefixed or distinct from the layer-two questionnaire.**
-`stage` and not `construction_stage`, `workers_visible` and not `people_count`,
+`workers_visible` and not `people_count`, `ppe` and not `ppe_observed`,
 `site_activity` and not `work_activity`. The two answers travel together -- both
 are in the dossier, both are on the record -- and a field that means "what the
 picture showed" must never be confused with one that means "what we concluded".
@@ -89,9 +99,9 @@ from app.core.image_fields import (
     text,
     validate_against,
 )
-from app.core.stage_model import LADDER, OFF_LADDER
 
 __all__ = [
+    "AREA_READINGS",
     "ASKED",
     "ASKED_FIELDS",
     "ASKED_SCHEMA",
@@ -165,6 +175,31 @@ PROGRESS_READINGS = (
     "indeterminate",
 )
 
+# Whether two photographs logged at ONE SPOT are of one place. The inverse of the
+# pair verdict, and the same fraud read from the other end: `too_similar` asks
+# whether one photograph was filed twice, and this asks whether two photographs
+# thirty metres apart on the ground are of the same ground at all. A visit whose
+# picture is of somewhere else is as false a record as a picture filed twice.
+#
+# `not_one_area` is this field's `no_earlier_photograph` and carries the same
+# warning: two fixes further apart than a site is wide are not two photographs of
+# one spot, so there is nothing here to disagree about, and that is emphatically
+# not a finding. `partly_agrees` is the one-signal near miss -- recorded rather
+# than discarded, so the floor can be refitted off stored rows instead of a
+# second pass over the corpus.
+#
+# `indeterminate` is last, and the position is load bearing for the reason it is
+# in `quality_left`: `_as_enum` falls back to the final member of a non-nullable
+# enum, so an answer that omitted this field would otherwise read as a positive
+# finding of `disagrees` -- a visit condemned by a missing key.
+AREA_READINGS = (
+    "agrees",
+    "partly_agrees",
+    "disagrees",
+    "not_one_area",
+    "indeterminate",
+)
+
 # Whether the protective equipment is being worn where work is going on. Kept
 # apart from `safety_compliance`, which is the wider question -- edge protection,
 # unsafe access, a ladder at the wrong angle -- because a reviewer acting on
@@ -181,11 +216,6 @@ PPE_READINGS = (
     "not_visible",
     "indeterminate",
 )
-
-# The stage enum is the ladder itself plus the two values that sit off it, so it
-# cannot drift from `app/core/stage_model.py`: a stage this layer invents has no
-# position, no completion percentage and no place in a timeline.
-STAGES = (*LADDER, *OFF_LADDER, "not_a_construction_site", "indeterminate")
 
 
 FIELDS: List[Dict[str, Any]] = [
@@ -218,6 +248,37 @@ FIELDS: List[Dict[str, Any]] = [
               "the building, the frontage, the surroundings -- and use the distance and the "
               "dates as support, not as the answer"),
 
+    # --- 2b. same spot, and yet not the same place ---------------------------
+    #
+    # A separate answer from `same_site` above, not a restatement of it.
+    # `same_site` reads what the two FRAMES show, off the model's own pair call.
+    # This reads the CONTRADICTION between the frames and the two FIXES: two
+    # photographs logged thirty metres apart that are 41% alike and disagree
+    # about what the place is are not two views of one site, and one of them is
+    # of somewhere else, filed against a visit that says otherwise.
+    #
+    # Derived and never asked, for the reason the other twenty-two derived
+    # answers are: the metres, the cosine and both questionnaires were all bought
+    # before this layer ran, so it costs nothing and the prompt does not grow.
+    # `image_fields.py`'s Section G was written for exactly this comparison --
+    # "these are what make two photographs of one place on one day agree, which
+    # is the signal the fraud check reads when the image vectors are ambiguous"
+    # -- and nothing had ever read them that way. See
+    # `scene_verdict.derive_area_agreement`, and read it for why the capture
+    # conditions are only admissible on a pair filed on ONE date.
+    enum("area_agreement", list(AREA_READINGS), null=False,
+         note="whether two photographs logged at ONE SPOT are of one place. disagrees means "
+              "the two fixes put them within a single site of each other and the pictures do "
+              "not support it: they are barely alike AND their questionnaires disagree about "
+              "what the place is. It takes two independent signals, never one. not_one_area "
+              "when the fixes are further apart than a site is wide, which is not a finding. "
+              "indeterminate when there is no fix, no similarity, or no stored reading on one "
+              "side"),
+    text("area_note", max_len=240,
+         note="what the two disagree about, in one sentence a reviewer can check -- the metres "
+              "between the fixes, how alike the two stored readings are, and which fields "
+              "differ"),
+
     # --- 3. the pair verdict, which is what the thresholds used to decide ----
     enum("pair", list(PAIR_VERDICTS), null=False,
          note="same_photo means one photograph filed twice -- the same picture, not two "
@@ -229,27 +290,23 @@ FIELDS: List[Dict[str, Any]] = [
               "Name the evidence: the two dates, the distance, the accounts, what is in "
               "the pictures. Never null"),
 
-    # --- 4. the stage, from one photograph or from several -------------------
-    enum("stage", list(STAGES), null=False,
-         note="the most probable stage of structural construction the site has reached. "
-              "not_a_construction_site when neither photograph shows building work; "
-              "indeterminate when it does and you cannot tell which stage"),
-    enum("stage_basis",
-         ["both_photographs", "first_photograph", "second_photograph",
-          "with_nearby_photographs", "no_visual_evidence"],
-         null=False,
-         note="what the stage was read off. with_nearby_photographs only when a photograph "
-              "from the nearby list actually changed the answer"),
-    number("stage_confidence", low=0.0, high=1.0, null=False,
-           note="how sure you are of the stage, 0 to 1. This is confidence in the stage, "
-                "not the share of photographs that agreed"),
-    items("indicators", max_len=80, max_items=8,
-          note="the visual indicators the stage rests on, each a short phrase -- "
-               "'slab formwork in place', 'rebar cage at column heads', 'plaster on the "
-               "north elevation'. Only what is actually visible. Empty when the stage is "
-               "not_a_construction_site or has no visual basis"),
-
-    # --- 4b. has it moved on since the earlier pictures of it ----------------
+    # --- 4. has it moved on since the earlier pictures of it -----------------
+    #
+    # **The one stage-shaped answer this row still carries.** The rung itself --
+    # which of `stage_model.LADDER` the site has reached, what the reading rests
+    # on, how sure it is, how long it has been there and which floor the work is
+    # on -- was taken off this questionnaire and is answered on its own screen
+    # instead, from every photograph of a site rather than from two: see
+    # `GET /progress/dealer` and `app/core/site_progress.py`. A rung consolidated
+    # from one upload and one reference was always the weaker of the two answers,
+    # and it was drawn on a screen about fraud, where nobody was reading it.
+    #
+    # This stayed because it is not a reading of the building, it is one of the
+    # four grounds for review: a site that is no further on than the earlier
+    # photographs of it is a visit worth checking. It reads the two stored
+    # questionnaires directly -- `image_fields.construction_stage` on each side --
+    # and never a `stage` column of its own, which is why removing that column
+    # left this working untouched.
     #
     # Asked immediately after the stage, off the same evidence: the two
     # photographs carry a stage each and a visit date each, and every nearby
@@ -271,39 +328,20 @@ FIELDS: List[Dict[str, Any]] = [
               "'the first floor slab is poured where the March photograph showed column "
               "starters', 'the same bare frame as three weeks ago'. Never null"),
 
-    # How long the site has been sitting at that stage. Derived, never asked, and
-    # it is a LOWER BOUND read off two dates: the work began some time before the
-    # earlier photograph and has run at least until the later one. Null wherever
-    # the pair cannot support it -- see `scene_verdict.stage_days` -- because a 0
-    # invented for a missing answer would read as "the stage changed today".
+    # --- 5. what is visible of the structure. NOT a calculation --------------
     #
-    # Like `progress`, it is not a delay finding. Nothing in this service knows
-    # how long a stage is supposed to take.
-    count("stage_days", low=0, high=100_000, null=True,
-          note="how many days the site has been observed at `stage`, from these two "
-               "photographs and their two visit dates. A lower bound, and NULL when the "
-               "pair cannot say"),
-
-    # --- 5. the floor level, where the evidence supports it ------------------
-    #
-    # Nullable, and the null is the point: a photograph taken from the road
-    # shows a building's height and says nothing about which floor the work is
-    # on, and a floor number invented to fill this field would be quoted back.
-    count("floor_level", low=-5, high=200, null=True,
-          note="which floor the stage was observed at. 0 is ground floor, 1 is the first "
-               "floor above it, -1 a basement. NULL unless the photographs actually "
-               "support a level -- a building of visible height is not a floor number"),
-    text("floor_level_note", max_len=200,
-         note="what puts the work at that floor, or why no level can be given. Never null"),
-
-    # --- 6. what is visible of the structure. NOT a calculation --------------
+    # Kept here, unlike the stage. This says what the building IS -- concrete
+    # frame, load-bearing brick, two bays wide -- and not how far through
+    # building it anybody has got, so it is not a rung and does not move with
+    # them. It is also what `STRUCTURAL_CALCULATION_BASIS` above is a refusal
+    # about, and a refusal with nothing left to refuse would be decoration.
     items("structural_observations", max_len=80, max_items=6,
           note="what the structure visibly IS -- 'reinforced concrete frame', 'load-bearing "
                "brick', 'steel portal frame', 'two bays wide'. Observations only. Do NOT "
                "assess adequacy, capacity or safety, and do not calculate anything: you "
                "have no drawings, no material specification and no dimensions"),
 
-    # --- 7. safety compliance -------------------------------------------------
+    # --- 6. safety compliance -------------------------------------------------
     enum("safety_compliance",
          ["no_gaps_visible", "gaps_visible", "nobody_at_work", "not_visible", "indeterminate"],
          null=False,
@@ -328,7 +366,7 @@ FIELDS: List[Dict[str, Any]] = [
                "a person: 'no helmets on the slab', not who was wearing what. Empty when "
                "there is nothing to report"),
 
-    # --- 8. site activity and workforce --------------------------------------
+    # --- 7. site activity and workforce --------------------------------------
     #
     # Recognition of activity and of a workforce, and emphatically not of
     # people: the layer-two prompt's standing rule -- describe by clothing,
@@ -345,7 +383,7 @@ FIELDS: List[Dict[str, Any]] = [
               "no names, no descriptions of a person beyond what they are doing. "
               "Null when there is no activity to describe"),
 
-    # --- 9. fraud, decided last because it reads everything above ------------
+    # --- 8. fraud, decided last because it reads everything above ------------
     enum("fraud", list(FRAUD_VERDICTS), null=False,
          note="whether these photographs show a fraudulent visit record. no_evidence means "
               "nothing here says so -- it is NOT a finding that the visit was genuine. "
@@ -363,7 +401,7 @@ FIELDS: List[Dict[str, Any]] = [
                "timestamp burned into the first reads 12 March and the visit is dated 4 "
                "August'. Empty when fraud is no_evidence"),
 
-    # --- 10. the whole thing, for a person -----------------------------------
+    # --- 9. the whole thing, for a person -----------------------------------
     text("summary", max_len=600,
          note="2 to 4 sentences for a reviewer who will read nothing else: what these two "
               "photographs are, what the site is at, and whether anything is wrong. "
@@ -372,9 +410,10 @@ FIELDS: List[Dict[str, Any]] = [
 
 VERDICT_FIELDS = [spec["name"] for spec in FIELDS]
 
-# The five that decide something, as opposed to describing it. Held apart because
-# the record's own indexes are on these and a screen filters by them.
-DECISION_FIELDS = ("pair", "fraud", "stage", "same_site", "safety_compliance")
+# The four that decide something, as opposed to describing it. Held apart because
+# the record's own indexes are on these and a screen filters by them. `stage` was
+# the fifth and is no longer a column here at all -- see the note at the top.
+DECISION_FIELDS = ("pair", "fraud", "same_site", "safety_compliance")
 
 RESPONSE_SCHEMA = schema_for(FIELDS)
 
@@ -431,11 +470,11 @@ ASKED = tuple(spec["name"] for spec in ASKED_FIELDS)
 
 ASKED_SCHEMA = schema_for(ASKED_FIELDS)
 
-# The other eighteen, filled from `image_scenes` by `scene_verdict.derive`. Named
+# The other seventeen, filled from `image_scenes` by `scene_verdict.derive`. Named
 # by importing rather than by listing, so a field can only ever be in one half:
 # add one to `FIELDS` and forget it in both and the assertion below fails at
 # import, which is the cheapest possible time to find out.
-from app.core.scene_verdict import DERIVED_FIELDS  # noqa: E402  (cycle-free: it imports stage_model only)
+from app.core.scene_verdict import DERIVED_FIELDS  # noqa: E402  (cycle-free: stage_model and scene_match only)
 
 # `pair_reason`, `fraud_reasons` and `summary` are written from the model's one
 # `reason` and from the derived readings; they are stored columns and stay on the
@@ -634,11 +673,9 @@ def validate_asked(answer: Dict[str, Any]) -> List[str]:
 
 
 def merge(asked: Dict[str, Any], derived: Dict[str, Any]) -> Dict[str, Any]:
-    """The model's six and the stored eighteen, as one verdict row.
+    """The model's six and the stored seventeen, as one verdict row.
 
-    The row's shape has not changed -- the same twenty-seven names, the same
-    columns, the same screen -- only where each value came from. Three of them
-    are written here rather than by either half:
+    Three of them are written here rather than by either half:
 
       * `pair_reason` and `fraud_reasons` are the model's one sentence. They are
         separate columns because the record and the screen were built that way,
@@ -681,11 +718,11 @@ def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
         out["fraud_kind"] = None
     elif out.get("fraud_kind") == "none":
         out["fraud_kind"] = None
-    # A floor level on something that is not a building site is not a floor, and
-    # neither is its progress: there is no ladder to be further up.
-    if out.get("stage") == "not_a_construction_site":
-        out["floor_level"] = None
-        out["progress"] = "not_a_construction_site"
+    # There used to be a rule here forcing `progress` to `not_a_construction_site`
+    # whenever `stage` was, and it is gone with that column. It was always
+    # redundant: `scene_verdict.derive_progress` reaches the same reading off the
+    # same two questionnaires, before this function ever sees the row.
+    #
     # A PPE note on a reading that saw nobody at work, or could not see, is a
     # sentence about nothing -- and it is one of the four flags, so a stray note
     # under it reads as evidence for a finding that was never made.

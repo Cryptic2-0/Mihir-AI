@@ -306,6 +306,17 @@ class AutoWatcher:
     A singleton per process, because it is a *watcher* -- two of them against
     one table would each advance their own watermark and each judge half the
     uploads, which is not twice the throughput but two incomplete records.
+
+    **It also owns the ingest queue drainer's lifetime.** `start` turns
+    `app/core/ingest_worker.py` on and `stop` turns it off, and the two are tied
+    together because they are the same kind of thing: both spend money on model
+    calls with nobody watching the screen, so neither may run at boot and both
+    are turned on by a person who has just decided to spend. The consequence is
+    worth stating plainly -- with the watcher off, a photograph accepted by the
+    two-phase `POST /main/ingest` sits `waiting` in `image_ingest_queue` and its
+    vector does not exist yet. That is visible (a non-zero queue depth beside a
+    drainer that is not running) and recoverable (a hand drain), which is the
+    trade that was accepted when the two were tied.
     """
 
     def __init__(self, settings=None) -> None:
@@ -468,7 +479,62 @@ class AutoWatcher:
             name, watermark, self.state.behind, self._radius,
             float(self.settings.auto_watcher_poll_interval_s),
         )
+        await self._start_drainer()
         return self.state.snapshot()
+
+    async def _start_drainer(self) -> None:
+        """Turn the ingest queue's drainer on beside the watcher. Never fatal.
+
+        Imported here rather than at the top of the module, the way `_visits`
+        imports `decoy_db`: `ingest_worker` reaches `EmbeddingService`, which
+        reaches the vector backends and the Gemini client, and this module is
+        imported by the route that merely reads the watcher's status. A top-level
+        import would construct all of that to answer a question about whether a
+        loop is running, and it is a plausible import cycle besides.
+
+        Guarded and swallowed for the reason every log write in this service is:
+        the watcher's own loop is the thing the person pressed the button for,
+        and a drainer that will not start is a queue that fills up -- visible on
+        the queue status, and recoverable by a hand drain -- whereas a failed
+        `start` is a screen that says nothing is watching when the CRM is filing
+        uploads.
+        """
+        if not bool(getattr(self.settings, "ingest_queue_enabled", True)):
+            logger.info("INGEST_QUEUE_ENABLED is off, so the queue drainer was not started")
+            return
+        try:
+            from app.core.ingest_worker import get_ingest_worker
+
+            # Awaited rather than fired off as a task, even though the watcher's
+            # own start must not wait on the drainer. It does not have to:
+            # `IngestQueueWorker.start` creates the drain task and returns, so
+            # awaiting it costs nothing and is the only way the `except` below
+            # ever sees a failure. A bare `create_task` would raise inside the
+            # task instead, where this catch cannot reach it -- the failure would
+            # surface as asyncio's own "Task exception was never retrieved"
+            # warning and the watcher's log would say the drainer had started.
+            await get_ingest_worker().start()
+            logger.info("Ingest queue drainer started with the watcher")
+        except Exception as exc:  # noqa: BLE001 -- the drainer must not fail the watcher
+            logger.warning("Could not start the ingest queue drainer: %s", exc)
+
+    async def _stop_drainer(self) -> None:
+        """Stop the drainer after the watcher. Never fatal, same argument.
+
+        Awaited, unlike the start, because `IngestQueueWorker.stop` is the half
+        of that pair that does real work -- it waits for the photograph in flight
+        to finish rather than cancelling it, since an item cancelled between its
+        embed and its vector store has spent $0.002828 and indexed nothing.
+        """
+        if not bool(getattr(self.settings, "ingest_queue_enabled", True)):
+            return
+        try:
+            from app.core.ingest_worker import get_ingest_worker
+
+            await get_ingest_worker().stop()
+            logger.info("Ingest queue drainer stopped with the watcher")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not stop the ingest queue drainer: %s", exc)
 
     async def stop(self) -> Dict[str, Any]:
         """Stop watching, letting the upload in flight finish first.
@@ -480,6 +546,12 @@ class AutoWatcher:
         """
         if not self.running:
             self.state.running = False
+            # Even here, and this is the case that matters: if the watcher's own
+            # loop died on an unexpected error, the drainer it started is still
+            # going, and a person pressing Stop means both. Without this line the
+            # only way to turn the drainer off would be to start the watcher
+            # again in order to stop it.
+            await self._stop_drainer()
             return self.state.snapshot()
         self._stopping = True
         task = self._task
@@ -508,6 +580,12 @@ class AutoWatcher:
         # this covers a task that died in a way that skipped it, so "stopped"
         # never depends on the loop having exited tidily.
         self.state.running = False
+        # After the watcher, not before: the upload in flight fills in its circle
+        # through `area_embed`, which ingests inline and does not use the queue,
+        # so nothing above depends on the drainer -- but the drainer's own item
+        # may still be finishing, and stopping it first would only mean waiting
+        # for it twice.
+        await self._stop_drainer()
         return self.state.snapshot()
 
     # --- the loop ------------------------------------------------------------

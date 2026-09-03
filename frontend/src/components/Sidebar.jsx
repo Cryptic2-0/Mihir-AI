@@ -91,6 +91,16 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
         <circle cx="12" cy="12" r="1.2" />
       </>
     ),
+    /* Steps rising left to right, with the tread the site is on carrying a
+       marker. Not a bar chart and not the radar: this screen's subject is a
+       SEQUENCE, and which rung of it a building has got to. */
+    ladder: (
+      <>
+        <path d="M3.5 19.5h4v-4h4v-4h4v-4h4" />
+        <path d="M7.5 19.5v-4M11.5 15.5v-4M15.5 11.5v-4" />
+        <circle cx="13.5" cy="9.5" r="1.4" />
+      </>
+    ),
     /* A frame with an arrow leaving it: a photograph sent back rather than let
        in. Not Fraud's shield — nothing was found here, the picture simply never
        got through the door. */
@@ -99,6 +109,37 @@ function Icon({ name, className = "w-4 h-4", weight = 2 }) {
         <path d="M14 4.5H5.5A1.5 1.5 0 0 0 4 6v12a1.5 1.5 0 0 0 1.5 1.5H14" />
         <line x1="21" y1="12" x2="10.5" y2="12" />
         <polyline points="14 8 10.5 12 14 16" />
+      </>
+    ),
+    workflow: (
+      <>
+        <path d="M170 140" />
+        <circle cx="5" cy="6" r="2.5" />
+        <circle cx="19" cy="9" r="2.5" />
+        <circle cx="6" cy="15" r="2.5" />
+        <circle cx="19" cy="18" r="2.5" />
+        <path d="M7.5 6.5C11 7 13 8 16.5 8.5M16.5 10.5C13 12 11 13 8.5 14.5M8.5 15.5C12 16.5 14 17 16.5 17.5" />
+      </>
+    ),
+    /* A person with a tick beside them: somebody RULES. Not Verdict's clipboard,
+       which is the record of what was decided about a pair, and not Fraud's
+       shield, which is the service's own finding — gate 4 is the one screen in
+       this section where the decision is a person's, and the glyph says so by
+       having a person in it. */
+    office: (
+      <>
+        <circle cx="11" cy="7.5" r="3.2" />
+        <path d="M4.5 20c.7-3.5 3.4-5.6 6.5-5.6.9 0 1.7.1 2.4.4" />
+        <polyline points="14 17.5 16.4 19.9 20.5 15.4" />
+      </>
+    ),
+    /* A funnel, because a funnel is literally what the screen draws: nine
+       buckets narrowing to the few photographs that come out the other end. Not
+       the workflow's node graph — that is ONE photograph's path through the
+       gates, and this is every photograph at once. */
+    funnel: (
+      <>
+        <path d="M3.5 5.5h17L14 13.2v6.3l-4-2.2v-4.1z" />
       </>
     ),
     /* Three stacked bars, shortest first: the three steps of the pipeline in the
@@ -187,9 +228,28 @@ export const NAV = [
     // arrives, the watcher checks it unattended, and the findings are read back.
     label: "Demo",
     items: [
+      { id: "workflow", label: "Workflow", icon: "workflow" },
+      // The same question asked of everything at once. Workflow is one
+      // photograph end to end; this is the funnel over the whole table, and it
+      // is where a stalled gate is visible at all -- so it sits directly under
+      // the screen it generalises rather than at the bottom of the group.
+      { id: "pipeline", label: "Pipeline", icon: "funnel" },
       { id: "decoy", label: "Decoy upload", icon: "decoy" },
       { id: "watch", label: "Auto watch", icon: "watch" },
       { id: "verdict", label: "Verdict", icon: "verdict" },
+      // Gate 4, and it belongs immediately under gate 3: everything the fraud
+      // check flags arrives here, along with every objection to the door, and
+      // nothing goes on to a stage reading until a person has ruled. Above Stage
+      // detection for that reason -- the rung is what the corpus answers AFTER
+      // this queue has let the photograph through.
+      { id: "review", label: "Head office", icon: "office" },
+      // The other question asked of the same photographs, and the reason it is
+      // its own screen rather than a column on Verdict: a rung read from one
+      // upload against one reference was the weakest answer in the service, and
+      // this one reads every photograph of a site. Below Verdict because a
+      // reviewer meets the fraud pipeline first -- that is what the section is
+      // for -- and progress is what the same corpus answers on the way past.
+      { id: "stage", label: "Stage detection", icon: "ladder" },
       // The other end of the same pipeline: what never got in at all. A refusal
       // leaves no vector and no questionnaire, so this screen is the only place
       // a photograph that was sent back exists.

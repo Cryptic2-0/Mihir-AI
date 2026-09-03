@@ -641,20 +641,209 @@ def gated(monkeypatch, service, fake_intake):
     return service
 
 
+@pytest.fixture()
+def gate_first(monkeypatch, gated):
+    """The service in the OLD order: the door first, then the models.
+
+    INGEST_PROBE_BEFORE_GATE is on by default, so this is no longer what a
+    deployment does -- but it is the documented fallback if the reorder turns out
+    to be wrong, and a fallback nothing exercises is not a fallback. Every
+    assertion below about "nothing was called" belongs to THIS order and only to
+    it.
+    """
+    monkeypatch.setattr(gated.settings, "ingest_probe_before_gate", False)
+    return gated
+
+
+@pytest.fixture()
+def probe_first(monkeypatch, gated):
+    """The service in the NEW order: describe the photograph, then rule on it."""
+    monkeypatch.setattr(gated.settings, "ingest_probe_before_gate", True)
+    return gated
+
+
 @pytest.mark.anyio
-async def test_a_refused_photograph_never_reaches_the_embedding(gated, fake_intake,
-                                                                fake_gemini, fake_vision):
+async def test_in_the_old_order_a_refusal_never_reaches_either_model(
+    gate_first, fake_intake, fake_gemini, fake_vision
+):
+    """The gate-first contract, kept because the switch that restores it is kept.
+
+    This is what made a refusal cost $0.000776 and leave nothing behind, and it
+    is the entire economic argument for putting the door in front of the corpus.
+    """
     fake_intake(fields=answer(selfie_framing="selfie"))
-    result = await gated.ingest_image(detailed_image(), "image/png")
+    result = await gate_first.ingest_image(detailed_image(), "image/png")
 
     assert result.status == "refused"
     assert result.intake.primary_reason == "selfie"
-    assert result.intake.reasons[0]["rule"] == "selfie" if isinstance(
-        result.intake.reasons[0], dict) else result.intake.reasons[0].rule == "selfie"
     # Neither Gemini call was made, and nothing was stored.
     assert fake_gemini.image_calls == []
     assert fake_vision.calls == []
-    assert gated.store.count() == 0
+    assert gate_first.store.count() == 0
+
+
+@pytest.mark.anyio
+async def test_in_the_new_order_a_refusal_is_described_first_and_then_held(
+    probe_first, fake_intake, fake_gemini, fake_vision
+):
+    """The reorder, stated as an assertion: the refusal happens AFTER the spend.
+
+    This is the inversion of the test above and it is deliberate. A refused
+    photograph now carries a vector and a questionnaire, which is what makes a
+    challenge a flag flip rather than a re-ingest and what gives a rule re-fit
+    something to read. The verdict is still `refused` -- no caller sees a new
+    shape for an old outcome.
+    """
+    fake_intake(fields=answer(selfie_framing="selfie"))
+    result = await probe_first.ingest_image(detailed_image(), "image/png")
+
+    assert result.status == "refused", "the door still refuses it"
+    assert result.intake.primary_reason == "selfie"
+    # ...but both models ran BEFORE the door was asked, which is the change.
+    assert fake_gemini.image_calls, "the reorder embeds before it rules"
+    assert fake_vision.calls, "and reads the scene before it rules"
+    assert probe_first.store.count() == 1, "the vector is kept, so a challenge is free"
+
+
+@pytest.mark.anyio
+async def test_a_refusal_is_not_laundered_into_an_accept_by_submitting_twice(
+    probe_first, fake_intake, fake_gemini, fake_vision, monkeypatch
+):
+    """**The bug the reorder introduces, asserted directly.**
+
+    A refused photograph now HAS a vector, and `_already_held` used to treat a
+    stored vector as "this image is past the door". Left alone, POSTing the same
+    link a second time would find that vector, skip the gate, and answer success
+    -- laundering the refusal into an accept and handing anybody who submits
+    twice a way round the challenge mechanism entirely.
+
+    So presence in the vector store is no longer the bypass; the pipeline state
+    is. The second submission must come back refused, from the STORED verdict,
+    without asking either model again.
+    """
+    from app.core.pipeline_record import STATE_HELD
+
+    fake_intake(fields=answer(selfie_framing="selfie"))
+    first = await probe_first.ingest_image(detailed_image(), "image/png")
+    assert first.status == "refused"
+
+    # What the pipeline would have recorded. `no_live_clients` blocks the real
+    # store, so stand a minimal one in that answers `held` for this photograph
+    # -- which is exactly the state the first call above put it in.
+    held_id = first.image_id
+
+    class _Held:
+        def get(self, image_id):
+            if image_id == held_id:
+                return {"image_id": image_id, "state": STATE_HELD, "released": None}
+            return None
+
+        def mark(self, *_args, **_kwargs):
+            return {}
+
+        def for_ids(self, ids):
+            return {i: self.get(i) for i in ids if self.get(i)}
+
+    monkeypatch.setattr(
+        "app.services.embedding_service.get_pipeline_store", lambda: _Held()
+    )
+    embeds_before = len(fake_gemini.image_calls)
+
+    again = await probe_first.ingest_image(detailed_image(), "image/png")
+
+    assert again.status == "refused", (
+        "a held photograph re-submitted must stay refused -- if this is `success` "
+        "the refusal has been laundered and the challenge gate is bypassable"
+    )
+    # **And it must not re-buy the expensive half.** The embed and the probe are
+    # $0.002828; the vector is already held and is still trusted for THAT, which
+    # is all a vector was ever evidence of.
+    assert len(fake_gemini.image_calls) == embeds_before, (
+        "the vector is already held -- re-embedding would pay twice for the same "
+        "numbers"
+    )
+
+    # The door, though, is re-asked, and that is the fix rather than a leak.
+    # `gated` runs with INTAKE_LOG_ENABLED off, so there is no stored verdict to
+    # read back: the cursor says `held` and the evidence behind it cannot be
+    # produced. The guard answers UNDETERMINED there and gate 2 rules again on
+    # the bytes -- one check, $0.000776 -- because the alternatives are to
+    # launder the refusal or to invent one from missing evidence, and both are
+    # worse. With the intake log ON and the row readable the verdict comes
+    # straight back and the re-submission is free; that is the ordinary case,
+    # and this is the outage case.
+
+
+@pytest.mark.anyio
+async def test_a_held_photograph_with_its_verdict_on_record_is_refused_for_free(
+    probe_first, fake_intake, fake_gemini, fake_vision, monkeypatch
+):
+    """The ordinary case behind the test above: the evidence IS readable.
+
+    Then nothing is re-asked. The cursor says `held`, the stored verdict says
+    why, and the answer is handed back having spent nothing -- which is what
+    makes a retry on a refused photograph cost the caller a round trip and
+    Google nothing at all.
+    """
+    from app.core.pipeline_record import STATE_HELD
+
+    fake_intake(fields=answer(selfie_framing="selfie"))
+    first = await probe_first.ingest_image(detailed_image(), "image/png")
+    assert first.status == "refused"
+    held_id = first.image_id
+
+    class _Held:
+        def get(self, image_id):
+            if image_id == held_id:
+                return {"image_id": image_id, "state": STATE_HELD, "released": None}
+            return None
+
+        def mark(self, *_args, **_kwargs):
+            return {}
+
+    monkeypatch.setattr(
+        "app.services.embedding_service.get_pipeline_store", lambda: _Held()
+    )
+    # The verdict, readable this time. Patched where `_stored_verdict` reaches
+    # for it rather than by turning the log on, because the log writes through a
+    # store `no_live_clients` blocks on purpose.
+    #
+    # Built as a real IntakeResult and not lifted off `first.intake`, which is
+    # the RESPONSE model (IntakeSummary) and carries no `reupload_required` --
+    # that is a property of the gate's own frozen dataclass, computed from
+    # `verdict`, and it is the field the guard branches on. `stage="reused"` is
+    # what `intake_reuse.stored_result` stamps, and the zero Usage is the honest
+    # bill for a verdict that was read rather than bought.
+    from app.core.costing import Usage
+    from app.core.intake_gate import IntakeResult
+    from app.core.intake_model import REUPLOAD
+
+    stored = IntakeResult(
+        status="ok",
+        verdict=REUPLOAD,
+        reasons=[{"rule": "selfie", "message": "This is a selfie."}],
+        stage="reused",
+        fields=answer(selfie_framing="selfie"),
+        usage=Usage(estimated=False),
+    )
+    monkeypatch.setattr(
+        probe_first, "_stored_verdict",
+        lambda image_id: _completed(stored),
+    )
+    before = (len(fake_gemini.image_calls), len(fake_vision.calls))
+
+    again = await probe_first.ingest_image(detailed_image(), "image/png")
+
+    assert again.status == "refused"
+    assert (len(fake_gemini.image_calls), len(fake_vision.calls)) == before, (
+        "a held photograph whose verdict is on record is answered from the row "
+        "and must spend nothing at all"
+    )
+
+
+async def _completed(value):
+    """`_stored_verdict` is awaited, so a stub for it has to be awaitable."""
+    return value
 
 
 @pytest.mark.anyio
@@ -670,12 +859,39 @@ async def test_a_refusal_is_not_an_error(gated, fake_intake):
 
 
 @pytest.mark.anyio
-async def test_a_refusal_still_reports_what_the_check_cost(gated, fake_intake):
+async def test_a_refusal_still_reports_what_the_check_cost(gate_first, fake_intake):
+    """In the OLD order a refusal is billed for the door and nothing else.
+
+    Pinned to gate-first on purpose: the exact token count below is the intake
+    call alone, and under the reorder a refusal is also billed for the embed and
+    the probe that ran before it. Both numbers are right for their own order,
+    and the one thing that must never happen in either is a refusal reporting
+    itself as free -- Google billed for the call whatever the ingest did next.
+    """
     fake_intake(fields=answer(selfie_framing="selfie"))
-    result = await gated.ingest_image(detailed_image(), "image/png")
+    result = await gate_first.ingest_image(detailed_image(), "image/png")
 
     assert result.usage.vision_input_tokens == 1360
     assert result.usage.cost_usd > 0
+
+
+@pytest.mark.anyio
+async def test_in_the_new_order_a_refusal_is_billed_for_the_probe_too(
+    probe_first, fake_intake
+):
+    """The other half of the trade, asserted so nobody has to take it on trust.
+
+    A refusal under the reorder costs the full ingest and not a third of a cent,
+    and a cost report that understated that would make the reorder look free
+    when it is not.
+    """
+    fake_intake(fields=answer(selfie_framing="selfie"))
+    result = await probe_first.ingest_image(detailed_image(), "image/png")
+
+    assert result.usage.cost_usd > 0
+    assert result.usage.vision_input_tokens > 1360, (
+        "the door's own tokens plus the probe's -- a refusal is no longer cheap"
+    )
 
 
 @pytest.mark.anyio
@@ -872,7 +1088,9 @@ def test_the_reason_mix_counts_the_primary_reason_only(intake_records):
     assert sum(mix.values()) == intake_records.matching(verdict="reupload")
 
 
-def test_the_list_route_opens_on_what_was_turned_away(client, intake_records, monkeypatch):
+def test_the_list_route_opens_on_what_was_turned_away(
+    client, intake_records, monkeypatch, quiet_intake_decorations
+):
     # `no_live_clients` blocks the route's own store on purpose: RECORD_DB_NAME
     # points at the LIVE database on a developer's machine, and this endpoint
     # swallows a failed write. Pointing it at the test store is what that guard

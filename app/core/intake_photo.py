@@ -36,6 +36,7 @@ on it, which is where this started, and not a check that failed.
 """
 import io
 import logging
+from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
 from app.core.record_db import get_record_db
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   original_mime   VARCHAR(64)   NOT NULL DEFAULT '',
   original_bytes  BIGINT        NULL,
   original        BYTEA         NULL,
+  stored_at       TIMESTAMP     NULL,
   PRIMARY KEY (intake_id)
 );
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);"""
@@ -80,6 +82,13 @@ CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);"""
 _COLUMNS = (
     "intake_id", "image_id", "mime_type", "width", "height", "size_bytes",
     "thumbnail", "original_mime", "original_bytes", "original",
+    # When the bytes were kept. Every other table in this schema records when its
+    # row was written and this one did not -- which matters more here than
+    # elsewhere, because this is the only table holding BYTES and
+    # INTAKE_KEEP_ORIGINAL has been switched on and off over the corpus's life. A
+    # row with no original and no date cannot say whether the original was
+    # declined or simply never offered.
+    "stored_at",
 )
 
 _INSERT_SQL = (
@@ -160,6 +169,12 @@ class IntakePhotoStore:
             ("original_mime", "VARCHAR(64) NOT NULL DEFAULT ''"),
             ("original_bytes", "BIGINT NULL"),
             ("original", "BYTEA NULL"),
+            # Added later again. Nullable rather than defaulted to now(), because
+            # a row that predates the column was written at a moment nobody
+            # recorded, and stamping it with the migration's clock would invent a
+            # date -- every old row would claim to have been stored the day
+            # somebody ran the upgrade.
+            ("stored_at", "TIMESTAMP NULL"),
         ):
             try:
                 db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
@@ -210,6 +225,12 @@ class IntakePhotoStore:
                      if keep_original else ""),
                     len(image_bytes) if keep_original else None,
                     image_bytes if keep_original else None,
+                    # Local time as a string, the way every other timestamp this
+                    # service writes is done. Stamped here rather than defaulted
+                    # in the DDL so a replaced row -- the same check run twice --
+                    # carries the moment the bytes it actually holds were stored,
+                    # not the moment the first attempt was.
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
             return True

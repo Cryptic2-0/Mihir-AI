@@ -27,12 +27,12 @@ order, so two sites can be compared:
 
 `app/core/stage_model.py` already records a seven-rung stage on every image, and
 `SLOT_RUNGS` below collapses those seven into these four. There is one wrinkle
-and it is worth the code: `structural_system` decides whether a masonry wall is
-holding the building up or filling in a frame that already stands. In a
-load-bearing house raising the walls IS the structural work; in an RCC frame the
-same wall is an infill panel and the slab is the structural work. That is not a
-scope question -- it does not change how big the building is -- so it is kept
-here as an input to reading the stage, and not as part of the scope.
+and it is worth the code: `structural_system` decides whether casting the roof
+slab is holding the building up or closing it in. In an RCC frame the slab is
+cast with the skeleton and IS the structural work; on a load-bearing house it
+lands on walls that already stand, and what it does is close the building. That
+is not a scope question -- it does not change how big the building is -- so it is
+kept here as an input to reading the stage, and not as part of the scope.
 
 **Renovation and `indeterminate` still get no stage**, which is the refusal
 `stage_model.py` makes and this module inherits: work on a building that already
@@ -254,61 +254,78 @@ WORKS: Dict[str, Dict[str, str]] = {
 }
 
 # The seven recorded rungs collapsed into the four stages. One table per
-# structural system, and the differences between them are the only reason this
-# is a table rather than a dict literal.
+# structural system, and the difference between them is the only reason this is a
+# table rather than a dict literal.
 #
-# Read the frame tables against the masonry one: `walls_masonry` is `structure`
-# under load-bearing masonry and `envelope` under a frame, and `roofing_slab` is
-# `envelope` under masonry and `structure` under a frame. Both swaps say the
-# same thing twice -- in a frame the skeleton carries the building and the walls
-# fill it in; in masonry the walls carry the building and the slab lands on them.
+# **There is exactly one divergence left, and it is the slab.** `slab_cast` is
+# `structure` under an RCC frame and `envelope` under everything else, because in
+# a frame the slab is cast WITH the skeleton and is the load-carrying work, while
+# on a load-bearing house it lands on walls that are already finished and what it
+# does is close the building in. A steel shed's roof is sheeting bolted to
+# rafters, which is closing in as well.
 #
-# The frame table deliberately inverts rungs 3 and 4 of `stage_model.LADDER`.
-# That ladder runs frame < walls < slab, which is the order of works for a
-# load-bearing house and the wrong order for a framed one, where the slab is
-# cast with the frame and the infill walls follow both.
+# That used to be two divergences. `walls_masonry` was the other, and it was the
+# sharper one -- `structure` under masonry, `envelope` under a frame -- but the
+# rung no longer exists: raising load-bearing walls is `structural_frame` on the
+# current ladder, and infill panels between standing frames are not a rung at
+# all. So three of these four tables are now identical, and they are kept apart
+# anyway: they are the surface where a system-specific reading is stated, and
+# collapsing them would mean re-deriving which system diverges the next time one
+# does.
 SLOT_RUNGS: Dict[str, Dict[str, str]] = {
     "load_bearing_masonry": {
         "not_started": "substructure",
         "excavation_foundation": "substructure",
+        "plinth": "substructure",
         # Columns on a load-bearing house are usually lintels, a porch frame or
-        # a corner column rather than a frame. Still the load-carrying work
-        # going up, so the same stage as the walls.
+        # a corner column rather than a frame. Either way this rung is the
+        # load-carrying work going up, which is what `structure` means.
         "structural_frame": "structure",
-        "walls_masonry": "structure",
-        "roofing_slab": "envelope",
-        "plastering_finishing": "finishing",
+        "slab_cast": "envelope",
+        "plaster_finishing": "finishing",
         "complete": "finishing",
     },
     "rcc_frame": {
         "not_started": "substructure",
         "excavation_foundation": "substructure",
+        "plinth": "substructure",
         "structural_frame": "structure",
-        "roofing_slab": "structure",
-        "walls_masonry": "envelope",
-        "plastering_finishing": "finishing",
+        # The one divergence: cast with the frame, so it is the structural work.
+        #
+        # **And so NO rung maps to `envelope` under this system.** That is a real
+        # consequence of the current ladder and not an omission here: closing in
+        # a framed building is the infill masonry between the standing frames,
+        # the ladder has no rung for it -- `structural_frame` is the frame going
+        # up and `plaster_finishing` is a building already closed -- so the work
+        # exists and is not separately observable. A framed site therefore reads
+        # substructure -> structure -> finishing, and `envelope` shows up only in
+        # `remaining_slots`, which is where the forecast needs it. Mapping the
+        # slab to `envelope` to fill the gap would be worse: it would report a
+        # framed building as closed in at the moment its skeleton was finished.
+        "slab_cast": "structure",
+        "plaster_finishing": "finishing",
         "complete": "finishing",
     },
     "steel_frame": {
         "not_started": "substructure",
         "excavation_foundation": "substructure",
+        "plinth": "substructure",
         "structural_frame": "structure",
         # A steel shed's roof is sheeting on the rafters, not a slab being cast.
-        "roofing_slab": "envelope",
-        "walls_masonry": "envelope",
-        "plastering_finishing": "finishing",
+        "slab_cast": "envelope",
+        "plaster_finishing": "finishing",
         "complete": "finishing",
     },
-    # No system read, so no claim about what the walls are doing. This preserves
+    # No system read, so no claim about what the slab is doing. This preserves
     # `stage_model.LADDER`'s own ordering exactly, and it is what every image
     # ingested before these fields existed will use.
     "indeterminate": {
         "not_started": "substructure",
         "excavation_foundation": "substructure",
+        "plinth": "substructure",
         "structural_frame": "structure",
-        "walls_masonry": "envelope",
-        "roofing_slab": "envelope",
-        "plastering_finishing": "finishing",
+        "slab_cast": "envelope",
+        "plaster_finishing": "finishing",
         "complete": "finishing",
     },
 }

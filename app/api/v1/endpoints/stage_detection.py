@@ -1,0 +1,279 @@
+"""Endpoints for per-floor construction stage detection.
+
+These endpoints expose the per-floor construction stage detection pipeline:
+- Running the pipeline over uploads that passed the verdict gate
+- Querying stored floor readings from the dedicated stage database
+- Looking up CRM floor estimates for a dealer
+"""
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query, status
+from starlette.concurrency import run_in_threadpool
+
+from app.core.floor_stage_record import (
+    get_floor_reading_store,
+    get_project_floor_store,
+    stage_db_enabled,
+)
+from app.core.floor_stage_source import reconcile as reconcile_stage_readings
+from app.core.floor_stage_source import run as run_stage_source
+from app.core.project_floors import read_floors
+from app.core.stage_db import StageDatabaseError
+from app.models.schemas import (
+    FloorReadingListResponse,
+    FloorReadingModel,
+    FloorReadingRunResponse,
+    ProjectFloorModel,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.post(
+    "/floor-readings/run",
+    response_model=FloorReadingRunResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Construction stage detection"],
+)
+async def run_stage_detection(
+    limit: int = Query(200, ge=1, le=2000, description="Max candidate uploads to process"),
+    dealer_id: Optional[str] = Query(None, description="Limit run to one dealer's uploads"),
+    since: Optional[str] = Query(None, description="ISO timestamp: only process comparisons after this"),
+    store: bool = Query(True, description="Save readings to the stage database (false for dry run)"),
+):
+    """Run stage detection over uploads that passed the verdict gate.
+
+    Only uploads with a verdict of 'no_evidence' or 'indeterminate' fraud are
+    admitted. Resolves the headline construction stage using the topmost floor
+    with work outstanding against the CRM floor estimate from recomend_project_tbl.
+    """
+    try:
+        report = await run_in_threadpool(
+            run_stage_source,
+            limit=limit,
+            dealer_id=dealer_id,
+            since=since,
+            store=store,
+        )
+        return FloorReadingRunResponse(
+            candidates=report.candidates,
+            read=report.read,
+            written=report.written,
+            dropped=dict(report.dropped),
+            readings=[FloorReadingModel(**row) for row in report.readings],
+            message=report.message,
+        )
+    except Exception as exc:
+        logger.exception("Stage detection run failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Stage detection run failed: {exc}",
+        ) from exc
+
+
+@router.get(
+    "/floor-readings",
+    response_model=FloorReadingListResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Construction stage detection"],
+)
+async def list_floor_readings(
+    dealer_id: Optional[str] = Query(None, description="Filter by dealer ID"),
+    stage: Optional[str] = Query(None, description="Filter by headline stage"),
+    image_id: Optional[str] = Query(
+        None,
+        description="Narrow to ONE photograph. What a screen following a single upload "
+                    "through the pipeline asks with -- without it the only way to get that "
+                    "upload's reading is to page the table, and taking the newest row "
+                    "instead shows a reading of somebody else's photograph.",
+    ),
+    source_url: Optional[str] = Query(
+        None,
+        description="Narrow to the reading made from ONE link. Use this rather than "
+                    "`image_id` when following an upload you filed: the caller has the link, "
+                    "and the verdict row's `left_image_id` is empty on every row measured, so "
+                    "there is nothing to chain through to the corpus id.",
+    ),
+    limit: int = Query(50, ge=1, le=500, description="Page size"),
+    offset: int = Query(0, ge=0, description="Page offset"),
+):
+    """List stored floor readings from the stage database."""
+    if not stage_db_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stage database is not configured. Set STAGE_DB_HOST to enable storage.",
+        )
+
+    try:
+        store = get_floor_reading_store()
+        total = await run_in_threadpool(
+            store.count, dealer_id=dealer_id, headline_stage=stage, image_id=image_id, source_url=source_url
+        )
+        # **Every photograph that passes the verdict gate is on this screen,
+        # always -- and that is enforced here rather than hoped for.**
+        #
+        # This used to fire on `total == 0`, so it ran once on a fresh install and
+        # never again: every upload filed afterwards had no reading for ever
+        # (measured -- readings existed for decoys up to 900000020 and none for
+        # 900000021-23, so the Workflow screen could never reach its fourth step).
+        # Widening it to "any empty result" fixed the scoped lookup and still left
+        # the unfiltered list alone, which is the one this screen actually asks.
+        #
+        # `reconcile` is the rule itself: it reads which photographs pass the gate,
+        # which have readings, and closes the difference. An upload that was never
+        # flagged, and one that was flagged and then ticked by a reviewer, both
+        # pass -- so both are here, whatever wrote the comparison and whether or
+        # not anyone has pressed Run.
+        #
+        # Safe to run on a read, which is unusual and worth stating: the stage read
+        # is arithmetic over answers already bought -- no model call, no spend --
+        # and it upserts by `image_id`, so repeating it rewrites rather than
+        # duplicates. Measured: 0.4s once the corpus is settled, because photographs
+        # that cannot produce a reading are remembered instead of re-read on every
+        # load. It ADDS and never removes; taking a reading away belongs to
+        # `refresh_for_image`, which a reviewer's press calls with one id.
+        settled = {}
+        try:
+            settled = await run_in_threadpool(reconcile_stage_readings)
+            if settled.get("written"):
+                total = await run_in_threadpool(
+                    store.count,
+                    dealer_id=dealer_id,
+                    headline_stage=stage,
+                    image_id=image_id,
+                    source_url=source_url,
+                )
+        except Exception as auto_exc:
+            logger.warning("Stage readings could not be reconciled: %s", auto_exc)
+
+        items = await run_in_threadpool(
+            store.list,
+            limit=limit,
+            offset=offset,
+            dealer_id=dealer_id,
+            # The store's parameter is `headline_stage`; this route's query
+            # parameter is `stage`. Passing the route's name straight through
+            # raised TypeError on every call.
+            headline_stage=stage,
+            image_id=image_id,
+            source_url=source_url,
+        )
+        # What the reconciliation found, reported rather than swallowed. A
+        # photograph that passes the gate and yields no reading is an explained
+        # absence, and a screen that cannot see the count has no way to explain
+        # it. Missing when the reconcile itself failed -- None says "not known",
+        # which is not the same as zero.
+        unread = settled.get("missing")
+        return FloorReadingListResponse(
+            total=total,
+            items=[FloorReadingModel(**row) for row in items],
+            limit=limit,
+            offset=offset,
+            passed_gate=settled.get("passed"),
+            unread=unread,
+            unread_note=str(settled.get("message") or "") if unread else "",
+        )
+    except StageDatabaseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Stage database error: {exc}",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Listing floor readings failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Listing floor readings failed: {exc}",
+        ) from exc
+
+
+@router.get(
+    "/floor-readings/{image_id}",
+    response_model=FloorReadingModel,
+    status_code=status.HTTP_200_OK,
+    tags=["Construction stage detection"],
+)
+async def get_floor_reading(image_id: str):
+    """Retrieve a single image's floor reading from the stage database."""
+    if not stage_db_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stage database is not configured. Set STAGE_DB_HOST to enable storage.",
+        )
+
+    try:
+        store = get_floor_reading_store()
+        reading = await run_in_threadpool(store.get, image_id)
+        if not reading:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No floor reading found for image {image_id}",
+            )
+        return FloorReadingModel(**reading)
+    except HTTPException:
+        raise
+    except StageDatabaseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Stage database error: {exc}",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Reading floor reading for %s failed: %s", image_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Could not retrieve floor reading: {exc}",
+        ) from exc
+
+
+@router.get(
+    "/dealers/{dealer_id}/floors",
+    response_model=ProjectFloorModel,
+    status_code=status.HTTP_200_OK,
+    tags=["Construction stage detection"],
+)
+async def get_dealer_floors(dealer_id: str):
+    """Retrieve the CRM floor estimate for a dealer.
+
+    Reads from the cached project_floors table in the stage database if present;
+    falls back to reading live from the CRM MySQL if not yet cached.
+    """
+    if stage_db_enabled():
+        try:
+            store = get_project_floor_store()
+            cached = await run_in_threadpool(store.get, dealer_id)
+            if cached:
+                return ProjectFloorModel(**cached)
+        except Exception as exc:
+            logger.warning("Cached project floor lookup failed for %s: %s", dealer_id, exc)
+
+    # Live CRM read
+    try:
+        estimates = await run_in_threadpool(read_floors, [dealer_id])
+        estimate = estimates.get(dealer_id)
+        if not estimate:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No project floor estimate found for dealer {dealer_id}",
+            )
+        return ProjectFloorModel(
+            dealer_id=dealer_id,
+            project_id=estimate.project_id,
+            project_date=estimate.project_date,
+            total_floor_raw=estimate.total_floor_raw,
+            floors_estimated=estimate.floors_estimated,
+            noof_floor=estimate.noof_floor,
+            pro_current_status=estimate.pro_current_status,
+            project_count=estimate.project_count,
+            account_type_id=estimate.account_type_id,
+            message=estimate.message,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("CRM floor estimate lookup failed for %s: %s", dealer_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Could not read CRM floor estimate: {exc}",
+        ) from exc

@@ -105,11 +105,19 @@ def test_stages_lists_the_ladder_and_admits_the_model_is_unconfigured(client):
     """The route a caller should read first, and the refusal it reports."""
     body = client.get("/api/v1/progress/stages").json()
     assert [row["stage"] for row in body["stages"]] == [
-        "not_started", "excavation_foundation", "structural_frame", "walls_masonry",
-        "roofing_slab", "plastering_finishing", "complete",
+        "not_started", "excavation_foundation", "plinth", "structural_frame",
+        "slab_cast", "plaster_finishing", "complete",
     ]
     assert body["stage_count"] == 7
+    # The ANSWERABLE half only. A caller builds its stage filter off this list,
+    # so a value the model can no longer give must not appear in it.
     assert body["off_ladder"] == ["renovation", "indeterminate"]
+    # ...and the retired rungs are served apart, for filtering HISTORY. They are
+    # deliberately not aliased forward to `slab_cast`: the rename cannot recover
+    # the roof/floor distinction, because `roof_slab` never held it.
+    assert body["legacy_stages"] == ["roof_slab"]
+    assert not set(body["legacy_stages"]) & set(body["off_ladder"])
+    assert "roof_slab" not in [row["stage"] for row in body["stages"]]
     assert body["completion_configured"] is False
     assert body["completion_basis"] == "unconfigured"
     assert all(row["completion_pct"] is None for row in body["stages"])
@@ -174,7 +182,9 @@ def test_dealer_progress_answers_with_a_stage_and_a_timeline(client, monkeypatch
 
     reading = site["reading"]
     assert reading["stage"] == "structural_frame"
-    assert reading["stage_index"] == 2
+    # 3, not 2: `plinth` sits between the foundation and the frame on the current
+    # ladder. See app/core/stage_model.LADDER.
+    assert reading["stage_index"] == 3
     assert reading["stage_count"] == 7
     assert reading["images_counted"] == 3
     assert reading["completion_pct"] is None
@@ -204,7 +214,7 @@ def test_a_rejected_selfie_is_reported_as_the_reason_not_hidden(client, monkeypa
         monkeypatch,
         visits=[visit("u1", selfie_status=2)],
         ids={"u1": "i1"},
-        records={"i1": scene_row("roofing_slab")},
+        records={"i1": scene_row("slab_cast")},
     )
     reading = client.get(
         "/api/v1/progress/dealer", params={"dealer_id": "233150871"}
@@ -220,7 +230,7 @@ def test_the_radius_and_the_half_life_are_request_parameters(client, monkeypatch
         monkeypatch,
         visits=[visit("u1"), visit("u2", lat=far_lat)],
         ids={"u1": "i1", "u2": "i2"},
-        records={"i1": scene_row(), "i2": scene_row("walls_masonry")},
+        records={"i1": scene_row(), "i2": scene_row("slab_cast")},
     )
     wide = client.get(
         "/api/v1/progress/dealer",
@@ -338,7 +348,7 @@ def _put(store, image_id, stage, created="2026-08-01 09:00:00"):
 def test_summary_reports_the_mix_and_which_denominator_it_used(client, scene_records):
     _put(scene_records, "i1", "structural_frame")
     _put(scene_records, "i2", "structural_frame")
-    _put(scene_records, "i3", "walls_masonry")
+    _put(scene_records, "i3", "slab_cast")
     _put(scene_records, "i4", None)
 
     body = client.get("/api/v1/progress/summary").json()
@@ -357,7 +367,7 @@ def test_summary_never_touches_the_visit_database(client, scene_records, monkeyp
         "app.api.v1.endpoints.progress.get_visit_db",
         lambda: (_ for _ in ()).throw(AssertionError("the summary must not read MySQL")),
     )
-    _put(scene_records, "i1", "walls_masonry")
+    _put(scene_records, "i1", "slab_cast")
     assert client.get("/api/v1/progress/summary").status_code == 200
 
 

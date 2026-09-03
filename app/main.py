@@ -122,6 +122,20 @@ async def lifespan(app: FastAPI):
             "scripts/postgres_init.sql and point RECORD_DB_HOST at it."
         )
 
+    if settings.stage_db_host:
+        logger.info(
+            "Stage database: %s@%s:%s/%s (floor estimate: %s)",
+            settings.stage_db_user,
+            settings.stage_db_host,
+            settings.stage_db_port,
+            settings.stage_db_name,
+            settings.floor_estimate_column,
+        )
+    else:
+        logger.info(
+            "Stage database: STAGE_DB_HOST is not set (stage readings are computed and not stored)"
+        )
+
     if settings.seed_sample_image:
         # Imported here so the module graph stays importable without credentials.
         from app.core.seed import seed_sample_image
@@ -272,6 +286,21 @@ def create_app() -> FastAPI:
                 databases["visit"] = {"state": "up"}
             except Exception as exc:  # noqa: BLE001
                 databases["visit"] = {"state": "down", "detail": str(exc)[:300]}
+
+        # Stage database: per-floor construction stage detection storage
+        if not settings.stage_db_host:
+            databases["stage"] = {
+                "state": "not_configured",
+                "detail": "STAGE_DB_HOST is not set, so floor readings use record DB fallback or on-the-fly execution.",
+            }
+        else:
+            try:
+                from app.core.stage_db import get_stage_db
+
+                await run_in_threadpool(get_stage_db().scalar, "SELECT 1")
+                databases["stage"] = {"state": "up"}
+            except Exception as exc:  # noqa: BLE001
+                databases["stage"] = {"state": "down", "detail": str(exc)[:300]}
 
         status["databases"] = databases
         # `degraded`, not `unhealthy`: with a database down the service still

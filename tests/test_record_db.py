@@ -23,6 +23,14 @@ from app.core.comparison_record import COMPARISON_COLUMNS
 from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
 from app.core.comparison_record import TABLE as COMPARISON_TABLE
 from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
+from app.core.ingest_queue import CREATE_TABLE_SQL as QUEUE_DDL
+from app.core.ingest_queue import QUEUE_COLUMNS
+from app.core.ingest_queue import TABLE as QUEUE_TABLE
+from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
+from app.core.intake_challenge import CREATE_TABLE_SQL as CHALLENGE_DDL
+from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
+from app.core.intake_photo import CREATE_TABLE_SQL as PHOTO_DDL
+from app.core.intake_photo import TABLE as PHOTO_TABLE
 from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL
 from app.core.intake_record import INTAKE_COLUMNS
 from app.core.intake_record import TABLE as INTAKE_TABLE
@@ -32,8 +40,14 @@ from app.core.match_record import MATCH_COLUMNS
 from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.match_record import _INSERT_SQL as MATCH_INSERT
 from app.core.match_record import MatchRecordStore
+from app.core.pipeline_record import CREATE_TABLE_SQL as PIPELINE_DDL
+from app.core.pipeline_record import TABLE as PIPELINE_TABLE
 from app.core.record_db import RecordDatabase, RecordDatabaseError, record_db_enabled
+from app.core.review_record import CREATE_TABLE_SQL as REVIEW_DDL
+from app.core.review_record import TABLE as REVIEW_TABLE
 from app.core.scene_record import CREATE_TABLE_SQL as SCENE_DDL
+from app.core.workflow_record import CREATE_TABLE_SQL as WORKFLOW_DDL
+from app.core.workflow_record import TABLE as WORKFLOW_TABLE
 from app.core.scene_record import SCENE_COLUMNS
 from app.core.scene_record import TABLE as SCENE_TABLE
 from app.core.scene_record import _INSERT_SQL as SCENE_INSERT
@@ -99,9 +113,30 @@ def migration_sql():
         (VECTOR_TABLE, VECTOR_DDL),
         (COMPARISON_TABLE, COMPARISON_DDL),
         (INTAKE_TABLE, INTAKE_DDL),
+        (CHALLENGE_TABLE, CHALLENGE_DDL),
+        # Registered late, and its absence was a real bug rather than an
+        # oversight of coverage: the migration created `image_intake_thumbs`
+        # -- a table nothing has read since `intake_thumb.py` became
+        # `intake_photo.py` -- while the application created and used
+        # `image_intake_photos`. A fresh admin install got both, and one was
+        # dead. This entry is what stops that happening twice.
+        (PHOTO_TABLE, PHOTO_DDL),
+        (QUEUE_TABLE, QUEUE_DDL),
+        # Gate 4's queue and the cursor over the whole pipeline. Registered here
+        # the day they were written rather than the day they first drifted: both
+        # are created by `ensure_table` on first access from the application AND
+        # by the admin running `scripts/postgres_init.sql`, and nothing but this
+        # test keeps the two copies equal. `image_pipeline` is the worse of the
+        # two to get wrong, because it is the one table the application UPDATEs
+        # -- a column present in one copy and absent in the other is a write that
+        # fails at 3am, and this row is a cursor nobody would notice had stopped
+        # moving.
+        (REVIEW_TABLE, REVIEW_DDL),
+        (PIPELINE_TABLE, PIPELINE_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE],
+         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
+         PIPELINE_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)
@@ -122,9 +157,29 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         (VECTOR_TABLE, VECTOR_DDL),
         (COMPARISON_TABLE, COMPARISON_DDL),
         (INTAKE_TABLE, INTAKE_DDL),
+        (WORKFLOW_TABLE, WORKFLOW_DDL),
+        (CHALLENGE_TABLE, CHALLENGE_DDL),
+        # Registered late, and its absence was a real bug rather than an
+        # oversight of coverage: the migration created `image_intake_thumbs`
+        # -- a table nothing has read since `intake_thumb.py` became
+        # `intake_photo.py` -- while the application created and used
+        # `image_intake_photos`. A fresh admin install got both, and one was
+        # dead. This entry is what stops that happening twice.
+        (PHOTO_TABLE, PHOTO_DDL),
+        (QUEUE_TABLE, QUEUE_DDL),
+        # Three indexes each, and each set is the three ways its table is read:
+        # for `image_reviews` the open queue in its wait order, the log
+        # newest-first, and the join back from a verdict screen; for
+        # `image_pipeline` the funnel and the stuck filter, the dealer, and the
+        # plain log order. An index declared in one copy and not the other is a
+        # sequential scan nobody has noticed yet, on the two tables every new
+        # screen reads on every page load.
+        (REVIEW_TABLE, REVIEW_DDL),
+        (PIPELINE_TABLE, PIPELINE_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE],
+         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE,
+         REVIEW_TABLE, PIPELINE_TABLE],
 )
 def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""
@@ -200,6 +255,41 @@ def test_the_intake_insert_binds_one_placeholder_per_column():
     assert INTAKE_INSERT.count("%s") == len(INTAKE_COLUMNS)
     assert "ON CONFLICT (intake_id) DO NOTHING" in INTAKE_INSERT
     assert "EXCLUDED." not in INTAKE_INSERT
+
+
+def test_the_queue_insert_binds_one_placeholder_per_column():
+    """Its own test, because the queue's conflict clause is a state machine.
+
+    Every other log here upserts with a flat `column = EXCLUDED.column`, so the
+    generic test above counts those and is done. `image_ingest_queue` cannot:
+    its `PRIMARY KEY (image_id)` means one row per photograph for ever, so the
+    upsert is the only door back into the line and its `SET` has to decline as
+    often as it writes. What is asserted is therefore the arity -- a column added
+    to `QUEUE_COLUMNS` without a placeholder is the same silent off-by-one this
+    file exists to catch -- and then the three decisions the statement makes
+    inside the database rather than in Python, each of which is a photograph
+    lost or paid for twice if it is wrong:
+
+      * every column but the key is refreshed, so a column added to the table and
+        forgotten in the `SET` would be written once on the insert and then never
+        again by any resubmission;
+      * `image_id` is never assigned, because a row keyed on a different hash is
+        a different photograph and not an update to this one;
+      * the `WHERE` admits only `waiting` and `error`. That single clause is what
+        stops a resubmission resetting a row a worker is mid-embed on, and what
+        stops a photograph already in the corpus being re-bought at $0.002828.
+        Read-then-decide-then-write in Python loses exactly that race and loses
+        it in the expensive direction, so the guard has to be in the statement.
+    """
+    assert QUEUE_INSERT.count("%s") == len(QUEUE_COLUMNS)
+    assert f"ON CONFLICT ({QUEUE_COLUMNS[0]}) DO UPDATE SET" in QUEUE_INSERT
+    for column in QUEUE_COLUMNS[1:]:
+        assert f"{column} = " in QUEUE_INSERT, f"a resubmission never refreshes {column}"
+    assert f"{QUEUE_COLUMNS[0]} = EXCLUDED." not in QUEUE_INSERT
+    assert f"WHERE {QUEUE_TABLE}.state IN ('waiting', 'error')" in QUEUE_INSERT
+    # The row is read back out of the same statement, so the caller is told what
+    # the database decided rather than what it asked for.
+    assert QUEUE_INSERT.rstrip().endswith("RETURNING *")
 
 
 def test_the_intake_table_carries_every_field_the_questionnaire_asks():

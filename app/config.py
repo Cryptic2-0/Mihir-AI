@@ -287,6 +287,291 @@ class Settings(BaseSettings):
     # of bad photography, so the image goes on to ingest as it did before.
     intake_gate_ingest: bool = True
 
+    # --- The two-phase ingest ---------------------------------------------------
+    # `POST /main/ingest` used to do the whole of the work inside the request: the
+    # intake check, then an `embedContent`, then the fifty-eight-field probe, and
+    # only then an answer. That is $0.002828 and, on the Odia and Bengali signage
+    # this corpus is full of, 20 to 60 seconds a photograph -- measured, and it is
+    # the probe's truncation retry that makes the tail so long. The caller waiting
+    # on the other end of it is a field executive holding a phone at a site, and
+    # the only thing they need back is whether the photograph was any good.
+    #
+    # So the request now stops at the door. The check runs, the verdict and the
+    # bytes are recorded, the answer goes out, and the embed and the probe happen
+    # afterwards off `image_ingest_queue`. What the caller waits for falls from an
+    # embed plus a probe to one small model call -- $0.000776, and one round trip
+    # rather than three.
+    #
+    # **Deferral is the ROUTE's decision and never the service's.**
+    # `EmbeddingService.ingest_image` still ingests in full, in line, and still
+    # answers `success` | `error` | `refused`; the fourth outcome, `queued`, is
+    # minted by the route that chose to defer. That division is load-bearing and
+    # not tidiness: the auto watcher and the area fill-in call `ingest_image` and
+    # then COMPARE immediately afterwards, so they need the vector present when
+    # the call returns. A service that deferred on its own judgement would hand
+    # them an empty circle, and an empty circle does not read as a deferral -- it
+    # reads as a clean photograph with no neighbours, which is the answer this
+    # whole service exists not to give wrongly.
+    #
+    # Off, `/main/ingest` behaves exactly as it did: one request, everything in it.
+    ingest_defer: bool = True
+    # Whether the second phase exists at all -- the `image_ingest_queue` table and
+    # the one worker that drains it. Two switches rather than one because they
+    # fail in different directions: this one says there is somewhere to put a
+    # photograph, and INGEST_DEFER says the front door uses it. With this off a
+    # deferred ingest would be a photograph accepted and then dropped, so the
+    # route must ingest in line whatever INGEST_DEFER says.
+    #
+    # The worker is started and stopped WITH THE AUTO WATCHER, deliberately: both
+    # are background loops over the same rate-limited Gemini account, and two
+    # independent start switches is two ways to have half a pipeline running while
+    # a screen says it is on.
+    ingest_queue_enabled: bool = True
+    # Seconds the worker sleeps when it finds nothing to claim. `claim_next` is one
+    # indexed `UPDATE ... RETURNING` off `(state, queued_at)`, so this can be short
+    # without loading the record database -- the same reasoning as
+    # AUTO_WATCHER_POLL_INTERVAL_S, and shorter than it because what is being
+    # waited for here is a photograph somebody has this second finished uploading.
+    ingest_queue_poll_interval_s: float = 2.0
+    # How many rows one tick claims. ONE, and it is the same rule as everywhere
+    # else in this codebase rather than a knob to turn up: runs are sequential, one
+    # image at a time. Several at once was tried and did not make a run faster --
+    # there is a single rate-limited Gemini account behind all of it, so lanes do
+    # not multiply throughput, they move the queue out of the table and into the
+    # API and turn a wait into a 429. The concurrency machinery here was deleted,
+    # not pinned to 1. This number exists so a tick can be made to work through a
+    # small backlog without a restart; it is not a lane pool and must not become
+    # one.
+    ingest_queue_batch: int = 1
+    # How many times a row may be claimed before it is left alone at `error`. A
+    # queued ingest fails for two quite different reasons and the count is what
+    # separates them: S3 refusing a link for a moment, which the next attempt
+    # fixes, and bytes that will never decode, which no number of attempts will.
+    # Three is enough for the first and small enough that the second stops
+    # spending an embed on every poll for ever. The row stays in the table with
+    # its `message` rather than being deleted -- a photograph the queue could not
+    # ingest is exactly the thing somebody has to be able to find.
+    ingest_queue_max_attempts: int = 3
+    # Seconds after which a row still marked `running` may be claimed again. There
+    # is one worker and it dies with the process, so a `running` row older than
+    # this is not a race with another drainer -- there is no other drainer. It is a
+    # restart, or Docker Desktop stopped mid-probe, which this service is already
+    # known to take about 40 seconds to notice.
+    #
+    # 900 is fifteen minutes: comfortably past the 20-60 seconds one image takes at
+    # its worst plus a truncation retry, so a slow photograph is never taken off a
+    # worker that is still working on it, and short enough that a crash does not
+    # strand a row until somebody notices it by hand.
+    ingest_queue_stale_after_s: float = 900.0
+    # **Pay for the front door once per photograph, ever.**
+    #
+    # `image_id` is a hash of the bytes, so the same photograph filed under a
+    # second link resolves to the same id -- which in this corpus is not an edge
+    # case, it is the thing the service exists to find. On, a second arrival is
+    # answered out of the `image_intake` row the first one wrote: the verdict is
+    # rebuilt, `stage` comes back as `reused` rather than `model` so no cost report
+    # counts a call that never went out, and the usage is a genuine zero. The
+    # $0.000776 is the small half of what that saves; the large half is that the
+    # second arrival now waits on nothing at all.
+    #
+    # **The verdict is rebuilt, never recomputed.** Nothing re-derives it from the
+    # stored answers. Three of the five refusal rules are policy with a setting
+    # behind them, so re-deriving would mean a photograph refused last month comes
+    # back accepted today because somebody turned INTAKE_REQUIRE_WHOLE_BUILDING
+    # off -- silently, with no row anywhere recording that it had happened.
+    #
+    # An ERRORED row is never reused. `image_intake` is append-only and nothing
+    # supersedes a row, so reusing one would freeze a transient 503 into a
+    # permanent non-verdict for that photograph for good. A check that failed is
+    # paid for again, which is the cheaper of the two mistakes available here.
+    intake_reuse_checks: bool = True
+    # How old a stored verdict may be and still be reused, in days. 0 means never
+    # expire, and 0 is the default because a verdict is a statement about a
+    # photograph, and photographs do not change. What changes is the questionnaire
+    # and the policy switches -- and a day count is the wrong instrument for that:
+    # a re-fit replays `image_intake` and rewrites what it concludes, it does not
+    # wait for rows to age out. Set this above zero only where a deployment would
+    # rather re-pay $0.000776 than answer from a build of the questionnaire it no
+    # longer trusts.
+    intake_reuse_max_age_days: int = 0
+    # **A field executive's objection now releases the photograph.** This reverses
+    # the policy `image_intake_challenges` shipped with, which was that a challenge
+    # records the objection beside the verdict and changes nothing about it.
+    #
+    # What has not changed, and will not: the verdict in `image_intake` is never
+    # overwritten. The refusal is the evidence a re-fit reads, and a log that
+    # recorded what people wanted rather than what happened would be worth nothing
+    # to fit against. The release is a separate pair of columns -- `released` and
+    # `released_at` -- and the row that said `reupload` still says `reupload`.
+    #
+    # What has changed is that the photograph goes into `image_ingest_queue` with
+    # `released_by='challenge'` and is ingested from there with the gate SKIPPED:
+    # asking the door a second time would refuse the very image the person just
+    # won the argument about, and then mark the queue row done with nothing
+    # embedded. It costs a full $0.002828, spent because somebody who was standing
+    # at the site says the machine is wrong, which is the best evidence anything
+    # has at that point. Off, a challenge is what it used to be -- a queue of the
+    # cases the rules can be corrected against, and nothing more.
+    #
+    # A refused UPLOAD can only be released while INTAKE_KEEP_ORIGINAL is on: the
+    # bytes in `image_intake_photos` are the only copy of it that exists, because a
+    # refusal by design leaves nothing behind. A release with neither a link nor an
+    # original fails and says so, rather than queueing a row nothing can ever
+    # drain.
+    intake_challenge_releases: bool = True
+
+    # --- The reorder: describe first, then rule -------------------------------
+    # **The reorder.** On, an ingest runs the free local look at the bytes, then
+    # the `embedContent` and the fifty-eight-field probe, and only THEN asks the
+    # intake gate whether the photograph is acceptable -- so a refused photograph
+    # arrives at the door already described. Off is the order the gate shipped in:
+    # the door first, and nothing embedded behind a refusal.
+    #
+    # The trade is a real one in both directions and it should be read honestly
+    # rather than argued for. A refused photograph now costs the full $0.002828
+    # instead of the $0.000776 it used to, because the embed and the probe have
+    # already been paid for by the time the refusal happens. What is bought with
+    # that difference is two things:
+    #
+    #   * A challenge becomes a FLAG FLIP rather than a re-ingest. Under the old
+    #     order a released refusal went back into `image_ingest_queue`, the bytes
+    #     were fetched again -- or, for an upload, recovered out of
+    #     `image_intake_photos`, which is the only copy of it that exists -- and
+    #     the $0.002828 was spent then. Under this one the vector and the
+    #     questionnaire are already there, so releasing costs nothing but a row.
+    #     It is the same money; it is spent earlier, and on every refusal rather
+    #     than later and only on the disputed ones.
+    #   * Every refusal now carries a COMPLETE QUESTIONNAIRE. That is the evidence
+    #     a rule re-fit reads, and its absence is the reason the re-fit has never
+    #     been possible: only accepted photographs were ever probed, so the 495
+    #     refusals in the corpus have no answers behind them at all. See
+    #     INTAKE_VERDICT_FROM_SCENE below, which is blocked on exactly that.
+    #
+    # On a corpus refusing about half, the two roughly cancel. The live log
+    # refuses 56.6% of 875 checks, so a little over half of everything arriving
+    # now has $0.002828 spent on it that the old order would not have spent, and
+    # a little under half of it stops paying the $0.000776 door charge a second
+    # time when it is released and re-ingested. Neither figure is a saving worth
+    # switching for; the questionnaire behind the refusals is.
+    #
+    # **THE BUG THIS INTRODUCES, WHICH IS NOT OPTIONAL TO HANDLE.** With the probe
+    # in front of the gate, a REFUSED photograph now has a vector.
+    # `EmbeddingService._already_held` asks the vector store what it holds and
+    # treats a hit as "this image is already past the door" -- which was a sound
+    # inference only while nothing but an accepted image was ever embedded. Left
+    # alone, re-POSTing a refused link a second time finds the vector, skips the
+    # gate entirely and answers success: the refusal is laundered into an accept,
+    # silently, and the challenge mechanism is bypassed by anybody who submits
+    # twice. Presence in the vector store is therefore NO LONGER the gate bypass;
+    # the pipeline state is. A photograph sitting at `held` must come back refused
+    # from the STORED verdict, spending nothing; one that was `released`, or that
+    # a reviewer cleared, goes through. That is what PIPELINE_STATE_ENABLED below
+    # is for, and it is why this switch and that one are not independent in
+    # practice even though they are two settings.
+    ingest_probe_before_gate: bool = True
+    # Whether the intake verdict is DERIVED from the fifty-eight-field
+    # questionnaire the probe has now already answered, instead of bought as a
+    # second model call of its own. With the reorder above on, those answers are
+    # sitting there by the time the door is asked, so deriving the verdict from
+    # them would take the $0.000776 back off every photograph -- which is the
+    # whole reason anybody would want this.
+    #
+    # FALSE, and it stays false until somebody re-measures.
+    # `scripts/measure_intake_from_scenes.py` was run over the 423 photographs
+    # that hold both an intake verdict and a questionnaire. With the policy
+    # difference removed -- so the derived rules and the recorded call were being
+    # asked the same question -- a derived verdict agrees with the call on 86.5%
+    # of them, and would INVENT 57 refusals the call did not make. Fifty-seven
+    # photographs sent back to a field executive who would not have been sent
+    # back is not a rounding error on 423; it is the flow this service is judged
+    # on.
+    #
+    # Worse, and this is the part more data does not fix: the sample is biased
+    # beyond repair. Only ACCEPTED photographs ever got a questionnaire, so the
+    # 495 refusals in the corpus have nothing to derive from -- the 86.5% is
+    # agreement measured only where the door had already said yes, and the
+    # direction the derivation gets wrong is precisely the one there is no sample
+    # of. And two of the six fields the rules read -- `work_framing` and
+    # `building_framing` -- have no counterpart in the questionnaire at all, so
+    # two of the six inputs would have to be guessed rather than read.
+    #
+    # So the switch exists, because the reorder is what makes the measurement
+    # possible for the first time: refusals now carry answers, and in a few
+    # thousand checks' time there will be a corpus to re-fit against. Turn it on
+    # when somebody has probed the refused originals and re-measured, and not
+    # before.
+    intake_verdict_from_scene: bool = False
+
+    # --- Head office review -------------------------------------------------
+    # **Whether a finding opens a queue rather than just being a finding.** On, a
+    # fraud-flagged comparison and a photograph that came through on a challenge
+    # both open a row in `image_reviews`, and a person has to say yes or no
+    # before the photograph may go on to a stage reading. Off, both behave as
+    # they did before this pass: a fraud finding is a flag on a comparison that
+    # somebody may or may not ever look at, and a challenged photograph goes
+    # straight through on the field executive's word alone.
+    #
+    # It is a new table and not `image_approvals`, and the reason is structural
+    # rather than tidiness. `image_approvals` is keyed on `comparison_id`, and a
+    # photograph that reaches head office BECAUSE IT WAS CHALLENGED may have no
+    # comparison at all -- a dealer with no neighbours in the corpus produces no
+    # pair, and so no id to approve. Keying the queue on `image_id` is the fix,
+    # because the photograph is the one identity every stage of this pipeline
+    # shares. `image_approvals` keeps existing and keeps its meaning: one
+    # reviewer's tick or cross on one PAIR. See app/core/review_record.py.
+    review_queue_enabled: bool = True
+    # Whether a photograph that came through on a challenge needs a person before
+    # it may have a stage reading, EVEN IF the fraud check found nothing in it.
+    #
+    # Asked for explicitly, and the reasoning is worth writing down: a field
+    # executive cannot release their own photograph all the way to a permanent
+    # reading unreviewed. A challenge is the one place in this service where the
+    # party being checked overrules the check, and it is deliberately cheap to
+    # file -- a sentence and a button, with no authentication behind either.
+    # Letting that sentence carry a photograph past a clean fraud check and into
+    # `floor_readings`, which is what the schedule forecast reads from, would
+    # make the gate optional for anybody willing to type. So a `released`
+    # photograph is bound for head office whatever gate 3 concluded, and a clean
+    # fraud check on it is evidence FOR the reviewer rather than a substitute for
+    # them.
+    #
+    # Off, a released photograph is treated like any other once the fraud check
+    # has cleared it, and only a fraud finding opens a review.
+    review_required_for_challenge: bool = True
+
+    # --- The pipeline state -------------------------------------------------
+    # Whether `image_pipeline` is written: one row per photograph saying which of
+    # the gates it has reached, and when it got there.
+    #
+    # It is DERIVED and it is also LOAD-BEARING, which is an uncomfortable pair
+    # and worth being explicit about. Derived, because every state it records
+    # could in principle be recovered by joining `image_intake`,
+    # `image_intake_challenges`, `image_ingest_queue`, `image_comparisons`,
+    # `image_reviews` and `floor_readings` -- and app/core/workflow_build.py
+    # exists because doing exactly that join in a browser kept stitching rows
+    # from four different photographs into one plausible-looking run.
+    # Load-bearing, because with INGEST_PROBE_BEFORE_GATE on it is the only thing
+    # standing between a refused photograph and the laundering described above:
+    # the vector store can no longer answer "is this past the door", and this
+    # table is what answers it instead.
+    #
+    # So off is not a neutral setting. With this off and the reorder on, a
+    # re-POST of a refused link has nothing to consult and the old behaviour --
+    # vector present, therefore accepted -- comes back. An install that wants no
+    # state table should turn INGEST_PROBE_BEFORE_GATE off with it; the two are
+    # read together for that reason. Blank RECORD_DB_HOST has the same effect and
+    # cannot be helped: with no record database there is nowhere to keep a state,
+    # every write here is a warning and a shrug like every other log write in
+    # this service, and the honest conclusion is that such an install must not
+    # run the reorder.
+    #
+    # The state vocabulary itself is defined once, in app/core/pipeline_record.py,
+    # as module constants plus a STATES tuple in pipeline order, and every other
+    # module and both screens import them from there rather than spelling the
+    # strings again. A state name typed twice is a funnel that silently loses a
+    # column, and a funnel that does not add up is worse than no funnel.
+    pipeline_state_enabled: bool = True
+
     # --- The record database ------------------------------------------------
     # Where the URL log, the match log and the scene log live. This is
     # `uzi_image_analysis` on PostgreSQL, a database this service OWNS and
@@ -337,6 +622,42 @@ class Settings(BaseSettings):
     # connections are pinged and silently reconnected, so the server's
     # wait_timeout cannot hand a caller a dead socket.
     record_db_pool_size: int = 5
+
+    # --- The stage-detection database ---------------------------------------
+    # Where the per-floor stage readings live. A database of its own, not a
+    # table in the record database: stage detection is a different kind of
+    # output — a timeline of a building rather than a check of a photograph —
+    # and mixing it into the record database's retention policy, backup window
+    # and disk budget is how a second workload ends up sized into the first.
+    #
+    # **Credentials fall back to the record database's.** An install that
+    # already has RECORD_DB_HOST / RECORD_DB_USER / RECORD_DB_PASSWORD set and
+    # only wants a second database on the same server sets STAGE_DB_NAME alone.
+    # That is the common case — a second Postgres database on the same host —
+    # and it should not require five new environment variables to express.
+    #
+    # **Blank STAGE_DB_HOST means the readings are computed and not kept.**
+    # The service still starts, still reads photographs and still returns
+    # stage answers; it simply keeps no record of them. This is the same
+    # bargain RECORD_DB_HOST blank makes for the audit logs, and it is why
+    # every caller treats a write failure as a warning rather than an error.
+    # An unconfigured host must never raise at import or return a 500.
+    stage_db_host: Optional[str] = None
+    stage_db_port: int = 5432
+    stage_db_user: Optional[str] = None
+    stage_db_password: Optional[str] = None
+    # Its own database, not a schema inside uzi_image_analysis — so the two
+    # can be backed up, sized and retained independently. The name says what
+    # it holds; change it only if the install already has a database by this
+    # name for something else.
+    stage_db_name: str = "uzi_stage_detection"
+    # Which CRM column is authoritative for the floor estimate. `total_floor`
+    # is a foreign key into `stages_construction_tbl` and gives a decoded
+    # count; `noofFloor` is a raw integer 0–11 that disagrees with
+    # `total_floor` constantly — 93,120 rows have `total_floor = 4` (one
+    # floor) alongside `noofFloor = 4`. Both are stored; this decides which
+    # one drives the headline. See docs/floor_stage_spec.md section 2.
+    floor_estimate_column: str = "total_floor"
 
     # --- The URL log --------------------------------------------------------
     # The main API takes links, not uploads, so the URL is the input -- and it
@@ -578,8 +899,8 @@ class Settings(BaseSettings):
     # What each stage is worth as a percentage of a finished building, as
     # `stage=percent` pairs -- for example:
     #
-    #   STAGE_COMPLETION_PCT=excavation_foundation=12,structural_frame=35,
-    #   walls_masonry=55,roofing_slab=72,plastering_finishing=90,complete=100
+    #   STAGE_COMPLETION_PCT=excavation_foundation=12,plinth=24,
+    #   structural_frame=45,slab_cast=68,plaster_finishing=90,complete=100
     #
     # **Blank on purpose, and blank is the shipped default.** These numbers are a
     # commercial judgement about buildings and nobody at Shyam Steel has made it
@@ -708,6 +1029,60 @@ class Settings(BaseSettings):
     # fully populated ($0.0045). Against $0.042 for the fifteen per-pair calls
     # with two inline images each that this replaced.
     judge_max_cost: float = 0.0
+
+    # And one number layer three does NOT pay for. `scene_verdict` derives
+    # `area_agreement` -- two photographs logged at one spot that are not of the
+    # same place -- from the metres, the cosine and both stored questionnaires.
+    # Free, no model call, and the inverse of the duplicate check: a visit whose
+    # picture is of somewhere else is as false a record as a picture filed twice.
+    #
+    # Two of its three signals reuse numbers that were already measured:
+    # SITE_CLUSTER_RADIUS_M for "can these two fixes be one site", and
+    # FRAUD_MISMATCH_THRESHOLD for "these look nothing alike", which
+    # scripts/analyze_thresholds.py read off the 1st percentile of the
+    # same-user-far-apart distribution rather than guessing.
+    #
+    # This is the third: how much of the questionnaire two photographs of one place
+    # have to agree on. It was measured, and the measurement says the reading is
+    # NOT yet fit to raise a flag -- which is why `too_different` is absent from
+    # FLAG_RULES and this column is recorded and nothing more.
+    #
+    # `scripts/area_disagreement_report.py` over 360 saved comparisons, 275 with a
+    # scene row on both sides:
+    #
+    #   place agreement inside 150 m   mean 0.717   (n=136)
+    #   place agreement outside it     mean 0.692   (n=139)
+    #   gap                                 +0.025
+    #
+    # Pairs far apart are mostly of different places by construction, so that gap
+    # should be wide and it is noise. Per field it is worse: `primary_subject`
+    # agrees MORE on far-apart pairs than on close ones (0.818 against 0.933) and
+    # so does `brands_visible` (0.000 against 0.147). No subset of the fields
+    # separates -- dropping the weakest ones moves the gap to -0.002.
+    #
+    # The reason is the sample rather than the fields, and it is measurable. Every
+    # row in `image_comparisons` is a pair somebody or something CHOSE -- a
+    # reviewer on the Side by side screen, or the watcher pairing an upload with
+    # its nearest match -- and a FAR-APART pair only gets chosen when it already
+    # looks alike. Measured: mean similarity 0.811 outside the radius against
+    # 0.780 inside it, with 66% of the far pairs in the `close` band against 46%
+    # of the near ones. So "outside the radius" here is not "random different
+    # places"; it is "different places that already look similar", which is
+    # exactly the population that agrees about the place fields. This log cannot
+    # supply the negative control the fit needs. A random sample of same-area
+    # pairs can, and that is what the area search produces.
+    #
+    # Second finding, and it binds harder: similarity inside the radius has p1
+    # 0.582, above the 0.55 cosine bar. Fewer than 1% of close pairs are unlike
+    # enough for that signal to fire at all, so with two-of-three required the
+    # rule reads `disagrees` on 0 of 360 rows at every floor to 0.6, and 1 at 0.7.
+    # FRAUD_MISMATCH_THRESHOLD was fitted on same-user-FAR-APART pairs, a
+    # different population from the inside-the-radius one this reads.
+    #
+    # 0.5 stands as the neutral half until a corpus that can fit it exists. 0 turns
+    # the questionnaire half off; the cosine alone can never reach `disagrees`, so
+    # 0 disables the finding entirely without touching FLAG_RULES.
+    verdict_area_agreement_floor: float = 0.5
 
     # --- What one upload is judged against ------------------------------------
     # `app/core/candidates.py`. Four ways of looking, each blind to what the
@@ -919,6 +1294,36 @@ class Settings(BaseSettings):
     # spend on an upload of their choosing.
     decoy_enabled: bool = True
 
+    # **Where a FORCED decoy is filed, and why it is one fixed place.**
+    #
+    # A forced upload arrives with no dealer and no GPS -- a photograph off a
+    # phone carries neither -- so it borrows them. It used to borrow from
+    # whichever pair was compared most recently, which meant every restart, and
+    # every new comparison, moved the borrowed place. Forced uploads scattered:
+    # each one drew its circle somewhere else, was compared against a different
+    # set of real neighbours, and two runs a day apart were not comparable.
+    #
+    # Pinning them to ONE place is what makes a sequence of them evidence rather
+    # than a series of unrelated demonstrations. The circle is drawn in the same
+    # spot every time, the same real visits are nearby every time, and each new
+    # forced upload is set against the ones already filed there -- which is the
+    # reference a duplicate check needs in order to find anything at all.
+    #
+    # Blank is the shipped default and is NOT a disabled feature: with nothing
+    # set, `decoy._stand_in` takes the place of the earliest forced decoy already
+    # in the table, so the set establishes itself on the first filing and stays
+    # put across restarts. Setting these pins it explicitly instead -- to a site
+    # somebody has chosen, rather than to whichever one happened to be first.
+    #
+    # A dealer WITHOUT a fix is worse than useless: the number picks the account
+    # to search and the fix centres the circle, and one without the other draws a
+    # circle round nothing. Both, or neither.
+    decoy_home_dealer_id: Optional[str] = None
+    decoy_home_latitude: Optional[float] = None
+    decoy_home_longitude: Optional[float] = None
+    # What to call the place on screen. Cosmetic, and blank is fine.
+    decoy_home_location: Optional[str] = None
+
     # --- Brand rollup ---------------------------------------------------------
     # `GET /api/v1/brands/*`. The rollup collapses the corpus with one GROUP BY
     # on the distinct (month, brands cell, flags) combinations, which is a few
@@ -1004,6 +1409,35 @@ class Settings(BaseSettings):
                 "`image_vectors`, but RECORD_DB_HOST is empty. Set it, or use "
                 "VECTOR_BACKEND=pinecone."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _stage_db_fallback(self):
+        """Fall back STAGE_DB_HOST / USER / PASSWORD to the record database's values.
+
+        An install that already has RECORD_DB_HOST set and only wants a second
+        database on the same server sets STAGE_DB_NAME alone — the host, user
+        and password are the same. The fallback is here, not in `stage_db.py`,
+        so the connection layer reads `stage_db_host` and does not know where
+        it came from.
+
+        The fallback is ONLY applied when the stage setting is blank and the
+        record setting is not. Explicitly setting STAGE_DB_HOST to something
+        different — a dedicated server for the stage database — works without
+        touching this.
+        """
+        if not self.stage_db_host and self.record_db_host:
+            self.stage_db_host = self.record_db_host
+        if not self.stage_db_user and self.record_db_user:
+            self.stage_db_user = self.record_db_user
+        if not self.stage_db_password and self.record_db_password:
+            self.stage_db_password = self.record_db_password
+        if self.stage_db_port == 5432 and self.record_db_port != 5432:
+            # The port was not explicitly set (still at the default) but the
+            # record database uses a non-default port — likely a Docker
+            # container on 5433. Follow it rather than connecting to the wrong
+            # server.
+            self.stage_db_port = self.record_db_port
         return self
 
     # --- Pinecone -----------------------------------------------------------

@@ -482,6 +482,24 @@ class VisitDatabase:
         self.account_type_short_column = _identifier(
             self.settings.db_account_type_short_column, "DB_ACCOUNT_TYPE_SHORT_COLUMN"
         )
+        # The three tables behind the floor estimate. See `floor_estimates_for`.
+        # Defaulted rather than required: an install with no IHB projects reads
+        # every other route here perfectly well, and a missing floor estimate
+        # costs a reading its "of N" and nothing else.
+        self.project_table = _identifier(
+            getattr(self.settings, "db_project_table", "") or "recomend_project_tbl",
+            "DB_PROJECT_TABLE",
+        )
+        self.project_account_table = _identifier(
+            getattr(self.settings, "db_project_account_table", "")
+            or "rec_project_account_tbl",
+            "DB_PROJECT_ACCOUNT_TABLE",
+        )
+        self.construction_stage_table = _identifier(
+            getattr(self.settings, "db_construction_stage_table", "")
+            or "stages_construction_tbl",
+            "DB_CONSTRUCTION_STAGE_TABLE",
+        )
         # Parsed at construction rather than per query, so a malformed
         # DB_MIN_DATE is a startup failure and not a window that quietly
         # matches everything.
@@ -1567,6 +1585,107 @@ class VisitDatabase:
         held = len(self._cache)
         self._cache.clear()
         return held
+
+    # --- the floor estimate, from the project the account belongs to ---------
+
+    def floor_estimate_candidates(self, dealer_ids, limit_per_dealer: int = 40):
+        """Every `recomend_project_tbl` row an account is attached to, newest first.
+
+        The estimate captured when the IHB was created, which is the only place in
+        the CRM that says how tall the building is *meant* to be. One `IN (...)`
+        for the whole batch, for the reason every other read here is batched: this
+        is somebody else's production MySQL and a lookup per dealer is a fan-out
+        onto it.
+
+        **Candidates and not an answer, because an account is not a site.**
+        Measured on the live database: dealer 2119875 (a Dealer, type 1) is
+        attached to 129 projects, while the IHB OWNER account beside it on the same
+        project is attached to exactly one. A floor estimate picked by "the account
+        this visit was filed against" is therefore meaningless for the first and
+        exact for the second, and only the caller -- which knows where the
+        photograph was taken -- can choose between 129. So this returns the rows
+        and `app/core/project_floors.py` chooses, by distance from the site fix.
+
+        Each row carries the project's own `latitude`/`longitude` for exactly that
+        purpose. Measured: 265,896 of 382,189 projects have a usable fix, and
+        331,327 have a floor estimate.
+
+        **`total_floor` is a foreign key, not a count**, and this method does not
+        decode it beyond joining `stages_construction_tbl` for you. Measured: the
+        column's value set is exactly {0, 4, 5, 6, 7, 9, 10}, which is precisely
+        the id set of the floor rows in that table, and the same domain
+        `stages_constuction_val_tbl.floor_id` uses. `noofFloor` comes back beside
+        it and is NOT the floor count: 93,120 rows carry `total_floor = 4` (one
+        floor) next to `noofFloor = 4`, and its mean drifted from 1.87 in 2019 to
+        4.15 in 2026, which is a changed form default rather than taller houses. It
+        is carried so the choice can be audited rather than argued about.
+
+        `proCurrentStatus` comes back too. It is an id on the same
+        `stages_construction_tbl` domain and carries what a field officer declared
+        the current stage to be -- project 422943 reads `total_floor = 7` (four
+        floors estimated) beside `proCurrentStatus = 7` (`3rd Floor (G+3)`). It is
+        a declaration and not an observation, so it is recorded beside a reading
+        and never used to produce one.
+
+        `limit_per_dealer` bounds the fan-out for an account like that dealer with
+        129. It is applied in Python and not in SQL, because a per-group limit in
+        MySQL is a window function over a table this service must not make work
+        harder than one indexed `IN`.
+
+        No `DB_MIN_DATE` floor here, deliberately: the floor bounds which VISITS
+        this service may look at, and a project created in 2021 is the correct
+        estimate for a visit made last week.
+        """
+        wanted: List[str] = []
+        seen = set()
+        for value in dealer_ids:
+            number = str(value or "").strip()
+            if not number or number in seen:
+                continue
+            seen.add(number)
+            wanted.append(number)
+        if not wanted:
+            return {}
+
+        placeholders = ", ".join(["%s"] * len(wanted))
+        sql = (
+            f"SELECT a.`account_id`, a.`account_type_id`, p.`project_id`, p.`date`, "
+            f"       p.`total_floor`, p.`noofFloor`, p.`proCurrentStatus`, "
+            f"       p.`latitude`, p.`longitude`, s.`floor`, s.`stages_name_app` "
+            f"FROM `{self.project_account_table}` a "
+            f"JOIN `{self.project_table}` p ON p.`project_id` = a.`project_id` "
+            f"LEFT JOIN `{self.construction_stage_table}` s ON s.`id` = p.`total_floor` "
+            f"WHERE a.`account_id` IN ({placeholders}) "
+            # Newest first, so a caller that has no fix to choose by can take the
+            # first row and be taking the most recent estimate.
+            f"ORDER BY a.`account_id`, p.`date` DESC, p.`project_id` DESC"
+        )
+
+        found: Dict[str, List[Dict[str, Any]]] = {}
+        for row in self._select(sql, tuple(wanted)):
+            number = _to_text(row[0])
+            if not number:
+                continue
+            rows = found.setdefault(number, [])
+            if len(rows) >= max(1, int(limit_per_dealer)):
+                continue
+            rows.append(
+                {
+                    "dealer_id": number,
+                    "account_type_id": _to_int(row[1]),
+                    "project_id": _to_int(row[2]),
+                    "project_date": _to_text(row[3])[:10] or None,
+                    "total_floor_raw": _to_int(row[4]),
+                    "noof_floor": _to_int(row[5]),
+                    "pro_current_status": _to_int(row[6]),
+                    "latitude": _to_float(row[7]),
+                    "longitude": _to_float(row[8]),
+                    "floors_estimated": _to_int(row[9]),
+                    "floors_label": _to_text(row[10]) or None,
+                }
+            )
+        return found
+
 
     def _select(self, sql: str, params) -> List[tuple]:
         connection = self._connect()

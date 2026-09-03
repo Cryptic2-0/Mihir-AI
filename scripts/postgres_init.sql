@@ -178,6 +178,23 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   construction_present SMALLINT NULL,
   construction_stage TEXT NOT NULL DEFAULT '',
   storeys_visible BIGINT NULL,
+  -- The same question as `construction_stage`, asked floor by floor, and the ONE
+  -- column on this table that is JSON rather than a delimited list. It has to be:
+  -- it is an array of OBJECTS -- {floor_index, stage, work_complete, evidence} --
+  -- and "; ".join over a list of dicts writes Python reprs that nothing can parse
+  -- back. `app/core/scene_record.OBJECT_COLUMNS` is the one place that knows,
+  -- and it hands the cell back as a list of dicts or an empty list, never a
+  -- string and never NULL.
+  --
+  -- `''` and not `'[]'` for "nothing to report", so a row written before this
+  -- field existed reads back the same as one that answered with an empty array.
+  -- Both come out of `normalise` as [].
+  --
+  -- app/core/floor_stage.py resolves it into the headline a reader wants: the
+  -- topmost floor with work still outstanding, which is NOT the most advanced
+  -- rung -- a plastered ground floor would otherwise outvote a frame going up two
+  -- floors above it. Empty is the ordinary answer for a close-up or a shopfront.
+  floor_stages TEXT NOT NULL DEFAULT '',
   -- The scope: HOW BIG the project is. These two multiply into a gross built
   -- area in app/core/scope_model.py, which buckets it into small/medium/large --
   -- the figure the duration forecast scales with.
@@ -187,8 +204,9 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   -- evidence of another floor to come.
   storeys_planned BIGINT NULL,
   -- Not scope -- it says nothing about size. It decides how the STAGE is read:
-  -- the same recorded `walls_masonry` is the structural work on a load-bearing
-  -- house and the envelope on a framed one.
+  -- the same recorded `slab_cast` is the structural work on an RCC frame, where
+  -- the slab is cast with the skeleton, and the envelope on a load-bearing house,
+  -- where it lands on walls that already stand.
   structural_system TEXT NOT NULL DEFAULT '',
   scaffolding_present SMALLINT NULL,
   formwork_present SMALLINT NULL,
@@ -250,6 +268,20 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   content_sha256 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (image_id)
 );
+-- Added after the table shipped, when the questionnaire grew the per-floor
+-- question. `SceneRecordStore._ensure_columns` adds it to an older copy on the
+-- first write -- it probes every column in SCENE_COLUMNS with a `LIMIT 0` and
+-- ALTERs in whatever is missing -- so running this on an existing database is
+-- belt and braces rather than a migration. It is spelled out anyway because the
+-- app role may not own the table, and then only an admin running this file can
+-- add it: see the note at the top of this file, and scripts/postgres_app_role.sql.
+--
+-- **An existing row keeps its blank cell and that is correct.** Nothing is
+-- back-filled: no image read before this field existed was ever asked the
+-- per-floor question, and `app/core/floor_stage.py` falls back to the
+-- whole-building `construction_stage` for exactly those rows, recording
+-- `headline_basis = 'construction_stage'` so the two can be told apart.
+ALTER TABLE image_scenes ADD COLUMN IF NOT EXISTS floor_stages TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS image_scenes_idx_created_at ON image_scenes (created_at);
 CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 
@@ -282,16 +314,40 @@ CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 --     row -- every row written before it existed -- and 0 means it ran and could
 --     not answer, which has a reason in `judge_unavailable`. Only 1 is a
 --     judgement.
---   * `indicators`, `structural_observations`, `safety_observations`,
---     `fraud_reasons` and `judge_gaps` are lists flattened with "; " -- never a
---     comma, because the model writes sentences containing commas. Same rule and
---     the same separator as image_scenes.
---   * FOUR of these columns are the ones that put a row on a reviewer's
---     worklist, and no others do: `pair` (same_photo), `progress` (regressed or
---     no_change), `ppe` (not_worn or partly_worn) and `quality_left` /
---     `quality_right` (unfit). `verdict_model.FLAG_RULES` is the one definition
---     of that; the filter the Verdict screen sends is generated from it. Every
---     other column here explains a flag rather than raising one.
+--   * `structural_observations`, `safety_observations`, `fraud_reasons` and
+--     `judge_gaps` are lists flattened with "; " -- never a comma, because the
+--     model writes sentences containing commas. Same rule and the same separator
+--     as image_scenes.
+--   * A SHORT LIST of these columns is what puts a row on a reviewer's worklist,
+--     and no others do: `pair` (same_photo), `progress` (regressed or
+--     no_change), `ppe` (not_worn or partly_worn) and `quality_left` (unfit).
+--     `quality_right` is filled and stored and is deliberately NOT among them --
+--     the second photograph is evidence about the upload, not a thing being
+--     reviewed. `verdict_model.FLAG_RULES` is the one definition of the list; the
+--     filter the Verdict screen sends is generated from it, so read it there
+--     rather than trusting this comment. Every other column here explains a flag
+--     rather than raising one.
+--   * `area_agreement` / `area_note` are the inverse reading: two photographs
+--     logged at ONE SPOT that are not of the same place. Derived free from the
+--     metres, the cosine and both questionnaires, and currently recorded WITHOUT
+--     raising a flag -- the floor it would fire on has not been fitted yet. See
+--     scripts/area_disagreement_report.py.
+--   * THE CONSTRUCTION STAGE IS NOT HERE. `stage`, `stage_basis`,
+--     `stage_confidence`, `indicators`, `stage_days`, `floor_level` and
+--     `floor_level_note` were columns on this table and are gone, along with the
+--     `image_comparisons_idx_stage` index. A rung consolidated from one upload
+--     and one reference was the weakest answer on the row, and the same question
+--     is answered properly off image_scenes -- every photograph of a site, with a
+--     weighted vote, a drop reason per image and a timeline -- by
+--     app/core/site_progress.py, on the Stage detection screen. What stayed is
+--     `progress`, because it is not a reading of the building but one of the four
+--     grounds for review.
+--
+--     An existing database still HAS those seven columns: they are NOT NULL
+--     DEFAULT '' or nullable, so an insert that no longer names them keeps
+--     working, and nothing reads them. Dropping them is a separate, reviewed
+--     step -- see scripts/rename_construction_stages.py, which also rewrites the
+--     renamed rungs in image_scenes.construction_stage.
 --
 -- With JUDGE_ENABLED off, every one of those columns stays blank and this is the
 -- pre-layer-three table exactly.
@@ -346,17 +402,12 @@ CREATE TABLE IF NOT EXISTS image_comparisons (
   quality_right TEXT NOT NULL DEFAULT '',
   quality_note TEXT NOT NULL DEFAULT '',
   same_site TEXT NOT NULL DEFAULT '',
+  area_agreement TEXT NOT NULL DEFAULT '',
+  area_note TEXT NOT NULL DEFAULT '',
   pair TEXT NOT NULL DEFAULT '',
   pair_reason TEXT NOT NULL DEFAULT '',
-  stage TEXT NOT NULL DEFAULT '',
-  stage_basis TEXT NOT NULL DEFAULT '',
-  stage_confidence DECIMAL(16,8) NULL,
-  indicators TEXT NOT NULL DEFAULT '',
   progress TEXT NOT NULL DEFAULT '',
   progress_note TEXT NOT NULL DEFAULT '',
-  stage_days BIGINT NULL,
-  floor_level BIGINT NULL,
-  floor_level_note TEXT NOT NULL DEFAULT '',
   structural_observations TEXT NOT NULL DEFAULT '',
   safety_compliance TEXT NOT NULL DEFAULT '',
   ppe TEXT NOT NULL DEFAULT '',
@@ -378,7 +429,6 @@ CREATE INDEX IF NOT EXISTS image_comparisons_idx_compared_at ON image_comparison
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_verdict ON image_comparisons (verdict);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_dealer_id ON image_comparisons (dealer_id);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_fraud ON image_comparisons (fraud);
-CREATE INDEX IF NOT EXISTS image_comparisons_idx_stage ON image_comparisons (stage);
 
 -- --------------------------------------------------------------------------
 -- image_approvals -- a reviewer's own tick or cross, apart from the verdict
@@ -403,6 +453,398 @@ CREATE TABLE IF NOT EXISTS image_approvals (
   PRIMARY KEY (comparison_id)
 );
 CREATE INDEX IF NOT EXISTS image_approvals_idx_approved ON image_approvals (approved);
+
+-- --------------------------------------------------------------------------
+-- image_reviews -- the head office queue, keyed on the PHOTOGRAPH
+--
+-- Gate 4. Two quite different things put a row here and the table deliberately
+-- does not tell them apart by a kind column, because what a person has to do
+-- about them is the same -- look at the photograph and say yes or no:
+--
+--   * a fraud finding from gate 3, so somebody decides whether the flag stands
+--     before the photograph is allowed to become a permanent floor reading; and
+--   * a photograph that came through on a CHALLENGE, which arrives here whatever
+--     gate 3 concluded. A clean fraud check on a released photograph is evidence
+--     for the reviewer and not a substitute for one: a challenge is the single
+--     place in this service where the party being checked overrules the check,
+--     and it costs a sentence and a button to file. REVIEW_REQUIRED_FOR_CHALLENGE
+--     switches that half off.
+--
+-- IT IS KEYED ON image_id AND THAT IS THE WHOLE REASON IT IS NOT image_approvals.
+-- image_approvals above is keyed on comparison_id, and a photograph that reaches
+-- head office BECAUSE IT WAS CHALLENGED may have no comparison at all: a dealer
+-- with no neighbours in the corpus produces no pair, and so no id to approve.
+-- The photograph is the one identity every gate of this pipeline shares -- the
+-- same reasoning image_ingest_queue and image_workflow are keyed on. So this is
+-- a second table rather than a widened first one, and image_approvals keeps
+-- existing and keeps its meaning: one reviewer's tick or cross on one PAIR. Two
+-- decisions about two different things, never one table with a role column.
+--
+-- ONE ROW PER PHOTOGRAPH, EVER. A photograph flagged, reviewed, re-checked and
+-- flagged again updates the row it already has. That is deliberate and it is the
+-- same bargain image_ingest_queue makes: the sequence of how a photograph got
+-- looked at is recoverable from image_comparisons and image_intake, and what a
+-- queue needs is one place in the line per photograph rather than a pile of
+-- them.
+--
+-- decision is nullable and three-state, like every boolean in this schema. NULL
+-- means nobody has decided and the row is still work -- which is a different
+-- fact from a decision of `no`, and the whole difference a queue exists to keep.
+-- TRUE lets the photograph through to a stage reading; FALSE upholds the flag and
+-- closes it, and gate 4 is the end of the line: nothing downstream reopens a
+-- closed photograph.
+--
+-- reason is a LIST joined with '; ' and not with a comma, the house separator
+-- everywhere a column holds more than one value.
+--
+-- It holds exactly TWO values, and they are the two GROUNDS on which a
+-- photograph reaches head office, not the verdict that got it here:
+--
+--     challenge   the door refused it and the person at the site said the door
+--                 was wrong, so it came through on an objection
+--     fraud       the fraud check flagged it
+--
+-- Both at once is normal and is why this is a list: a photograph challenged
+-- past the door and THEN flagged reads 'challenge; fraud', and the screen has
+-- to show both because they are independent reasons to look at it. Opening a
+-- second time widens the list rather than replacing it.
+--
+-- What this column deliberately does NOT hold is the fraud KIND -- the model's
+-- own word, 'fraud' or 'suspected'. That already lives on image_comparisons and
+-- copying it here would duplicate a fact and, worse, make the per-ground counts
+-- unbounded: the model can answer with a word nobody has bucketed, and a queue
+-- summary that silently drops it is a queue summary that lies. The grounds are
+-- a closed set of two; the verdict is looked up.
+--
+-- app/core/review_record.py REASONS is the definition. This comment is a copy.
+--
+-- comparison_id and intake_id are CHAR(64) DEFAULT '', which PostgreSQL
+-- BLANK-PADS ON READ: an absent one comes back as sixty-four SPACES, not as ''.
+-- Strip on read and TRIM() in SQL. app/core/ingest_queue.py explains this at
+-- length and every reader in this codebase already follows it.
+--
+-- reviewer is a name the caller sent, NOT an authenticated identity. This
+-- service has no authentication and does not pretend to, and an unsigned
+-- decision is worth more than a decision nobody could record -- so the column
+-- defaults to '' rather than being required.
+--
+-- The three indexes are the three questions asked of it: (decision, opened_at)
+-- is the queue itself, oldest undecided first, which is the only ordering that
+-- matters; opened_at alone is the age report; comparison_id is the join back
+-- from a verdict screen to the review it opened.
+--
+-- A NEW TABLE, so it needs no _ensure_columns migration of the kind
+-- app/core/intake_record.py and app/core/intake_challenge.py carry -- CREATE
+-- TABLE IF NOT EXISTS cannot reshape a table that already exists, and there is
+-- no deployment that has this one in an older shape. Worth knowing why that
+-- matters here: the CREATE INDEX statements below the CREATE TABLE would raise
+-- against a pre-existing table missing one of these columns, which is a bug this
+-- repo has already hit once, on image_intake_challenges.
+--
+-- Written by app/core/review_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_reviews (
+  image_id       VARCHAR(128)   NOT NULL,
+  reason         TEXT           NOT NULL DEFAULT '',
+  comparison_id  CHAR(64)       NOT NULL DEFAULT '',
+  intake_id      CHAR(64)       NOT NULL DEFAULT '',
+  opened_at      TIMESTAMP      NULL,
+  decision       SMALLINT       NULL,
+  reviewer       VARCHAR(64)    NOT NULL DEFAULT '',
+  note           VARCHAR(1024)  NOT NULL DEFAULT '',
+  decided_at     TIMESTAMP      NULL,
+  PRIMARY KEY (image_id)
+);
+CREATE INDEX IF NOT EXISTS image_reviews_idx_decision ON image_reviews (decision, opened_at);
+CREATE INDEX IF NOT EXISTS image_reviews_idx_opened_at ON image_reviews (opened_at);
+CREATE INDEX IF NOT EXISTS image_reviews_idx_comparison ON image_reviews (comparison_id);
+
+-- --------------------------------------------------------------------------
+-- image_intake_challenges -- the field executive's objection to a refusal
+--
+-- The intake gate is the ONE decision in this service with no person anywhere in
+-- it: a photograph is refused in arithmetic plus a third of a cent of model
+-- time, and the party who was actually at the site never gets a say. This table
+-- is that say -- one row per refusal somebody disputes, carrying the sentence
+-- they wrote about why the machine is wrong.
+--
+-- THE VERDICT IS UNTOUCHED AND THE PHOTOGRAPH IS RELEASED. Those are two facts,
+-- not one, and the table holds them in two places on purpose.
+--
+-- The verdict in image_intake is never rewritten. This row sits beside it,
+-- exactly as image_approvals sits beside a comparison. Letting the challenged
+-- party edit the finding would make the log a record of what people wanted
+-- rather than of what happened -- and the refusal is the evidence a re-fit reads,
+-- so the row that said `reupload` still says `reupload` for ever.
+--
+-- What released and released_at record is that the photograph went into
+-- image_ingest_queue anyway, with released_by = 'challenge', and was ingested
+-- from there with the gate SKIPPED -- because asking the door a second time would
+-- refuse the very image the objection was about. It costs a full ingest,
+-- $0.002828 against the $0.000776 the refusal cost, spent on the word of
+-- somebody who was standing at the site. INTAKE_CHALLENGE_RELEASES switches that
+-- half off and leaves the objection as it originally shipped: a record and
+-- nothing more.
+--
+-- This reverses the policy this table was created under, which was stated at
+-- length right here and said the challenge does NOT un-refuse the photograph.
+-- It still does not un-refuse it. It ingests it regardless, which turns out to
+-- be the thing anybody actually wanted, and the refusal survives to be counted.
+--
+-- What the table still buys, either way, is the queue the rules are corrected
+-- against: the refusals somebody at the site says are wrong. A release without
+-- that list would be a hole in the gate; the list without the release was a
+-- complaints box.
+--
+-- released is nullable and three-state like everything else here. NULL means the
+-- question was never reached -- an objection filed while releases were switched
+-- off. FALSE means a release was attempted and could not be done: a refused
+-- UPLOAD has no link, and its only copy is the original in image_intake_photos,
+-- so with INTAKE_KEEP_ORIGINAL off there are no bytes left to ingest and the
+-- honest answer is to fail the release rather than queue a row nothing can ever
+-- drain.
+--
+-- THE TWO NEW COLUMNS NEED AN ALTER ON A LIVE DATABASE. CREATE TABLE IF NOT
+-- EXISTS does not reshape a table that already exists, so a deployment that has
+-- this table has it without released and released_at -- and then
+-- image_intake_challenges_idx_released below is a CREATE INDEX against a column
+-- that is not there, which raises. app/core/intake_challenge.py handles it by
+-- running its _ensure_columns migration BEFORE ensure_table for exactly that
+-- reason. By hand, against a database created from an earlier copy of this file,
+-- run these two first; IF NOT EXISTS makes a second run a notice, not an error:
+--
+--   ALTER TABLE image_intake_challenges ADD COLUMN IF NOT EXISTS released SMALLINT NULL;
+--   ALTER TABLE image_intake_challenges ADD COLUMN IF NOT EXISTS released_at TIMESTAMP NULL;
+--
+-- The asymmetry with image_approvals is the point. An approval is head office
+-- clearing a flag about somebody ELSE's photograph; a challenge is the field
+-- executive objecting to a refusal of their OWN. Two decisions, two tables,
+-- never one with a role column.
+--
+-- Keyed on intake_id. challenged is nullable and three-state: NULL means nobody
+-- has said anything, which is not false -- false is an objection withdrawn.
+-- challenger is a name the caller sent, NOT an authenticated identity; this
+-- service has no authentication and does not pretend to.
+--
+-- Written by app/core/intake_challenge.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_intake_challenges (
+  intake_id   CHAR(64)       NOT NULL,
+  challenged  SMALLINT       NULL,
+  challenger  VARCHAR(64)    NOT NULL DEFAULT '',
+  reason      VARCHAR(1024)  NOT NULL DEFAULT '',
+  released    SMALLINT       NULL,
+  released_at TIMESTAMP      NULL,
+  decided_at  TIMESTAMP      NULL,
+  PRIMARY KEY (intake_id)
+);
+CREATE INDEX IF NOT EXISTS image_intake_challenges_idx_challenged ON image_intake_challenges (challenged);
+CREATE INDEX IF NOT EXISTS image_intake_challenges_idx_released ON image_intake_challenges (released);
+
+-- --------------------------------------------------------------------------
+-- image_ingest_queue -- the second half of an ingest, after the caller has gone
+--
+-- POST /main/ingest used to do all of it inside one request: the intake check,
+-- then an embedContent, then the fifty-eight-field vision probe, and only then an
+-- answer. That is $0.002828 and 20 to 60 seconds a photograph -- measured, and it
+-- is the probe's truncation retry on Odia and Bengali signage that makes the tail
+-- so long. The caller on the other end is a field executive holding a phone at a
+-- site, and the only thing they need back is whether the photograph was any good.
+--
+-- So the request now stops at the door: check, record, answer. This table is
+-- where the rest waits. One sequential worker claims the oldest row, fetches the
+-- bytes, ingests them with the gate skipped -- the door has already spoken and
+-- asking it twice would refuse a photograph somebody has already won an argument
+-- about -- and marks the row done or error. What the caller waits for falls from
+-- an embed plus a probe to one small $0.000776 model call.
+--
+-- ONE ROW PER PHOTOGRAPH, EVER. The key is image_id, a hash of the bytes, and
+-- that is the whole reason there is no separate event id: the same picture filed
+-- under a second link resolves to the same id -- which in this corpus is not an
+-- edge case, it is the thing the service exists to find -- and it must not queue
+-- the same work twice. Enqueueing is therefore an UPSERT that resets the working
+-- set: state back to `waiting`, a fresh queued_at, started_at, finished_at and
+-- message cleared. Without that reset a photograph ingested once could never be
+-- requeued, which a challenge release needs it to be.
+--
+-- queued_at is the ONLY thing that decides the order, ASC, oldest first, and it
+-- is nullable like every other timestamp here. A NULL is a timestamp write that
+-- failed, not a row with no claim on the queue, so the readers sort
+-- `queued_at IS NULL, queued_at ASC` -- a bare ASC puts NULLs last in PostgreSQL
+-- and would strand the row for good.
+--
+-- want_scene is SMALLINT NULL and the three states matter more here than usual.
+-- NULL means the row never said, so the worker follows SCENE_ANALYSIS_ENABLED; 0
+-- means a caller asked for the vector alone. Reading NULL as 0 would quietly
+-- turn every queued ingest into the $0.000181 vector-only path instead of the
+-- $0.002828 full one, and nothing about the result would look wrong.
+--
+-- attempts against INGEST_QUEUE_MAX_ATTEMPTS is what separates a link S3 refused
+-- for a second from bytes that will never decode. An exhausted row RESTS at
+-- `error` with its message and is not deleted: a photograph nothing could ingest
+-- is precisely the thing somebody has to be able to find.
+--
+-- intake_id is CHAR(64) to match image_intake, and PostgreSQL blank-pads CHAR on
+-- read, so a row with no check behind it comes back as sixty-four SPACES rather
+-- than ''. Compare it with TRIM(intake_id) <> '' in SQL and strip it in Python;
+-- `if row["intake_id"]` is true for a row that has none.
+--
+-- source_url is empty for a photograph that arrived as an upload, whose only copy
+-- is the original in image_intake_photos -- which is what makes a released
+-- refusal ingestable at all.
+--
+-- Written by app/core/ingest_queue.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_ingest_queue (
+  image_id     VARCHAR(128)  NOT NULL,
+  intake_id    CHAR(64)      NOT NULL DEFAULT '',
+  source_url   TEXT          NOT NULL DEFAULT '',
+  mime_type    TEXT          NOT NULL DEFAULT '',
+  queued_at    TIMESTAMP     NULL,
+  released_by  TEXT          NOT NULL DEFAULT '',
+  state        TEXT          NOT NULL DEFAULT 'waiting',
+  attempts     SMALLINT      NOT NULL DEFAULT 0,
+  want_scene   SMALLINT      NULL,
+  meta         TEXT          NOT NULL DEFAULT '',
+  started_at   TIMESTAMP     NULL,
+  finished_at  TIMESTAMP     NULL,
+  message      TEXT          NOT NULL DEFAULT '',
+  PRIMARY KEY (image_id)
+);
+CREATE INDEX IF NOT EXISTS image_ingest_queue_idx_state ON image_ingest_queue (state, queued_at);
+CREATE INDEX IF NOT EXISTS image_ingest_queue_idx_queued_at ON image_ingest_queue (queued_at);
+CREATE INDEX IF NOT EXISTS image_ingest_queue_idx_intake ON image_ingest_queue (intake_id);
+
+-- --------------------------------------------------------------------------
+-- image_pipeline -- where each photograph has got to, and when it got there
+--
+-- One row per photograph, keyed on image_id, updated in place as it moves
+-- through the five gates: the free local look at the bytes, the embed and the
+-- fifty-eight-field probe, the intake door, the fraud check, head office, and a
+-- per-floor stage reading.
+--
+-- IT IS DERIVED AND IT IS ALSO LOAD-BEARING, which is an uncomfortable pair and
+-- worth being explicit about rather than glossing.
+--
+-- Derived, because every state here could in principle be recovered by joining
+-- image_intake, image_intake_challenges, image_ingest_queue, image_comparisons,
+-- image_reviews and floor_readings. Drop the table and rebuild it and nothing is
+-- lost -- the same standing image_workflow has. And the same reason for keeping
+-- it: app/core/workflow_build.py exists because that join was being done in the
+-- BROWSER and kept stitching rows from four different photographs into one
+-- plausible-looking run. Four rows from four photographs render exactly like one
+-- coherent pipeline, which is what makes the failure worth designing out rather
+-- than fixing again.
+--
+-- Load-bearing, because of what the reorder did to the old bypass. With
+-- INGEST_PROBE_BEFORE_GATE on, the embed and the probe run BEFORE the intake
+-- door -- so a REFUSED photograph now has a vector. EmbeddingService's
+-- _already_held asks the vector store what it holds and treats a hit as "this
+-- image is already past the door", which was a sound inference only while
+-- nothing but an accepted image was ever embedded. Left alone, re-POSTing a
+-- refused link a second time finds the vector, skips the gate entirely and
+-- answers success: the refusal is laundered into an accept, silently, and the
+-- challenge mechanism is bypassed by anybody who submits twice. Presence in the
+-- vector store is therefore NO LONGER the gate bypass. THIS TABLE IS. A
+-- photograph sitting at `held` must come back refused from its STORED verdict,
+-- spending nothing; one at `released`, or one a reviewer cleared, goes through.
+--
+-- Which means PIPELINE_STATE_ENABLED off is not a neutral setting, and neither
+-- is a blank RECORD_DB_HOST: with nowhere to keep a state there is nothing to
+-- consult, and the old vector-present-therefore-accepted behaviour comes back.
+-- An install that cannot write here must not run the reorder.
+--
+-- THE STATE VOCABULARY, in pipeline order. It is defined ONCE, in
+-- app/core/pipeline_record.py, as module constants plus a STATES tuple, and every
+-- other module and both screens import them from there. A state name typed twice
+-- is a funnel that silently loses a column, and a funnel that does not add up is
+-- worse than no funnel:
+--
+--   rejected_local   gate 0   unreadable bytes; never cost anything
+--   described        gate 1   vector and questionnaire stored; the door has not
+--                             ruled yet
+--   held             gate 2   refused; waiting for a reupload or a challenge
+--   released         gate 2   challenged through; bound for gate 4 whatever
+--                             gate 3 says
+--   queued_fraud     gate 2   accepted; waiting for the drainer
+--   in_review        gate 3/4 on the head office queue
+--   cleared          gate 3/4 through; eligible for a stage reading
+--   closed           gate 4   head office upheld the flag; end of the line
+--   staged           gate 5   a floor reading exists
+--
+-- state is TEXT and not an enum, on purpose. An enum would need an ALTER TYPE to
+-- add a rung and this ladder has already been renamed once -- the construction
+-- stage ladder lost walls_masonry and gained plinth with no alias table -- so a
+-- shape that turns a vocabulary change into a migration is the wrong shape here.
+-- The constants in pipeline_record.py are what keeps it honest, not the column
+-- type.
+--
+-- entered_at is when it entered THIS state and is OVERWRITTEN on every move, not
+-- appended to. The question this table answers is "where is it, and for how
+-- long"; the history of how it got there is in the six tables the state is
+-- derived from, and duplicating that history here would be a second answer to
+-- one question. NULL where the timestamp write failed -- the row still stands.
+--
+-- released is nullable and three-state like every boolean in this schema. NULL
+-- means the question was never reached, which is the answer for every photograph
+-- nobody objected to and is NOT false. TRUE is the flag that sends it to head
+-- office whatever gate 3 concluded, and it STAYS true after the review: `state`
+-- moves on, this does not, because how a photograph got in is a permanent fact
+-- about it and the reason a reviewer was ever involved.
+--
+-- last_error sits BESIDE the state rather than replacing it, so a photograph that
+-- failed and was then retried successfully still says where it is and also still
+-- says what happened. An error message cleared by the retry that fixed it is how
+-- a recurring failure hides.
+--
+-- intake_id is the door's verdict this row's state was decided from -- the one
+-- to re-read when a `held` photograph comes back and has to be refused out of
+-- store rather than re-checked. It is CHAR(64) DEFAULT '', which PostgreSQL
+-- BLANK-PADS ON READ: an absent one comes back as sixty-four SPACES, not as ''.
+-- Strip on read and TRIM() in SQL; app/core/ingest_queue.py explains this at
+-- length and every reader in this codebase already follows it.
+--
+-- The arrival columns -- source_url, dh_id, dealer_id, post_user, visit_date --
+-- are copied from whatever filed the photograph, so a funnel screen can name the
+-- account and the field user without joining back to dealerhistory over a
+-- connection this service reads one column of. visit_date is TEXT and not DATE
+-- deliberately: it is echoed back exactly as the CRM recorded it, and a row whose
+-- date will not parse must still be able to exist.
+--
+-- The three indexes are the three questions: (state, entered_at) is the funnel
+-- and the stalled-row report, which is the one that matters; dealer_id is one
+-- site's photographs; entered_at alone is the age sweep.
+--
+-- A NEW TABLE, so no _ensure_columns migration of the kind
+-- app/core/intake_record.py carries is needed -- there is no deployment holding
+-- an older shape of it. The CREATE INDEX statements below would raise against a
+-- pre-existing table missing a column, which this repo has already been bitten
+-- by once on image_intake_challenges, so that is worth knowing rather than
+-- assuming.
+--
+-- Written by app/core/pipeline_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_pipeline (
+  image_id     VARCHAR(128)  NOT NULL,
+  state        TEXT          NOT NULL DEFAULT '',
+  entered_at   TIMESTAMP     NULL,
+  source_url   TEXT          NOT NULL DEFAULT '',
+  dh_id        BIGINT        NULL,
+  dealer_id    TEXT          NOT NULL DEFAULT '',
+  post_user    TEXT          NOT NULL DEFAULT '',
+  visit_date   TEXT          NOT NULL DEFAULT '',
+  released     SMALLINT      NULL,
+  intake_id    CHAR(64)      NOT NULL DEFAULT '',
+  last_error   TEXT          NOT NULL DEFAULT '',
+  PRIMARY KEY (image_id)
+);
+CREATE INDEX IF NOT EXISTS image_pipeline_idx_state ON image_pipeline (state, entered_at);
+CREATE INDEX IF NOT EXISTS image_pipeline_idx_dealer ON image_pipeline (dealer_id);
+CREATE INDEX IF NOT EXISTS image_pipeline_idx_entered_at ON image_pipeline (entered_at);
 
 -- --------------------------------------------------------------------------
 -- auto_watcher_runs -- one row per upload the watcher picked up
@@ -764,7 +1206,16 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- ALTER TABLE image_scenes DROP COLUMN IF EXISTS scene_embed_tokens;
 
 -- --------------------------------------------------------------------------
--- image_intake_thumbs -- a small copy of every photograph the door looked at
+-- image_intake_photos -- a small copy of every photograph the door looked at,
+-- and the original too where INTAKE_KEEP_ORIGINAL is on
+--
+-- RENAMED, and this block used to create the wrong table. It read
+-- `image_intake_thumbs` and copied `app/core/intake_thumb.py`, a module that no
+-- longer exists; the store is `app/core/intake_photo.py` and the table is
+-- `image_intake_photos`. Live, only the second exists -- the application's own
+-- ensure_table created it -- so an admin running this file got a third, empty
+-- table that nothing ever read. Registered in tests/test_record_db.py now, so the
+-- two cannot drift apart again.
 --
 -- The ONE place this service keeps bytes, and it is deliberate. Everywhere else
 -- the link is the copy: an ingested photograph lives in S3 and `image_urls`
@@ -782,21 +1233,31 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- empty it without touching the log it illustrates and the log row stays the
 -- width it was.
 --
--- Written by app/core/intake_thumb.py, whose CREATE_TABLE_SQL this copies.
+-- `original` is nullable on purpose: the thumbnail is always written when
+-- anything is, and the original only while INTAKE_KEEP_ORIGINAL is on -- so a row
+-- with a picture and no original is a legible state rather than a broken one.
+-- `stored_at` is nullable for the same kind of reason: rows written before the
+-- column existed were stored at a moment nobody recorded, and defaulting them to
+-- now() would have every one of them claim the day of the upgrade.
+--
+-- Written by app/core/intake_photo.py, whose CREATE_TABLE_SQL this copies.
 -- --------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS image_intake_thumbs (
-  intake_id   CHAR(64)      NOT NULL,
-  image_id    VARCHAR(128)  NOT NULL DEFAULT '',
-  mime_type   VARCHAR(64)   NOT NULL DEFAULT 'image/jpeg',
-  width       INTEGER       NULL,
-  height      INTEGER       NULL,
-  size_bytes  BIGINT        NULL,
-  thumbnail   BYTEA         NOT NULL,
+CREATE TABLE IF NOT EXISTS image_intake_photos (
+  intake_id       CHAR(64)      NOT NULL,
+  image_id        VARCHAR(128)  NOT NULL DEFAULT '',
+  mime_type       VARCHAR(64)   NOT NULL DEFAULT 'image/jpeg',
+  width           INTEGER       NULL,
+  height          INTEGER       NULL,
+  size_bytes      BIGINT        NULL,
+  thumbnail       BYTEA         NOT NULL,
+  original_mime   VARCHAR(64)   NOT NULL DEFAULT '',
+  original_bytes  BIGINT        NULL,
+  original        BYTEA         NULL,
+  stored_at       TIMESTAMP     NULL,
   PRIMARY KEY (intake_id)
 );
-CREATE INDEX IF NOT EXISTS image_intake_thumbs_idx_image_id
-  ON image_intake_thumbs (image_id);
+CREATE INDEX IF NOT EXISTS image_intake_photos_idx_image_id ON image_intake_photos (image_id);
 
 -- --------------------------------------------------------------------------
 -- Verify
@@ -811,5 +1272,82 @@ SELECT COUNT(*) AS image_matches_rows FROM image_matches;
 SELECT COUNT(*) AS image_scenes_rows FROM image_scenes;
 SELECT COUNT(*) AS auto_watcher_runs_rows FROM auto_watcher_runs;
 SELECT COUNT(*) AS decoy_uploads_rows FROM decoy_uploads;
-SELECT COUNT(*) AS image_intake_thumbs_rows FROM image_intake_thumbs;
+-- Not a row count so much as a queue depth: anything but a small number here on
+-- a quiet installation means the drainer is not running. It starts and stops with
+-- the auto watcher.
+SELECT COUNT(*) AS image_ingest_queue_waiting FROM image_ingest_queue WHERE state = 'waiting';
+SELECT COUNT(*) AS image_intake_photos_rows FROM image_intake_photos;
 SELECT COUNT(*) AS image_approvals_rows FROM image_approvals;
+-- Not a row count either but a depth: photographs that have passed everything
+-- the machine can decide and are waiting on a PERSON. A number that climbs and
+-- never falls is a queue nobody is working, and every row in it is a photograph
+-- held out of floor_readings for as long as it sits there.
+SELECT COUNT(*) AS image_reviews_undecided FROM image_reviews WHERE decision IS NULL;
+-- The funnel, read as a shape rather than as nine numbers: `described` piling up
+-- is a door that is not being asked, `queued_fraud` piling up is a drainer that
+-- is not running, `in_review` piling up is the queue above, and `held` piling up
+-- is either the gate doing its job or refusing too much -- which only the reason
+-- mix on image_intake can tell apart.
+SELECT state, COUNT(*) AS photographs FROM image_pipeline GROUP BY state ORDER BY photographs DESC;
+
+-- --------------------------------------------------------------------------
+-- image_workflow -- one photograph's four stages, joined once
+--
+-- DERIVED, and never the source of truth. Every column is copied from
+-- image_intake, image_comparisons, floor_readings (in the stage database) or the
+-- arrival tables, and app/core/workflow_build.rebuild can reproduce any row at
+-- any time. Drop it and rebuild it and nothing is lost.
+--
+-- It exists because the join was being done in the BROWSER and kept joining the
+-- wrong things: the Workflow screen asked four questions of four tables and
+-- stitched the answers together, and a step scoped by a link missed a check
+-- recorded under an earlier link, while a filter the running server did not have
+-- was silently ignored and returned the newest row in the whole table. Four rows
+-- from four photographs render exactly like one coherent run, which is what makes
+-- the failure worth designing out rather than fixing again.
+--
+--   * `image_id` is the key, and that is the point: it is the one identity every
+--     stage shares. A link is not -- the same photograph filed twice has two of
+--     them, and the intake check is recorded against the first.
+--   * `reached` counts the stages that actually produced something, in order,
+--     stopping at the first that did not. It is never "how far it should have
+--     got".
+--   * `forced`, `flagged` and `judged` are three-state SMALLINTs read back as a
+--     real bool or NULL. NULL means the stage never ran, which is not false --
+--     the distinction floor_readings.beyond_estimate lost once already.
+--
+-- Written by app/core/workflow_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_workflow (
+  image_id VARCHAR(128) NOT NULL,
+  built_at TIMESTAMP NULL,
+  source_url VARCHAR(2048) NOT NULL DEFAULT '',
+  dealer_id VARCHAR(64) NOT NULL DEFAULT '',
+  visit_date DATE NULL,
+  dh_id BIGINT NULL,
+  filed_at TIMESTAMP NULL,
+  filled_from TEXT NOT NULL DEFAULT '',
+  forced SMALLINT NULL,
+  intake_id VARCHAR(64) NOT NULL DEFAULT '',
+  intake_verdict TEXT NOT NULL DEFAULT '',
+  intake_reason TEXT NOT NULL DEFAULT '',
+  intake_checked_at TIMESTAMP NULL,
+  comparison_id CHAR(64) NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',
+  fraud TEXT NOT NULL DEFAULT '',
+  flagged SMALLINT NULL,
+  judged SMALLINT NULL,
+  similarity DECIMAL(9,6) NULL,
+  headline_stage TEXT NOT NULL DEFAULT '',
+  headline_floor SMALLINT NULL,
+  headline_basis TEXT NOT NULL DEFAULT '',
+  floors_estimated SMALLINT NULL,
+  floors_observed SMALLINT NULL,
+  reached SMALLINT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (image_id)
+);
+CREATE INDEX IF NOT EXISTS image_workflow_idx_built_at ON image_workflow (built_at);
+CREATE INDEX IF NOT EXISTS image_workflow_idx_dealer_id ON image_workflow (dealer_id);
+CREATE INDEX IF NOT EXISTS image_workflow_idx_reached ON image_workflow (reached);

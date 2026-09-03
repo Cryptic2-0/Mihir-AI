@@ -1,4 +1,4 @@
-"""The eighteen answers that are read back rather than bought.
+"""The seventeen answers that are read back rather than bought.
 
 Every one of these is a property of ONE image and was written to `image_scenes`
 by the fifty-five-field questionnaire at ingest. Layer three used to pay a model
@@ -13,22 +13,27 @@ quietly become a finding it has not earned:
   * **the verdict is about the upload, and the reference is not on trial.** Every
     observation reads the first argument. The reference reaches two answers and
     no others: `progress`, which needs an earlier picture of the site to mean
-    anything, and `stage_confidence`, which it can only lower;
+    anything, and `area_agreement`, which is a contradiction between the two by
+    definition;
   * a field the row does not carry derives `indeterminate`, never a positive;
   * `no_earlier_photograph` is not `no_change` -- nothing to compare against is a
-    different state from compared-and-unchanged, and only the second is a flag;
-  * `floor_level` stays null, because a building of visible height is not a floor
-    number and 0 is the ground floor.
+    different state from compared-and-unchanged, and only the second is a flag.
+
+The construction stage itself is NOT here any more, and neither are the four
+answers that hung off it -- the basis, the confidence, the indicators, the days
+at that stage -- nor the floor level. They are `app/core/site_progress.py`'s, off
+every photograph of a site rather than two, and tests/test_site_progress.py is
+where they are pinned. `progress` stayed, because it is not a reading of the
+building but one of the four grounds for review.
 """
 import pytest
 
 from app.core.scene_verdict import (
     DERIVED_FIELDS,
     derive,
+    derive_area_agreement,
     derive_progress,
     derive_quality,
-    stage_days,
-    stage_days_from_row,
 )
 from app.core.verdict_model import flags_for
 
@@ -38,7 +43,7 @@ def scene(**overrides):
         "primary_subject": "building_under_construction",
         "subject_confidence": "high",
         "construction_present": True,
-        "construction_stage": "walls_masonry",
+        "construction_stage": "structural_frame",
         "storeys_visible": 2,
         "work_activity": "active_work",
         "people_count": 3,
@@ -94,79 +99,28 @@ def test_both_fit_leaves_the_note_null():
     assert derive(scene(), scene())["quality_note"] is None
 
 
-# --- the stage --------------------------------------------------------------------
+# --- has it moved on ---------------------------------------------------------------
 
 
-def test_the_stage_is_the_uploads_own_reading():
-    """Never the reference's, even when the reference is the newer of the two.
-
-    It used to take the newer, on the argument that the question is what the site
-    is AT. But the reference belongs to another visit, so that reported a stage
-    nobody photographed here, on a row a reviewer reads as being about here.
-    Whether the site moved on is `progress`'s question, and it has both readings.
-    """
-    out = derive(
-        scene(construction_stage="excavation_foundation"),
-        scene(construction_stage="roofing_slab"),
-        left_date="2025-06-01",
-        right_date="2025-08-01",
-    )
-
-    assert out["stage"] == "excavation_foundation"
-    assert out["stage_basis"] == "first_photograph"
-
-
-def test_a_reference_with_no_reading_does_not_take_the_stage_away():
-    out = derive(scene(construction_stage="roofing_slab"), {})
-
-    assert out["stage"] == "roofing_slab"
-    assert out["stage_basis"] == "first_photograph"
-
-
-def test_no_building_work_is_not_a_stage():
+def test_no_building_work_has_no_stage_to_have_moved_on_from():
     out = derive(scene(construction_present=False, construction_stage=None), {})
 
-    assert out["stage"] == "not_a_construction_site"
-    assert out["indicators"] == []
     assert out["progress"] == "not_a_construction_site"
+    assert "Neither photograph shows building work." in out["summary"]
 
 
-def test_a_missing_row_derives_indeterminate_and_no_confidence():
+def test_a_missing_row_derives_indeterminate_and_never_a_finding():
     """Absence of an answer is not an answer."""
     out = derive({}, {})
 
-    assert out["stage"] == "indeterminate"
-    assert out["stage_basis"] == "no_visual_evidence"
-    assert out["stage_confidence"] == 0.0
-
-
-def test_disagreeing_stages_halve_the_confidence():
-    """A number that stayed high while the evidence contradicted itself would be
-    reporting agreement that is not there."""
-    agreed = derive(scene(), scene(), left_date="2025-06-01", right_date="2025-08-01")
-    split = derive(
-        scene(construction_stage="excavation_foundation"),
-        scene(construction_stage="roofing_slab"),
-        left_date="2025-06-01",
-        right_date="2025-08-01",
-    )
-
-    assert split["stage_confidence"] == pytest.approx(agreed["stage_confidence"] / 2)
-
-
-def test_the_confidence_ceiling_is_below_one():
-    """It is inherited from `subject_confidence`, which answers a different
-    question, so a stage read off it is at best as good as that reading."""
-    assert derive(scene(subject_confidence="high"), scene())["stage_confidence"] <= 0.8
-
-
-# --- has it moved on ---------------------------------------------------------------
+    assert out["progress"] == "indeterminate"
+    assert "not_progressing" not in [flag["key"] for flag in flags_for(out)]
 
 
 def test_a_later_stage_on_a_later_date_is_progress():
     reading, note = derive_progress(
-        scene(construction_stage="walls_masonry"),
-        scene(construction_stage="roofing_slab"),
+        scene(construction_stage="plinth"),
+        scene(construction_stage="slab_cast"),
         "2025-06-01",
         "2025-08-01",
     )
@@ -185,7 +139,7 @@ def test_an_earlier_stage_on_a_later_date_is_regression():
     """Usually a photograph of somewhere else filed against the visit, which is
     why it flags at all."""
     reading, note = derive_progress(
-        scene(construction_stage="roofing_slab"),
+        scene(construction_stage="slab_cast"),
         scene(construction_stage="excavation_foundation"),
         "2025-06-01",
         "2025-08-01",
@@ -283,15 +237,6 @@ def test_the_distance_gate_is_off_at_a_radius_of_zero():
     assert reading == "no_change"
 
 
-def test_days_at_a_stage_are_not_counted_against_somewhere_else():
-    """The same rule for the duration: a gap measured against a photograph of
-    another building is a number about a building nobody asked about."""
-    assert stage_days(
-        scene(), scene(), "2025-08-01", "2025-06-01", distance_m=891_145.7
-    ) is None
-    assert stage_days(scene(), scene(), "2025-08-01", "2025-06-01", distance_m=12.0) == 61
-
-
 def test_the_distance_never_touches_what_the_frames_show():
     """`same_site` is read off what is in the pictures, and a reused photograph
     shows one place from two fixes -- which is the finding. A distance rule over
@@ -299,147 +244,6 @@ def test_the_distance_never_touches_what_the_frames_show():
     out = derive(scene(), scene(), pair="same_place", distance_m=891_145.7)
 
     assert out["same_site"] == "same_site"
-
-
-# --- how long it has been at that stage ----------------------------------------------
-#
-# A duration for the UPLOAD's stage, which is the only stage on the row. Every
-# number is a lower bound, and null is returned wherever the pair cannot say --
-# a 0 standing in for "cannot tell" would read as "the stage changed today".
-
-
-def test_the_same_stage_on_two_dates_is_the_gap_between_them():
-    assert stage_days(scene(), scene(), "2025-06-01", "2025-08-01") == 61
-
-
-def test_the_order_of_the_two_does_not_change_the_gap():
-    """It is a duration, so it is the distance between two dates and never a
-    signed difference. The reference is very often the newer of the two."""
-    assert stage_days(scene(), scene(), "2025-08-01", "2025-06-01") == 61
-
-
-def test_arriving_at_the_stage_between_the_visits_is_zero_and_not_null():
-    """The earlier photograph showed a lower rung, so the site reached this stage
-    somewhere in the gap. 0 days and counting is the honest reading, and it is a
-    real answer rather than the absence of one."""
-    assert (
-        stage_days(
-            scene(construction_stage="roofing_slab"),
-            scene(construction_stage="walls_masonry"),
-            "2025-08-01",
-            "2025-06-01",
-        )
-        == 0
-    )
-
-
-def test_a_newer_reference_at_another_stage_gives_no_duration():
-    """The upload's stage has been left behind, so how long the site has been at
-    it is a question about the past and not about now."""
-    assert (
-        stage_days(
-            scene(construction_stage="walls_masonry"),
-            scene(construction_stage="roofing_slab"),
-            "2025-06-01",
-            "2025-08-01",
-        )
-        is None
-    )
-
-
-def test_a_regression_gives_no_duration():
-    """The later photograph reads EARLIER on the ladder, which usually means it
-    is of somewhere else -- so it is not evidence about how long this site has
-    been at anything."""
-    assert (
-        stage_days(
-            scene(construction_stage="walls_masonry"),
-            scene(construction_stage="roofing_slab"),
-            "2025-08-01",
-            "2025-06-01",
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize(
-    "upload,reference,left,right",
-    [
-        # One side carries no rung at all.
-        (scene(), {}, "2025-06-01", "2025-08-01"),
-        # The upload is not on the ladder, so there is no rung to time.
-        (scene(construction_present=False, construction_stage=None), scene(),
-         "2025-06-01", "2025-08-01"),
-        # One day, so there is no gap to measure.
-        (scene(), scene(), "2025-06-01", "2025-06-01"),
-        # No dates.
-        (scene(), scene(), None, None),
-        # A date this service did not write.
-        (scene(), scene(), "2025-06-01", "not a date"),
-    ],
-)
-def test_a_pair_that_cannot_say_returns_null(upload, reference, left, right):
-    assert stage_days(upload, reference, left, right) is None
-
-
-def test_the_duration_rides_on_the_derived_row():
-    out = derive(scene(), scene(), left_date="2025-06-01", right_date="2025-08-01")
-
-    assert out["stage_days"] == 61
-    # And it raises nothing on its own: the flag is `progress`'s, and a duration
-    # is not a delay finding -- no expected duration for any stage exists here.
-    assert "stage_days" not in [flag["key"] for flag in flags_for(out)]
-
-
-def test_a_stalled_row_saved_before_the_column_answers_from_its_own_columns():
-    """`no_change` means both photographs read the same rung on two dates, and
-    `days_apart` is that gap. So this is the rule reconstructed, not a guess."""
-    assert stage_days_from_row(
-        {"stage_days": None, "progress": "no_change", "stage": "walls_masonry",
-         "days_apart": 61}
-    ) == 61
-
-
-def test_a_stored_duration_is_never_overwritten():
-    """A row written since the column exists has had the whole rule applied,
-    including its deliberate nulls."""
-    assert stage_days_from_row(
-        {"stage_days": 4, "progress": "no_change", "stage": "walls_masonry",
-         "days_apart": 61}
-    ) == 4
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        # A progression needs the reference's own rung to know which of the two
-        # is later, and a stored row does not carry it.
-        {"progress": "progressed", "stage": "walls_masonry", "days_apart": 61},
-        {"progress": "regressed", "stage": "walls_masonry", "days_apart": 61},
-        {"progress": "no_earlier_photograph", "stage": "walls_masonry", "days_apart": 61},
-        # Unchanged, but at nothing on the ladder.
-        {"progress": "no_change", "stage": "renovation", "days_apart": 61},
-        # A row from before the question was asked at all.
-        {"progress": "", "stage": "", "days_apart": None},
-    ],
-)
-def test_an_old_row_that_cannot_say_stays_null(row):
-    assert stage_days_from_row(row) is None
-
-
-# --- the floor level ---------------------------------------------------------------
-
-
-def test_the_floor_level_is_always_null_and_says_why():
-    """`storeys_visible` is how tall the building is. Reading a level off it
-    means assuming the work is at the top, which is an inference to fill a field.
-    0 is the ground floor and has a name, so a wrong 0 would file every roadside
-    photograph on the ground floor."""
-    out = derive(scene(storeys_visible=4), scene())
-
-    assert out["floor_level"] is None
-    assert "4 storeys are visible" in out["floor_level_note"]
-    assert "not the level the work is at" in out["floor_level_note"]
 
 
 # --- people, activity, protective equipment ------------------------------------------
@@ -561,13 +365,13 @@ def test_the_worst_possible_reference_changes_nothing_but_progress():
     """
     upload = scene(
         image_quality="sharp", image_usable=True,
-        construction_stage="walls_masonry", storeys_visible=2,
+        construction_stage="structural_frame", storeys_visible=2,
         people_count=2, people_activity="working", ppe_observed=["helmet"],
         work_activity="active_work", primary_subject="building_under_construction",
     )
     hostile = scene(
         image_quality="very_blurry", image_usable=False,
-        construction_stage="roofing_slab", storeys_visible=7,
+        construction_stage="slab_cast", storeys_visible=7,
         people_count=9, people_activity="working", ppe_observed=[],
         work_activity="idle", primary_subject="shop_exterior",
         equipment_present=["crane"], materials_present=["steel_sections"],
@@ -576,17 +380,17 @@ def test_the_worst_possible_reference_changes_nothing_but_progress():
     beside = derive(upload, hostile, left_date="2025-08-01", right_date="2025-06-01")
 
     for name in (
-        "quality_left", "quality_note", "stage", "stage_basis", "indicators",
-        "floor_level", "floor_level_note", "structural_observations",
+        "quality_left", "quality_note", "structural_observations",
         "safety_compliance", "ppe", "ppe_note", "safety_observations",
         "site_activity", "workers_visible", "activity_note",
     ):
         assert beside[name] == alone[name], f"{name} was contaminated by the reference"
 
-    # The two it IS allowed to reach, and both are cases of it doing its job.
+    # The one it IS allowed to reach, and it is a case of it doing its job: a
+    # reference reading EARLIER on the ladder than the upload, on an earlier
+    # date, is a site that went backwards.
     assert alone["progress"] == "no_earlier_photograph"
     assert beside["progress"] == "regressed"
-    assert beside["stage_confidence"] < alone["stage_confidence"]
 
 
 def test_an_unfit_reference_is_recorded_but_raises_nothing():
@@ -620,3 +424,282 @@ def test_the_summary_carries_the_models_one_sentence():
 
     assert "Filed against two accounts 21 days apart." in out["summary"]
     assert len(out["summary"]) <= 600
+
+
+# --- same spot, and yet not the same place ----------------------------------------
+#
+# The inverse of `too_similar`. Everything worth pinning here is a way this could
+# become a finding it has not earned, and there are three:
+#
+#   * ONE signal is not a finding. A low cosine on its own is the commonest thing
+#     in this corpus -- two photographs of one frontage, from the gate and from
+#     the road, read 0.80. Disagreeing questionnaires on their own are one shop
+#     read from inside once and outside once.
+#   * the capture conditions are admissible on a pair filed on ONE date only. A
+#     morning and an evening photograph of one site disagree about the light, the
+#     hour and the shadows, and are the same place.
+#   * the distance runs the OPPOSITE way round from `progress`: closeness is the
+#     premise here, so no fix means no finding.
+
+
+def place(**overrides):
+    """A shop frontage, read twice and consistently. Group A then Group B."""
+    row = {
+        "primary_subject": "dealer_shop_exterior",
+        "setting": "outdoor",
+        "locale": "urban",
+        "structural_system": "rcc_frame",
+        "footprint_band": "500_1500_sqft",
+        "shop_name_text": "Sharma Steel",
+        "signboard_text": "Sharma Steel Traders",
+        "brands_visible": ["shyam"],
+        "lighting_condition": "daylight_bright",
+        "time_of_day_estimate": "morning",
+        "sky_condition": "clear",
+        "weather_signs": "dry",
+        "ground_surface": "concrete",
+        "vegetation_present": False,
+        "shadows_visible": True,
+    }
+    row.update(overrides)
+    return row
+
+
+def elsewhere(**overrides):
+    """Somewhere else entirely: every Group A reading opposed."""
+    return place(
+        primary_subject="construction_site",
+        locale="rural",
+        structural_system="load_bearing_masonry",
+        footprint_band="over_10000_sqft",
+        shop_name_text="",
+        signboard_text="",
+        brands_visible=["other"],
+        **overrides,
+    )
+
+
+def test_two_photographs_at_one_spot_that_are_nothing_alike_disagree():
+    """The finding this exists for: a visit whose photograph is of somewhere else.
+
+    Thirty metres apart on the ground, 41% alike, and the two questionnaires
+    disagree about what the place is. Two signals, so it is a finding.
+    """
+    reading, note = derive_area_agreement(
+        place(), elsewhere(ground_surface="soil_earth"),
+        left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.41, distance_m=30.0,
+    )
+    assert reading == "disagrees"
+    assert "30 m" in note and "41%" in note
+
+
+def test_a_low_cosine_on_its_own_is_not_a_finding():
+    """Two photographs of one frontage, one from the gate and one from the road,
+    read 0.80. If a low score alone flagged, most of the table would."""
+    reading, _ = derive_area_agreement(
+        place(), place(), left_date="2026-06-01", right_date="2026-08-01",
+        similarity=0.30, distance_m=30.0,
+    )
+    assert reading == "partly_agrees"
+
+
+def test_disagreeing_questionnaires_on_their_own_are_not_a_finding():
+    """At 93% alike this pair belongs to `too_similar`, not here. One shop read
+    from inside once and outside once disagrees on fields and is one shop."""
+    reading, _ = derive_area_agreement(
+        place(), elsewhere(), left_date="2026-06-01", right_date="2026-08-01",
+        similarity=0.93, distance_m=30.0,
+    )
+    assert reading == "partly_agrees"
+
+
+def test_the_same_place_at_two_times_of_day_is_not_a_finding():
+    """The obvious way this rule goes wrong, and the reason the capture conditions
+    are admissible on a same-date pair only.
+
+    A morning photograph and an evening photograph of ONE site, twenty metres
+    apart, disagree on `lighting_condition`, `time_of_day_estimate` and
+    `shadows_visible` -- three of the seven Section G fields -- and are the same
+    place. Across two dates those readings are free to move, so the conditions are
+    never even computed and the pair stands on the cosine and the place fields,
+    which agree.
+    """
+    evening = place(
+        lighting_condition="dusk_dawn", time_of_day_estimate="evening",
+        shadows_visible=False,
+    )
+    out = derive(
+        place(), evening, left_date="2026-06-01", right_date="2026-08-01",
+        distance_m=20.0, similarity=0.78,
+    )
+    assert out["area_agreement"] in ("agrees", "partly_agrees")
+    assert "too_different" not in [flag["key"] for flag in flags_for(out)]
+
+
+def test_the_same_place_at_two_times_of_one_day_is_still_not_a_finding():
+    """The harder half, and what pins the two-of-three rule.
+
+    Filed on ONE date, so the conditions ARE admissible and three of them differ.
+    It still must not read as a finding: the place fields agree and the cosine is
+    high, so at most one signal out of three says otherwise.
+    """
+    evening = place(
+        lighting_condition="dusk_dawn", time_of_day_estimate="evening",
+        shadows_visible=False,
+    )
+    reading, _ = derive_area_agreement(
+        place(), evening, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.78, distance_m=20.0,
+    )
+    assert reading in ("agrees", "partly_agrees")
+
+
+def test_the_same_day_gate_is_what_stops_the_false_positive_at_a_higher_floor():
+    """When the same-date gate actually earns its place, measured.
+
+    A morning and an evening photograph of one site score 0.667 on the capture
+    conditions -- `lighting_condition` and `time_of_day_estimate` differ, and the
+    family maps absorb the rest. So at the shipped floor of 0.5 the conditions
+    signal does not fire and the gate is belt and braces.
+
+    Above 0.667 it is the only thing standing between this pair and a flag, and
+    0.7 is inside the range `scripts/area_disagreement_report.py` may well
+    recommend. Pinned here so that raising the floor cannot quietly start
+    condemning genuine visits: with the two dates apart the conditions are
+    inadmissible and the pair is safe at any floor.
+    """
+    evening = place(
+        lighting_condition="dusk_dawn", time_of_day_estimate="evening",
+        shadows_visible=False,
+    )
+    # Two dates: the conditions are never consulted, so the floor cannot bite.
+    assert derive_area_agreement(
+        place(), evening, left_date="2026-06-01", right_date="2026-08-01",
+        similarity=0.78, distance_m=20.0, floor=0.7,
+    )[0] == "agrees"
+
+    # One date at the same floor: the conditions ARE consulted and do fire, which
+    # is one signal of three. Still not a finding -- but this is the case the gate
+    # exists to keep out of the two-signal count.
+    assert derive_area_agreement(
+        place(), evening, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.78, distance_m=20.0, floor=0.7,
+    )[0] == "partly_agrees"
+
+
+def test_a_pair_further_apart_than_a_site_is_not_one_area():
+    """Not a finding, and the note has to say so rather than going quiet. Two
+    photographs 891 km apart are not two photographs of one spot, so there is
+    nothing here to disagree about."""
+    reading, note = derive_area_agreement(
+        place(), elsewhere(), similarity=0.2, distance_m=891_000.0,
+    )
+    assert reading == "not_one_area"
+    assert "891 km" in note
+
+
+def test_no_fix_between_the_two_is_not_a_finding():
+    """**The polarity is the opposite of `derive_progress` and it is deliberate.**
+
+    There the distance is a VETO on a finding that stands on its own two stages,
+    so a missing distance lets the reading through. Here closeness IS the premise:
+    with no fix there is no "same spot" to contradict, so there is no finding.
+    Anyone making the two consistent will invert this rule.
+    """
+    reading, _ = derive_area_agreement(
+        place(), elsewhere(), similarity=0.2, distance_m=None,
+    )
+    assert reading == "indeterminate"
+
+
+def test_a_radius_of_zero_turns_the_area_reading_off_too():
+    """The same escape hatch `progress` has, for an install whose fixes are not to
+    be trusted at all."""
+    reading, _ = derive_area_agreement(
+        place(), elsewhere(), similarity=0.2, distance_m=30.0, radius_m=0,
+    )
+    assert reading == "indeterminate"
+
+
+def test_a_missing_stored_reading_is_not_a_finding():
+    """Absence of an answer is not an answer -- the rule this whole module holds."""
+    assert derive_area_agreement(
+        place(), {}, similarity=0.2, distance_m=30.0)[0] == "indeterminate"
+    assert derive_area_agreement(
+        {}, place(), similarity=0.2, distance_m=30.0)[0] == "indeterminate"
+
+
+def test_a_shopfront_from_outside_and_inside_is_one_place():
+    """`primary_subject` and `setting` are compared by family, not by equality: a
+    photograph from the forecourt and one from under the awning are one place and
+    two different words for it."""
+    inside = place(primary_subject="dealer_shop_interior", setting="indoor",
+                   ground_surface="indoor_floor", lighting_condition="indoor_artificial")
+    reading, _ = derive_area_agreement(
+        place(), inside, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.82, distance_m=10.0,
+    )
+    assert reading in ("agrees", "partly_agrees")
+
+
+def test_a_cloud_passing_is_not_a_different_place():
+    overcast = place(sky_condition="overcast", lighting_condition="daylight_overcast")
+    reading, _ = derive_area_agreement(
+        place(), overcast, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.88, distance_m=12.0,
+    )
+    assert reading == "agrees"
+
+
+def test_adjacent_footprint_bands_agree():
+    """A partial view reads one band low, so neighbouring bands are not a
+    disagreement about what the place is."""
+    bigger = place(footprint_band="1500_4000_sqft")
+    reading, _ = derive_area_agreement(
+        place(), bigger, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.86, distance_m=15.0,
+    )
+    assert reading == "agrees"
+
+
+def test_a_field_neither_side_answers_drops_out():
+    """Both sides silent on the board is not a disagreement about the board. A
+    shop with no signboard would otherwise be evidence against itself."""
+    blank = place(shop_name_text="", signboard_text="", brands_visible=[])
+    other = place(shop_name_text="", signboard_text="", brands_visible=[])
+    reading, _ = derive_area_agreement(
+        blank, other, left_date="2026-06-01", right_date="2026-06-01",
+        similarity=0.9, distance_m=20.0,
+    )
+    assert reading == "agrees"
+
+
+def test_the_area_reading_reaches_the_row_and_the_summary():
+    """Both halves land, and a finding is said in the paragraph a reviewer reads
+    when they read nothing else."""
+    out = derive(
+        place(), elsewhere(ground_surface="soil_earth"),
+        left_date="2026-06-01", right_date="2026-06-01",
+        distance_m=30.0, similarity=0.41,
+    )
+    assert out["area_agreement"] == "disagrees"
+    assert out["area_note"] and len(out["area_note"]) <= 240
+    assert out["area_note"] in out["summary"]
+
+
+def test_the_reading_is_indeterminate_with_no_reference_at_all():
+    """A judgement that named no candidate has no pair, so there is nothing for the
+    upload to be at the same spot AS."""
+    out = derive(place(), {}, left_date="2026-06-01")
+    assert out["area_agreement"] == "indeterminate"
+
+
+def test_indeterminate_is_last_so_a_missing_answer_is_not_a_finding():
+    """`_as_enum` falls back to the final member of a non-nullable enum. If a
+    passing value sat last, an answer that omitted this field would read as
+    `disagrees` -- a visit condemned by a missing key."""
+    from app.core.verdict_model import AREA_READINGS, coerce
+
+    assert AREA_READINGS[-1] == "indeterminate"
+    assert coerce({})["area_agreement"] == "indeterminate"

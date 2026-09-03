@@ -140,35 +140,54 @@ def test_the_thresholds_can_be_overridden():
 # --- the stage, and the one thing that changes how it is read --------------------
 
 
-def test_walls_are_structure_on_masonry_and_envelope_on_a_frame():
-    """The single fact `structural_system` is carried for."""
-    assert slot_for_rung("walls_masonry", "load_bearing_masonry") == "structure"
-    assert slot_for_rung("walls_masonry", "rcc_frame") == "envelope"
-
-
 def test_the_slab_is_envelope_on_masonry_and_structure_on_a_frame():
-    """The same fact the other way round. In a frame the slab is cast with the
-    skeleton; on a load-bearing house it lands on finished walls."""
-    assert slot_for_rung("roofing_slab", "load_bearing_masonry") == "envelope"
-    assert slot_for_rung("roofing_slab", "rcc_frame") == "structure"
+    """The single fact `structural_system` is carried for.
+
+    It is the only divergence between the four tables now. `walls_masonry` was
+    the other one -- structure under masonry, envelope under a frame -- and the
+    rung no longer exists: raising load-bearing walls IS `structural_frame`, and
+    infill between standing frames is not a rung at all.
+    """
+    assert slot_for_rung("slab_cast", "load_bearing_masonry") == "envelope"
+    assert slot_for_rung("slab_cast", "steel_frame") == "envelope"
+    assert slot_for_rung("slab_cast", "rcc_frame") == "structure"
+
+
+def test_every_other_rung_reads_the_same_under_every_system():
+    """Only the slab may diverge. A second divergence is a decision, not a typo,
+    and it has to be made in `SLOT_RUNGS` deliberately rather than appear."""
+    for rung in LADDER:
+        if rung == "slab_cast":
+            continue
+        answers = {
+            slot_for_rung(rung, system)
+            for system in ("load_bearing_masonry", "rcc_frame", "steel_frame", "indeterminate")
+        }
+        assert len(answers) == 1, f"{rung} reads differently per system: {answers}"
+
+
+def test_the_plinth_is_substructure_everywhere():
+    """The rung added with the current ladder. Below the floor under any system."""
+    for system in ("load_bearing_masonry", "rcc_frame", "steel_frame", "indeterminate"):
+        assert slot_for_rung("plinth", system) == "substructure"
 
 
 def test_an_unread_system_falls_back_to_the_ladders_own_order():
     """What every image ingested before these fields existed will use, so it
     must assert nothing about what the walls are doing."""
     generic = [slot_for_rung(rung, "indeterminate") for rung in LADDER]
-    assert generic == [SLOTS[i] for i in (0, 0, 1, 2, 2, 3, 3)]
+    assert generic == [SLOTS[i] for i in (0, 0, 0, 1, 2, 3, 3)]
     positions = [slot_index(slot) for slot in generic]
     assert positions == sorted(positions), "the fallback must not reorder the ladder"
 
 
 @pytest.mark.parametrize("system", ["", None, "reinforced_mud", "RCC_FRAME "])
 def test_an_unknown_system_does_not_raise(system):
-    assert slot_for_rung("walls_masonry", system) in SLOTS
+    assert slot_for_rung("structural_frame", system) in SLOTS
 
 
 def test_the_system_is_read_case_and_space_insensitively():
-    assert slot_for_rung("  WALLS_MASONRY ", "  RCC_Frame ") == "envelope"
+    assert slot_for_rung("  SLAB_CAST ", "  RCC_Frame ") == "structure"
 
 
 @pytest.mark.parametrize("rung", ["renovation", "indeterminate", None, "", "nonsense"])
@@ -232,7 +251,7 @@ def test_next_and_remaining_agree_with_each_other():
 
 def test_is_slot_rejects_a_rung():
     assert is_slot("structure") is True
-    assert is_slot("walls_masonry") is False
+    assert is_slot("slab_cast") is False
 
 
 # --- consolidating several photographs ---------------------------------------------

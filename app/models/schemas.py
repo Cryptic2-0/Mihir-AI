@@ -112,10 +112,18 @@ class EmbedResult(BaseModel):
     image_id: str
     status: str = Field(
         ...,
-        description="success, error, or refused. `refused` is the intake gate declining to let "
-                    "the photograph into the corpus -- nothing went wrong, so it is deliberately "
-                    "not an error, and a caller counting successes against errors has to count "
-                    "it separately.",
+        description="success, error, refused or queued -- FOUR outcomes, and the last two are "
+                    "neither a success nor a failure. `refused` is the intake gate declining to "
+                    "let the photograph into the corpus: nothing went wrong, so it is "
+                    "deliberately not an error. `queued` is the front door having accepted the "
+                    "photograph and the embed plus the fifty-eight-field probe having been left "
+                    "for the background worker, so the answer could come back in one small model "
+                    "call instead of three -- see INGEST_DEFER. There is no vector and no scene "
+                    "yet, and there will be within the minute. A caller counting successes "
+                    "against errors has to count BOTH of these separately: folding `queued` into "
+                    "the failures is how a working two-phase ingest renders as a 100%-failure "
+                    "screen, and folding it into the successes is how a caller comes to believe "
+                    "a vector exists that it could search against.",
     )
     message: Optional[str] = None
     intake: Optional[IntakeSummary] = Field(
@@ -134,6 +142,23 @@ class EmbedResult(BaseModel):
         default=True,
         description="Whether an `embedContent` call was actually made. False when the "
                     "vector was already held and only the missing scene was filled in.",
+    )
+    queued: bool = Field(
+        default=False,
+        description="Whether this photograph was put in `image_ingest_queue` rather than "
+                    "ingested inside the request. True exactly when `status` is `queued`, and "
+                    "carried as its own flag because a caller that only wants to know whether "
+                    "there is a vector yet should not have to match on a string. The intake "
+                    "check has been paid for and recorded either way; what is outstanding is "
+                    "the embed and the probe.",
+    )
+    queue_state: Optional[str] = Field(
+        default=None,
+        description="waiting, running, done or error -- the queue row's own state, when it is "
+                    "known. **Null is not `waiting`**: null means nothing was looked up, which "
+                    "is the answer on every result that never went near the queue, and reading "
+                    "it as `waiting` would show a photograph ingested in line a minute ago as "
+                    "still pending for ever.",
     )
     dimensions: Optional[int] = None
     source_url: Optional[str] = Field(
@@ -1249,9 +1274,25 @@ class StageMasterResponse(BaseModel):
     stage_count: int = 0
     off_ladder: List[str] = Field(
         default_factory=list,
-        description="Answers the questionnaire can give that carry no position: `renovation` "
-                    "is work on a building that already stands, `indeterminate` is the model "
-                    "saying it cannot tell. Neither is reported as a percentage.",
+        description="Answers the questionnaire can give TODAY that carry no position: "
+                    "`renovation` is work on a building that already stands, `indeterminate` "
+                    "is the model saying it cannot tell. Neither is reported as a percentage. "
+                    "A caller building a filter should offer these and nothing else -- see "
+                    "`legacy_stages` for values that appear on stored rows but can no longer "
+                    "be answered.",
+    )
+    legacy_stages: List[str] = Field(
+        default_factory=list,
+        description="Values that appear on rows already in the corpus but that the model can "
+                    "no longer give, because the question they answered was renamed or "
+                    "retired. `roof_slab` is one: it asked whether a slab was THE ROOF, which "
+                    "is positional rather than visual -- a slab over the second floor of a "
+                    "planned G+3 and a slab that is the roof are the same photograph -- so the "
+                    "questionnaire now records `slab_cast` and the roof is derived from the "
+                    "CRM's floor count instead. Rows carrying a legacy value report no rung "
+                    "and are NOT aliased forward, because a rename cannot recover a "
+                    "distinction the old value never held. Offer these when filtering "
+                    "HISTORY; never as a live choice.",
     )
     completion_configured: bool = False
     completion_basis: str = "unconfigured"
@@ -1276,9 +1317,10 @@ class StageMasterResponse(BaseModel):
     slot_rungs: Dict[str, Dict[str, str]] = Field(
         default_factory=dict,
         description="How the seven recorded rungs collapse into the four stages, per "
-                    "structural system. The tables disagree on purpose: `walls_masonry` is "
-                    "`structure` under load-bearing masonry and `envelope` under a frame, and "
-                    "`roofing_slab` swaps the other way.",
+                    "structural system. The tables disagree on purpose, in exactly one place: "
+                    "`slab_cast` is `structure` under an RCC frame, where the slab is cast "
+                    "with the skeleton, and `envelope` under everything else, where it lands "
+                    "on walls that already stand.",
     )
     structural_systems: List[str] = Field(
         default_factory=list,
@@ -1468,10 +1510,10 @@ class SlotReadingModel(BaseModel):
         default=0.0,
         description="Agreement between photographs, computed by mapping every rung to a stage "
                     "and THEN voting -- not by voting on rungs and mapping the winner. On nine "
-                    "photographs of one load-bearing house, five reading `structural_frame` and "
-                    "four `walls_masonry`, rung-first reports 0.56 and this reports 1.00, "
-                    "because under that system both rungs are the structural work and the nine "
-                    "photographs never disagreed.",
+                    "photographs of one RCC frame, five reading `structural_frame` and four "
+                    "`slab_cast`, rung-first reports 0.56 and this reports 1.00, because under "
+                    "that system both rungs are the structural work -- the slab is cast with "
+                    "the frame -- and the nine photographs never disagreed.",
     )
     index: Optional[int] = Field(default=None, description="0-based position among the four")
     count: int = 4
@@ -2031,9 +2073,11 @@ class ComparisonJudgement(BaseModel):
 
     # --- 2. the pair ---------------------------------------------------------
     same_site: Optional[str] = Field(
-        default=None, description="same_site, different_sites or indeterminate. Asked before "
-                                  "the stage, because a stage read across two different "
-                                  "buildings is not a reading of anything."
+        default=None, description="same_site, different_sites or indeterminate. Read off what "
+                                  "is IN the two frames -- the building, the frontage, the "
+                                  "surroundings -- and never off the distance between the two "
+                                  "fixes: a photograph filed twice shows one place from two "
+                                  "fixes, which is the finding this service exists for."
     )
     pair: Optional[str] = Field(
         default=None,
@@ -2043,29 +2087,13 @@ class ComparisonJudgement(BaseModel):
     )
     pair_reason: Optional[str] = None
 
-    # --- 3. the stage, from one photograph or several ------------------------
-    stage: Optional[str] = Field(
-        default=None,
-        description="The most probable stage of structural construction, on "
-                    "`app/core/stage_model.LADDER` plus renovation, indeterminate and "
-                    "not_a_construction_site.",
-    )
-    stage_basis: Optional[str] = Field(
-        default=None,
-        description="What the stage was read off: both_photographs, first_photograph, "
-                    "second_photograph, with_nearby_photographs, or no_visual_evidence.",
-    )
-    stage_confidence: Optional[float] = Field(
-        default=None,
-        description="0 to 1. Confidence in the stage -- not, as on the progress screens, "
-                    "the share of photographs that agreed.",
-    )
-    indicators: List[str] = Field(
-        default_factory=list,
-        description="The visual indicators the stage rests on, each a short phrase.",
-    )
-
-    # --- 3b. has it moved on since the earlier photographs ------------------
+    # --- 3. has it moved on since the earlier photographs -------------------
+    #
+    # The one stage-shaped answer left on a verdict. The rung itself -- and what
+    # the reading rested on, its confidence, its indicators, the days at that
+    # stage and the floor level -- came off this row and is answered on the Stage
+    # detection screen instead, from every photograph of a site rather than from
+    # two: `GET /progress/dealer` and `GET /progress/summary`.
     progress: Optional[str] = Field(
         default=None,
         description="progressed, no_change, regressed, no_earlier_photograph, "
@@ -2079,29 +2107,31 @@ class ComparisonJudgement(BaseModel):
         default=None,
         description="What changed, or what is the same, in one sentence a reviewer can check.",
     )
-    stage_days: Optional[int] = Field(
+
+    # --- 3b. same spot, and yet not the same place --------------------------
+    #
+    # The inverse of the pair verdict, derived free from the metres, the cosine and
+    # both stored questionnaires. **Recorded and not yet grounds for work**: it
+    # raises no flag, because the one threshold it needs has not been fitted -- see
+    # `VERDICT_AREA_AGREEMENT_FLOOR` and scripts/area_disagreement_report.py.
+    area_agreement: Optional[str] = Field(
         default=None,
-        description="How many days the site has been observed at `stage`, from these two "
-                    "visit dates. **A lower bound**: the work began some time before the "
-                    "earlier photograph. Null wherever the pair cannot say -- a reference "
-                    "newer than the upload and reading a different rung, a regression, a "
-                    "side with no rung, or a missing date -- because a 0 standing in for "
-                    "'cannot tell' would read as 'the stage changed today'. Not a delay "
-                    "finding: no expected duration for any stage exists here. The site-wide "
-                    "answer, over every photograph rather than two, is `days_in_stage` on "
-                    "`GET /progress/dealer`.",
+        description="agrees, partly_agrees, disagrees, not_one_area or indeterminate. "
+                    "**`not_one_area` is not a finding** -- two fixes further apart than a "
+                    "site is wide are not two photographs of one spot, so there is nothing "
+                    "to disagree about. `disagrees` takes TWO independent signals out of "
+                    "three (the cosine, what the questionnaires say the place is, and the "
+                    "capture conditions on a same-date pair), never one: a low similarity on "
+                    "its own is two photographs of one frontage from the gate and from the "
+                    "road.",
+    )
+    area_note: Optional[str] = Field(
+        default=None,
+        description="The metres between the fixes, how alike the two readings are, and which "
+                    "fields differ -- in one sentence a reviewer can go and check.",
     )
 
-    # --- 4. the floor level, where the evidence supports it -----------------
-    floor_level: Optional[int] = Field(
-        default=None,
-        description="0 is ground, 1 the floor above it, -1 a basement. **Null is the "
-                    "common answer** and it is a real one: a photograph from the road shows "
-                    "a building's height and says nothing about which floor work is on.",
-    )
-    floor_level_note: Optional[str] = None
-
-    # --- 5. the structure, observed and never calculated --------------------
+    # --- 4. the structure, observed and never calculated --------------------
     structural_observations: List[str] = Field(
         default_factory=list,
         description="What the structure visibly is -- 'reinforced concrete frame', "
@@ -2114,7 +2144,7 @@ class ComparisonJudgement(BaseModel):
                     "being refused is not a refusal.",
     )
 
-    # --- 6. safety compliance ------------------------------------------------
+    # --- 5. safety compliance ------------------------------------------------
     safety_compliance: Optional[str] = Field(
         default=None,
         description="no_gaps_visible, gaps_visible, nobody_at_work, not_visible or "
@@ -2138,7 +2168,7 @@ class ComparisonJudgement(BaseModel):
                     "a person.",
     )
 
-    # --- 7. site activity and workforce -------------------------------------
+    # --- 6. site activity and workforce -------------------------------------
     site_activity: Optional[str] = Field(
         default=None, description="active_work, idle, no_workers, not_a_site or indeterminate"
     )
@@ -2471,7 +2501,6 @@ class ComparisonVerdictsResponse(BaseModel):
     fraud: Optional[str] = Field(
         default=None, description="The fraud filter this page was read with, echoed back"
     )
-    stage: Optional[str] = None
     flagged: Optional[bool] = Field(
         default=None,
         description="The worklist filter this page was read with. True is only the rows "
@@ -2827,7 +2856,13 @@ class DecoyFiled(BaseModel):
         default=False, description="Whether this request started a watching session"
     )
     pending: int = Field(
-        default=0, description="Decoy uploads with no run row yet -- what the watcher has to do"
+        default=0,
+        description="Decoy uploads with no run row yet. **Not the same as what the watcher "
+                    "still has to do**: it starts from the newest upload and advances its "
+                    "watermark past every row it sees, so a row at or below "
+                    "`watcher.watermark` was passed over and will never be run. Compare the "
+                    "two to tell a queue from a dead letter; `watcher.behind` is the real "
+                    "backlog."
     )
     lookup: str = Field(
         default="",
@@ -3024,6 +3059,74 @@ class IntakeRule(BaseModel):
     enabled: bool = True
 
 
+class IntakeChallenge(BaseModel):
+    """One field executive's objection to one intake decision.
+
+    The intake gate is the only decision in this service with no person in it.
+    This is the record of somebody at the site disagreeing with it -- kept in
+    `image_intake_challenges`, beside the verdict rather than on top of it. The
+    refusal stands; what this creates is a queue of the cases a person says the
+    rules got wrong, which is the only list they can honestly be re-fitted from.
+
+    **It now also releases the photograph, and the verdict still stands.** That
+    is not a contradiction: the row in `image_intake` is never rewritten, because
+    it is the evidence the rules get re-fitted against, and a log of what people
+    wanted rather than of what happened would be worth nothing to fit anything
+    to. `released` and `released_at` are a separate pair of columns recording
+    that the photograph was put into `image_ingest_queue` anyway -- ingested with
+    the gate skipped, at the full $0.002828, on the word of somebody who was
+    actually standing at the site. See INTAKE_CHALLENGE_RELEASES, which switches
+    that half off and leaves the objection exactly as it used to be.
+    """
+
+    intake_id: str
+    challenged: Optional[bool] = Field(
+        default=None,
+        description="**Null is not false.** Null means nobody has said anything; false "
+                    "means an objection was filed and then withdrawn.",
+    )
+    challenger: Optional[str] = Field(
+        default=None,
+        description="A name the caller sent, not an authenticated identity.",
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        description="Why the gate is wrong, in their own words. A button press cannot "
+                    "correct a rule; this is what a re-fit reads.",
+    )
+    released: Optional[bool] = Field(
+        default=None,
+        description="Whether the objection put the photograph into `image_ingest_queue` in "
+                    "spite of the refusal. **Null is not false.** Null means the question was "
+                    "never reached -- an objection filed while INTAKE_CHALLENGE_RELEASES was "
+                    "off, or one from before releases existed at all -- and false means a "
+                    "release was attempted and could not be done, which for a refused upload "
+                    "with no link and no kept original is the honest answer rather than a queue "
+                    "row nothing could ever drain. It does not change `verdict` either way.",
+    )
+    released_at: Optional[str] = Field(
+        default=None,
+        description="When the photograph was queued, local time. Not the same instant as "
+                    "`decided_at` on a row whose objection was filed before releases were "
+                    "turned on.",
+    )
+    decided_at: Optional[str] = None
+
+
+class IntakeChallengesResponse(BaseModel):
+    """The objections queue, newest first."""
+
+    challenges: List[IntakeChallenge] = Field(default_factory=list)
+    total: int = Field(
+        default=0, description="Objections standing, across the whole table."
+    )
+    saving: bool = Field(
+        default=True,
+        description="False when no record database is configured, so nothing can be "
+                    "objected to and nothing is kept.",
+    )
+
+
 class IntakeRulesResponse(BaseModel):
     """The whole rule table, so a caller renders the refusals without copying them."""
 
@@ -3129,6 +3232,92 @@ class IntakeCheck(BaseModel):
                     "`GET /intake/{intake_id}/photo` will answer. False for a check taken "
                     "before thumbnails were kept, with the setting off, or for bytes that "
                     "would not decode -- the row is still a complete record either way.",
+    )
+
+    # --- what the person at the site said about it --------------------------
+    #
+    # The intake gate is the one decision in this service with no human in it, so
+    # this is the only way a person enters it. It sits BESIDE the verdict and does
+    # not change it -- see `app/core/intake_challenge.py`.
+    challenged: Optional[bool] = Field(
+        default=None,
+        description="Whether a field executive has objected to this refusal. **Null is not "
+                    "false** -- null means nobody has said anything, and false means an "
+                    "objection was filed and then withdrawn. It does not change `verdict`: "
+                    "the refusal stands and this records the disagreement with it.",
+    )
+    challenger: Optional[str] = Field(
+        default=None,
+        description="Who says the refusal is wrong. A name the caller sent, not an "
+                    "authenticated identity -- this service has no authentication.",
+    )
+    challenge_reason: Optional[str] = Field(
+        default=None,
+        description="Their own sentence about why the gate is wrong. The point of the row: a "
+                    "button press cannot correct a rule, and this is what a re-fit reads.",
+    )
+    challenged_at: Optional[str] = Field(default=None)
+    released: Optional[bool] = Field(
+        default=None,
+        description="Whether the objection released this photograph into `image_ingest_queue` "
+                    "regardless of the refusal -- ingested with the gate skipped, because asking "
+                    "the door a second time would refuse the very image the objection was about. "
+                    "**Null is not false**: null means the question was never reached, which is "
+                    "the answer for every check nobody has objected to and for objections filed "
+                    "while INTAKE_CHALLENGE_RELEASES was off. False means a release was tried "
+                    "and could not be done -- a refused upload with no link and no kept original "
+                    "has no bytes left to ingest. `verdict` above is untouched in all three "
+                    "cases and still says what the gate decided.",
+    )
+    released_at: Optional[str] = Field(
+        default=None,
+        description="When it was queued, local time. Null while `released` is null.",
+    )
+    queue_state: Optional[str] = Field(
+        default=None,
+        description="waiting, running, done or error, read off `image_ingest_queue` for this "
+                    "photograph's `image_id`. Null when there is no queue row -- either nothing "
+                    "was ever queued, or the row has been cleared -- which is a different fact "
+                    "from `waiting` and must not render as one. Keyed by the photograph and not "
+                    "by this check, so two checks of the same bytes report the same state, which "
+                    "is correct: there is one queue row per photograph, ever.",
+    )
+
+    # --- what happened to it after the door ---------------------------------
+    #
+    # Both read off `image_pipeline` and `image_reviews` for this photograph's
+    # `image_id`, and both keyed by the PHOTOGRAPH rather than by this check --
+    # same reasoning as `queue_state` above: there is one place in the pipeline
+    # per photograph, ever, so two checks of the same bytes report the same one.
+    #
+    # Absent is not a decision. Both default to None and stay None where the
+    # tables are switched off, where no record database is configured, and for
+    # every check taken before the pipeline state existed. A screen must render a
+    # null as "not known" and never as a state or a clean review.
+    review_state: Optional[str] = Field(
+        default=None,
+        description="Where this photograph now sits in the pipeline: `rejected_local`, "
+                    "`described`, `held`, `released`, `queued_fraud`, `in_review`, `cleared`, "
+                    "`closed` or `staged` -- the vocabulary defined in "
+                    "app/core/pipeline_record.py. It is the answer to the question a refusal "
+                    "on this page cannot answer on its own: whether the photograph is still "
+                    "waiting for a retake (`held`), was argued through (`released`, then "
+                    "`in_review`), or has already become a floor reading (`staged`). Null "
+                    "when there is no pipeline row, which is a different fact from any of the "
+                    "nine states and must not render as one.",
+    )
+    review_reason: Optional[str] = Field(
+        default=None,
+        description="Why head office is looking at this photograph, when it is: the reason "
+                    "off `image_reviews`, joined with '; ' where there is more than one. "
+                    "Two grounds and only two -- `challenge` for a photograph somebody "
+                    "objected their way past this refusal with, `fraud` for one the fraud "
+                    "check flagged -- and `challenge; fraud` when both apply, which is "
+                    "normal. Not the fraud KIND: the model's own word lives on "
+                    "`image_comparisons`. Null when no review was ever opened, which is the "
+                    "ordinary case "
+                    "and is not the same as a review that found nothing: a review that "
+                    "cleared the photograph still carries the reason it was opened for.",
     )
 
 
@@ -3275,3 +3464,723 @@ class IntakeResponse(BaseModel):
     )
     source_url: Optional[str] = Field(default=None, description="Set when the check ran on a link")
     usage: UsageReport = Field(default_factory=UsageReport)
+
+
+# --- The ingest queue ---------------------------------------------------------
+#
+# The second phase. `POST /main/ingest` answers as soon as the front door has
+# decided and leaves the embed and the fifty-eight-field probe to one sequential
+# background worker draining `image_ingest_queue` in `queued_at` order -- see
+# INGEST_DEFER for why, and app/core/ingest_queue.py for the table.
+#
+# These three models are the queue seen from outside: one row, a page of rows,
+# and what one hand-driven drain did. Nothing here is a source of truth; the
+# table is, and every field below is copied off it.
+
+
+class IngestQueueItem(BaseModel):
+    """One photograph waiting for its embed and its probe.
+
+    **One row per PHOTOGRAPH, ever, not one per arrival.** The table is keyed on
+    `image_id` -- a hash of the bytes -- so the same picture filed under a second
+    link, or objected to twice, updates the row it already has rather than
+    queueing a second copy of the same work. That is deliberate and it is also
+    why `intake_id` on a row can be the id of the LATEST check that put it here
+    rather than the first: one photograph, one place in the line.
+
+    Two columns of the table are deliberately not surfaced. `meta` is the
+    caller's own metadata carried through to the ingest verbatim, which is the
+    caller's business and not a screen's, and `want_scene` is an instruction to
+    the worker rather than a fact about the photograph -- NULL there means "follow
+    the setting", and rendering that as `false` would read as a decision nobody
+    made.
+    """
+
+    image_id: str = ""
+    intake_id: str = Field(
+        default="",
+        description="The intake check this row came from, or '' when it came from somewhere "
+                    "with no check behind it. Stored `CHAR(64)`, which PostgreSQL blank-pads on "
+                    "read, so an absent one comes back as sixty-four spaces and is stripped to "
+                    "'' before it reaches here -- test it for emptiness, never for truthiness "
+                    "against the raw column.",
+    )
+    source_url: str = Field(
+        default="",
+        description="Where the worker will fetch the bytes from. Empty for a photograph that "
+                    "arrived as an upload, whose only copy is the original kept in "
+                    "`image_intake_photos` -- which is what makes a released refusal ingestable "
+                    "at all, and why a release with neither is refused outright rather than "
+                    "queued.",
+    )
+    mime_type: str = Field(
+        default="",
+        description="What the bytes were when they arrived, so the worker need not sniff them "
+                    "again. Empty where nothing recorded it.",
+    )
+    queued_at: Optional[str] = Field(
+        default=None,
+        description="When it joined the line, local time, and the ONLY thing that decides the "
+                    "order it is drained in. Null where the timestamp write failed -- the row is "
+                    "still drained, sorted first rather than stranded last.",
+    )
+    released_by: str = Field(
+        default="",
+        description="What put it here: '' for the ordinary front door, `challenge` for a "
+                    "photograph a field executive objected their way past. The distinction is "
+                    "worth keeping because the second kind cost a full ingest on a human's word "
+                    "against a refusal, and how often that turns out well is the question "
+                    "INTAKE_CHALLENGE_RELEASES will eventually be judged on.",
+    )
+    state: str = Field(
+        default="waiting",
+        description="waiting, running, done or error. `error` is where a row rests after "
+                    "INGEST_QUEUE_MAX_ATTEMPTS claims have not managed it; the row is kept, not "
+                    "deleted, because a photograph nothing could ingest is precisely the thing "
+                    "somebody has to be able to find.",
+    )
+    attempts: int = Field(
+        default=0,
+        description="How many times this row has been claimed. What separates a link S3 refused "
+                    "for a second from bytes that will never decode.",
+    )
+    started_at: Optional[str] = Field(
+        default=None, description="When the current or last claim began. Null before the first."
+    )
+    finished_at: Optional[str] = Field(
+        default=None, description="When it finished, whichever way it went. Null while it is "
+                                  "waiting or running."
+    )
+    message: str = Field(
+        default="",
+        description="Why it errored, in the worker's words. Empty on a row that has not failed.",
+    )
+
+
+class IngestQueueResponse(BaseModel):
+    """A page of the queue, and how deep it is behind the page.
+
+    The page is for looking at; `depth`, `counts` and `oldest` are the three
+    numbers that actually say whether the second phase is keeping up, and they
+    are computed over the WHOLE table rather than over `items`, so a filter or a
+    small `limit` cannot make a backlog look shallow.
+    """
+
+    items: List[IngestQueueItem] = Field(default_factory=list)
+    total: int = Field(
+        default=0, description="Rows matching the filter, not rows on this page"
+    )
+    counts: Dict[str, int] = Field(
+        default_factory=dict,
+        description="How many rows are in each state, across the whole table -- waiting, "
+                    "running, done, error. The one thing to read first: `error` climbing while "
+                    "`waiting` stays flat is a queue that is busy failing.",
+    )
+    depth: int = Field(
+        default=0,
+        description="Rows still to do -- waiting plus running, whatever the filter on this page "
+                    "was. At one image at a time and 20 to 60 seconds an image, this multiplied "
+                    "out is how long the back of the line is waiting.",
+    )
+    oldest: Optional[str] = Field(
+        default=None,
+        description="The `queued_at` of the oldest row still to do. Null when there is nothing "
+                    "outstanding, which is the queue caught up rather than the queue broken -- "
+                    "and an `oldest` that stops moving while `depth` stays put is how a dead "
+                    "worker looks from here.",
+    )
+    limit: int = 0
+    offset: int = 0
+    state: Optional[str] = Field(
+        default=None, description="The state filter this page was read with, echoed back"
+    )
+    running: bool = Field(
+        default=False,
+        description="Whether the drainer is actually alive in this process. False with a "
+                    "non-zero `depth` is the failure this field exists to make visible: rows "
+                    "arriving and nothing draining them, which from the queue alone is "
+                    "indistinguishable from a queue that is merely busy. The worker starts and "
+                    "stops with the auto watcher, so this follows that switch.",
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. False means there is no queue "
+                    "table at all, so this list is empty for that reason and not because "
+                    "nothing was ever queued -- and INGEST_DEFER has nowhere to defer to.",
+    )
+
+
+class IngestQueueDrained(BaseModel):
+    """What one hand-driven drain got through.
+
+    The worker normally does this on its own and nobody asks. This is the answer
+    when somebody asks anyway -- after a restart left rows behind, or to watch one
+    photograph go through while the drainer is off.
+    """
+
+    drained: int = Field(
+        default=0, description="Rows claimed and carried to an end, successful or not"
+    )
+    succeeded: int = Field(default=0, description="Rows that ingested")
+    failed: int = Field(
+        default=0,
+        description="Rows that errored. A row that has not yet used up "
+                    "INGEST_QUEUE_MAX_ATTEMPTS is counted here and still left claimable, so a "
+                    "failure now is not necessarily a failure for good.",
+    )
+    skipped: int = Field(
+        default=0,
+        description="Rows passed over without being charged an attempt -- past their attempt "
+                    "ceiling, or with neither a link nor a kept original to read bytes from. "
+                    "Deliberately not counted as failures: nothing was tried and nothing was "
+                    "spent.",
+    )
+    remaining: int = Field(
+        default=0, description="Rows still waiting or running when this drain stopped"
+    )
+    message: str = ""
+
+
+# --- Head office review, and the pipeline state -------------------------------
+
+
+class ReviewItem(BaseModel):
+    """One photograph waiting on, or already decided by, head office.
+
+    One row of `image_reviews`. Two quite different things open a row here and
+    the table deliberately does not distinguish them by a kind column, because
+    what a reviewer has to do about them is the same: look at the photograph and
+    say yes or no.
+
+      * **A fraud finding.** Gate 3 flagged the pair, so a person decides whether
+        the flag stands before the photograph is allowed to become a permanent
+        floor reading.
+      * **A challenge that was released.** The field executive objected to the
+        door's refusal and the photograph went through anyway. It reaches here
+        WHATEVER gate 3 concluded -- a clean fraud check is evidence for the
+        reviewer, not a substitute for one -- because a challenge is the single
+        place in this service where the party being checked overrules the check,
+        and it costs a sentence and a button to file. See
+        REVIEW_REQUIRED_FOR_CHALLENGE.
+
+    **Keyed on `image_id`, and that is the whole reason this table exists rather
+    than `image_approvals`.** An approval is keyed on `comparison_id`, and a
+    photograph that reaches head office because it was challenged may have no
+    comparison at all: a dealer with no neighbours in the corpus produces no
+    pair, and so no id to approve. The photograph is the one identity every gate
+    of this pipeline shares. `image_approvals` keeps existing and keeps its
+    meaning -- one reviewer's tick or cross on one PAIR -- and the two are not
+    the same decision written twice.
+
+    The seven fields after `decided_at` are copied from `image_comparisons`,
+    `image_intake` and the CRM at read time and are NOT columns of
+    `image_reviews`. They are here so a queue is usable without a second call
+    per row: a reviewer opening a list of forty needs to see whose photograph it
+    is and what was said about it, and forty follow-up requests to find out is
+    the failure this saves. Any of them can be null, and a null is "the row it
+    would have come from is not there", never a decision.
+    """
+
+    image_id: str = ""
+    reason: List[str] = Field(
+        default_factory=list,
+        description="Why this row was opened. Exactly two grounds are defined, in "
+                    "`app/core/review_record.REASONS`: `challenge`, meaning the door "
+                    "refused this photograph and the person at the site objected their way "
+                    "past it, and `fraud`, meaning the fraud check flagged it. BOTH is "
+                    "normal and is why this is a list -- a photograph challenged through "
+                    "and then flagged carries both, they are independent reasons to look "
+                    "at it, and opening a second time widens the list rather than replacing "
+                    "it. Stored as ONE text column joined with '; ' and split back out "
+                    "here. It is NOT the fraud kind: that word is the model's and lives on "
+                    "`image_comparisons`, and copying it here would make the per-ground "
+                    "counts unbounded. Empty on a row opened by something that recorded no "
+                    "reason, which is a gap in the writer rather than a row with nothing "
+                    "wrong.",
+    )
+    comparison_id: str = Field(
+        default="",
+        description="The pair whose finding opened this row, or '' for a row opened by a "
+                    "release with no pair behind it -- which is the case this table exists "
+                    "for. Stored `CHAR(64)`, which PostgreSQL blank-pads on read, so an "
+                    "absent one arrives as sixty-four spaces and is stripped to '' before "
+                    "it reaches here: test it for emptiness, never for truthiness against "
+                    "the raw column.",
+    )
+    intake_id: str = Field(
+        default="",
+        description="The intake check behind this row -- the refusal that was challenged, or "
+                    "the accept the photograph came in on. '' where nothing was recorded. "
+                    "Blank-padded `CHAR(64)` like `comparison_id` above.",
+    )
+    opened_at: Optional[str] = Field(
+        default=None,
+        description="When the row was opened, local time, and the only thing that orders the "
+                    "queue. Null where the timestamp write failed -- the row still stands and "
+                    "sorts first rather than being stranded last.",
+    )
+    decision: Optional[bool] = Field(
+        default=None,
+        description="**Null is not false.** Null means nobody has decided yet and the row is "
+                    "still work; true means head office let the photograph through to a stage "
+                    "reading; false means it upheld the flag and the photograph is closed. "
+                    "Three states, because 'not looked at' and 'looked at and rejected' are "
+                    "the two facts a queue exists to keep apart.",
+    )
+    reviewer: str = Field(
+        default="",
+        description="Who decided. A name the caller sent, not an authenticated identity -- "
+                    "this service has no authentication and does not pretend to. Empty while "
+                    "`decision` is null.",
+    )
+    note: str = Field(
+        default="",
+        description="What they said about it, in their own words. The point of the row on a "
+                    "rejection: 'no' with no sentence behind it cannot be argued with later, "
+                    "and cannot be fitted against either.",
+    )
+    decided_at: Optional[str] = Field(
+        default=None,
+        description="When the decision was recorded, local time. Null while it is undecided.",
+    )
+
+    # --- copied in for the screen, not columns of this table ------------------
+    dealer_id: str = Field(
+        default="",
+        description="Whose site it is, off the arrival row. Empty where the photograph came "
+                    "in with no account on it, which happens on an upload and is not the "
+                    "same as an unknown account.",
+    )
+    dealer_name: Optional[str] = Field(
+        default=None,
+        description="The account's name from `dealer_master`, resolved for the page. Null "
+                    "when the CRM could not be read or holds no row for the number -- the "
+                    "number is on the row either way.",
+    )
+    verdict: Optional[str] = Field(
+        default=None,
+        description="What gate 3 concluded about the pair: same_photo, same_place, close, "
+                    "different or not_comparable. Null on a row with no comparison behind it "
+                    "-- a challenge released with no neighbours to compare against -- which "
+                    "is not `different` and must not render as one.",
+    )
+    fraud_kind: Optional[str] = Field(
+        default=None,
+        description="reused_photograph, photographed_off_a_screen, wrong_place, wrong_time, "
+                    "staged_or_unrelated or several. Null when nothing was found, and also "
+                    "null when nothing was ever judged -- the difference is in `verdict`.",
+    )
+    cosine: Optional[float] = Field(
+        default=None,
+        description="The image similarity the pair scored, 0 to 1, so the queue can be read "
+                    "worst-first without opening each row. Null where there is no pair. It is "
+                    "the raw number and not a percentage: the screen rounds it, the API does "
+                    "not.",
+    )
+    primary_reason: Optional[str] = Field(
+        default=None,
+        description="The intake rule that carried the refusal this challenge was against. "
+                    "Null on a row opened by a fraud finding rather than a release, and null "
+                    "on an accept -- what a reviewer needs to see beside a released "
+                    "photograph is which door rule the person at the site says was wrong.",
+    )
+    has_photo: bool = Field(
+        default=False,
+        description="Whether a thumbnail was kept for the intake check behind this row, and "
+                    "so whether `GET /intake/{intake_id}/photo` will answer. False on a row "
+                    "with no `intake_id`, on a check taken before thumbnails were kept, and "
+                    "with INTAKE_PHOTO_ENABLED off -- the review is still a complete record "
+                    "either way, but a reviewer asked to decide with no picture should be "
+                    "told that is why.",
+    )
+
+
+class ReviewQueueResponse(BaseModel):
+    """A page of the head office queue, and how deep it is behind the page.
+
+    `counts`, `depth` and `oldest` are computed over the WHOLE table and not over
+    `items`, deliberately, so a filter or a small `limit` cannot make a backlog
+    look shallow. They are the three numbers that say whether anybody is actually
+    working this queue, which is the question the pipeline now depends on an
+    answer to: an undecided row holds a photograph out of `floor_readings` for as
+    long as it sits there.
+    """
+
+    items: List[ReviewItem] = Field(default_factory=list)
+    total: int = Field(
+        default=0, description="Rows matching the filter, not rows on this page"
+    )
+    counts: Dict[str, int] = Field(
+        default_factory=dict,
+        description="How many rows are undecided, approved and rejected, across the whole "
+                    "table. Undecided is the one to read first, and it is counted from a NULL "
+                    "`decision` rather than from an absent row -- a row exists as soon as "
+                    "something opened it.",
+    )
+    depth: int = Field(
+        default=0,
+        description="Rows still undecided, whatever the filter on this page was. Every one of "
+                    "them is a photograph that has passed everything the machine can decide "
+                    "and is waiting on a person, so this number is a queue of people's work "
+                    "and not of the service's.",
+    )
+    oldest: Optional[str] = Field(
+        default=None,
+        description="The `opened_at` of the oldest undecided row. Null when nothing is "
+                    "outstanding, which is the queue caught up rather than the queue broken. "
+                    "An `oldest` that stops moving while `depth` stays put is how an "
+                    "abandoned queue looks from here, and it is the only way this service can "
+                    "see that nobody is reviewing.",
+    )
+    limit: int = 0
+    offset: int = 0
+    reason: Optional[str] = Field(
+        default=None,
+        description="The reason filter this page was read with, echoed back. Matched against "
+                    "the entries of `reason`, not against the joined column, so asking for "
+                    "one reason does not depend on where in the list it was written.",
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. False means there is no review "
+                    "table at all, so this list is empty for that reason and not because "
+                    "nothing was ever flagged -- and REVIEW_QUEUE_ENABLED has nowhere to open "
+                    "a row.",
+    )
+
+
+class ReviewDecision(BaseModel):
+    """What head office decided about one photograph: the POST body.
+
+    Three fields and no `image_id`, because the photograph is in the path. It is
+    the smallest body this decision can honestly be, and `note` is the reason it
+    is not two: a rejection closes a photograph for good -- gate 4 is the end of
+    the line and nothing downstream reopens it -- and a `no` with no sentence
+    behind it cannot be argued with by the field executive it lands on, nor
+    fitted against later by anybody re-examining the rules.
+    """
+
+    approved: bool = Field(
+        description="True lets the photograph through to a stage reading; false upholds the "
+                    "flag and closes it. Required and not optional: this endpoint exists to "
+                    "record a decision, and a body that omitted it would be asking to open a "
+                    "row that is already open.",
+    )
+    reviewer: str = Field(
+        default="",
+        description="Who is deciding. A name the caller sends, NOT an authenticated identity, "
+                    "and it is accepted empty rather than rejected -- an unsigned decision is "
+                    "worth more than a decision nobody could record. Whether that is good "
+                    "enough is a question for whatever puts authentication in front of this "
+                    "service, not for the queue.",
+    )
+    note: str = Field(
+        default="",
+        description="Why, in their own words. Empty is allowed and on a rejection it is the "
+                    "thing to chase: see the class docstring.",
+    )
+
+
+class PipelineItem(BaseModel):
+    """Where one photograph has got to, and how long it has been there.
+
+    One row of `image_pipeline`, keyed on `image_id` -- one row per photograph,
+    ever, updated in place as it moves. It is DERIVED: every state here could in
+    principle be recovered by joining `image_intake`,
+    `image_intake_challenges`, `image_ingest_queue`, `image_comparisons`,
+    `image_reviews` and `floor_readings`. It is kept anyway for two reasons.
+    First, app/core/workflow_build.py exists because that join was being done in
+    the browser and kept stitching rows from four different photographs into one
+    plausible-looking run. Second, and this one is not a convenience: with
+    INGEST_PROBE_BEFORE_GATE on, a refused photograph HAS a vector, so the vector
+    store can no longer answer "is this one past the door" -- and `state` is what
+    answers it instead. A photograph at `held` comes back refused from its stored
+    verdict and spends nothing.
+
+    The state vocabulary is defined once, in app/core/pipeline_record.py, as
+    module constants and a STATES tuple in pipeline order. Nothing here spells
+    the strings again, and neither should a screen: a state name typed twice is a
+    funnel that silently loses a column.
+    """
+
+    image_id: str = ""
+    state: str = Field(
+        default="",
+        description="One of, in pipeline order: `rejected_local` (gate 0 -- unreadable bytes, "
+                    "and it never cost anything), `described` (gate 1 -- vector and "
+                    "questionnaire stored, the door has not ruled yet), `held` (gate 2 -- "
+                    "refused, waiting for a reupload or a challenge), `released` (gate 2 -- "
+                    "challenged through, and bound for head office whatever gate 3 says), "
+                    "`queued_fraud` (gate 2 -- accepted, waiting for the drainer), "
+                    "`in_review` (gate 3 or 4 -- on the head office queue), `cleared` "
+                    "(through, and eligible for a stage reading), `closed` (gate 4 -- head "
+                    "office upheld the flag, end of the line), `staged` (gate 5 -- a floor "
+                    "reading exists). Empty only on a row written before the state could be "
+                    "determined, which is a writer failing rather than a tenth state.",
+    )
+    entered_at: Optional[str] = Field(
+        default=None,
+        description="When it entered THIS state, local time -- not when the photograph "
+                    "arrived. It is overwritten on every move, deliberately: this table "
+                    "answers 'where is it and for how long', and the history of how it got "
+                    "there is in the six tables the state is derived from. Null where the "
+                    "timestamp write failed.",
+    )
+    seconds_in_state: Optional[float] = Field(
+        default=None,
+        description="How long it has been sitting in `state`, computed at read time from "
+                    "`entered_at` against the clock now, and not a column. This is the number "
+                    "a stuck pipeline shows up in: a `queued_fraud` row hours old means the "
+                    "drainer is not running, and a `described` row hours old means the door "
+                    "was never asked. Null when `entered_at` is null, because an unknown "
+                    "start is not an age of zero.",
+    )
+    source_url: str = Field(
+        default="",
+        description="Where the bytes came from. Empty for a photograph that arrived as an "
+                    "upload, whose only copy is the original kept in `image_intake_photos` -- "
+                    "which is what makes a released refusal ingestable at all.",
+    )
+    dealer_id: str = Field(
+        default="",
+        description="Whose site it is. Empty where the arrival carried no account, which is "
+                    "not the same as an account nobody recognises.",
+    )
+    dealer_name: Optional[str] = Field(
+        default=None,
+        description="The account's name from `dealer_master`, resolved for the page and not "
+                    "stored. Null when the CRM could not be read or holds no row for the "
+                    "number.",
+    )
+    dh_id: Optional[int] = Field(
+        default=None,
+        description="The `dealerhistory` row this photograph was filed against, when it came "
+                    "from there. Null for an upload and for anything the visit database could "
+                    "not be reconciled with.",
+    )
+    post_user: str = Field(
+        default="",
+        description="The field user who filed it, off the arrival row. Not an authenticated "
+                    "identity either -- it is what the CRM recorded.",
+    )
+    released: Optional[bool] = Field(
+        default=None,
+        description="Whether a challenge released this photograph past a refusal. **Null is "
+                    "not false**: null means the question was never reached, which is the "
+                    "answer for every photograph nobody objected to. True is the flag that "
+                    "sends it to head office whatever gate 3 concluded, and it stays true "
+                    "after the review -- `state` moves, this does not, because how a "
+                    "photograph got in is a permanent fact about it.",
+    )
+    last_error: str = Field(
+        default="",
+        description="What went wrong the last time something tried to move this row on, in "
+                    "the writer's words. Empty on a row that has not failed. It is kept beside "
+                    "the state rather than replacing it, so a photograph that failed and was "
+                    "retried successfully still says where it is and also says what happened "
+                    "-- a cleared error that erased its own message is how a recurring "
+                    "failure hides.",
+    )
+
+
+class PipelineResponse(BaseModel):
+    """A page of the pipeline, and the funnel behind it.
+
+    `counts` is the point of this response and `items` is the detail under it.
+    The funnel is computed over the WHOLE table and not over the page, so a
+    filter cannot make a stall look like an empty pipeline.
+    """
+
+    items: List[PipelineItem] = Field(default_factory=list)
+    total: int = Field(
+        default=0, description="Rows matching the filter, not rows on this page"
+    )
+    counts: Dict[str, int] = Field(
+        default_factory=dict,
+        description="**The funnel**: how many photographs are sitting in each state, keyed by "
+                    "the state names in pipeline order. Read it as a shape rather than as nine "
+                    "numbers -- `described` piling up is a door that is not being asked, "
+                    "`queued_fraud` piling up is a drainer that is not running, `in_review` "
+                    "piling up is a queue nobody is working, and `held` piling up is the gate "
+                    "doing its job or refusing too much, which only the reason mix on the "
+                    "intake log can tell apart. A state with nothing in it is present with a "
+                    "zero rather than absent, because a missing key renders as a hole in the "
+                    "funnel and a zero renders as an empty stage.",
+    )
+    limit: int = 0
+    offset: int = 0
+    state: Optional[str] = Field(
+        default=None, description="The state filter this page was read with, echoed back"
+    )
+    dealer_id: Optional[str] = Field(
+        default=None, description="The account filter this page was read with, echoed back"
+    )
+    saving: bool = Field(
+        default=True,
+        description="Whether a record database is configured. False means there is no state "
+                    "table, so this list is empty for that reason and not because nothing has "
+                    "been ingested -- and it also means PIPELINE_STATE_ENABLED has nowhere to "
+                    "write, which with INGEST_PROBE_BEFORE_GATE on is the configuration that "
+                    "lets a refused photograph be laundered into an accept by a second POST. "
+                    "False here is a warning about the install, not just an empty page.",
+    )
+
+
+# --- Floor Stage Detection ----------------------------------------------------
+
+
+class FloorStageItem(BaseModel):
+    """The construction stage of one floor."""
+
+    floor_index: int = Field(
+        description="0 for ground floor, 1 for 1st floor above ground, -1 for basement",
+    )
+    stage: str = Field(description="The construction stage ladder rung for this floor")
+    work_complete: bool = Field(
+        default=False,
+        description="True only when this floor looks finished with no outstanding work",
+    )
+    evidence: Optional[str] = Field(
+        default=None,
+        description="Visible cues that put this floor at this stage",
+    )
+
+
+class FloorReadingModel(BaseModel):
+    """A per-floor construction stage reading for one image, resolved with CRM context."""
+
+    image_id: str
+    read_at: Optional[str] = None
+    source_url: str = ""
+    comparison_id: str = Field(
+        default="",
+        description="The verdict row in image_comparisons that let this upload through the gate",
+    )
+    dealer_id: str = ""
+    visit_date: Optional[str] = None
+    project_id: Optional[int] = None
+    floors_estimated: Optional[int] = Field(
+        default=None,
+        description="Decoded floor count from CRM recomend_project_tbl.total_floor",
+    )
+    floor_estimate_raw: Optional[int] = Field(
+        default=None,
+        description="Undecoded foreign key in recomend_project_tbl.total_floor",
+    )
+    floor_estimate_alt: Optional[int] = Field(
+        default=None,
+        description="Alternative floor field recomend_project_tbl.noofFloor (recorded for audit)",
+    )
+    project_count: Optional[int] = Field(
+        default=None,
+        description="How many project rows this dealer is attached to in the CRM",
+    )
+    crm_current_stage: Optional[int] = Field(
+        default=None,
+        description="The CRM's own declared current stage (proCurrentStatus)",
+    )
+    floors_observed: Optional[int] = Field(
+        default=None,
+        description="How many floors above ground the photograph showed",
+    )
+    headline_floor: Optional[int] = Field(
+        default=None,
+        description="Topmost floor with outstanding work (ground=0)",
+    )
+    headline_stage: str = Field(
+        default="",
+        description="Construction stage at the headline floor",
+    )
+    headline_basis: str = Field(
+        default="",
+        description="Basis of the reading: floor_stages, construction_stage, or none",
+    )
+    beyond_estimate: Optional[bool] = Field(
+        default=None,
+        description="True if observed floors exceed estimated floors, False if within, null if no estimate",
+    )
+    floor_stages: List[FloorStageItem] = Field(
+        default_factory=list,
+        description="Per-floor readings from the vision questionnaire",
+    )
+    whole_building_stage: str = Field(
+        default="",
+        description="Whole-building construction_stage from image_scenes",
+    )
+    passed_gate: str = Field(
+        default="model_pass",
+        description="How this upload passed the verdict gate: ho_approved or model_pass",
+    )
+    approved: Optional[bool] = Field(
+        default=None,
+        description="Head office review decision if reviewed",
+    )
+    approved_by: Optional[str] = Field(
+        default=None,
+        description="Reviewer who approved the verdict",
+    )
+    verdict: str = Field(
+        default="",
+        description="Verdict determination from the comparison",
+    )
+    fraud: str = Field(
+        default="",
+        description="Fraud assessment level from the comparison",
+    )
+    note: str = Field(default="", description="Explanatory notes on the resolution")
+
+
+class FloorReadingRunResponse(BaseModel):
+    """The outcome of a stage detection pipeline execution."""
+
+    candidates: int = Field(
+        default=0,
+        description="Number of non-fraud verdict uploads identified",
+    )
+    read: int = 0
+    written: int = 0
+    dropped: Dict[str, int] = Field(default_factory=dict)
+    readings: List[FloorReadingModel] = Field(default_factory=list)
+    message: str = ""
+
+
+class FloorReadingListResponse(BaseModel):
+    """Paginated list of floor readings from the stage database.
+
+    `passed_gate` and `unread` are the reconciliation, reported rather than
+    assumed. Every photograph that passes the verdict gate is supposed to have a
+    reading -- the endpoint closes that difference on each call -- and these two
+    say whether it managed to. They are not the same as `total`, which counts
+    rows and is narrowed by the filters.
+
+    **A gap between them is not a fault, and it must not be presented as one.**
+    A photograph can pass the gate and still yield nothing: no stored
+    questionnaire, no construction stage in it, or not a construction photograph
+    at all. `unread_note` says which, so five missing readings read as five
+    explained absences instead of a number that does not add up.
+    """
+
+    total: int = 0
+    items: List[FloorReadingModel] = Field(default_factory=list)
+    limit: int = 50
+    offset: int = 0
+    passed_gate: Optional[int] = None
+    unread: Optional[int] = None
+    unread_note: str = ""
+
+
+class ProjectFloorModel(BaseModel):
+    """Cached floor estimate for one dealer from the CRM."""
+
+    dealer_id: str
+    read_at: Optional[str] = None
+    project_id: Optional[int] = None
+    project_date: Optional[str] = None
+    total_floor_raw: Optional[int] = None
+    floors_estimated: Optional[int] = None
+    noof_floor: Optional[int] = None
+    pro_current_status: Optional[int] = None
+    project_count: Optional[int] = None
+    account_type_id: Optional[int] = None
+    message: str = ""
+

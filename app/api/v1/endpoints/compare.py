@@ -58,7 +58,7 @@ the questionnaire's own field list.
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Form, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -123,19 +123,17 @@ def _judgement_from_row(row: Dict[str, Any]) -> ComparisonJudgement:
     every row saved before it existed -- and 0 means it ran and could not answer.
     Both are `answered: false`, and only the second has a reason to print.
     """
-    from app.core.scene_verdict import stage_days_from_row
-
     judged = row.get("judged")
     if judged is None:
         return ComparisonJudgement(
             answered=False,
             unavailable="this verdict was recorded before layer three, or with it switched off",
         )
-    # Every field as stored, except the one a row written before it existed can
-    # still answer out of its own columns. See `stage_days_from_row`: it is the
-    # rule reconstructed and never a guess, and a stored value wins.
+    # Every field as stored. A row saved while the stage fields were still on
+    # this questionnaire carries them in columns nothing reads any more; they are
+    # not lifted out, because a rung read off one pair is not the answer the Stage
+    # detection screen gives for the same site.
     fields = {name: row.get(name) for name in VERDICT_FIELDS}
-    fields["stage_days"] = stage_days_from_row(row)
     return ComparisonJudgement(
         answered=bool(judged),
         unavailable=row.get("judge_unavailable") or "",
@@ -335,6 +333,7 @@ def _pair_agrees(left: Any, right: Any) -> Optional[bool]:
     tags=["Side by side"],
 )
 async def compare(
+    background: BackgroundTasks,
     left_url: str = Form(..., description="The first photograph's link"),
     right_url: str = Form(..., description="The second photograph's link"),
     dealer_id: Optional[str] = Form(
@@ -365,8 +364,8 @@ async def compare(
     stored questionnaires and the match numbers, with no photographs attached. It
     answers the pair verdict and the fraud determination, and it is what sets
     `verdict` when it does. Everything else on `judgement` -- the quality
-    assessment, the construction stage, the floor level, the confidence and its
-    indicators, the safety and activity readings -- is derived from the same
+    assessment, whether the site has moved on, the safety and activity readings,
+    what is visible of the structure -- is derived from the same
     stored questionnaires, which were paid for when each image was ingested. `judge=false`, `JUDGE_ENABLED=false` or a
     `max_cost` the call cannot fit under all leave the bars deciding, and the
     response says so in `decided_by` and in `judgement.unavailable`.
@@ -424,6 +423,12 @@ async def compare(
             )
         except RecordDatabaseError:
             approval = None
+        # A saved comparison is the OTHER way into the stage gate: a photograph
+        # nothing found fraudulent belongs on the Stage detection screen from the
+        # moment it is compared, not from the next time somebody runs the corpus.
+        # The Stage detection screen reconciles on load as well, so this is the
+        # fast path and not the only one.
+        _queue_stage_refresh(background, row.get("left_image_id"))
         return _from_comparison(result, saved=True, record=row, approval=approval)
     except (RecordDatabaseError, ValueError) as exc:
         # The comparison happened. Losing the log must not lose the answer.
@@ -462,9 +467,6 @@ async def list_verdicts(
         description="Layer three's fraud call: fraud, suspected, no_evidence or "
                     "indeterminate. This is the worklist filter -- it is why anyone opens "
                     "the Verdict screen.",
-    ),
-    stage: Optional[str] = Query(
-        None, description="Only pairs judged to be at one construction stage"
     ),
     flagged: Optional[bool] = Query(
         None,
@@ -525,7 +527,7 @@ async def list_verdicts(
     if not record_db_enabled(settings):
         return ComparisonVerdictsResponse(
             limit=limit, offset=offset, verdict=verdict, dealer_id=dealer_id,
-            fraud=fraud, stage=stage, flagged=flagged, flag=flag,
+            fraud=fraud, flagged=flagged, flag=flag,
             # Echoed here too. The field is documented as "the state filter this
             # page was read with", and a request that supplied one and is told
             # `null` is being told something untrue about its own request.
@@ -577,10 +579,10 @@ async def list_verdicts(
                 ids = in_states
 
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, number, ids, fraud, stage, flagged, flag
+            store.all, limit, offset, verdict, number, ids, fraud, flagged, flag
         )
         total = await run_in_threadpool(
-            store.count, verdict, number, ids, fraud, stage, flagged, flag
+            store.count, verdict, number, ids, fraud, flagged, flag
         )
         mix = await run_in_threadpool(store.verdict_mix)
         fraud_mix = await run_in_threadpool(store.fraud_mix)
@@ -593,13 +595,13 @@ async def list_verdicts(
         # counters answer "how much work is there", and a count that moved with
         # the filter would only ever tell a reviewer what they already selected.
         flagged_total = await run_in_threadpool(
-            store.count, None, number, ids, None, None, True
+            store.count, None, number, ids, None, True
         )
         # The denominator for that, narrowed by the dealer and by nothing else so
         # the two agree. `mix` counts the whole table, so it cannot be the whole
         # here: a share of it would exceed 100% as soon as a dealer was searched.
         checked_total = await run_in_threadpool(
-            store.count, None, number, ids, None, None, None
+            store.count, None, number, ids, None, None
         )
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
@@ -633,7 +635,6 @@ async def list_verdicts(
         verdict=verdict,
         dealer_id=dealer_id,
         fraud=fraud,
-        stage=stage,
         flagged=flagged,
         flag=flag,
         state=state or None,
@@ -669,18 +670,30 @@ async def get_verdict(comparison_id: str):
     status_code=status.HTTP_200_OK,
     tags=["Side by side"],
 )
-async def delete_verdict(comparison_id: str):
+async def delete_verdict(comparison_id: str, background: BackgroundTasks):
     """Remove one saved verdict.
 
     A decision withdrawn rather than a decision overwritten: re-comparing the
     same pair updates the row, and this is how a reviewer takes one off the list
     entirely.
+
+    Stage detection is settled again afterwards. Removing a comparison changes
+    what the gate says about the photograph on it, in either direction: the row
+    may have been the only thing admitting it, or the only fraud finding keeping
+    it out.
     """
     if not record_db_enabled():
         raise HTTPException(
             status_code=404,
             detail="No record database is configured, so there is nothing to remove.",
         )
+    # Read it BEFORE deleting it -- afterwards there is no row to take the
+    # photograph's corpus id off, and the refresh would have nothing to ask
+    # about.
+    try:
+        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+    except RecordDatabaseError:
+        row = None
     try:
         removed = await run_in_threadpool(
             get_comparison_record_store().delete, comparison_id
@@ -697,7 +710,54 @@ async def delete_verdict(comparison_id: str):
         await run_in_threadpool(get_approval_record_store().delete, comparison_id)
     except RecordDatabaseError as exc:
         logger.warning("Could not clear the approval on %s: %s", comparison_id, exc)
+    _queue_stage_refresh(background, (row or {}).get("left_image_id"))
     return {"deleted": True, "comparison_id": comparison_id}
+
+
+def _queue_stage_refresh(background: BackgroundTasks, image_id: Any) -> None:
+    """Have stage detection re-decide about this photograph, after the response.
+
+    **A reviewer's press changes what the stage gate says, and nothing was
+    recomputing it.** The gate admits a ticked photograph and refuses a crossed
+    one, correctly -- but a stage reading is only ever produced by a RUN, so
+    pressing the tick on the Verdict page left the Stage detection page showing
+    nothing until somebody happened to run the whole corpus. Measured on the live
+    tables: four ticks, three readings, the missing one being the most recent
+    press. A cross has the mirror bug, leaving a reading of a photograph the gate
+    now refuses on screen. `refresh_for_image` fixes both directions.
+
+    **In the background, because the first one is slow and none of it is the
+    reviewer's problem.** Measured: 11.5s cold and 1.1s warm, and the cold cost is
+    `visit_db.details_for_urls` -- a full scan of 3.3M rows on somebody else's
+    MySQL, cached per process after the first call. Blocking the press on that
+    would put an eleven-second spinner on a button whose own work is one INSERT.
+    It spends nothing either way: the stage read is arithmetic over answers bought
+    when the image was ingested.
+
+    Never raises. The approval is already written and returned by the time this
+    runs, and a stage database that is down must not turn a recorded decision
+    into an error the reviewer sees.
+    """
+    key = str(image_id or "").strip()
+    if not key:
+        # No corpus id on the comparison, so there is no photograph to read a
+        # stage off. Measured: `left_image_id` is empty on every row written on
+        # the watcher's path, and those rows cannot reach stage detection at all
+        # -- `GATE_SQL` requires it. Nothing to do rather than something to log.
+        return
+
+    def refresh() -> None:
+        try:
+            from app.core.floor_stage_source import refresh_for_image
+
+            out = refresh_for_image(key)
+            logger.info(
+                "Stage detection refreshed for %s after a review decision: %s", key, out
+            )
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            logger.warning("Stage detection could not be refreshed for %s: %s", key, exc)
+
+    background.add_task(refresh)
 
 
 @router.post(
@@ -708,6 +768,7 @@ async def delete_verdict(comparison_id: str):
 )
 async def approve_verdict(
     comparison_id: str,
+    background: BackgroundTasks,
     approved: bool = Form(
         ..., description="True approves the image; false disapproves it."
     ),
@@ -723,6 +784,11 @@ async def approve_verdict(
     Pressing the same side twice is not an error: it re-records the same
     decision with a fresh `approved_at`. To take the decision off entirely, use
     `DELETE .../approve`.
+
+    **The press also settles stage detection.** A tick is one of the two ways
+    into the stage gate, so approving here is what puts the photograph on the
+    Stage detection page -- see `_queue_stage_refresh`. It happens after this
+    response and costs nothing.
     """
     if not record_db_enabled():
         raise HTTPException(
@@ -746,6 +812,7 @@ async def approve_verdict(
         )
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
+    _queue_stage_refresh(background, row.get("left_image_id"))
     return _from_row(row, approval=approval)
 
 
@@ -754,21 +821,36 @@ async def approve_verdict(
     status_code=status.HTTP_200_OK,
     tags=["Side by side"],
 )
-async def clear_approval(comparison_id: str):
+async def clear_approval(comparison_id: str, background: BackgroundTasks):
     """Take the tick or cross off a verdict, back to undecided.
 
     Not the same as approving neither side: undecided is the absence of a row
     in `image_approvals`, and this is how a reviewer gets back to it.
+
+    Stage detection is settled again afterwards, for the same reason the press
+    settles it: undecided is a third answer and the gate reads it differently
+    from both the others. Taking a tick off does not necessarily remove the
+    reading -- a photograph the model passed on its own stays in, and only one
+    that was riding on the tick goes.
     """
     if not record_db_enabled():
         raise HTTPException(
             status_code=404,
             detail="No record database is configured, so there is nothing to clear.",
         )
+    # Read the comparison BEFORE the approval goes, and only for its
+    # `left_image_id`. Afterwards is just as good here -- the comparison is not
+    # what is being deleted -- but taking it first keeps the refresh independent
+    # of the delete having succeeded.
+    try:
+        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+    except RecordDatabaseError:
+        row = None
     try:
         removed = await run_in_threadpool(get_approval_record_store().delete, comparison_id)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     if not removed:
         raise HTTPException(status_code=404, detail="No approval recorded for that id.")
+    _queue_stage_refresh(background, (row or {}).get("left_image_id"))
     return {"cleared": True, "comparison_id": comparison_id}

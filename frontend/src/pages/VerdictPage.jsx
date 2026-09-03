@@ -18,12 +18,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import JudgementPanel from "../components/JudgementPanel.jsx";
+import PairView from "../components/PairView.jsx";
 import {
   ApprovalButtons,
   Badge,
   DealerSearch,
   GhostButton,
-  ImageFrame,
   Modal,
   MultiSelect,
   Notice,
@@ -36,7 +36,7 @@ import {
   StatRow,
 } from "../components/ui.jsx";
 import { clearApproval, deleteVerdict, getVerdicts, setApproval } from "../api.js";
-import { EMPTY, count, days, dayOnly, metres, shortDate } from "../lib/format.js";
+import { EMPTY, count, dayOnly, shortDate } from "../lib/format.js";
 
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
@@ -178,42 +178,9 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
   );
 }
 
-/** One `label: value` line, drawn only when there is a value. Turned away's. */
-function Line({ label, children }) {
-  if (children === null || children === undefined || children === "") return null;
-  return (
-    <div className="flex items-baseline justify-between gap-3 py-1 border-b border-divider last:border-0">
-      <span className="text-[11px] text-muted-foreground">{label}</span>
-      <span className="font-mono text-[11px] text-foreground/85 text-right">{children}</span>
-    </div>
-  );
-}
-
-/**
- * One half of the pair: the photograph, and under it when it was taken and by
- * whom.
- *
- * `4/3`, not the component's portrait default — these are site photographs and
- * a 3/4 box banded every one of them with white above and below. The SAME box
- * for both halves whatever the shot: two photographs drawn at two different
- * sizes cannot be compared by eye, and comparing them is the whole screen.
- */
-function Shot({ url, place, day, user }) {
-  return (
-    <figure className="flex flex-col gap-1.5 min-w-0 m-0">
-      <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
-      <ImageFrame src={url} alt={`Visit photograph, ${day || "undated"}`} ratio="4/3" maxHeight="320px" />
-      <span className="font-mono text-[11px] text-muted-foreground truncate">
-        {dayOnly(day) || "undated"}
-        {user ? ` · by ${user}` : ""}
-      </span>
-    </figure>
-  );
-}
-
 /** The open row: the reasons in full, the two photographs, the facts behind them. */
 function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, onClearApproval,
-                  approving, onPrev, onNext, loading }) {
+                  approving, onPrev, onNext, loading, baseUrl, onNavigate }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
   // would throw somebody out of the row they were reading.
@@ -266,6 +233,27 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               onClear={() => onClearApproval(row)}
             />
           </div>
+          {/* The same upload, followed through all four steps. Handing over the
+              corpus id and this comparison means the Workflow screen scopes
+              itself to THIS row rather than to whatever ran most recently. */}
+          {onNavigate && (
+            <GhostButton
+              size="sm"
+              title="Follow this photograph through the whole pipeline"
+              onClick={() =>
+                onNavigate("workflow", {
+                  subject: {
+                    image_id: row.left_image_id || "",
+                    source_url: row.left_url || "",
+                    comparison_ids: row.comparison_id ? [row.comparison_id] : [],
+                    label: row.dealer_id ? `dealer ${row.dealer_id}` : "this pair",
+                  },
+                })
+              }
+            >
+              View in workflow →
+            </GhostButton>
+          )}
           <GhostButton size="sm" onClick={() => onRemove(row)} title="Remove from list">
             {removing ? "Removing…" : "Remove"}
           </GhostButton>
@@ -295,43 +283,10 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         </p>
       )}
 
-      {/* The pair beside the readings taken off it, which is Turned away's
-          shape: the photographs on the left, and on the right the label-and-value
-          list — the same numbers that used to be a wrapped row of chips under
-          them, where the eye had to hunt for the one it wanted. */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(190px,240px)] gap-5">
-        <div className="grid grid-cols-2 gap-4 min-w-0">
-          <Shot url={row.left_url} place="First" day={row.left_visit_date} user={row.left_post_user} />
-          <Shot url={row.right_url} place="Second" day={row.right_visit_date} user={row.right_post_user} />
-        </div>
-
-        <div className="min-w-0">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            The two together
-          </span>
-          <Line label="alike">
-            {row.similarity_pct == null ? null : `${row.similarity_pct}%`}
-          </Line>
-          <Line label="taken">{row.days_apart == null ? null : days(row.days_apart)}</Line>
-          <Line label="apart">{row.distance_m == null ? null : metres(row.distance_m)}</Line>
-          <Line label="dealer">
-            {row.dealer_name ? `${row.dealer_id} · ${row.dealer_name}` : row.dealer_id}
-          </Line>
-          {/* Both of these are absences worth naming, and both stay in the
-              destructive red they were drawn in: they are the only readings on
-              this list that are themselves a finding. */}
-          {row.same_user === false && (
-            <Line label="logged by">
-              <span className="text-destructive">two different people</span>
-            </Line>
-          )}
-          {row.same_dealer === false && (
-            <Line label="filed against">
-              <span className="text-destructive">two different dealers</span>
-            </Line>
-          )}
-        </div>
-      </div>
+      {/* The pair beside the readings taken off it. Shared with the Workflow
+          screen's verdict step, which grew its own version showing a confidence
+          and no photographs at all -- see components/PairView.jsx. */}
+      <PairView row={row} baseUrl={baseUrl} />
 
       {/* How sure the model is of the fraud call, the sentence behind that
           number, who was working, and where the account is registered. The same
@@ -370,7 +325,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
   );
 }
 
-export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
+export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavigate }) {
   // Opens on the work, not the archive: `flagged` is the question this screen asks.
   const [filters, setFilters] = useState({
     show: "flagged", reason: "", dealerId: "", states: [], offset: 0,
@@ -846,6 +801,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged }) {
 
       <Details
         row={open}
+        baseUrl={baseUrl}
+        onNavigate={onNavigate}
         onClose={() => {
           openRow("");
           setStepTo(null);
