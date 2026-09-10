@@ -26,12 +26,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # own folder beside this script. The API must also RUN from its folder --
 # app/config.py reads `.env` and writes `./costs.md` relative to the working
 # directory, so starting it from here would boot on defaults and no secrets.
-API_DIR="$ROOT/fastapi-image-analysis"
-# Keep the previous Vite app beside the migrated console as a rollback path.
-WEB_DIR="$ROOT/react-image-analysis-next"
+API_DIR="$ROOT/py-image-analysis"
+WEB_DIR="$ROOT/react-image-analysis"
 LOG_DIR="$ROOT/logs"
 API_PORT=8000
-# Pinned in react-image-analysis-next/vite.config.ts with strictPort, so this is the port Vite
+# Pinned in react-image-analysis/vite.config.ts with strictPort, so this is the port Vite
 # uses or it refuses to start. It cannot drift to 5174 behind our back.
 WEB_PORT=5173
 API_URL="http://127.0.0.1:$API_PORT"
@@ -68,11 +67,11 @@ resolve_python() {
   if [ -z "${PY:-}" ]; then
     if command -v python3 >/dev/null 2>&1; then
       PY="$(command -v python3)"
-      echo "NOTE: no venv in fastapi-image-analysis/, using $PY"
-      echo "      cd fastapi-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+      echo "NOTE: no venv in py-image-analysis/, using $PY"
+      echo "      cd py-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
     else
       echo "ERROR: no python found. Install Python 3, then:" >&2
-      echo "       cd fastapi-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+      echo "       cd py-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
       exit 1
     fi
   fi

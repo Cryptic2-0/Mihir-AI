@@ -20,7 +20,6 @@ venv/
 # Node
 node_modules/
 react-image-analysis/dist/
-react-image-analysis-next/dist/
 .codex/
 
 # Datasets -- 1.4 GB of visit selfies, not source

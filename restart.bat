@@ -20,12 +20,11 @@ set "ROOT=%~dp0"
 set "ROOT=%ROOT:~0,-1%"
 REM  Two subprojects, calling-panel style. The API must RUN from its own folder:
 REM  app\config.py reads .env and writes .\costs.md relative to the working dir.
-set "API_DIR=%ROOT%\fastapi-image-analysis"
+set "API_DIR=%ROOT%\py-image-analysis"
 set "VENV_PY=%API_DIR%\venv\Scripts\python.exe"
-REM  Keep the previous Vite app beside the migrated console as a rollback path.
-set "WEB_DIR=%ROOT%\react-image-analysis-next"
+set "WEB_DIR=%ROOT%\react-image-analysis"
 set "API_PORT=8000"
-REM  Pinned in react-image-analysis-next/vite.config.ts with strictPort, so this is the port Vite
+REM  Pinned in react-image-analysis/vite.config.ts with strictPort, so this is the port Vite
 REM  uses or it refuses to start. It cannot drift to 5174 behind our back.
 set "WEB_PORT=5173"
 REM  localhost, not 127.0.0.1: Vite binds whatever `localhost` resolves to, which
@@ -43,7 +42,7 @@ if /I not "%MODE%"=="start" if /I not "%MODE%"=="stop" if /I not "%MODE%"=="relo
 
 if not exist "%VENV_PY%" (
     echo ERROR: no virtualenv python at "%VENV_PY%"
-    echo        cd fastapi-image-analysis ^&^& python -m venv venv ^&^& venv\Scripts\pip install -r requirements.txt
+    echo        cd py-image-analysis ^&^& python -m venv venv ^&^& venv\Scripts\pip install -r requirements.txt
     exit /b 1
 )
 
@@ -69,7 +68,7 @@ if defined WANT_WEB (
     if not exist "%WEB_DIR%\node_modules" (
         echo.
         echo === Installing frontend packages ===
-        echo   node_modules is missing, running npm install in .\react-image-analysis-next
+        echo   node_modules is missing, running npm install in .\react-image-analysis
         pushd "%WEB_DIR%"
         call npm install
         set "NPM_RC=!ERRORLEVEL!"

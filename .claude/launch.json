@@ -8,13 +8,13 @@
         "run",
         "dev",
         "--prefix",
-        "react-image-analysis-next"
+        "react-image-analysis"
       ],
       "port": 5173
     },
     {
       "name": "uzi-backend",
-      "runtimeExecutable": "fastapi-image-analysis\\venv\\Scripts\\python.exe",
+      "runtimeExecutable": "py-image-analysis\\venv\\Scripts\\python.exe",
       "runtimeArgs": [
         "-m",
         "uvicorn",
@@ -26,7 +26,7 @@
         "--reload"
       ],
       "port": 8000,
-      "cwd": "fastapi-image-analysis"
+      "cwd": "py-image-analysis"
     }
   ]
 }

@@ -1,43 +1,64 @@
-/* `source("../")` scopes class detection to frontend/. Without it Tailwind walks up to
-   the git root and scans the whole repository — including design/, the standalone
-   framework-free reference, whose preview HTML contains strings that happen to match
-   Tailwind's arbitrary-value grammar. Those were being compiled into this stylesheet
-   as utilities nothing renders. */
-@import "tailwindcss" source("../");
+@import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
 
-/* ── Design tokens ────────────────────────────────────────────────────────────
- *
- * The Buildyn CRM admin panel's scale, because these four screens are a section of
- * that panel rather than a separate product. A neutral grey carries the whole
- * interface and exactly two colours mean something —
- *
- *   primary      the action to take, and the one thing on a screen worth finding
- *   destructive  a genuine fault
- *
- * Nothing else gets a hue. A verdict is told apart by fill or weight, not by a new
- * colour: four tinted badges competing on one table row made every one of them look
- * like a warning, and none of them were.
- *
- * Three things separate this from the plain shadcn scale it replaced, and all three
- * come from the panel:
- *
- *   1. The page ground is grey (#f3f4f6) and a card is white. Elevation is what
- *      tells a card from the page — a shadow, not a border — which is why `--divider`
- *      and `--border` are two different greys rather than one.
- *   2. `--divider` (#f3f4f6) is the rule INSIDE a card: a card header, a table row.
- *      `--border` (#e5e7eb) is the edge of a control. Using the darker one inside a
- *      card draws a 55-column table as a grid of boxes.
- *   3. `--subtle` (#f9fafb) is the fill for a strip that is neither card nor page:
- *      a sticky table header, a toolbar between two regions.
- *
- * `--primary` and its ring are written at runtime by ThemeContext, which is what the
- * six palettes are — an inline custom property on <html> beats the rule below, and it
- * beats the `.dark` rule too, so the provider sets the value for the palette AND the
- * mode together rather than letting two systems argue about specificity. Every other
- * token here is fixed.
- */
+/* Brand theming: `amber` is this app's primary/brand colour, used app-wide. Remap the
+   whole amber scale onto the runtime theme variables (set per-palette in ThemeContext),
+   so every amber-* utility — buttons, badges, borders, focus rings, icons — follows the
+   selected palette (orange / blue / emerald / violet / rose / slate) with no per-component
+   changes. `inline` makes each utility reference the live var directly. Fallbacks are the
+   default "Shyam Orange" so styling holds before the theme mounts. */
+@theme inline {
+  --color-amber-50:  var(--color-accent-light,  #fff7ed);
+  --color-amber-100: var(--color-primary-light, #fed7aa);
+  --color-amber-200: var(--color-primary-light, #fed7aa);
+  --color-amber-300: var(--color-primary-light, #fed7aa);
+  --color-amber-400: var(--color-accent,        #f97316);
+  --color-amber-500: var(--color-primary,       #ea580c);
+  --color-amber-600: var(--color-primary,       #ea580c);
+  --color-amber-700: var(--color-primary-dark,  #c2410c);
+  --color-amber-800: var(--color-primary-dark,  #c2410c);
+  --color-amber-900: var(--color-primary-dark,  #c2410c);
+  --color-amber-950: var(--color-primary-dark,  #c2410c);
+
+  /* Semantic utilities used by the fraud module. The console theme provider writes
+     --primary and --ring, so brand actions follow the selected Buildyn palette. */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary, #ea580c);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-divider: var(--divider);
+  --color-subtle: var(--subtle);
+  --color-input: var(--input);
+  --color-ring: var(--ring, #f97316);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary, #ea580c);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring, #f97316);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, ui-sans-serif, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 :root {
   --background: #f3f4f6;
   --foreground: #111827;
@@ -45,7 +66,7 @@
   --card-foreground: #111827;
   --popover: #ffffff;
   --popover-foreground: #111827;
-  --primary: #ea824b;
+  --primary: #ea580c;
   --primary-foreground: #ffffff;
   --secondary: #f3f4f6;
   --secondary-foreground: #374151;
@@ -59,10 +80,9 @@
   --subtle: #f9fafb;
   --input: #e5e7eb;
   --ring: #f97316;
-  --radius: 0.75rem;
   --sidebar: #ffffff;
   --sidebar-foreground: #111827;
-  --sidebar-primary: #de6525;
+  --sidebar-primary: #ea580c;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #f9fafb;
   --sidebar-accent-foreground: #111827;
@@ -70,96 +90,10 @@
   --sidebar-ring: #f97316;
 }
 
-/* The panel is a light-mode design; this is the same scale read in the dark. Two
- * things have to move rather than invert. A shadow is invisible on a dark ground, so
- * `--card` sits a step ABOVE `--background` and every card also takes a hairline
- * border — elevation has to be carried by value, not by the shadow the light mode
- * uses. And `--divider` becomes a white alpha rather than a lighter grey, because a
- * rule inside an already-light card has to subtract nothing and add very little. */
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.398 0.195 277.366);
-  --primary-foreground: oklch(0.962 0.018 272.314);
-  --secondary: oklch(0.274 0.006 286.033);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 12%);
-  --divider: oklch(1 0 0 / 8%);
-  --subtle: oklch(0.243 0 0);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.585 0.233 277.117);
-  --sidebar-primary-foreground: oklch(0.962 0.018 272.314);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
-}
-
-/* `inline` matters: it resolves each utility to `var(--primary)` itself rather than
- * to a generated copy. That is what lets `.dark` swap the palette — and what lets
- * ThemeContext's runtime write reach `bg-primary` at all. */
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-divider: var(--divider);
-  --color-subtle: var(--subtle);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-  /* Four radii, each with one job, rather than a calc() chain off a single number.
-   * The panel draws exactly these: a chip is 6, a control is 8, a card is 12. */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-
-  /* The system stack, because that is what the console uses: its bundle
-   * references `--font-sans` and never defines it, so Tailwind v4's default
-   * wins and no webfont is loaded. Figtree sat here on the belief that it was
-   * the panel's body face; measured against the live console on 2026-09-10 it
-   * is not, and it was the single thing making these screens read as a
-   * different product beside it.
-   *
-   * The mono is kept deliberately and is NOT the console's. Numbers are the
-   * whole product here — a similarity read to four places, an image id, a token
-   * count — and IBM Plex Mono is chosen for tabular figures. The console barely
-   * shows a number; swap this line too if strict parity ever matters more. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    ui-sans-serif, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 @layer base {
@@ -167,36 +101,87 @@
     @apply border-border outline-ring/50;
   }
 
-  /* 14px, which is the panel's body size. It is one step up from what these screens
-   * used to run at, and the step is deliberate: the panel's tables and labels are
-   * sized against it, so reading them at 13 would put this section a size below every
-   * other section of the same product. */
   body {
     @apply bg-background text-foreground font-sans text-sm antialiased;
-    margin: 0;
   }
 
-  /* Deliberately no global colour transition. A palette switch repaints the page,
-   * and animating it would mean transitioning every cell of a 55-column table. */
   ::selection {
     background: color-mix(in oklab, var(--primary) 22%, transparent);
   }
 
-  input[type="checkbox"] {
-    accent-color: var(--primary);
-    @apply h-3.5 w-3.5 m-0;
-  }
-
-  /* The panel tints both native controls it uses. The straighten track replaces its
-   * own thumb below and so ignores this, but the threshold slider does not. */
+  input[type="checkbox"],
   input[type="range"] {
     accent-color: var(--primary);
   }
+
+  input[type="checkbox"] {
+    @apply h-3.5 w-3.5 m-0;
+  }
 }
 
-/* ── The two things a utility cannot express ──────────────────────────────────
- * Scrollbars and a range input's track/thumb are pseudo-elements. Everything else
- * in this app is a class on an element. */
+html {
+  scroll-behavior: smooth;
+}
+
+.animate-in {
+  animation: slideUp 0.2s ease-out;
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- Chat widget animations ---- */
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes chatPanelIn {
+  from { opacity: 0; transform: translateY(16px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-chat-panel {
+  transform-origin: bottom right;
+  animation: chatPanelIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes haloPulse {
+  0%   { transform: scale(1);    opacity: 0.55; }
+  70%  { transform: scale(1.7);  opacity: 0; }
+  100% { transform: scale(1.7);  opacity: 0; }
+}
+
+.animate-halo {
+  animation: haloPulse 2.2s ease-out infinite;
+}
+
+@keyframes gentleFloat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-5px); }
+}
+
+.animate-float {
+  animation: gentleFloat 3s ease-in-out infinite;
+}
+
+/* ---- Shimmer skeleton (loading placeholders) ---- */
+.skeleton {
+  background: linear-gradient(90deg, #eef2f7 25%, #f7f9fc 37%, #eef2f7 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
+}
+@keyframes shimmer {
+  0%   { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
 @utility scroll-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -212,17 +197,8 @@
     border-radius: 999px;
     background-clip: content-box;
   }
-
-  &::-webkit-scrollbar-track {
-    background: transparent;
-  }
 }
 
-/* The straighten track. It stays a native <input type="range"> because that is what
- * carries the keyboard, the focus ring and the screen-reader announcement for free;
- * only its appearance is replaced. The thumb is a thin upright bar rather than a
- * round knob because it is read against tick marks — a circle has no edge to line up
- * with a tick, and the value here is an angle read off a scale. */
 @utility fine-range {
   -webkit-appearance: none;
   appearance: none;
@@ -235,10 +211,7 @@
   background: transparent;
   cursor: ew-resize;
 
-  &::-webkit-slider-runnable-track {
-    background: transparent;
-  }
-
+  &::-webkit-slider-runnable-track,
   &::-moz-range-track {
     background: transparent;
   }
@@ -264,53 +237,27 @@
     cursor: default;
   }
 
-  &:disabled::-webkit-slider-thumb {
-    background: var(--muted-foreground);
-  }
-
+  &:disabled::-webkit-slider-thumb,
   &:disabled::-moz-range-thumb {
     background: var(--muted-foreground);
   }
 }
 
-/* ── The three states of the activity bar ─────────────────────────────────────
- * Keyframes, so not a utility either. All three are for `ActivityBar`, whose job is
- * to distinguish a loop that is turning from one that has stopped — a distinction
- * that only exists in motion, since both draw the same still frame.
- *
- * Every one of them yields to `prefers-reduced-motion`, and yields to something that
- * still reads: the sweep becomes a full quiet track rather than a segment frozen at a
- * position that would imply a percentage it does not mean. */
 @keyframes watch-sweep {
-  0% {
-    transform: translateX(-110%);
-  }
-  100% {
-    transform: translateX(340%);
-  }
+  from { transform: translateX(-110%); }
+  to { transform: translateX(340%); }
 }
 
 @keyframes watch-sheen {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
 @keyframes watch-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }
 
-/* Working, no known end: a segment travels the track. 30% wide, so the keyframe has
-   to carry it past 333% of its own width to clear the right edge. */
 @utility bar-sweep {
   width: 30%;
   animation: watch-sweep 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
@@ -322,7 +269,6 @@
   }
 }
 
-/* Working, with a fraction: a highlight crosses the filled part. */
 @utility bar-sheen {
   background-image: linear-gradient(
     90deg,
@@ -338,7 +284,6 @@
   }
 }
 
-/* Caught up: the track itself breathes and nothing travels. */
 @utility bar-breathe {
   animation: watch-breathe 2.4s ease-in-out infinite;
 
@@ -347,7 +292,6 @@
   }
 }
 
-/* Ticks every 5° across ±45°, drawn behind the track. */
 @utility fine-ticks {
   background-image: repeating-linear-gradient(
     to right,
@@ -356,40 +300,26 @@
   );
 }
 
-/* ── Workflow stations ───────────────────────────────────────────────────────
- *
- * The three the design ships, and the reason they have to live here rather than
- * inline: `getNodeStyle` in WorkflowPage returns `animation` shorthands naming
- * these, and CSS drops an animation whose name it cannot resolve WITHOUT
- * warning. The port computed `wf-burst`/`wf-pop` from the first day and nothing
- * ever ran, because nothing had defined them.
- */
-
-/* The arc that says a station is working. An arc and not a ring --
- * `stroke-dasharray` leaves a gap, so the rotation is visible; a full circle
- * spinning looks static. */
 @keyframes wf-spin {
   to { transform: rotate(360deg); }
 }
 
-/* The bubble on completion: a ring that swells past the station and fades. */
 @keyframes wf-burst {
-  0%   { transform: scale(0.85); opacity: 0.85; }
-  100% { transform: scale(1.9);  opacity: 0; }
+  from { transform: scale(0.85); opacity: 0.85; }
+  to { transform: scale(1.9); opacity: 0; }
 }
 
-/* And the plate under it giving one beat. Overshoots deliberately -- 1.26 then
- * back through 0.95 -- because a plate that only grows reads as a resize. */
 @keyframes wf-pop {
-  0%   { transform: scale(1); }
-  42%  { transform: scale(1.26); }
-  68%  { transform: scale(0.95); }
+  0% { transform: scale(1); }
+  42% { transform: scale(1.26); }
+  68% { transform: scale(0.95); }
   100% { transform: scale(1); }
 }
 
-/* Somebody who has asked for less motion gets the state without the movement:
- * the arc still marks which station is working, it simply does not turn. */
 @media (prefers-reduced-motion: reduce) {
-  .wf-arc { animation: none !important; }
-  .wf-burst, .wf-plate { animation: none !important; }
+  .wf-arc,
+  .wf-burst,
+  .wf-plate {
+    animation: none !important;
+  }
 }
