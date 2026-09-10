@@ -22,10 +22,16 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WEB_DIR="$ROOT/frontend"
+# Two subprojects, calling-panel style: the API and the SPA each live in their
+# own folder beside this script. The API must also RUN from its folder --
+# app/config.py reads `.env` and writes `./costs.md` relative to the working
+# directory, so starting it from here would boot on defaults and no secrets.
+API_DIR="$ROOT/fastapi-image-analysis"
+# Keep the previous Vite app beside the migrated console as a rollback path.
+WEB_DIR="$ROOT/react-image-analysis-next"
 LOG_DIR="$ROOT/logs"
 API_PORT=8000
-# Pinned in frontend/vite.config.js with strictPort, so this is the port Vite
+# Pinned in react-image-analysis-next/vite.config.ts with strictPort, so this is the port Vite
 # uses or it refuses to start. It cannot drift to 5174 behind our back.
 WEB_PORT=5173
 API_URL="http://127.0.0.1:$API_PORT"
@@ -50,8 +56,8 @@ mkdir -p "$LOG_DIR"
 # or WSL against a venv that was created by Windows.
 resolve_python() {
   for candidate in \
-    "$ROOT/venv/bin/python" "$ROOT/.venv/bin/python" \
-    "$ROOT/venv/Scripts/python.exe" "$ROOT/.venv/Scripts/python.exe"
+    "$API_DIR/venv/bin/python" "$API_DIR/.venv/bin/python" \
+    "$API_DIR/venv/Scripts/python.exe" "$API_DIR/.venv/Scripts/python.exe"
   do
     if [ -x "$candidate" ]; then
       PY="$candidate"
@@ -62,11 +68,11 @@ resolve_python() {
   if [ -z "${PY:-}" ]; then
     if command -v python3 >/dev/null 2>&1; then
       PY="$(command -v python3)"
-      echo "NOTE: no ./venv or ./.venv, using $PY"
-      echo "      python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+      echo "NOTE: no venv in fastapi-image-analysis/, using $PY"
+      echo "      cd fastapi-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
     else
       echo "ERROR: no python found. Install Python 3, then:" >&2
-      echo "       python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+      echo "       cd fastapi-image-analysis && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
       exit 1
     fi
   fi
@@ -317,7 +323,7 @@ echo
 echo "=== Starting ==="
 echo "  API   -> $API_URL"
 echo "  Docs  -> $API_URL/docs"
-( cd "$ROOT" && nohup $SETSID "$PY" -m uvicorn app.main:app \
+( cd "$API_DIR" && nohup $SETSID "$PY" -m uvicorn app.main:app \
     --host 127.0.0.1 --port "$API_PORT" "${RELOAD[@]}" \
     > "$LOG_DIR/api.log" 2>&1 & echo $! > "$LOG_DIR/api.pid" )
 

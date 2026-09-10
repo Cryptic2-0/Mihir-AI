@@ -328,9 +328,17 @@ sed 's/__DB_PASSWORD__/'"$UZI_DB_PASSWORD"'/' scripts/postgres_init.sql \
 
 The file also carries the commented-out `\copy` that backfills the CSVs these
 logs used to be — `image_data/urls.csv`, `image_data/matches.csv` and
-`image_data/scenes.csv` — for an install that has history worth keeping. Each
-lands in a scratch table first and is folded in with an `ON CONFLICT`, because
-`\copy` has no upsert of its own.
+`image_data/scenes.csv`. Each lands in a scratch table first and is folded in
+with an `ON CONFLICT`, because `\copy` has no upsert of its own.
+
+**None of those three files exists any more.** `matches.csv` never did (the
+match log was a database by the time it was first written); the other two were
+deleted on 2026-09-09 once they were proved contained in
+`image_data/record_db_20260821-140724.sql`. An install that wants the history
+restores that dump instead — it is a `pg_dump` data-only dump of the same four
+tables, so it needs no scratch table and no `ON CONFLICT` at all. The `\copy`
+block below is kept as the record of how the fold-in worked, not as a runnable
+path.
 
 The application will also create any of the three tables itself if it is missing
 (`RecordDatabase.ensure_table`), so a fresh install starts working before anyone
@@ -364,11 +372,18 @@ Two consequences worth stating plainly:
   `image_vectors` is a table in the same database. The settings validator
   refuses the combination at startup instead of failing on the first embed.
 
-Rows written by the old fallback are still in `image_data/records.sqlite3` and
-are still the only copy until they are carried over.
-`scripts/migrate_to_postgres.py` reads that file with the standard-library
-`sqlite3` module and is unaffected by the removal — run it, verify, then delete
-the file.
+Rows written by the old fallback were carried over, and the fallback files were
+deleted on 2026-09-09. Containment was proved first, not assumed: every
+`image_urls` key and every `image_matches` id in `records.sqlite3`, and every id
+in `urls.csv` and `scenes.csv`, is present in
+`image_data/record_db_20260821-140724.sql` — **0 missing on all four** — and the
+sqlite column sets matched that dump's `COPY` headers exactly, 30 and 15, with
+nothing only in sqlite.
+
+That dump is therefore the only local copy of the pre-2026-08-27 rows, including
+the paid `image_vectors`. It is the last thing in `image_data/` anyone should
+delete. `scripts/migrate_to_postgres.py` still reads the three removed paths and
+now has no inputs on disk.
 
 ### Match
 

@@ -19,7 +19,9 @@ venv/
 
 # Node
 node_modules/
-frontend/dist/
+react-image-analysis/dist/
+react-image-analysis-next/dist/
+.codex/
 
 # Datasets -- 1.4 GB of visit selfies, not source
 test data/
@@ -30,7 +32,12 @@ data/
 
 # Exports of real visit rows -- dealer ids, GPS fixes and selfie links. The
 # script is the source; the CSV is an output and must not enter history.
-construction.csv
+#
+# NO CSV BELONGS IN THIS REPO. Data lives in the record database or is read from
+# the CRM's MySQL; a file is at best a stale copy of one of those and at worst a
+# published set of real dealer records. docs/dealerhistory_sample_100.csv was the
+# last one tracked and was removed on 2026-09-10.
+*.csv
 
 # The exported design project, worked from but not source: it is a binary that
 # diffs as one blob and would sit in history forever. See design/README.md.

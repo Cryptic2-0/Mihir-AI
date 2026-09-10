@@ -4,14 +4,29 @@
     {
       "name": "uzi-frontend",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "frontend"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "react-image-analysis-next"
+      ],
       "port": 5173
     },
     {
       "name": "uzi-backend",
-      "runtimeExecutable": "venv\\Scripts\\python.exe",
-      "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--reload"],
-      "port": 8000
+      "runtimeExecutable": "fastapi-image-analysis\\venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000",
+        "--reload"
+      ],
+      "port": 8000,
+      "cwd": "fastapi-image-analysis"
     }
   ]
 }

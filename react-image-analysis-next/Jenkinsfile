@@ -1,0 +1,10 @@
+@Library('ssml-global-libs') _
+
+deriveJobParams()
+
+ENV_SERVICE_NAME = 'buildyn-crm-panel'
+ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/buildyn-crm.git'
+PROJECT_DIR      = 'buildyn-crm-panel'
+
+frontendJenkinsBuildPipeline(ENV_SERVICE_NAME, ENV_GIT_URL,
+        frontendDeployConfig(ENV_SERVICE_NAME), 'node:24-alpine', 'dist', PROJECT_DIR)

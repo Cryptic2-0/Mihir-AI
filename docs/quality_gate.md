@@ -109,6 +109,13 @@ factor of five.
 Measured over the whole 59,202-image corpus with
 `scripts/quality_gate_report.py`:
 
+> **The corpus these numbers were measured on no longer exists.** `test data/`
+> was deleted on 2026-09-09. The figures below stand as the record of that run,
+> but they cannot be reproduced as they were: the report walks the image
+> directory and draws a `random.sample` under a fixed seed, so a rebuilt corpus
+> with even one image missing re-seeds the sample and shifts the numbers. Treat
+> them as a historical measurement, not a re-runnable one.
+
 <!-- CORPUS RESULTS -->
 
 ## Re-fitting it

@@ -1,7 +1,11 @@
 # Pinecone ↔ MySQL sync — architecture & schema
 
 Design note for `uzi_image_analysis`. Grounded in the code as it stands today and in
-`docs/dealerhistory_sample_100.csv`.
+a 100-row sample of `dealerhistory`, which used to sit here as a CSV and was removed
+on 2026-09-10: it was 100 real rows -- dealer ids, GPS fixes and selfie links -- and
+the same class of data `.gitignore` already refused for `construction.csv`. The rows
+are read straight from the CRM MySQL (`dealerhistory`, 3.37M rows) when they are
+needed, so the committed copy bought nothing.
 
 ---
 

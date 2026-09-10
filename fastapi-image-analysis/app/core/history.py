@@ -1,0 +1,200 @@
+"""What this service knows about one person or one dealer.
+
+Two databases answer a history, and they answer different halves of it:
+
+  the CRM        every visit the subject ever filed -- `dealerhistory`, keyed on
+                 `post_user` for a field employee and `dealer_id` for a dealer,
+                 both INDEXED, which is what makes the screen affordable
+  our records    what the pipeline did with the photographs it has actually
+                 seen -- `image_intake` (was it worth reading) and
+                 `image_comparisons` (was it a duplicate)
+
+**The gap between the two halves is the most important thing on the screen.**
+A field employee with 3,364 visits whose photographs this service has read ten
+of is the normal case, not an error: ingestion has covered a few thousand images
+against a corpus of 3.3 million rows. A screen that showed "9 turned away" and
+"0 flagged" without also showing "read 10 of 3,364" would read as a clean record
+when it is an unexamined one, and somebody would make a judgement about a person
+on it. So `Coverage` carries both numbers and the page states the ratio.
+
+Nothing here writes, and nothing here spends: every figure was bought when the
+image was ingested.
+"""
+import logging
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["Coverage", "coverage_for"]
+
+# What counts as a finding, as SQL. The verdict column holds the judge's own
+# word; `fraud` and `suspected` are the two that mean "somebody should look",
+# and they are lower-cased in the comparison because the column is free text
+# written by three different code paths over its life.
+_FLAGGED = ("fraud", "suspected")
+
+
+@dataclass
+class Coverage:
+    """How much of one subject's filing this service has examined, and found.
+
+    Every count is of OUR rows, not the CRM's -- `visits` is the only figure
+    here that comes from the other database, and it is carried alongside so the
+    ratio can never be quoted without its denominator.
+    """
+
+    visits: int = 0
+    reads: int = 0
+    refused: int = 0
+    verdicts: int = 0
+    flagged: int = 0
+    # False when there is no record database at all, so a screen can say "not
+    # known" rather than draw four zeros that look like a clean record.
+    known: bool = True
+
+    @property
+    def examined(self) -> int:
+        """Photographs this service has looked at, by either route."""
+        return max(self.reads, self.verdicts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "visits": self.visits,
+            "reads": self.reads,
+            "refused": self.refused,
+            "verdicts": self.verdicts,
+            "flagged": self.flagged,
+            "examined": self.examined,
+            "known": self.known,
+        }
+
+
+def coverage_for(
+    *,
+    post_user: Optional[str] = None,
+    dealer_id: Optional[str] = None,
+    visits: int = 0,
+    urls: Optional[list] = None,
+) -> Coverage:
+    """The four counts for one subject. Four indexed-ish counts, nothing spent.
+
+    A field employee is matched on `image_intake.post_user` and
+    `image_comparisons.left_post_user`: LEFT, not either side, because the left
+    of a comparison is the photograph that was uploaded and the right is
+    whatever the corpus offered back. Counting both sides would credit a person
+    with every verdict in which one of their old photographs happened to be the
+    candidate, which is not their history.
+
+    **`urls` overrides the column, and for a dealer it has to.**
+    `image_intake.dealer_id` is whatever the CALLER passed -- the endpoint takes
+    it as a form field, and a bulk check sends one dealer for every photograph
+    in the batch. Measured: of 1,008 intake rows carrying both a dealer and a
+    `dh_id`, **558 name a different dealer than the photograph's own visit**.
+    One dealer card read "22 examined of 1 filed" because 21 of those 22
+    photographs belonged to 21 other accounts.
+
+    So when the caller can say which photographs are genuinely the subject's --
+    the CRM knows, and answers from an indexed column -- it passes them here and
+    the counts are taken over those links instead. `post_user` needs no such
+    help: all 1,008 rows agree with the CRM, because that column was filled per
+    photograph by `scripts/backfill_intake_identity.py` rather than by a caller.
+
+    A missing record database is reported as `known=False` rather than as zeros:
+    "we have examined none of this person's work" and "we cannot tell you" are
+    different sentences, and only one of them is safe to put next to a name.
+    """
+    subject_user = str(post_user).strip() if post_user is not None else ""
+    subject_dealer = str(dealer_id).strip() if dealer_id is not None else ""
+    if not subject_user and not subject_dealer:
+        raise ValueError("Supply a field-employee id or a dealer number")
+
+    if not record_db_enabled():
+        return Coverage(visits=visits, known=False)
+
+    placeholders = ", ".join(["%s"] * len(_FLAGGED))
+    listed = [str(one) for one in (urls or []) if str(one or "").strip()]
+    try:
+        db = get_record_db()
+        if urls is not None:
+            # Counted over the subject's OWN photographs, as the CRM says they
+            # are. An empty list is an answer, not a missing filter: a dealer
+            # whose visits carry no link has had nothing to examine.
+            if not listed:
+                return Coverage(visits=visits)
+            marks = ", ".join(["%s"] * len(listed))
+            intake = db.select_one(
+                f"SELECT COUNT(DISTINCT source_url) AS reads, "
+                f"COUNT(DISTINCT CASE WHEN reupload_required = 1 THEN source_url END) AS refused "
+                f"FROM image_intake WHERE source_url IN ({marks})",
+                tuple(listed),
+            ) or {}
+            verdicts = db.select_one(
+                f"SELECT COUNT(DISTINCT left_url) AS verdicts, "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                f"THEN left_url END) AS flagged "
+                f"FROM image_comparisons WHERE left_url IN ({marks})",
+                (*_FLAGGED, *listed),
+            ) or {}
+            return Coverage(
+                visits=int(visits or 0),
+                reads=int(intake.get("reads") or 0),
+                refused=int(intake.get("refused") or 0),
+                verdicts=int(verdicts.get("verdicts") or 0),
+                flagged=int(verdicts.get("flagged") or 0),
+            )
+        # PHOTOGRAPHS, not rows. Both tables hold several rows per photograph,
+        # for different reasons: `image_intake` writes one row per CHECK, so a
+        # retaken photograph is checked again, and `image_comparisons` writes
+        # one row per PAIR, so one upload weighed against eighteen candidates is
+        # eighteen rows.
+        #
+        # Counting rows put "22 of 1 filed visits have been examined" on a
+        # dealer card. A count that can exceed its own denominator is not a
+        # count of the thing its label claims, so both sides count DISTINCT
+        # links -- which is one per photograph in either table.
+        if subject_user:
+            intake = db.select_one(
+                "SELECT COUNT(DISTINCT source_url) AS reads, "
+                "COUNT(DISTINCT CASE WHEN reupload_required = 1 THEN source_url END) AS refused "
+                "FROM image_intake WHERE post_user = %s AND COALESCE(source_url, '') <> ''",
+                (subject_user,),
+            ) or {}
+            verdicts = db.select_one(
+                "SELECT COUNT(DISTINCT left_url) AS verdicts, "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                "THEN left_url END) AS flagged "
+                "FROM image_comparisons WHERE left_post_user = %s "
+                "AND COALESCE(left_url, '') <> ''",
+                (*_FLAGGED, subject_user),
+            ) or {}
+        else:
+            intake = db.select_one(
+                "SELECT COUNT(DISTINCT source_url) AS reads, "
+                "COUNT(DISTINCT CASE WHEN reupload_required = 1 THEN source_url END) AS refused "
+                "FROM image_intake WHERE dealer_id = %s AND COALESCE(source_url, '') <> ''",
+                (subject_dealer,),
+            ) or {}
+            verdicts = db.select_one(
+                "SELECT COUNT(DISTINCT left_url) AS verdicts, "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                "THEN left_url END) AS flagged "
+                "FROM image_comparisons WHERE left_dealer_id = %s "
+                "AND COALESCE(left_url, '') <> ''",
+                (*_FLAGGED, subject_dealer),
+            ) or {}
+    except RecordDatabaseError as exc:
+        # Not fatal: the CRM half of the history is the half somebody came for,
+        # and losing our own counters must not take the page down with them.
+        logger.warning("Could not read the coverage counters: %s", exc)
+        return Coverage(visits=visits, known=False)
+
+    return Coverage(
+        visits=int(visits or 0),
+        reads=int(intake.get("reads") or 0),
+        refused=int(intake.get("refused") or 0),
+        verdicts=int(verdicts.get("verdicts") or 0),
+        flagged=int(verdicts.get("flagged") or 0),
+    )

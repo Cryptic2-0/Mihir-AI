@@ -18,10 +18,14 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 set "ROOT=%~dp0"
 set "ROOT=%ROOT:~0,-1%"
-set "VENV_PY=%ROOT%\venv\Scripts\python.exe"
-set "WEB_DIR=%ROOT%\frontend"
+REM  Two subprojects, calling-panel style. The API must RUN from its own folder:
+REM  app\config.py reads .env and writes .\costs.md relative to the working dir.
+set "API_DIR=%ROOT%\fastapi-image-analysis"
+set "VENV_PY=%API_DIR%\venv\Scripts\python.exe"
+REM  Keep the previous Vite app beside the migrated console as a rollback path.
+set "WEB_DIR=%ROOT%\react-image-analysis-next"
 set "API_PORT=8000"
-REM  Pinned in frontend/vite.config.js with strictPort, so this is the port Vite
+REM  Pinned in react-image-analysis-next/vite.config.ts with strictPort, so this is the port Vite
 REM  uses or it refuses to start. It cannot drift to 5174 behind our back.
 set "WEB_PORT=5173"
 REM  localhost, not 127.0.0.1: Vite binds whatever `localhost` resolves to, which
@@ -39,7 +43,7 @@ if /I not "%MODE%"=="start" if /I not "%MODE%"=="stop" if /I not "%MODE%"=="relo
 
 if not exist "%VENV_PY%" (
     echo ERROR: no virtualenv python at "%VENV_PY%"
-    echo        python -m venv venv ^&^& venv\Scripts\pip install -r requirements.txt
+    echo        cd fastapi-image-analysis ^&^& python -m venv venv ^&^& venv\Scripts\pip install -r requirements.txt
     exit /b 1
 )
 
@@ -65,7 +69,7 @@ if defined WANT_WEB (
     if not exist "%WEB_DIR%\node_modules" (
         echo.
         echo === Installing frontend packages ===
-        echo   node_modules is missing, running npm install in .\frontend
+        echo   node_modules is missing, running npm install in .\react-image-analysis-next
         pushd "%WEB_DIR%"
         call npm install
         set "NPM_RC=!ERRORLEVEL!"
@@ -84,7 +88,7 @@ echo.
 echo === Starting ===
 echo   API   -^> http://127.0.0.1:%API_PORT%
 echo   Docs  -^> http://127.0.0.1:%API_PORT%/docs
-start "Visit Verification API" /D "%ROOT%" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --host 127.0.0.1 --port %API_PORT%%RELOAD%"
+start "Visit Verification API" /D "%API_DIR%" cmd /k ""%VENV_PY%" -m uvicorn app.main:app --host 127.0.0.1 --port %API_PORT%%RELOAD%"
 
 if defined WANT_WEB (
     echo   Web   -^> %WEB_URL%

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Visit Verification</title>
+    <!-- The mono only. The console loads no webfont at all and its body face is
+         the Tailwind v4 default system stack, so that is ours now too — see the
+         note over `--font-sans` in index.css. The mono is still doing work of
+         its own: a similarity read to four places, an image id and a token
+         count all have to line up column-wise. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+    />
+    <script>
+      // Read before first paint, so a reviewer who left it in dark mode does not
+      // get a white flash on every reload. ThemeContext is the writer; this only
+      // restores what it stored.
+      try {
+        var saved = JSON.parse(localStorage.getItem("vv.theme") || "{}");
+        if (saved.dark) {
+          document.documentElement.classList.add("dark");
+          document.documentElement.style.colorScheme = "dark";
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

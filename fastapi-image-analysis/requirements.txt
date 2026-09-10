@@ -1,0 +1,31 @@
+fastapi==0.141.1
+uvicorn[standard]==0.52.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-multipart==0.0.32
+httpx==0.28.1
+pinecone==9.1.0
+# The local vector mirror packs and scores vectors with it -- see
+# app/core/vector_store_pg.py. Pinecone already pulls numpy in, but this depends
+# on it directly, so it is named directly.
+numpy==2.5.1
+pillow==12.3.0
+python-dotenv==1.2.2
+pytest==9.1.1
+pytest-asyncio==1.4.0
+# The record database: image_urls, image_matches and image_scenes in
+# uzi_image_analysis. [binary] ships libpq, so there is nothing to install
+# alongside it on Windows.
+psycopg[binary]==3.3.4
+# Reads the selfie links out of the visit database, which is somebody else's
+# MySQL and stays where it is. Pure Python, so it needs no compiler on Windows
+# -- mysqlclient, which this replaced, is a C extension.
+PyMySQL==1.2.0
+# Draws the threshold charts in scripts/analyze_thresholds.py (five imports
+# there, nowhere else). It was installed but never pinned, so it survived only
+# as a leftover of the chromadb install that pulled it in -- a rebuilt venv
+# dropped it and analyze_thresholds.py stopped charting. Pinned now so the
+# rebuild is reproducible. Tooling, not runtime: the Dockerfile installs this
+# file wholesale, so the API image carries it (and fontTools) for a script that
+# never runs in the container.
+matplotlib==3.11.1

@@ -1,0 +1,600 @@
+"""One person's or one dealer's filing history.
+
+    GET /api/v1/history/users?q=            find a field employee
+    GET /api/v1/history/users/{emp_id}      their visits, and what we examined
+    GET /api/v1/history/dealers?q=          find a dealer
+    GET /api/v1/history/dealers/{dealer_id} their visits, and what we examined
+
+**Both subjects are looked up on an indexed column.** `dealerhistory` carries
+indexes on `post_user` and on `dealer_id`, and EXPLAIN confirms both are used --
+so a history is a lookup of its own rows rather than a scan. That is the
+opposite of `selfieimage_s3`, which has no index and costs a ~4s scan per link,
+which is why nothing here is keyed by a URL.
+
+**The denominator is not optional.** `coverage` says what this service has
+examined; `coverage.visits` says what the subject filed. Ingestion has covered a
+few thousand photographs against 3.3M CRM rows, so "9 turned away, 0 flagged" on
+its own reads as a clean record when it means an unexamined one. Both numbers
+come back together, and `app/core/history.py` explains the rule at length.
+
+Nothing here writes and nothing here spends.
+"""
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.core.history import coverage_for
+from app.core.visit_db import VisitDatabaseError, get_visit_db
+from app.models.schemas import (
+    CoverageModel,
+    DealerOption,
+    FieldUserModel,
+    FieldUsersResponse,
+    HistoryResponse,
+    VisitRow,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+TAG = "History"
+
+
+def _user_model(found) -> FieldUserModel:
+    return FieldUserModel(**found.to_dict())
+
+
+@router.get("/users", response_model=FieldUsersResponse, tags=[TAG])
+async def find_field_users(
+    q: str = Query(..., min_length=1, description="An employee id or part of a name"),
+    limit: int = Query(25, ge=1, le=100),
+):
+    """Field employees the text refers to, by ID or by NAME, most active first.
+
+    Which of the two is decided by the text and never by matching both: all
+    digits is an id matched as a prefix, anything else is a name matched
+    anywhere inside it. A box that tried both returned, for "33", people whose
+    id does not contain 33 -- the digits were in somebody's name.
+
+    The count beside each name is visits at or after `DB_MIN_DATE`, so the list
+    opens with the people who have actually been out rather than alphabetically.
+    """
+    try:
+        found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return FieldUsersResponse(
+        query=str(q),
+        users=[_user_model(one) for one in found],
+        message="" if found else f"No field employee matches {q!r}.",
+    )
+
+
+@router.get("/users/{emp_id}", response_model=HistoryResponse, tags=[TAG])
+async def field_user_history(
+    emp_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, raised to `DB_MIN_DATE`"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
+    q: Optional[str] = Query(
+        None,
+        description="A dealer number (matched as a prefix) or text matched inside the visit's "
+                    "location. Which one is decided by the text, never both.",
+    ),
+    photo: Optional[bool] = Query(
+        None,
+        description="True for visits carrying a selfie link, false for those filed without "
+                    "one. Omit for both.",
+    ),
+    examined: str = Query(
+        "all",
+        description="`all`, `only` what this service has looked at, or `never` looked at. The "
+                    "last two restrict by the photographs our own tables hold for this "
+                    "subject -- the one filter here that reads the second database.",
+    ),
+):
+    """One field employee: who they are, what we examined, and their visits."""
+    db = get_visit_db()
+    narrow = await _in_threadpool(_filters, q, photo, examined, post_user=str(emp_id))
+    try:
+        who = await _in_threadpool(db.field_user, emp_id)
+        if who is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No field employee {emp_id}, and no visit filed under that id.",
+            )
+        total = await _in_threadpool(
+            _count, db,
+            {"emp_id": emp_id, "date_from": date_from, "date_to": date_to, **narrow},
+        )
+        visits = await _in_threadpool(
+            db.visits_for_user, emp_id, limit, offset, date_from, date_to, **narrow
+        )
+        rows = await _in_threadpool(_decorate, db, visits, who.label)
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    coverage = await _in_threadpool(
+        coverage_for, post_user=str(emp_id), visits=who.visits
+    )
+    return HistoryResponse(
+        kind="user",
+        user=_user_model(who),
+        coverage=CoverageModel(**coverage.to_dict()),
+        visits=rows,
+        total=total,
+        limit=limit,
+        offset=offset,
+        date_from=date_from,
+        date_to=date_to,
+        q=q or None,
+        photo=photo,
+        examined=examined,
+    )
+
+
+@router.get("/names", tags=[TAG])
+async def resolve_names(
+    users: Optional[str] = Query(
+        None, description="Comma-separated `post_user` ids to put names to"
+    ),
+    dealers: Optional[str] = Query(
+        None, description="Comma-separated dealer numbers to put names to"
+    ),
+    projects: Optional[str] = Query(
+        None, description="Comma-separated CRM project ids to put names to"
+    ),
+    dealer_projects: Optional[str] = Query(
+        None,
+        description="Comma-separated dealer numbers to look the CRM PROJECT up for. Answers "
+                    "`{dealer: {project_id, name, projects}}`. `projects` is how many that "
+                    "account has -- one dealer in the corpus has 276 -- so a caller can tell "
+                    "an unambiguous site from a portfolio and refuse to name one of many.",
+    ),
+):
+    """Names for a page's worth of ids. Two indexed lookups, nothing spent.
+
+    **Why this exists.** Every record this service writes stores the bare id --
+    `post_user` on an intake row, `dealer_id` on a comparison -- so a screen
+    that shows a NAME instead of a number has nowhere to read it from. Rather
+    than widen seven endpoints, the tables resolve in one batched call and cache
+    the answer for the session.
+
+    Ids with no row are simply absent from the answer. That is not an error: one
+    of the 748 field-employee ids that have filed a visit has no employee
+    record. The caller says so in words -- "name not on record" -- rather than
+    falling back to the number or dropping the row.
+    """
+    def _split(text: Optional[str]) -> list:
+        return [one.strip() for one in str(text or "").split(",") if one.strip()][:500]
+
+    want_users = _split(users)
+    want_dealers = _split(dealers)
+    want_projects = _split(projects)
+    want_dealer_projects = _split(dealer_projects)
+    empty = {"users": {}, "dealers": {}, "projects": {}, "dealer_projects": {}}
+    if not any([want_users, want_dealers, want_projects, want_dealer_projects]):
+        return empty
+    db = get_visit_db()
+    try:
+        found_users = (
+            await _in_threadpool(db.user_names, want_users) if want_users else {}
+        )
+        found_dealers = (
+            await _in_threadpool(db.dealer_names, want_dealers) if want_dealers else {}
+        )
+        found_projects = (
+            await _in_threadpool(db.project_names, want_projects) if want_projects else {}
+        )
+        found_dealer_projects = (
+            await _in_threadpool(db.projects_of_dealers, want_dealer_projects)
+            if want_dealer_projects
+            else {}
+        )
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return {
+        "users": found_users,
+        "dealers": found_dealers,
+        "projects": found_projects,
+        "dealer_projects": found_dealer_projects,
+    }
+
+
+@router.get("/dealers", response_model=FieldUsersResponse, tags=[TAG])
+async def find_dealers_for_history(
+    q: str = Query(..., min_length=1, description="A dealer number or part of a name"),
+    limit: int = Query(25, ge=1, le=100),
+):
+    """Dealers the text refers to. Same one-field-one-meaning rule as the users.
+
+    Returned in the same envelope as the field employees on purpose: one search
+    box on the screen, two subjects, one shape to render.
+    """
+    try:
+        found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return FieldUsersResponse(
+        query=str(q),
+        users=[
+            FieldUserModel(
+                # A dealer number is not an employee id, but the envelope wants
+                # an int and a label; the dealer number is carried in `code` so
+                # nothing has to parse the label to get it back.
+                emp_id=int(one.dealer_id) if str(one.dealer_id).isdigit() else 0,
+                name=one.dealer_name,
+                code=one.dealer_id,
+                # A name, or the fact that there is none -- never the number.
+                # The number reaches the caller as `code`, which is what the
+                # screen sends back to open the history.
+                label=one.dealer_name or "unnamed dealer",
+            )
+            for one in found
+        ],
+        message="" if found else f"No dealer matches {q!r}.",
+    )
+
+
+@router.get("/dealers/{dealer_id}", response_model=HistoryResponse, tags=[TAG])
+async def dealer_history(
+    dealer_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, raised to `DB_MIN_DATE`"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
+    q: Optional[str] = Query(
+        None, description="Text matched inside the visit's location, or a dealer-number prefix"
+    ),
+    photo: Optional[bool] = Query(None, description="Only visits with, or without, a photograph"),
+    examined: str = Query(
+        "all", description="`all`, `only` what we looked at, or `never` looked at"
+    ),
+):
+    """One dealer: the visits filed against them, and what we examined."""
+    db = get_visit_db()
+    narrow = await _in_threadpool(_filters, q, photo, examined, dealer_id=dealer_id)
+    try:
+        names = await _in_threadpool(db.dealer_names, [dealer_id])
+        total = await _in_threadpool(
+            _count, db,
+            {"dealer_id": dealer_id, "date_from": date_from, "date_to": date_to, **narrow},
+        )
+        visits = await _in_threadpool(
+            db.visits_for_dealer, dealer_id, limit, offset, date_from, date_to, **narrow
+        )
+        rows = await _in_threadpool(_decorate, db, visits, None)
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    # Only when the dealer is genuinely unknown -- a filter that matched nothing
+    # is an empty list, not a missing dealer, and 404 on it would throw somebody
+    # off the screen for typing a village name with no visits in it.
+    unfiltered = not any([q, photo is not None, examined != "all", date_from, date_to])
+    if not total and not visits and unfiltered:
+        raise HTTPException(
+            status_code=404, detail=f"No visit is filed against dealer {dealer_id}."
+        )
+
+    # The dealer's OWN photographs, from the CRM's indexed `dealer_id`, so the
+    # counts cannot be inflated by whatever a bulk caller wrote into
+    # `image_intake.dealer_id` -- 558 of 1,008 rows there name a different
+    # dealer than the photograph's own visit. See `coverage_for`.
+    try:
+        mine = await _in_threadpool(db.fixes_for_dealer, dealer_id, 0)
+        own_urls = [one.source_url for one in mine if one.source_url]
+    except VisitDatabaseError as exc:
+        logger.warning("Could not list dealer %s's own photographs: %s", dealer_id, exc)
+        own_urls = None
+    coverage = await _in_threadpool(
+        coverage_for, dealer_id=dealer_id, visits=total, urls=own_urls
+    )
+    return HistoryResponse(
+        kind="dealer",
+        dealer=DealerOption(
+            dealer_id=str(dealer_id), dealer_name=names.get(str(dealer_id))
+        ),
+        coverage=CoverageModel(**coverage.to_dict()),
+        visits=rows,
+        total=total,
+        limit=limit,
+        offset=offset,
+        date_from=date_from,
+        date_to=date_to,
+        q=q or None,
+        photo=photo,
+        examined=examined,
+    )
+
+
+# --- the filters --------------------------------------------------------------
+
+
+EXAMINED = ("all", "only", "never")
+
+
+def _our_urls(*, post_user: Optional[str] = None, dealer_id: Optional[str] = None) -> list:
+    """Every photograph of this subject that any of our three tables mentions.
+
+    The union of `image_intake`, `image_comparisons` and `image_pipeline`,
+    because they cover different eras: the pipeline cursor only exists for
+    photographs ingested since it was added, and its `post_user` is empty on
+    every row it holds -- so a field employee is found there by nothing at all
+    and is picked up through the other two.
+
+    Small by construction: this service has examined a few thousand photographs
+    in total, so one subject's share is at most a few hundred URLs. That is what
+    makes it usable as an `IN (...)` list against the CRM.
+    """
+    from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
+
+    if not record_db_enabled():
+        return []
+    user = str(post_user).strip() if post_user else ""
+    dealer = str(dealer_id).strip() if dealer_id else ""
+    if not user and not dealer:
+        return []
+
+    if user:
+        asks = [
+            ("SELECT DISTINCT source_url FROM image_intake WHERE post_user = %s", (user,)),
+            ("SELECT DISTINCT left_url FROM image_comparisons WHERE left_post_user = %s", (user,)),
+        ]
+    else:
+        asks = [
+            ("SELECT DISTINCT source_url FROM image_intake WHERE dealer_id = %s", (dealer,)),
+            ("SELECT DISTINCT left_url FROM image_comparisons WHERE left_dealer_id = %s", (dealer,)),
+            ("SELECT DISTINCT source_url FROM image_pipeline WHERE dealer_id = %s", (dealer,)),
+        ]
+
+    found: set = set()
+    try:
+        db = get_record_db()
+        for sql, params in asks:
+            for row in db.select(sql, params):
+                url = next(iter(row.values()), None)
+                if url:
+                    found.add(str(url))
+    except RecordDatabaseError as exc:
+        logger.warning("Could not list what we hold for a subject: %s", exc)
+        return []
+    return sorted(found)
+
+
+def _filters(
+    q: Optional[str],
+    photo: Optional[bool],
+    examined: str,
+    *,
+    post_user: Optional[str] = None,
+    dealer_id: Optional[str] = None,
+) -> dict:
+    """The screen's filters, as keywords `visit_db` understands.
+
+    `examined` is the only one that reaches into our own database: it is
+    answered by listing the URLs we hold for the subject and restricting the CRM
+    query to them, or excluding them. See `_our_urls` for why that list is small
+    and `VisitDatabase._narrow` for what it costs.
+    """
+    want = str(examined or "all").strip().lower()
+    if want not in EXAMINED:
+        want = "all"
+    terms: dict = {"text": q or None, "has_photo": photo}
+
+    # A name is resolved to dealer numbers rather than matched in the visit
+    # table, because the column that looked like the place for it -- `location`
+    # -- is empty or the literal `NA` on every row.
+    #
+    # Resolved among the dealers THIS SUBJECT visited, never across the master.
+    # `dealers_matching` scans 566,934 rows for a name: measured at 37 seconds,
+    # which is not a search box. Two indexed lookups answer the better question
+    # in a fraction of it -- and "the dealers this person visited" is what
+    # somebody typing into a history means anyway.
+    text = str(q or "").strip()
+    if text and not text.isdigit():
+        needle = text.lower()
+        try:
+            db = get_visit_db()
+            visited = db.dealers_visited(
+                emp_id=int(post_user) if post_user else None,
+                dealer_id=dealer_id or None,
+            )
+            names = db.dealer_names(visited) if visited else {}
+            terms["dealer_ids"] = [
+                number for number, name in names.items() if needle in str(name or "").lower()
+            ]
+        except (VisitDatabaseError, ValueError) as exc:
+            logger.warning("Could not resolve %r to dealer numbers: %s", text, exc)
+            terms["dealer_ids"] = []
+
+    if want != "all":
+        terms["urls"] = _our_urls(post_user=post_user, dealer_id=dealer_id)
+        terms["without_urls"] = want == "never"
+    return terms
+
+
+# --- the parts both histories share ------------------------------------------
+
+
+async def _in_threadpool(func, *args, **kwargs):
+    """Every read here is blocking DBAPI work, so none of it runs on the loop."""
+    from starlette.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(lambda: func(*args, **kwargs))
+
+
+def _count(db, terms: dict) -> int:
+    return db.visit_count(**terms)
+
+
+def _decorate(db, visits, user_label: Optional[str]):
+    """Turn visit rows into what the screen draws.
+
+    Two lookups for the whole page rather than per row: the dealer names in one
+    indexed `IN (...)`, and our own verdicts in one query keyed by URL. A history
+    of fifty visits that asked per row would be a hundred round trips to two
+    databases for one screen.
+    """
+    rows = [one for one in visits]
+    dealer_ids = {str(one.dealer_id) for one in rows if one.dealer_id}
+    names = {}
+    if dealer_ids:
+        try:
+            names = db.dealer_names(dealer_ids)
+        except VisitDatabaseError as exc:
+            # A missing name is a missing name; the visit is still the answer.
+            logger.warning("Could not read the dealer names for a history: %s", exc)
+
+    urls = [one.source_url for one in rows if one.source_url]
+    seen = _ours(urls)
+
+    out = []
+    for one in rows:
+        ours = seen.get(one.source_url, {})
+        stage, detail = _stage_of(ours, bool(one.source_url))
+        out.append(
+            VisitRow(
+                dh_id=one.dh_id,
+                visit_date=one.visit_date,
+                entry_timestamp=one.entry_timestamp,
+                dealer_id=one.dealer_id,
+                dealer_name=names.get(str(one.dealer_id)) if one.dealer_id else None,
+                post_user=one.post_user,
+                user_label=user_label,
+                location=one.location,
+                latitude=one.latitude,
+                longitude=one.longitude,
+                source_url=one.source_url or "",
+                verdict=ours.get("verdict"),
+                reupload_required=ours.get("reupload_required"),
+                fraud=ours.get("fraud"),
+                stage=stage,
+                stage_detail=detail,
+                state=ours.get("state"),
+                last_error=ours.get("last_error"),
+                image_id=ours.get("image_id"),
+                intake_id=ours.get("intake_id"),
+                comparison_id=ours.get("comparison_id"),
+            )
+        )
+    return out
+
+
+def _ours(urls) -> dict:
+    """What this service did with these particular photographs.
+
+    Keyed by URL because that is the only key both databases share for one
+    photograph. Our `dh_id` is populated on newer intake rows and null on the
+    older ones, and `image_pipeline.post_user` is empty on all 245 rows it holds
+    -- so joining on either would silently drop most of the history.
+
+    Three tables, and they disagree about coverage on purpose: `image_pipeline`
+    is the cursor across all six gates and only exists for photographs ingested
+    since it was added, while `image_intake` and `image_comparisons` reach back
+    further. `_stage_of` below is what reconciles them.
+    """
+    wanted = [url for url in urls if url]
+    if not wanted:
+        return {}
+    from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
+
+    if not record_db_enabled():
+        return {}
+    placeholders = ", ".join(["%s"] * len(wanted))
+    found: dict = {}
+    try:
+        db = get_record_db()
+        for row in db.select(
+            f"SELECT source_url, verdict, reupload_required, intake_id, image_id "
+            f"FROM image_intake WHERE source_url IN ({placeholders})",
+            tuple(wanted),
+        ):
+            found[row["source_url"]] = {
+                "verdict": row.get("verdict") or None,
+                "reupload_required": (
+                    None if row.get("reupload_required") is None
+                    else bool(row["reupload_required"])
+                ),
+                "intake_id": row.get("intake_id") or None,
+                "image_id": row.get("image_id") or None,
+            }
+        for row in db.select(
+            f"SELECT left_url, fraud, comparison_id FROM image_comparisons "
+            f"WHERE left_url IN ({placeholders})",
+            tuple(wanted),
+        ):
+            at = found.setdefault(row["left_url"], {})
+            at["fraud"] = row.get("fraud") or None
+            at["comparison_id"] = row.get("comparison_id") or None
+        # Last, so its `image_id` wins: the pipeline row is the one the Workflow
+        # screen is keyed by, and an intake row written before that table existed
+        # may carry a different id for the same photograph.
+        for row in db.select(
+            f"SELECT source_url, state, image_id, last_error FROM image_pipeline "
+            f"WHERE source_url IN ({placeholders})",
+            tuple(wanted),
+        ):
+            at = found.setdefault(row["source_url"], {})
+            at["state"] = row.get("state") or None
+            at["last_error"] = row.get("last_error") or None
+            if row.get("image_id"):
+                at["image_id"] = row["image_id"]
+    except RecordDatabaseError as exc:
+        logger.warning("Could not read what we did with a history's photographs: %s", exc)
+        return found
+    return found
+
+
+def _stage_of(ours: dict, has_url: bool) -> tuple:
+    """Where one photograph got to, as one word, and why that word.
+
+    Returns `(stage, detail)`. The vocabulary is deliberately small and is NOT
+    `pipeline_record.STATES`: this column answers "what happened to it" for a
+    reader scanning a person's filing, where nine gate names is more than the
+    question needs. The mapping is here rather than in the browser so one
+    vocabulary exists in one language.
+
+      no_photo      the visit carries no selfie link at all
+      not_examined  nothing in our three tables mentions it -- the common case,
+                    and it must not read as a pass
+      refused       gate 2 turned it away
+      in_hand       it is somewhere in the pipeline and still moving
+      flagged       a comparison came back fraud or suspected
+      examined      looked at, and nothing said otherwise
+      finished      a floor reading exists -- the only state where this service
+                    delivered what it is for
+
+    `not_examined` beside a name is the reason this whole column exists: a
+    person's history is mostly photographs nobody looked at, and a blank cell
+    there would read as a clean one.
+    """
+    if not has_url:
+        return "no_photo", "The visit was filed without a selfie link."
+    if not ours:
+        return "not_examined", "No photograph from this visit has been through the pipeline."
+
+    state = (ours.get("state") or "").strip().lower()
+    fraud = (ours.get("fraud") or "").strip().lower()
+    refused = ours.get("reupload_required") is True
+
+    if state == "staged":
+        return "finished", "A floor reading was produced from this photograph."
+    if state == "closed":
+        return "flagged", "Head office upheld the flag; the pipeline is finished with it."
+    if state == "rejected_local":
+        return "refused", "The bytes were refused before anything was spent on them."
+    if state in ("held",) or refused:
+        return "refused", "Gate 2 turned it away, so it never entered the corpus."
+    if fraud in ("fraud", "suspected"):
+        return "flagged", f"The comparison came back {fraud}."
+    if state in ("described", "released", "queued_fraud", "in_review"):
+        return "in_hand", f"In the pipeline at `{state}` and still moving."
+    if state == "cleared":
+        return "examined", "Through the fraud check, waiting on a floor reading."
+    if ours.get("comparison_id"):
+        return "examined", "Compared against the corpus; nothing was flagged."
+    if ours.get("intake_id"):
+        return "examined", "Read at the front door and let through."
+    return "not_examined", "No photograph from this visit has been through the pipeline."
