@@ -1,0 +1,55 @@
+# The build context is this directory. Most of what follows is already gitignored,
+# so a Jenkins checkout would not carry it — but a local `docker build` runs against
+# the working tree, where venv/ (213 MB) and image_data/ (43 MB) both exist, and
+# where .env holds the real Gemini key. Sending those to the daemon is slow at best
+# and a leaked credential at worst.
+
+# Virtualenvs — the image installs its own, for arm64
+venv/
+.venv/
+
+# Datasets: visit selfies, not source
+image_data/
+data/
+*.csv
+
+# Secrets. Config comes from the environment at runtime, never from a baked file.
+.env
+.env.*
+!.env.example
+server.env.local
+
+# Python build/test artefacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Not needed to run the service
+tests/
+docker/
+docker-compose.yml
+pytest.ini
+costs.md
+*.md
+# Provisioning SQL, run by hand against config-manager and PostgreSQL — never
+# from inside the container.
+setup/
+
+# Local vector store / logs
+chroma_db/
+logs/
+*.log
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# NOTE: intentionally NOT ignored (the build needs them):
+#   requirements.txt -> pip install
+#   app/             -> the service itself
+#   scripts/         -> postgres_init.sql and the provisioning scripts ship with
+#                       the image so a container can create or migrate its schema

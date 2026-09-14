@@ -1,6 +1,14 @@
 # Secrets -- never commit the real key, only .env.example
 .env
 *.env.local
+# config-manager seeds with real values filled in. The committed template
+# (setup/db_scripts/global_config.sql) has every `value` blank on purpose; a
+# *-local.sql beside it is how you seed a dev config-manager with the actual
+# Gemini key and database passwords, and it must never enter history.
+# `**/` because the service lives in py-image-analysis/, not at the repo root:
+# a pattern containing a slash is anchored to this file's directory, so a bare
+# `setup/db_scripts/*-local.sql` would match nothing and silently protect nothing.
+**/setup/db_scripts/*-local.sql
 # Any other .env flavour (.env.server, .env.prod, ...). Without this only the
 # bare `.env` above is covered and a per-host file leaks on the first commit.
 .env.*

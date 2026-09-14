@@ -1523,5 +1523,23 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    """Return cached settings instance."""
+    """Return cached settings instance.
+
+    The config-manager fetch happens here, and nowhere else, because here is the
+    only place that is guaranteed to run before a Settings exists. Putting it in
+    the FastAPI factory was not enough: importing app.main imports the router,
+    which reaches app/core/image_fields.py, which builds a prompt at import time
+    and reads the record database on the way -- so Settings was already built,
+    and lru_cached, before create_app() ran a single line.
+
+    Since the cache means this body runs exactly once per process, the fetch is
+    exactly once too, whoever triggers it first -- the API, a script in
+    scripts/, or a test.
+    """
+    # Imported here rather than at module scope: config_manager depends on
+    # nothing from this package, and keeping the import local documents that
+    # this is a boot-time side effect, not a type this module exposes.
+    from app.core.config_manager import load_into_environment
+
+    load_into_environment()
     return Settings()

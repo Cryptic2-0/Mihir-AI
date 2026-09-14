@@ -1,6 +1,7 @@
 """FastAPI application entry point."""
 import logging
 import re
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -15,6 +16,14 @@ from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.vector_store import VectorStoreError
 
 logger = logging.getLogger(__name__)
+
+# Reported by /v1/health as `uptime`, matching Node's process.uptime(). Set at
+# import so it measures the process, not the moment the router was built.
+_STARTED_AT = time.monotonic()
+
+# The name this service answers by, in the probe bodies and in config-manager
+# (prefix py-image-analysis.v1) and as the ECS service in ecs-ssml-stage.
+SERVICE_NAME = "py-image-analysis"
 
 
 class RedactSecretsFilter(logging.Filter):
@@ -310,6 +319,56 @@ def create_app() -> FastAPI:
         if any(one["state"] == "down" for one in databases.values()):
             status["status"] = "degraded"
         return status
+
+    # ─── Fleet-standard probes ──────────────────────────────────────────────
+    # Every SSML service answers these two paths, and the ECS target group is
+    # pointed at /v1/health. Ours lived at /health alone, which meant a target
+    # group configured to the house convention would have found nothing there,
+    # failed every check and killed the tasks in a loop. The shapes below match
+    # node-order-service's byte for byte so one dashboard can read all of them.
+    #
+    # /health keeps working unchanged -- the console and restart.sh use it.
+
+    @app.get("/v1/health", tags=["Health"])
+    async def v1_health():
+        """Liveness. What the ECS target group polls, so it stays cheap.
+
+        No database is touched: a probe that opened connections every few
+        seconds would be the heaviest thing running against them, and a
+        database being down is not a reason to take a working front door out
+        of the load balancer.
+        """
+        return {
+            "status": "ok",
+            "service": SERVICE_NAME,
+            "uptime": time.monotonic() - _STARTED_AT,
+        }
+
+    @app.get("/v1/ready", tags=["Health"])
+    async def v1_ready():
+        """Readiness: can this instance reach the database it owns.
+
+        The record database only -- the visit and stage databases are reported
+        by /health?deep=true but are not what readiness turns on. The service
+        reads visits through the CRM's database and can be usefully up while
+        that is unreachable; it cannot file a verdict without its own.
+        """
+        settings = get_settings()
+        if not settings.record_db_host:
+            # Not configured is not the same as broken, and answering 503 here
+            # would make a deliberately record-less deployment undeployable.
+            return {"status": "ready", "service": SERVICE_NAME, "db": "not_configured"}
+        try:
+            from app.core.record_db import get_record_db
+
+            await run_in_threadpool(get_record_db().scalar, "SELECT 1")
+            return {"status": "ready", "service": SERVICE_NAME, "db": "up"}
+        except Exception as exc:  # noqa: BLE001 -- a probe reports, never raises
+            logger.error("Readiness check failed: %s", exc)
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "service": SERVICE_NAME, "db": "down"},
+            )
 
     return app
 
