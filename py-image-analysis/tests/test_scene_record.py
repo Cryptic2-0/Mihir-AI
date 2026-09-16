@@ -101,7 +101,7 @@ def test_an_item_containing_a_comma_is_not_split_in_two(store):
 
 
 def test_split_list_also_accepts_the_comma_joined_metadata_form():
-    """The Pinecone metadata joins on ", ", so a record rebuilt from it still reads.
+    """The vector metadata joins on ", ", so a record rebuilt from it still reads.
 
     Opt-in now: guessing the separator corrupted stored values -- see below.
     """

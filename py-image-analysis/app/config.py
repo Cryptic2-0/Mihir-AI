@@ -1,7 +1,7 @@
 """Application configuration using Pydantic Settings."""
 from typing import Optional
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 
@@ -30,9 +30,12 @@ class Settings(BaseSettings):
     # on embedding-001), which is the trade this corpus is sized for: at 1M
     # images the index falls from 11.8 GiB to 6.1 GiB.
     #
-    # Changing this invalidates every stored vector. The Pinecone index must
-    # match, so a change means a new index (or a truncate-and-renormalise
-    # re-upsert of the existing one), never an in-place edit.
+    # Changing this invalidates every stored vector: a query of one width
+    # cannot be scored against a stored vector of another. `image_vectors`
+    # records each row's width in its `dimension` column and will hold two
+    # happily, which is the trap -- a change means emptying the table and
+    # re-ingesting, or truncating and renormalising the stored vectors
+    # offline, never an in-place edit of this number alone.
     embedding_dimension: int = 1536
 
     # --- Scene analysis -----------------------------------------------------
@@ -646,11 +649,14 @@ class Settings(BaseSettings):
     stage_db_port: int = 5432
     stage_db_user: Optional[str] = None
     stage_db_password: Optional[str] = None
-    # Its own database, not a schema inside uzi_image_analysis — so the two
-    # can be backed up, sized and retained independently. The name says what
-    # it holds; change it only if the install already has a database by this
-    # name for something else.
-    stage_db_name: str = "uzi_stage_detection"
+    # Co-located in the record database rather than a database of its own,
+    # because `uzi_app` has no CREATEDB and the only role on the server that
+    # does is `postgres`. The tables are `floor_readings` and `project_floors`,
+    # created on first use by `ensure_table`; every reading is DERIVED from one
+    # SQL pass over image_comparisons, image_approvals and image_scenes, at no
+    # model cost -- so splitting them out later is this line plus a re-run, not
+    # a migration, for as long as the history here is not worth keeping.
+    stage_db_name: str = "uzi_image_analysis"
     # Which CRM column is authoritative for the floor estimate. `total_floor`
     # is a foreign key into `stages_construction_tbl` and gives a decoded
     # count; `noofFloor` is a raw integer 0–11 that disagrees with
@@ -661,7 +667,7 @@ class Settings(BaseSettings):
 
     # --- The URL log --------------------------------------------------------
     # The main API takes links, not uploads, so the URL is the input -- and it
-    # is the one thing neither Pinecone nor scenes.csv is keyed by. Every URL
+    # is the one thing neither `image_vectors` nor scenes.csv is keyed by. Every URL
     # submitted to /main/ingest gets a row in `image_urls`, successes and dead
     # links alike. See app/core/url_record.py.
     #
@@ -673,8 +679,8 @@ class Settings(BaseSettings):
 
     # --- The match log ------------------------------------------------------
     # A match is a read, but "who checked what, and what came back" is the
-    # audit question this service exists to answer, and Pinecone records
-    # nothing about a query. Every /main/match call therefore writes one row
+    # audit question this service exists to answer, and a search records
+    # nothing about itself. Every /main/match call therefore writes one row
     # per candidate it considered to `image_matches` -- ranked, scored and
     # joined to the ingest side by candidate_image_id. See
     # app/core/match_record.py.
@@ -986,10 +992,12 @@ class Settings(BaseSettings):
     #
     # ONE call per upload, not one per pair. See `app/core/candidates.py`.
     #
-    # OFF by default, and the default is the point: with this false, `POST
-    # /compare` is exactly what it was -- a local query, a dot product, three
-    # bars, no spend and no network. Every row records which layer decided it.
-    judge_enabled: bool = False
+    # ON: the Verdict screen is a flag and a reason, and both come from this
+    # layer. With it false, `POST /compare` falls back to what it was -- a local
+    # query, a dot product, three bars, no spend and no network -- which is a
+    # different product, not a cheaper one. Every row records which layer
+    # decided it.
+    judge_enabled: bool = True
     # Blank follows GEMINI_VISION_MODEL, which is what an install should normally
     # do: the two calls are the same modality against the same account, and
     # having them drift is how a quota surprise happens.
@@ -1362,81 +1370,39 @@ class Settings(BaseSettings):
     brand_rollup_max_groups: int = 20_000
 
     # --- Where the vectors are stored ---------------------------------------
-    # Pinecone holds the corpus, and until now it was the ONLY place it existed:
-    # an index deleted or a free tier lapsed takes every embedding with it, and
-    # the only way back is to pay Gemini to produce all 59,000 again -- about
-    # $167 at the measured $0.002828 an image.
+    # `image_vectors` in `uzi_image_analysis`, and nowhere else. See
+    # app/core/vector_store_pg.py.
     #
-    #   pinecone   Pinecone alone. What this service did before the mirror.
-    #   postgres   `image_vectors` in uzi_image_analysis alone. No Pinecone
-    #              account needed, and searches become an exact scan.
-    #   both       Written to each in the same call; searched in one of them.
-    #
-    # `both` and `postgres` need RECORD_DB_HOST set, because the vectors are a
-    # sixth table in `uzi_image_analysis`.
-    vector_backend: str = "pinecone"
-    # Which of the two answers a search when both are configured. Fixed rather
-    # than whichever-responds-first: two copies that quietly disagree about a
-    # duplicate score have to show up as a disagreement, not as a coin toss.
-    #
-    # Pinecone by default because its search is an indexed few milliseconds
-    # against the PostgreSQL backend's exact scan of the whole namespace.
-    vector_read_backend: str = "pinecone"
-    # What a failed mirror write means. Off: the read backend has the vector,
-    # the miss is logged, and `python -m scripts.mirror_vectors` fills the hole
-    # later -- an ingest that has already paid to embed an image should not
-    # discard it because the mirror was unreachable. On: the write raises, for
-    # an install where an un-mirrored vector is the worse outcome.
-    vector_mirror_strict: bool = False
-    # Rows per batch when the PostgreSQL backend scans a namespace to search it.
-    # The batch is what bounds memory: 2,000 x 1,536 float32 is 12 MiB, so a 1M
-    # -vector namespace is searched without ever holding 6 GiB.
+    # There was a second backend here -- Pinecone, with a `VECTOR_BACKEND` that
+    # chose between them and a `DualVectorStore` that wrote both. It is gone.
+    # The index the account held was created at 3072 dimensions against the
+    # 1536 embedded here, so every write raised at construction, and the free
+    # tier's 1 GiB of monthly reads was spent, so every read answered 429. A
+    # backend that cannot be written or read is not a choice worth carrying a
+    # switch for, and the table below had already been serving every search.
+
+    # Which namespace a store instance addresses. There is one live namespace --
+    # the image corpus, under the empty string -- and the column stays in the
+    # primary key anyway, because the retired `scene` namespace still holds rows
+    # under the same ids until `scripts/drop_scene_vectors.py` is run.
+    vector_namespace: str = ""
+    # Rows per batch when a search scans a namespace. The batch is what bounds
+    # memory: 2,000 x 1,536 float32 is 12 MiB, so a 1M-vector namespace is
+    # searched without ever holding 6 GiB.
     vector_scan_batch: int = 2000
 
-    @field_validator("vector_backend", "vector_read_backend", mode="before")
-    @classmethod
-    def _known_backend(cls, value):
-        """Reject a misspelled backend at startup rather than at first write.
-
-        `VECTOR_BACKEND=postgresql` would otherwise fall through to whatever the
-        comparison in `_build` happened to do -- which is Pinecone alone, an
-        install silently running with no mirror at all while its .env says it
-        has one.
-        """
-        text = str(value or "").strip().lower()
-        allowed = ("pinecone", "postgres", "both")
-        if text not in allowed:
-            raise ValueError(f"must be one of {', '.join(allowed)}, not '{value}'")
-        return text
-
     @model_validator(mode="after")
-    def _read_backend_is_configured(self):
-        """The store searched has to be one of the stores written.
+    def _vector_store_is_configured(self):
+        """The vectors live in the record database, so it has to be there.
 
-        VECTOR_BACKEND=pinecone with VECTOR_READ_BACKEND=postgres is an install
-        that would search a table nothing ever writes and answer "no match" to
-        everything -- which, in a fraud check, is the failure that looks most
-        like a pass.
+        `image_vectors` is a table in `uzi_image_analysis` and there is no local
+        file behind it, so without this an install starts cleanly and fails on
+        its first embed instead -- after the money is spent.
         """
-        if self.vector_backend != "both" and self.vector_read_backend != self.vector_backend:
+        if not (self.record_db_host or "").strip():
             raise ValueError(
-                f"VECTOR_READ_BACKEND is '{self.vector_read_backend}' but "
-                f"VECTOR_BACKEND is '{self.vector_backend}', which never writes it. "
-                "Set VECTOR_BACKEND=both, or make the two agree."
-            )
-        if self.vector_backend != "postgres" and not (self.pinecone_api_key or "").strip():
-            raise ValueError(
-                f"VECTOR_BACKEND is '{self.vector_backend}', which uses Pinecone, "
-                "but PINECONE_API_KEY is empty. Set it, or use VECTOR_BACKEND=postgres."
-            )
-        if self.vector_backend != "pinecone" and not (self.record_db_host or "").strip():
-            # `image_vectors` is a table in the record database and there is no
-            # local file behind it any more, so this used to be an install that
-            # started cleanly and failed on its first embed instead.
-            raise ValueError(
-                f"VECTOR_BACKEND is '{self.vector_backend}', which stores vectors in "
-                "`image_vectors`, but RECORD_DB_HOST is empty. Set it, or use "
-                "VECTOR_BACKEND=pinecone."
+                "RECORD_DB_HOST is empty, but the vectors are stored in "
+                "`image_vectors` in the record database. Set it."
             )
         return self
 
@@ -1469,24 +1435,14 @@ class Settings(BaseSettings):
             self.stage_db_port = self.record_db_port
         return self
 
-    # --- Pinecone -----------------------------------------------------------
-    # Optional only because VECTOR_BACKEND=postgres genuinely needs no Pinecone
-    # account. Every other backend requires it, and `_read_backend_is_configured`
-    # above refuses to start without one -- an empty key would otherwise fail on
-    # the first embed rather than at startup.
-    pinecone_api_key: Optional[str] = None
-    pinecone_index: str = "image-embeddings"
-    pinecone_namespace: str = ""
-    pinecone_cloud: str = "aws"
-    pinecone_region: str = "us-east-1"
-    pinecone_create_index: bool = True
-    pinecone_timeout_seconds: int = 120
-
     # --- Links ---------------------------------------------------------------
     # Set when the API is behind a proxy or public hostname; otherwise links
     # are derived from the incoming request.
     public_base_url: Optional[str] = None
-    seed_sample_image: bool = True
+    # One embedContent plus one generateContent on every boot, which adds up
+    # across restarts and seeds a corpus nobody asked for. Ingest through
+    # `POST /api/v1/main/ingest` instead.
+    seed_sample_image: bool = False
 
     # --- Upload limits ------------------------------------------------------
     max_upload_bytes: int = 10 * 1024 * 1024

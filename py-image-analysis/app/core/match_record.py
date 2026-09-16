@@ -1,7 +1,7 @@
 """The log of every match check, one row per candidate considered.
 
-`/main/match` writes nothing to Pinecone -- it is a read against the corpus --
-so without this table a check leaves no trace at all. That is the wrong shape for
+`/main/match` writes no vector -- it is a read against the corpus -- so without
+this table a check leaves no trace at all. That is the wrong shape for
 the job: "was this selfie already submitted, and what did we compare it against"
 is precisely the question an auditor asks, and it is asked *after* the answer was
 given.

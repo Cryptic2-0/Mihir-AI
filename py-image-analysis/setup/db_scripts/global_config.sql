@@ -36,13 +36,6 @@ ON DUPLICATE KEY UPDATE updated_at = NOW();
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.geminiApiKey', @group_id, '', '', 'Google Gemini API Key (embeddings + vision probe)', 1, NOW(), NOW());
 
--- ─── Pinecone (the remote half of the vector store) ─────────────────────────
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.pineconeApiKey', @group_id, '', '', 'Pinecone API Key', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.pineconeIndex', @group_id, '', 'image-embeddings', 'Pinecone index name', 1, NOW(), NOW());
-
 -- ─── Record database: PostgreSQL, owned by this service ─────────────────────
 -- The URL log, the match log, the scene log, the verdicts and the local vector
 -- mirror. Schema is created out of band by scripts/postgres_init.sql.

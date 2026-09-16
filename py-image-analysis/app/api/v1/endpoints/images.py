@@ -8,6 +8,7 @@ from app.api.v1.links import viewable_url
 from app.config import get_settings
 from app.core.image_id import InvalidImageIdError, validate_image_id
 from app.core.uploads import UploadValidationError, read_upload, validate_image
+from app.core.vector_store_pg import TABLE as VECTOR_TABLE
 from app.models.schemas import (
     ClearResponse,
     DeleteResponse,
@@ -187,7 +188,7 @@ async def clear_database(
             detail="Refusing to clear the database. Pass confirm=DELETE to proceed.",
         )
     outcome = await service.clear()
-    return ClearResponse(index=get_settings().pinecone_index, **outcome)
+    return ClearResponse(index=VECTOR_TABLE, **outcome)
 
 
 @router.delete("/{image_id}", response_model=DeleteResponse, tags=["Images"])
@@ -217,7 +218,7 @@ async def stats(service: EmbeddingService = Depends(get_embedding_service)):
     totals = await service.scene_totals()
     return StatsResponse(
         total_embeddings=await service.count(),
-        index=settings.pinecone_index,
+        index=VECTOR_TABLE,
         dimension=settings.embedding_dimension,
         total_scene_records=totals["images"],
         total_tokens=totals["total_tokens"],

@@ -1,7 +1,7 @@
 """The log of every image URL the main API was given, one row per URL.
 
 The main API takes links now, not uploads, so the URL *is* the input -- and a
-link is the one thing neither Pinecone nor `scenes.csv` is keyed by. This is
+link is the one thing neither `image_vectors` nor `scenes.csv` is keyed by. This is
 that missing side: which URLs were submitted, what each one became, and whether
 it made it into the index.
 

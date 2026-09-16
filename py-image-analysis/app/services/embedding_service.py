@@ -187,7 +187,7 @@ class StoredImage:
 class EmbeddingService:
     """Coordinates the embedding provider, the vector index and the file store.
 
-    Pinecone's client and both record stores are synchronous, so every call into
+    The vector store and both record stores are synchronous, so every call into
     them is dispatched to a worker thread; running them inline would block the
     event loop and stall all other in-flight requests.
     """
@@ -1260,7 +1260,7 @@ class EmbeddingService:
 
         So both records are rewritten once, here, with the finished numbers.
         Neither rewrite sends anything to a model: `store.upsert` is one row of
-        local SQL (and, on the `both` backend, one Pinecone write, which is a
+        local SQL (one INSERT into `image_vectors`, which is a
         write and not a read and so does not touch the exhausted egress cap), and
         `SceneRecordStore.put` replaces the row for the same id by definition.
         The alternative was to leave the two records reporting the gate-1 spend
@@ -1478,7 +1478,7 @@ class EmbeddingService:
 
         Everything `image_scenes` holds that the scene answers alone do not:
         whether the probe answered, what it wrote, and what the whole ingest
-        cost. Written so Pinecone is a complete record of the ingest rather than
+        cost. Written so the vector row is a complete record of the ingest rather than
         a pointer to one -- a match hit carries the tokens and dollars its image
         was indexed for, with no table lookup involved.
         """

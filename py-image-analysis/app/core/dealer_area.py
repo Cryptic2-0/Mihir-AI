@@ -447,15 +447,16 @@ def plan_area(
     )
     if reference_id and not reference_vector and not allow_embed:
         raise AreaSearchError(
-            f"{report.reference_url} is logged as indexed under {reference_id}, but no vector "
-            "for it is in the local mirror. Run scripts/mirror_vectors.py, or pick another "
+            f"{report.reference_url} is logged as indexed under {reference_id}, but no "
+            "vector for it is in `image_vectors`. Re-ingest the link, or pick another "
             "reference."
         )
     if reference_vector:
         report.reference_image_id = reference_id
         report.reference_vector = _unit(reference_vector)
     else:
-        # Logged as ingested but unmirrored, or never ingested at all. Either
+        # Logged as ingested but with no vector stored, or never ingested at
+        # all. Either
         # way the vector has to be derived before anything can be ranked, and
         # the link -- not the id -- is what the embed step works from.
         report.reference_candidate_url = report.reference_url
@@ -1056,12 +1057,12 @@ def _url_store():
 
 
 def _vector_store():
-    """The local mirror, asked for by name rather than through the read backend.
+    """`image_vectors`, asked for by name rather than through `get_vector_store`.
 
-    `get_vector_store()` returns whatever `VECTOR_READ_BACKEND` names, and for
-    Pinecone that is an index which cannot hand back stored *values* at all --
-    and whose free-tier read allowance is already spent. This search needs the
-    vectors themselves, and `image_vectors` is where they are.
+    This search needs the stored vectors themselves, not a ranked list of hits,
+    so it wants the concrete store and its `get_vectors`. Naming it also
+    survives a second backend being added beside it later -- an ANN index that
+    ranks would still not hand back values.
     """
     from app.core.vector_store_pg import PgVectorStore
 

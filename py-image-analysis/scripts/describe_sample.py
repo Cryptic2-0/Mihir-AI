@@ -1,7 +1,7 @@
 """Field discovery: ask Gemini to describe a random sample of visit selfies.
 
 This is not the ingest pipeline. Nothing is embedded, nothing is upserted to
-Pinecone, no scene row is written. The single purpose is to find out *what is
+`image_vectors`, no scene row is written. The single purpose is to find out *what is
 in these pictures* so the database schema can be chosen from evidence instead
 of guessed -- so the model is asked an open question and every word it answers
 is kept verbatim.

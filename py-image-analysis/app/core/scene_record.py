@@ -1,9 +1,9 @@
 """The readable copy of what the vision model said, one row per image.
 
-Pinecone holds the *vector* -- EMBEDDING_DIMENSION floats that answer "what else looks like
-this" fast and answer "what did the model actually say" not at all. Metadata
-comes back on a query, but only for rows a query returned, it is capped in
-size, and it cannot be joined against.
+`image_vectors` holds the *vector* -- EMBEDDING_DIMENSION floats that answer
+"what else looks like this" and answer "what did the model actually say" not at
+all. Its metadata document comes back on a search, but only for the rows the
+search returned, it is capped in size, and it cannot be joined against.
 
 So this table is where the answers live: one row per `image_id`, the thing that
 gets read, exported, joined and audited. The same answers are also copied onto
@@ -219,9 +219,9 @@ def split_list(value, comma_ok: bool = False) -> List[str]:
     `scene_match.jaccard`, so the damage lands on the agreement score behind a
     fraud verdict.
 
-    `comma_ok` restores the tolerance for the one caller that needs it: Pinecone
-    metadata joins on ", ", and `scene_match.record_from_metadata` rebuilds a
-    record from it. That path never sees a value this module wrote.
+    `comma_ok` restores the tolerance for the one caller that needs it: the
+    vector metadata joins on ", ", and `scene_match.record_from_metadata`
+    rebuilds a record from it. That path never sees a value this module wrote.
     """
     if isinstance(value, list):
         return [str(v).strip() for v in value if str(v).strip()]

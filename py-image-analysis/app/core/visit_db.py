@@ -37,9 +37,9 @@ names, which cannot be passed as query parameters, are matched against
 carry SQL with it.
 
 The connection is opened per call and closed again. A run fetches its whole
-work list in one query at the start and then spends minutes in Gemini and
-Pinecone; a connection held open across that would be dropped by the server's
-`wait_timeout` long before it was next used.
+work list in one query at the start and then spends minutes in Gemini and the
+record database; a connection held open across that would be dropped by the
+server's `wait_timeout` long before it was next used.
 """
 import logging
 import re

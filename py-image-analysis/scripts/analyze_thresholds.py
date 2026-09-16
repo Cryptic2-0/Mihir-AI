@@ -1,7 +1,7 @@
 """Derive the four-stage fraud thresholds from the ingested visit selfies.
 
 Runs entirely off the local embedding cache written by ingest_visits.py, so
-sweeping thresholds costs no Gemini calls and no Pinecone reads.
+sweeping thresholds costs no Gemini calls and touches no database.
 
 Every pair of images in the sample is scored on cosine similarity, great-circle
 distance and time gap, then bucketed into the four stages the runtime check
@@ -64,7 +64,7 @@ def load(artifacts: Path):
 
     X = np.asarray([vectors[by_sha[r["content_sha256"]]] for r in keep], dtype=np.float32)
     # Cosine similarity is a dot product once the rows are unit length, which
-    # is exactly what Pinecone's cosine metric reports back.
+    # is exactly what the vector store's search reports back.
     X /= np.linalg.norm(X, axis=1, keepdims=True).clip(min=1e-12)
 
     lat = np.asarray([float(r["latitude"]) for r in keep], dtype=np.float64)

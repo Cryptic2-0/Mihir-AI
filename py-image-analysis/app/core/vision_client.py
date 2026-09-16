@@ -53,8 +53,8 @@ __all__ = [
     "get_vision_client",
 ]
 
-# Pinecone caps metadata per vector, and the legacy `summary` is a label, not
-# prose. The questionnaire's own bounds live in app/core/image_fields.py.
+# The metadata document is capped per vector, and the legacy `summary` is a
+# label, not prose. The questionnaire's own bounds live in app/core/image_fields.py.
 SUMMARY_MAX_CHARS = 500
 
 
@@ -241,11 +241,11 @@ class SceneAnalysis:
     def to_metadata(self) -> Dict[str, Any]:
         """Scene fields for the image vector's metadata.
 
-        Scalars only, so Pinecone can filter on them. Lists are comma-joined
-        rather than JSON-encoded so a substring filter still reads naturally.
-        The whole questionnaire goes on the vector, not a summary of it: that
-        is what makes a search hit answerable from Pinecone alone, with no CSV
-        and no second query.
+        Scalars only, so a filter can be evaluated against them. Lists are
+        comma-joined rather than JSON-encoded so a substring filter still reads
+        naturally. The whole questionnaire goes on the vector, not a summary of
+        it: that is what makes a search hit answerable from the vector row
+        alone, with no join and no second query.
         """
         meta: Dict[str, Any] = {
             "people_count": self.people_count,

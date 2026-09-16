@@ -67,7 +67,8 @@ verbatim -- see `_check_link`.
 **Uploads are not accepted here.** The calling system already holds S3 links to
 the visit selfies, and passing a link rather than 3 MB of multipart body means
 the URL itself becomes part of the record -- which is the thing neither
-Pinecone nor `scenes.csv` is keyed by, and the thing an auditor asks for first.
+`image_vectors` nor `scenes.csv` is keyed by, and the thing an auditor asks
+for first.
 The upload path still exists on the older, finer-grained routes
 (`POST /api/v1/images`, `POST /api/v1/match`) for callers that only have bytes.
 """
@@ -94,6 +95,7 @@ from app.core.match_record import SELF_MATCH_MIN_SCORE
 from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.uploads import UploadValidationError, validate_image
 from app.core.url_record import TABLE as URL_TABLE
+from app.core.vector_store_pg import TABLE as VECTOR_TABLE
 from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
     CorpusReport,
@@ -304,7 +306,7 @@ async def _ingest_at_the_door(
     not a crash but a slow drift in which the route and the service disagree
     about what the corpus holds. Calling `ingest_image` instead would give the
     same answer -- it returns `_reused` before spending anything -- but it would
-    ask the two stores a second time, and with a Pinecone backend that lookup is
+    ask the two stores a second time, and that lookup is
     a remote call against an egress cap this project has already exhausted once.
     One lookup, two private methods, and the coupling stated rather than hidden.
 
@@ -1761,7 +1763,7 @@ async def list_urls(
 ):
     """Every URL that has been submitted to ingest, and what became of it.
 
-    Read from `image_urls` rather than from Pinecone: "which links have I sent,
+    Read from `image_urls` rather than from the vectors: "which links have I sent,
     and which of them failed" is a question about the log, and answering it
     costs no query units.
 
@@ -1804,7 +1806,7 @@ async def list_matches(
 ):
     """Every match check that has run, one row per candidate considered.
 
-    A match writes nothing to Pinecone -- it is a read -- so `image_matches` is
+    A match writes no vector -- it is a read -- so `image_matches` is
     the only record that the check happened. `match_id` groups the candidates of
     one check; `candidate_rank` orders them, 0 first; `is_primary` marks the one
     that was reported as the match.
@@ -1955,7 +1957,7 @@ async def db_ingest(
         default=False, description="Read the links and price them. No model calls, no writes."
     ),
     reset: bool = Form(
-        default=False, description="Empty both Pinecone namespaces before the run"
+        default=False, description="Empty both vector namespaces before the run"
     ),
     reset_confirm: str = Form(
         default="",
@@ -2367,8 +2369,8 @@ async def db_check(
     doing it *after* the search is what stops an image being its own match at
     1.0. Pass `index=false` for a pure read that adds nothing.
 
-    **Two things are saved, on two different schedules.** The Pinecone vectors
-    and the URL-log row are written *after* the image's own search, for the
+    **Two things are saved, on two different schedules.** The vector and the
+    URL-log row are written *after* the image's own search, for the
     reason above. The match log is written last of all -- after the run has been
     compared against itself -- so the row records the verdict the caller was
     actually given rather than one that was then overturned. The image bytes are
@@ -2891,8 +2893,8 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
     Two questions the Corpus screen asks: what are these pictures *of*
     (`primary_subject`, most common first) and where did the money go (the three
     billable lines, largest first). Both are read off `image_scenes`, the
-    readable copy of every vector; Pinecone cannot answer either without
-    downloading the corpus.
+    readable copy of every vector; the vectors themselves cannot answer
+    either without decoding all of them.
 
     Both are SQL aggregates -- a `GROUP BY` and a row of `SUM`s -- not a read of
     every row folded in Python. This screen is opened often and the corpus is
@@ -2944,7 +2946,7 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
         total_images=images,
         total_embeddings=await service.count(),
         dimension=settings.embedding_dimension,
-        index=settings.pinecone_index,
+        index=VECTOR_TABLE,
         total_tokens=totals.total_tokens,
         total_cost_usd=round(spend, 8),
         avg_tokens_per_image=round(totals.total_tokens / images, 2) if images else 0.0,

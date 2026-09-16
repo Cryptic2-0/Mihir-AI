@@ -795,7 +795,7 @@ async def requeue_one(image_id: str):
 
     For the two cases a person asks for by hand: a photograph whose ingest
     errored and is worth another go now that whatever broke has been fixed, and
-    one marked `done` whose vector has since gone -- a re-indexed Pinecone, a
+    one marked `done` whose vector has since gone -- an emptied `image_vectors`, a
     wiped local mirror.
 
     **The back of the line and not the front.** `queued_at` moves to now, so a

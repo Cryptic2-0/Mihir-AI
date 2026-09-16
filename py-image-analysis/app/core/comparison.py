@@ -13,12 +13,11 @@ picture or two different walls of the same building, and 0.88 twice says nothing
 about which.
 
 **Nothing is embedded and nothing is downloaded.** Both vectors were paid for at
-ingestion and are read back out of `image_vectors`, the local mirror -- asked for
-by name rather than through `VECTOR_READ_BACKEND`, exactly as
-`app/core/dealer_area.py` does and for the same two reasons: a Pinecone index
-cannot hand back stored *values* at all, and this account's free-tier read
-allowance is spent. So a comparison costs one local query and a dot product, and
-can be re-run as often as anyone likes.
+ingestion and are read back out of `image_vectors` -- asked for by name rather
+than through `get_vector_store()`, exactly as `app/core/dealer_area.py` does
+and for the same reason: this needs the stored *vectors*, not a ranked list of
+hits. So a comparison costs one local query and a dot product, and can be
+re-run as often as anyone likes.
 
 **The band is no longer the verdict; it is evidence.** This module used to turn
 the cosine into a word by comparing it with three configured bars, and that word

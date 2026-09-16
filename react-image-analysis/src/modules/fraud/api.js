@@ -27,7 +27,7 @@ function v1(base, path) {
  * FastAPI reports every failure as `{"detail": ...}`, so that field is what
  * gets surfaced verbatim — it is the part that tells the reviewer *why* (a
  * malformed date, a link over the size cap, no visit database configured, or a
- * 502 from Gemini/Pinecone).
+ * 502 from Gemini).
  */
 async function send(url, init) {
   let response;
@@ -533,7 +533,7 @@ export function drainIngestQueue(base, limit) {
  *
  * For the two cases somebody asks for by hand: an ingest that errored and is
  * worth another go now whatever broke is fixed, and a row marked `done` whose
- * vector has since gone -- a re-indexed Pinecone, a wiped local mirror.
+ * vector has since gone -- an emptied `image_vectors`, a restored database.
  *
  * The back of the line, so a retry cannot jump the photographs that arrived
  * while it was failing; `attempts` is kept, so a drain can still give up on one

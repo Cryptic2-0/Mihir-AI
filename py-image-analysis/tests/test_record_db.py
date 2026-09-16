@@ -560,35 +560,33 @@ def test_a_configured_server_is_the_one_the_suite_used(record_db):
     )
 
 
-# --- no host is a supported configuration, not a crash -----------------------
+# --- a blank host raises rather than eating writes ---------------------------
 
 
-def _pinecone_only(**overrides):
-    """`Settings` for an install that keeps no vectors in the record database.
+def _settings(**overrides):
+    """`Settings` with the record host forced to whatever a test needs.
 
-    `_env_file=None` and both vector settings pinned, because `.env` on a
-    working checkout sets `VECTOR_BACKEND=postgres` and `VECTOR_READ_BACKEND=
-    postgres` -- and those now require `RECORD_DB_HOST`, so a test about the
-    blank-host case would fail on a validator it is not asking about. That
-    coupling has its own test, in tests/test_vector_store_pg.py.
+    `model_copy` rather than the constructor, because `Settings` refuses a blank
+    `RECORD_DB_HOST` outright now that the vectors live in that database -- and
+    the tests below are about what `app/core/record_db.py` does when it is
+    handed one anyway, not about the validator. That validator has its own test,
+    in tests/test_vector_store_pg.py.
     """
-    return Settings(
-        _env_file=None,
-        vector_backend="pinecone",
-        vector_read_backend="pinecone",
-        **overrides,
+    return Settings(_env_file=None, gemini_api_key="k", record_db_host="db.example.com").model_copy(
+        update=overrides
     )
 
 
-def test_a_blank_host_is_what_disables_the_logs():
+def test_a_blank_host_is_refused_rather_than_answered():
     """PostgreSQL or nothing. There is no local file behind a blank host.
 
     The SQLite fallback that used to answer here is gone: a second SQL dialect
-    is a second schema to keep in step. An install with no `RECORD_DB_HOST`
-    still starts, still ingests and still matches -- it keeps no record of it,
-    and `app/main.py` warns at startup rather than letting that pass unremarked.
+    is a second schema to keep in step. This module is the last line rather than
+    the first -- `Settings` now refuses a blank host at startup, because the
+    vectors live here too -- and it still has to raise rather than hand back a
+    store that accepts writes and drops them.
     """
-    settings = _pinecone_only(record_db_host=None)
+    settings = _settings(record_db_host=None)
     assert record_db_enabled(settings) is False
     with pytest.raises(RecordDatabaseError) as exc:
         RecordDatabase(settings)
@@ -600,7 +598,7 @@ def test_get_record_db_refuses_a_blank_host(monkeypatch):
     from app.core import record_db as record_db_module
 
     monkeypatch.setattr(
-        record_db_module, "get_settings", lambda: _pinecone_only(record_db_host=None)
+        record_db_module, "get_settings", lambda: _settings(record_db_host=None)
     )
     record_db_module.reset_record_db()
     try:
@@ -613,7 +611,7 @@ def test_get_record_db_refuses_a_blank_host(monkeypatch):
 
 def test_a_configured_host_is_a_postgresql_store():
     """Setting RECORD_DB_HOST is the whole of turning the logs on."""
-    settings = _pinecone_only(record_db_host="db.example.com")
+    settings = _settings()
     assert record_db_enabled(settings) is True
     # Constructed, not connected: the class only opens a socket on first use, so
     # this asserts which backend was chosen without needing a server.

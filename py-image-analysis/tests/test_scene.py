@@ -231,7 +231,7 @@ def test_schema_covers_every_question_the_prompt_asks():
     assert set(schema["properties"]) == set(MODEL_FIELDS)
 
     # Enums, so a near-miss like "Dealer Shop" can never be returned and then
-    # miss an exact-match Pinecone filter.
+    # miss an exact-match metadata filter.
     assert "dealer_shop_exterior" in schema["properties"]["primary_subject"]["enum"]
     assert schema["properties"]["people_count"]["type"] == "INTEGER"
     assert schema["properties"]["steel_visible"]["type"] == "BOOLEAN"

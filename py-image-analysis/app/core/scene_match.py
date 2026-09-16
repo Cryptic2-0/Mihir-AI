@@ -154,10 +154,10 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
     """Rebuild the scene record from a vector's metadata alone.
 
     Ingestion writes the whole record twice on purpose -- to `image_scenes`, and
-    onto the vector -- so that a search hit is answerable from Pinecone by
-    itself: drop the table, point a second deployment at the same index, or
-    query the index from something that is not this service, and the answers
-    still come back. The table remains the thing you query and export; this is
+    onto the vector -- so that a search hit is answerable from the vector row by
+    itself: a candidate comes back with its answers attached, with no second
+    query and no join, which is what keeps a hundred-candidate search to one
+    read. The table remains the thing you query and export; this is
     the same data arriving by the other route.
 
     Returns None only when the metadata carries no scene at all -- a vector
@@ -171,8 +171,9 @@ def record_from_metadata(metadata: Optional[Dict[str, Any]]) -> Optional[Dict[st
     if not any(metadata.get(name) for name in LABEL_FIELDS):
         return None
     # The whole questionnaire, where the vector carries it. Lists were joined
-    # on the way in because Pinecone stores scalars; they are split back here
-    # so a record rebuilt from metadata reads the same as one from the CSV.
+    # on the way in because the metadata document holds scalars; they are split
+    # back here so a record rebuilt from metadata reads the same as one from
+    # `image_scenes`.
     questionnaire = {
         name: split_list(metadata[name], comma_ok=True) if name in FIELD_LISTS else metadata[name]
         for name in MODEL_FIELDS

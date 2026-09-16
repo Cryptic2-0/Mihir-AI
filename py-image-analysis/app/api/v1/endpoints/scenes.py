@@ -26,9 +26,9 @@ async def list_scenes(
 ):
     """List the recorded scene answers.
 
-    Filtering happens against `image_scenes` rather than Pinecone: this is the
-    "what is in my corpus" question, and answering it locally costs nothing and
-    needs no query units.
+    Filtering happens against `image_scenes` rather than the vectors: this is
+    the "what is in my corpus" question, and it is a `WHERE` clause on readable
+    columns rather than a scan of 6 KiB rows that have to be decoded first.
 
     Both filters and the window go into the SQL, so a page of fifty is a query
     for fifty rows. It used to read every row and slice in Python, which was

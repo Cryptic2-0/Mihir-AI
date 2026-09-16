@@ -1,6 +1,6 @@
 # Image Embedding & Match API
 
-Two APIs over Google Gemini multimodal embeddings and a **Pinecone** vector database.
+Two APIs over Google Gemini multimodal embeddings and a **PostgreSQL** vector store.
 
 | | Endpoint | Purpose |
 | --- | --- | --- |
@@ -25,8 +25,8 @@ route that the links resolve to, plus search, detail, delete and stats.
 
 ## How the links work
 
-Pinecone stores vectors and a small metadata document — it cannot hold image
-bytes. **And neither does this service.** A returned `url` is the link the image
+The vector store holds a vector and a small metadata document — it does not hold
+image bytes. **And neither does this service.** A returned `url` is the link the image
 was ingested from, recorded on the vector as `source_url` and as a row in
 `image_urls`, and that link is the copy. There is no file route and no storage
 directory: the disk stays flat however many images are ingested.
@@ -64,8 +64,8 @@ app/
   core/image_fetch.py           Downloads a URL, with SSRF guards on every hop
   core/scene_match.py           Field agreement and the combined score
   core/costing.py               Tokens and dollars per image
-  core/vector_store.py          VectorStore interface + PineconeVectorStore + DualVectorStore
-  core/vector_store_pg.py       The same vectors in local PostgreSQL, as a backup that searches
+  core/vector_store.py          The VectorStore interface, and the one store behind it
+  core/vector_store_pg.py       That store: image_vectors in uzi_image_analysis
   core/image_id.py              How an image is named: the content hash, and what is a valid id
   core/visit_db.py              dealerhistory: the selfie links, and the visits behind them
   core/geo.py                   Haversine, and the bounding box the fraud filter uses
@@ -83,63 +83,54 @@ bytes themselves stay at the URL they came from.**
 
 | Where | Keyed by | What | Used for |
 | --- | --- | --- | --- |
-| Pinecone, default namespace | `image_id` | 1536-float image vector **+ the whole ingest record** as metadata | "what else looks like this", and answering a hit without a second lookup |
-| Pinecone, `scene` namespace, id `{image_id}::scene` | `image_id` | 1536-float vector of the description | "what else *is* this" |
 | PostgreSQL `uzi_image_analysis.image_urls` | the **URL** | The link, the outcome, size, tokens and cost | joining to the source system, chasing dead links |
 | PostgreSQL `uzi_image_analysis.image_matches` | `match_row_id` | One row per candidate of every match check | proving what was compared, and what was answered |
 | PostgreSQL `uzi_image_analysis.image_scenes` | `image_id` | Every scene answer verbatim, plus tokens and cost | reading, exporting, auditing, field-level comparison |
 | PostgreSQL `uzi_image_analysis.image_comparisons` | the **pair**, sorted | One row per pair of photographs a reviewer compared and recorded | the Verdict screen; proving what a *person* decided, not what the service computed |
-| PostgreSQL `uzi_image_analysis.image_vectors` | `(namespace, image_id)` | The **same vectors again**, as little-endian float32 | surviving the loss of the Pinecone index |
+| PostgreSQL `uzi_image_analysis.image_vectors` | `(namespace, image_id)` | The 1536-float image vector as little-endian float32, **+ the whole ingest record** as metadata | "what else looks like this", and answering a hit without a second lookup |
 | PostgreSQL `uzi_image_analysis.image_intake` | `intake_id` | One row per **intake check** — the verdict, the rules tripped, the model's answers and the free local measurements | deciding whether a photograph may enter at all, and re-fitting the rules that decided it |
 
-### Both copies of every vector
+### Where the vectors are
 
-Pinecone holds the corpus the service searches. It was also the only place the
-vectors existed — an index deleted, a free tier lapsed or a project that changes
-hands took all 59,000 embeddings with it, and the only way back was to pay Gemini
-to produce them again, about **$167** at the measured $0.002828 an image.
+`image_vectors` in `uzi_image_analysis`, and nowhere else.
 
-`VECTOR_BACKEND=both` closes that. Every upsert writes Pinecone *and*
-`image_vectors` in the same call; searches still read Pinecone
-(`VECTOR_READ_BACKEND`), because its index answers in milliseconds where the
-local backend scans. A mirror write that fails is logged and the ingest
-continues — the image is indexed, and only the backup is behind — unless
-`VECTOR_MIRROR_STRICT=true`.
+There were two stores until recently: Pinecone held the corpus the service
+searched, and this table was written in the same call so that an index deleted
+or a free tier lapsed did not take all 59,000 embeddings with it — about **$167**
+to produce again at the measured $0.002828 an image. `VECTOR_BACKEND` chose
+between them and `DualVectorStore` wrote both.
 
-**The mirror is a working store, not a dump.** `VECTOR_BACKEND=postgres` runs the
-whole service against it with no Pinecone account at all. Its search is an exact
-scan of the namespace at ~1s per 100,000 vectors: `pgvector` is not installed on
-the target server, so `app/core/vector_store_pg.py` reads the namespace in
-batches of `VECTOR_SCAN_BATCH` and takes the dot product in numpy. Every stored
-vector is unit length, so that dot product *is* the cosine similarity — the
-answer is exact, and cannot miss a neighbour the way an ANN index can. Installing
+**Pinecone is gone.** The index the account held was created at 3072 dimensions
+against the 1536 this service embeds, so every write raised at construction, and
+the free tier's 1 GiB of monthly reads was spent, so every read answered 429. A
+store that can be neither written nor read is not a backend to keep a switch
+for, and this table had been serving every search already. `VECTOR_BACKEND`,
+`VECTOR_READ_BACKEND`, `VECTOR_MIRROR_STRICT`, every `PINECONE_*` setting, the
+`pinecone` dependency and `scripts/mirror_vectors.py` all went with it.
+
+**It is a working store, not a dump.** Its search is an exact scan of the
+namespace at ~1s per 100,000 vectors: `pgvector` is not installed on the target
+server, so `app/core/vector_store_pg.py` reads the namespace in batches of
+`VECTOR_SCAN_BATCH` and takes the dot product in numpy. Every stored vector is
+unit length, so that dot product *is* the cosine similarity — the answer is
+exact, and cannot miss a neighbour the way an ANN index can. Installing
 `pgvector` later is an `ALTER TABLE`, not a re-ingest.
 
 Storage is 4 bytes a dimension: 6,144 bytes a row at `EMBEDDING_DIMENSION=1536`,
 so 59,000 images are ~350 MiB per namespace.
 
-**Turning it on does not backfill.** Vectors written before the mirror existed
-are only in Pinecone. Copy them across once, and check the copy afterwards:
-
-```bash
-python -m scripts.mirror_vectors            # copy what is missing
-python -m scripts.mirror_vectors --verify   # compare value by value, write nothing
-```
-
-`--verify` exits non-zero when the two disagree, and names the first differing
-value of each vector that does. Nothing is ever deleted from the mirror: a vector
-Pinecone no longer has is reported and left, because "Pinecone lost it" and
-"Pinecone never had it" look identical from here and only one is a reason to
-discard a backup.
+**`RECORD_DB_HOST` is now required.** The vectors live in that database, so an
+install without one cannot store a single vector. It is refused at startup
+rather than at the first embed, which is after the money is spent.
 
 ### The vector is a complete record, not a pointer
 
 The image vector's metadata carries everything the ingest knew: `source_url`,
 `ingested_at`, `mime_type`, `content_sha256`, `size_bytes`, `dimensions`, the
 eight scene answers, `scene_text`, the four token counts and `cost_usd`. So
-**a match hit is answerable from Pinecone
-alone** — drop the record database, or point a different deployment at the same
-index, and `ingest` and `scene` still come back on every candidate.
+**a match hit is answerable from the vector row alone** — a candidate comes back
+with its `ingest` and `scene` filled in without a second lookup, which is what
+keeps a hundred-candidate search to one query.
 
 The logs are not a dependency of that; they are the same data by the other
 route. They are what you join, filter and aggregate in SQL. Where both have a
@@ -150,8 +141,8 @@ whichever has it answers.
 are two rows sharing one `image_id`, and a link that would not download has a
 row with no `image_id` at all — which is the row worth having.
 
-`image_matches` is the other direction: a match writes nothing to Pinecone, so
-without it a check leaves no trace. See [the match log](#the-match-log).
+`image_matches` is the other direction: a match writes no vector — it is a read —
+so without it a check leaves no trace. See [the match log](#the-match-log).
 
 ## Setup
 
@@ -161,33 +152,35 @@ venv\Scripts\activate          # source venv/bin/activate on Linux/macOS
 pip install -r requirements.txt
 
 copy .env.example .env         # cp on Linux/macOS
-# then set GEMINI_API_KEY and PINECONE_API_KEY
+# then set GEMINI_API_KEY, the visit database and the record database
 uvicorn app.main:app --reload
 ```
 
 Interactive docs: <http://127.0.0.1:8000/docs>
 
-On startup the app creates the Pinecone index if it is missing (serverless,
-`dimension=1536`, `metric=cosine`) and seeds `app/assets/sample.png` as
-`sample-default`, so the database is never empty. Both steps are safe to repeat
-and neither will stop the app booting if it fails.
+On startup the app creates `image_vectors` if it is missing and, with
+`SEED_SAMPLE_IMAGE` on, seeds `app/assets/sample.png` as `sample-default` so the
+database is never empty. Both steps are safe to repeat and neither will stop the
+app booting if it fails. Seeding is off by default: it costs one `embedContent`
+and one `generateContent` per restart.
 
 ## Configuration
+
+**Only credentials and endpoints are read from the environment.** `.env` holds
+fourteen keys — the Gemini API key and embedding model, the visit database, and
+the record database — and nothing else. Everything below that is not one of
+those is a constant in `app/config.py`, next to the comment recording what it
+was measured against; the table gives its value and where to change it. A
+deployed host takes the fourteen from config-manager instead
+(`app/core/config_manager.py`), which wins over `.env`.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | *(required)* | |
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | **Must be multimodal.** `gemini-embedding-001` is text-only and returns `400 The text content is empty` for images. |
-| `EMBEDDING_DIMENSION` | `1536` | Must match the Pinecone index. `3072` is the model's native width; smaller values are MRL prefixes requested through `outputDimensionality` and re-normalised client-side. Changing it invalidates every stored vector — see [Changing the embedding dimension](#changing-the-embedding-dimension). |
-| `VECTOR_BACKEND` | `pinecone` | `pinecone`, `postgres`, or `both` — every vector written to each in one call. See [Both copies of every vector](#both-copies-of-every-vector) |
-| `VECTOR_READ_BACKEND` | `pinecone` | Which one answers a search when both are written. Fixed, not whichever-replies-first: two copies that disagree must show up as a disagreement |
-| `VECTOR_MIRROR_STRICT` | `false` | Whether a failed mirror write fails the ingest. Off, it is logged and `scripts/mirror_vectors.py` fills the hole later |
-| `VECTOR_SCAN_BATCH` | `2000` | Rows per batch when the PostgreSQL backend scans to search. Bounds memory: 2,000 × 1,536 float32 is 12 MiB |
-| `PINECONE_API_KEY` | *(required)* | Except with `VECTOR_BACKEND=postgres`, which uses no Pinecone at all |
-| `PINECONE_INDEX` | `image-embeddings` | |
-| `PINECONE_CLOUD` / `PINECONE_REGION` | `aws` / `us-east-1` | Used only when creating the index |
-| `PINECONE_CREATE_INDEX` | `true` | Create the index if absent |
-| `PINECONE_NAMESPACE` | `""` | Optional namespace. The only one there is — the retired `scene` namespace is emptied by `python -m scripts.drop_scene_vectors` |
+| `EMBEDDING_DIMENSION` | `1536` | `3072` is the model's native width; smaller values are MRL prefixes requested through `outputDimensionality` and re-normalised client-side. Changing it invalidates every stored vector — see [Changing the embedding dimension](#changing-the-embedding-dimension). |
+| `VECTOR_SCAN_BATCH` | `2000` | Rows per batch when a search scans the namespace. Bounds memory: 2,000 × 1,536 float32 is 12 MiB |
+| `VECTOR_NAMESPACE` | `""` | The image corpus. The only namespace there is — the retired `scene` one is emptied by `python -m scripts.drop_scene_vectors` |
 | `SCENE_ANALYSIS_ENABLED` | `true` | Run the vision probe on every ingest |
 | `GEMINI_VISION_MODEL` | `gemini-2.5-flash` | Availability is per key — see below |
 | `SCENE_THINKING` | `0` | Thought tokens bill at the output rate. A number is Gemini 2.5's `thinkingBudget`, a word is Gemini 3.x's `thinkingLevel`, blank sends neither |
@@ -254,22 +247,20 @@ falls from 11.8 GiB to 6.1 GiB.
 | 1024 | 4,496 | 4.2 GiB |
 | 768 | 3,472 | 3.2 GiB |
 
-**A change invalidates every stored vector.** Pinecone indexes are fixed-width,
-so `_ensure_index` refuses to open one whose dimension disagrees rather than
-writing vectors that cannot be compared. Point `PINECONE_INDEX` at a new index
-and re-ingest, or truncate-and-renormalise the existing vectors offline and
-upsert them into the new index — the prefix relationship means that second path
-needs no new `embedContent` calls and costs nothing at Gemini.
-
-Do not mix widths in one index: a query vector and a stored vector of different
-lengths do not merely score badly, they cannot be scored at all.
+**A change invalidates every stored vector.** Nothing stops `image_vectors`
+holding two widths at once — the `dimension` column records what each row is —
+but a search cannot score a query against a vector of a different length, so a
+change means emptying the table and re-ingesting, or truncating and
+renormalising the stored vectors offline and writing them back. That second
+path needs no new `embedContent` calls and costs nothing at Gemini, because the
+smaller widths are prefixes of the larger.
 
 ## The main API — URLs in
 
 `POST /api/v1/main/ingest` and `POST /api/v1/main/match` take **image URLs and
 nothing else**. There is no file field on either: the calling system already
 holds S3 links to the visit selfies, and passing the link means the URL itself
-becomes part of the record — which is the one thing neither Pinecone nor
+becomes part of the record — which is the one thing neither `image_vectors` nor
 `image_scenes` is keyed by, and the first thing an auditor asks for. Callers that
 only have bytes use the older `POST /api/v1/images` and `POST /api/v1/match`,
 which still accept an upload.
@@ -289,7 +280,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/main/ingest \
 ```
 
 Each URL is downloaded, embedded, read by the vision probe, and the one vector
-written to Pinecone with the probe's answers on its metadata. One bad item does
+written to `image_vectors` with the probe's answers on its metadata. One bad item does
 not fail the request: every URL gets its own `results` entry with `status` `"success"` or
 `"error"`, in the order submitted, each carrying the `source_url` it came from.
 
@@ -368,9 +359,10 @@ Two consequences worth stating plainly:
   yields None, `record_tables` skips, and the log assertions do not run. Start
   the container (`docker compose up -d`) before a run that is meant to cover
   them.
-* **`VECTOR_BACKEND=postgres` and `both` now require `RECORD_DB_HOST`.**
-  `image_vectors` is a table in the same database. The settings validator
-  refuses the combination at startup instead of failing on the first embed.
+* **`RECORD_DB_HOST` is required.** `image_vectors` is a table in the same
+  database, so an install without a host cannot store a vector at all. The
+  settings validator refuses a blank one at startup instead of failing on the
+  first embed, which is after the money is spent.
 
 Rows written by the old fallback were carried over, and the fallback files were
 deleted on 2026-09-09. Containment was proved first, not assumed: every
@@ -468,7 +460,7 @@ curl -X POST http://localhost:8000/api/v1/main/db/check \
 
 | What | When it is written | Switch |
 | --- | --- | --- |
-| The Pinecone vectors, and the URL-log row | After **that image's own search** | `index`, defaults to on |
+| The vector, and the URL-log row | After **that image's own search** | `index`, defaults to on |
 | The match log row | After the run has also been compared against itself | `MATCH_LOG_ENABLED` |
 
 The vectors come *after* the search rather than before it, because an image
@@ -537,7 +529,7 @@ scene-comparison embed, minus the upsert. `usage` on the response is measured.
 
 ### The match log
 
-A match is a read, so Pinecone records nothing about it. `image_matches` is the
+A match is a read, so it writes no vector. `image_matches` is the
 record: **one row per candidate considered**, sharing a `match_id`, ordered by
 `candidate_rank` (0 first), with `is_primary` marking the one that was reported
 as the match. A check that found nothing writes a row too — an empty corpus or
@@ -652,7 +644,7 @@ The probe answers eight questions about the site in one call:
 
 The four label fields are declared as `enum` in the response schema, so the
 model cannot return a near-miss like "Building construction" that then misses an
-exact-match Pinecone filter. `_one_of` snaps anything unexpected back onto the
+exact-match metadata filter. `_one_of` snaps anything unexpected back onto the
 allowed set anyway.
 
 They are separate calls because **`embedContent` has no instruction channel**.
@@ -713,8 +705,9 @@ GET /api/v1/scenes/{image_id}                               # one row
 GET /api/v1/scenes/export.csv                               # download the file
 ```
 
-Filtering happens over the local rows, not in Pinecone — "what is in my corpus"
-costs nothing to answer from a CSV and costs query units to answer from an index.
+Filtering happens over `image_scenes`, not over the vectors — "what is in my
+corpus" is a `WHERE` clause on readable columns, not a scan of 6 KiB rows that
+have to be decoded first.
 
 `GET /api/v1/stats` reports `total_scene_records` alongside
 `total_embeddings`. **A gap between them means one side of an ingest failed to
@@ -1037,8 +1030,9 @@ only the metadata filter changes between them.
 
 ### How the location filter works
 
-Pinecone has no geo query, so ingestion stores `latitude`/`longitude` as
-**floats** and the stages pre-filter with a `$gte`/`$lte` bounding box, then
+The vector store has no geo query, so ingestion stores `latitude`/`longitude` as
+**floats** on the metadata and the stages pre-filter with a `$gte`/`$lte`
+bounding box, then
 [`app/core/geo.py`](app/core/geo.py) trims the box down to a true radius with
 an exact haversine distance. The box over-selects at the corners by design;
 the trim is what makes the radius round.
@@ -1212,9 +1206,9 @@ whose answer outlives the tab.
 | 2 | `app/core/comparison.py` — the cosine between the two stored vectors, and three configured bars | nothing; both vectors were paid for at ingestion |
 | 3 | `app/core/judgement.py` — one `generateContent` over both pictures and everything the first two hold | ~$0.0025 |
 
-Layers 1 and 2 read `image_vectors`, the local mirror, asked for by name rather
-than through `VECTOR_READ_BACKEND` — a Pinecone index cannot hand back stored
-*values* at all. With `JUDGE_ENABLED=false` that is the whole endpoint, exactly as
+Layers 1 and 2 read `image_vectors` by name rather than through
+`get_vector_store()`, because they need the stored *vectors* and not a ranked
+list of hits. With `JUDGE_ENABLED=false` that is the whole endpoint, exactly as
 it was before layer three: no network, no download, `cost_usd` of zero.
 
 ### The band was the verdict; now it is evidence
@@ -1698,10 +1692,9 @@ Scripts under [`scripts/`](scripts/) work the sample dataset in `test data/`.
 
 | Script | Purpose |
 | --- | --- |
-| `ingest_visits.py` | Joins the visit CSV to the downloaded selfies, embeds them, upserts to Pinecone, and caches every vector to `artifacts/embeddings_cache.npz` |
+| `ingest_visits.py` | Joins the visit CSV to the downloaded selfies, embeds them, and caches every vector to `artifacts/embeddings_cache.npz`. It does not write the live corpus — `ingest_from_db.py` does that |
 | `analyze_thresholds.py` | Scores every pair in the sample, buckets them into the four stages, and writes the threshold charts and `threshold_summary.json` |
 | `cost_model.py` | Monthly running cost on AWS ap-south-1, from AWS's own published rates |
-| `mirror_vectors.py` | Copies the vectors already in Pinecone into the local `image_vectors` table, and `--verify` compares the two value by value |
 
 ```bash
 python scripts/ingest_visits.py --users 20 --dry-run   # cost preview, no API calls
@@ -1711,7 +1704,7 @@ python scripts/cost_model.py --images-per-month 60000
 ```
 
 The analysis reads only the local cache, so re-sweeping thresholds costs no
-Gemini calls and no Pinecone reads.
+Gemini calls and touches no database.
 
 **The Gemini free tier allows 1,000 embed requests per day per project.** The
 ingest detects that specific 429 — a per-day quota, unlike a per-minute one,
@@ -1750,7 +1743,7 @@ spending hours retrying. Re-running resumes from the cache.
 | 400 | Bad content type, empty/undecodable file, over size or resolution cap, unsafe `image_id`, batch too large, malformed JSON |
 | 404 | Unknown `image_id` |
 | 422 | Missing required field, or a numeric field out of range |
-| 502 | Gemini or Pinecone unreachable or rejecting requests |
+| 502 | Gemini unreachable or rejecting requests |
 
 ## Security notes
 
@@ -1779,9 +1772,10 @@ the firewall.
 pytest
 ```
 
-145 tests. The Gemini API and Pinecone are replaced with in-process fakes and
-images are written to a temp directory, so the suite needs no credentials and
-makes no network calls.
+The Gemini API is replaced with an in-process fake and images are written to a
+temp directory, so the suite needs no credentials and makes no calls out. The
+record tests are the exception: they run against a real PostgreSQL and skip
+when there is none.
 
 The fraud tests script similarity directly — each image is handed an explicit
 unit vector — so a test can place a pair at exactly 0.97 or 0.40 and assert

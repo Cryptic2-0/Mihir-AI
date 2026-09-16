@@ -292,7 +292,7 @@ def test_the_run_is_compared_against_itself_after_it_has_been_saved(
 ):
     """The order the screen promises, pinned end to end.
 
-    Both images are written to Pinecone during the run, and the same-window reuse
+    Both images are written to `image_vectors` during the run, and the same-window reuse
     is still named `batch` rather than `corpus`. That is only true if the sibling
     pass runs after the writes AND a run's own output is kept out of the rest of
     its own searches; either one alone would report the newer link as a corpus hit

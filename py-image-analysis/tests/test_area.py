@@ -158,7 +158,7 @@ def world():
             "img-third": unit(0.2, 1.0, 0.0),
             "img-near": unit(0.95, 0.31, 0.0),          # very close to the reference
             "img-neighbour": unit(0.6, 0.8, 0.0),
-            # img-far has a row in image_urls but no vector: indexed, unmirrored.
+            # img-far has a row in image_urls but no vector of its own.
         }
     )
     return visits, urls, vectors
@@ -589,10 +589,10 @@ def test_a_dealer_with_nothing_ingested_says_so(world):
         run(world)
 
 
-def test_a_reference_with_no_mirrored_vector_says_so(world):
+def test_a_reference_with_no_stored_vector_says_so(world):
     visits, urls, vectors = world
     vectors.vectors.pop("img-ref")
-    with pytest.raises(AreaSearchError, match="no vector for it is in the local mirror"):
+    with pytest.raises(AreaSearchError, match="no vector for it is in `image_vectors`"):
         run(world)
 
 
@@ -810,12 +810,12 @@ def test_the_reference_leads_the_list_when_it_is_the_missing_one(world):
     assert report.reference_vector is None
 
 
-def test_without_allow_embed_an_unmirrored_reference_is_still_refused(world):
+def test_without_allow_embed_a_vectorless_reference_is_still_refused(world):
     """The old behaviour, unchanged: a search that cannot embed and has no
     reference has nothing to offer, and says so rather than returning nothing."""
     visits, urls, vectors = world
     vectors.vectors.pop("img-ref")
-    with pytest.raises(AreaSearchError, match="no vector for it is in the local mirror"):
+    with pytest.raises(AreaSearchError, match="no vector for it is in `image_vectors`"):
         run(world)
 
 

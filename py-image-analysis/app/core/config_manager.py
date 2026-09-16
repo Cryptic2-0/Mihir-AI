@@ -65,11 +65,8 @@ CONFIG_KEYS: Dict[str, str] = {
     # Gemini: embeddings and the vision probe. The one credential with no
     # default anywhere -- Settings refuses to construct without it.
     "GEMINI_API_KEY": "geminiApiKey",
-    # Pinecone: the remote half of the vector store.
-    "PINECONE_API_KEY": "pineconeApiKey",
-    "PINECONE_INDEX": "pineconeIndex",
     # The record database (PostgreSQL): URL log, match log, scene log, verdicts,
-    # and the local vector mirror. Ours, written to.
+    # and the vectors themselves. Ours, written to.
     "RECORD_DB_HOST": "recordDbHost",
     "RECORD_DB_PORT": "recordDbPort",
     "RECORD_DB_USER": "recordDbUser",

@@ -63,3 +63,27 @@ Thumbs.db
 *.log
 # restart.sh runs the servers detached and puts their output here
 logs/
+
+# Windows-only helper scripts. The service is built for linux/arm64 and deployed
+# to ECS by Jenkinsfile, and restart.sh is the launcher that exists on both the
+# Linux box and a Mac, so nothing in the repo needs a .bat or a .ps1. Untracked
+# 2026-09-15: restart.bat and scripts/migrate_to_docker.ps1 stay on disk for
+# whoever develops on Windows, but they are not part of the project.
+*.bat
+*.cmd
+*.ps1
+
+# Written by scripts/ingest_from_db.py at the end of every run (the path is
+# `cost_report_path` in app/config.py). It is the report for the LAST run only,
+# so a tracked copy is stale the moment anyone ingests anything and shows up as
+# a diff in every unrelated branch. An output, not source.
+costs.md
+
+# The local PostgreSQL 18 container: one `docker compose up` on port 5433 that
+# existed to migrate off the old local server. The record database is remote now
+# and production is the Dockerfile -> ECR -> ECS path in Jenkinsfile, which never
+# reads either of these (.dockerignore excludes them from the build context).
+# The schema itself is NOT here -- scripts/postgres_init.sql stays tracked and
+# still ships inside the image.
+py-image-analysis/docker-compose.yml
+py-image-analysis/docker/

@@ -73,7 +73,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                         help="Hard USD ceiling for the run; the guard reserves each call's worst "
                              "case before dispatching it (default 0.50)")
     parser.add_argument("--reset", action="store_true",
-                        help="Empty the Pinecone namespace before ingesting. Destructive.")
+                        help="Empty the vector namespace before ingesting. Destructive.")
     parser.add_argument("--yes", action="store_true", help="Do not ask before a reset")
     parser.add_argument("--dry-run", action="store_true",
                         help="List the links and what they would cost. No model calls, no writes.")
@@ -84,7 +84,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 async def reset_index(settings, assume_yes: bool) -> Tuple[bool, dict]:
-    """Empty the Pinecone namespace. Returns (performed, counts removed).
+    """Empty the vector namespace. Returns (performed, counts removed).
 
     One namespace now, not two: nothing embeds the scene descriptions any more,
     so there is no second namespace to drain alongside this one. The old scene
@@ -102,9 +102,9 @@ async def reset_index(settings, assume_yes: bool) -> Tuple[bool, dict]:
     before = {"images": images.count()}
 
     if not assume_yes:
-        print(f"\nAbout to permanently delete {before['images']} vector(s) from Pinecone index "
-              f"'{settings.pinecone_index}':")
-        print(f"  namespace '{settings.pinecone_namespace or '(default)'}': {before['images']}")
+        print(f"\nAbout to permanently delete {before['images']} vector(s) from "
+              f"`image_vectors` in {settings.record_db_name}:")
+        print(f"  namespace '{settings.vector_namespace or '(default)'}': {before['images']}")
         print("This cannot be undone. The logs are not touched.")
         answer = input("Type DELETE to proceed: ").strip()
         if answer != "DELETE":
@@ -113,9 +113,10 @@ async def reset_index(settings, assume_yes: bool) -> Tuple[bool, dict]:
 
     images.clear()
 
-    # Pinecone's delete_all is eventually consistent, and re-ingesting into a
-    # namespace that is still draining can lose the new vectors. Wait for the
-    # count to actually reach zero before anything is written back.
+    # A DELETE in the same transaction is already visible to the next read, so
+    # this loop should exit on its first pass. It is kept because the wait costs
+    # nothing when the store is immediately consistent and re-ingesting into a
+    # namespace that is still draining would lose the new vectors.
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if images.count() == 0:
@@ -144,7 +145,7 @@ async def ingest_one(service, index: int, url: str, run_id: str) -> ImageCost:
     row = ImageCost(index=index, url=url, status="error")
     # One dict, used for the vector, the URL log and the failure path alike --
     # so "which links failed in run X" is answerable from the log, and a
-    # Pinecone filter on source matches the same set the CSV does.
+    # metadata filter on source matches the same set the CSV does.
     item_metadata = {"source_url": url, "ingest_run": run_id, "source": "visit_db"}
 
     try:
@@ -261,7 +262,8 @@ async def run(args: argparse.Namespace) -> int:
             return 1
 
     # --- ingest --------------------------------------------------------------
-    # Imported here, not at module scope: constructing it opens Pinecone, which
+    # Imported here, not at module scope: constructing it opens the record
+    # database, which
     # a --dry-run has no business doing.
     from app.services.embedding_service import EmbeddingService
 
@@ -345,7 +347,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    # Pinecone's client logs a line per request at INFO.
+    # The HTTP clients log a line per request at INFO.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         return asyncio.run(run(args))

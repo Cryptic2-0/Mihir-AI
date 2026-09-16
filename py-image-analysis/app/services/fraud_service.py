@@ -98,7 +98,7 @@ class FraudDetectionService:
 
     One embedding is computed for the submitted image and reused across all
     four stages; only the metadata filter changes between them, so the extra
-    stages cost Pinecone reads but no extra Gemini call.
+    stages cost a scan of the namespace but no extra Gemini call.
     """
 
     def __init__(self, embedding_service: Optional[EmbeddingService] = None, settings=None):

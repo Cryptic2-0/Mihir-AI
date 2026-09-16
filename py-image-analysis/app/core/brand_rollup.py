@@ -259,7 +259,7 @@ def observed_rollup(
         has_text = _as_bool(row.get("text_present")) is True
 
         # `comma_ok` is off: this cell was written by `scene_record.join_list`
-        # with "; ", and the tolerance exists for Pinecone metadata, which is
+        # with "; ", and the tolerance exists for the vector metadata, which is
         # not what is being read here. Guessing the separator is what once split
         # `SISCON TMT, Ltd` down the comma in a company name.
         values = split_list(row.get("brands_visible"))

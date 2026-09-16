@@ -102,19 +102,30 @@ without naming them, and they cost only disk. Take a dump before dropping.
 
 **Not run here.** Whether it runs at all depends on the next item.
 
-### 2. Take Pinecone out of the project
+### 2. Take Pinecone out of the project — **done, 2026-09-16**
 
-Raised 2026-09-01, deferred. It is already half-gone in effect — the live index is
-3,072-dimensional against a config that says 1,536, so every Pinecone store raises
-at construction, and the free tier's 1 GB monthly read cap is spent, so
-`list`/`fetch`/`query` return 429. `VECTOR_BACKEND` already runs `postgres` only,
-and the API logs "Vectors: postgres only — there is no second copy" on boot.
+Raised 2026-09-01, deferred, then done. It was already half-gone in effect: the
+live index is 3,072-dimensional against a config that says 1,536, so every
+Pinecone store raised at construction, and the free tier's 1 GB monthly read cap
+was spent, so `list`/`fetch`/`query` returned 429. `VECTOR_BACKEND` was already
+running `postgres` only.
 
-So the removal is mostly deletion rather than migration: the client, the config
-block, the mirror script, the `both` backend, the docs
-(`docs/setup/pinecone_mysql_sync.md`) and the tests that pin the two-backend
-behaviour. What needs checking before deleting is whether anything still reads
-Pinecone metadata for a filter that Postgres has no index for.
+It was deletion rather than migration, as expected: `PineconeVectorStore`,
+`DualVectorStore` and `MirrorWriteError`; `VECTOR_BACKEND`, `VECTOR_READ_BACKEND`,
+`VECTOR_MIRROR_STRICT` and every `PINECONE_*` setting; the two config-manager
+keys and their `global_config.sql` rows; the `pinecone` dependency;
+`scripts/mirror_vectors.py`; `scripts/ingest_visits.py`'s upsert half;
+`tests/test_vector_store.py` and the two-backend tests; and
+`docs/setup/pinecone_mysql_sync.md`.
+
+The one check the note asked for came out clean: the metadata filters callers
+build (`app/core/geo.py`'s bounding box, the `source` and enum equality filters)
+are all flat field conditions, which `matches_filter` in
+`app/core/vector_store_pg.py` implements and refuses loudly rather than silently
+widening. `$and`/`$or` are still unimplemented and still raise.
+
+One behaviour change fell out of it: **`RECORD_DB_HOST` is now required**, because
+the vectors have nowhere else to live. `Settings` refuses a blank one at startup.
 
 ### 3. Move wholly onto Gemini
 

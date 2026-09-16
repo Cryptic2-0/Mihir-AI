@@ -1,6 +1,6 @@
 """Pytest fixtures.
 
-The suite never touches the real Gemini API or Pinecone: the embedding
+The suite never touches the real Gemini API: the embedding
 provider and the vector store are replaced with in-process fakes, and images
 are written to a per-test temporary directory.
 
@@ -20,14 +20,33 @@ run at all -- so `docker compose up -d` before a run that is meant to cover them
 import hashlib
 import io
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from PIL import Image
 
 os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key-not-real")
-os.environ.setdefault("PINECONE_API_KEY", "test-pinecone-key-not-real")
+# `Settings` refuses a blank RECORD_DB_HOST, because the vectors live in
+# `image_vectors` in that database and an install without one cannot store a
+# single one. A checkout with no `.env` would therefore fail at COLLECTION --
+# every test, including the hundreds that never open a socket -- so when no host
+# is configured anywhere the suite names one that cannot resolve.
+# `_test_settings` reads that name back as "no server configured" and the record
+# tests skip, exactly as a blank host used to make them skip.
+#
+# `.env` is consulted by hand here because pydantic reads it *after* this line
+# and only into `Settings`, never into `os.environ`: without this a developer
+# who configured the server the normal way would have it overridden by the
+# placeholder and see every record test skip.
+NO_RECORD_DB = "record-db.invalid"
+if not (
+    os.environ.get("RECORD_DB_HOST")
+    or dotenv_values(Path(__file__).resolve().parents[1] / ".env").get("RECORD_DB_HOST")
+):
+    os.environ["RECORD_DB_HOST"] = NO_RECORD_DB
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
 # Every image in this suite comes out of `make_image` below: a 64x64 rectangle
 # of one flat colour. That is precisely what the local quality gate exists to
@@ -106,7 +125,7 @@ def _test_settings():
         or os.environ.get("RECORD_DB_HOST")
         or configured.record_db_host
     )
-    if not host:
+    if not host or host == NO_RECORD_DB:
         return None
     name = os.environ.get("TEST_RECORD_DB_NAME", "uzi_image_analysis_test")
     if not name.endswith(TEST_DB_SUFFIX):
@@ -294,7 +313,7 @@ class FakeVisionClient:
 class InMemoryVectorStore(VectorStore):
     """Minimal VectorStore implementation backed by a dict.
 
-    Mirrors Pinecone's contract: cosine *similarity* (higher is better),
+    Mirrors the store's contract: cosine *similarity* (higher is better),
     metadata returned on query, and unknown-id deletes that do not raise.
     """
 
@@ -317,7 +336,7 @@ class InMemoryVectorStore(VectorStore):
 
     @staticmethod
     def _matches(metadata: Dict[str, Any], filter_metadata: Dict[str, Any]) -> bool:
-        """Evaluate the subset of Pinecone's filter language the app uses.
+        """Evaluate the subset of the filter language the app uses.
 
         A bare value is an equality test; a dict is a set of operators, all of
         which must hold. The geo pre-filter depends on $gte/$lte, and the
@@ -441,7 +460,7 @@ def no_live_clients(monkeypatch):
 
     def blocked(*_args, **_kwargs):
         raise AssertionError(
-            "A test constructed a live Gemini/Pinecone client. Inject a fake instead."
+            "A test constructed a live Gemini client. Inject a fake instead."
         )
 
     monkeypatch.setattr("app.services.embedding_service.get_vision_client", blocked)

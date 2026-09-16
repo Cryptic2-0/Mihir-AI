@@ -472,7 +472,7 @@ def test_match_rejects_a_url_that_is_not_an_image(client, fake_fetch):
 
 
 def test_the_vector_carries_the_whole_ingest_record(client, fake_fetch, fake_store):
-    """Pinecone is a record of the ingest, not a pointer to one.
+    """The vector row is a record of the ingest, not a pointer to one.
 
     Everything `scenes.csv` and `urls.csv` know is on the vector as well, so a
     hit is answerable from the index alone -- by this service or by anything

@@ -1,17 +1,18 @@
-"""Ingest visit selfies into Pinecone, keyed by user and tagged with GPS.
+"""Embed visit selfies into a local cache, keyed by user and tagged with GPS.
 
 Joins the downloaded image files against the visit CSV (which carries the
 `post_user`, `latitude` and `longitude` for every selfie), embeds each image
-with Gemini, and upserts the vector plus its metadata into Pinecone.
+with Gemini, and writes every vector to a local .npz cache plus a manifest row.
 
-Every embedding is also written to a local .npz cache. The threshold analysis
-runs entirely off that cache, so exploring cut-offs costs no API calls and no
-Pinecone reads.
+It used to upsert those vectors into Pinecone as well. That half is gone with
+Pinecone; what is left is the cache, which is what this was actually for --
+`scripts/analyze_thresholds.py` runs entirely off it, so sweeping cut-offs
+costs no API calls at all. To put images into the live corpus, use
+`scripts/ingest_from_db.py`, which writes `image_vectors` and the logs.
 
 Usage:
     python scripts/ingest_visits.py --users 20
     python scripts/ingest_visits.py --users 20 --dry-run     # cost preview only
-    python scripts/ingest_visits.py --users 20 --no-upsert   # embed + cache only
 """
 import argparse
 import asyncio
@@ -54,10 +55,7 @@ def parse_args():
     p.add_argument("--users", type=int, default=20, help="How many distinct users to ingest (CSV order)")
     p.add_argument("--limit-per-user", type=int, default=0, help="Cap images per user (0 = no cap)")
     p.add_argument("--concurrency", type=int, default=8, help="Parallel Gemini requests")
-    p.add_argument("--batch-size", type=int, default=100, help="Vectors per Pinecone upsert call")
-    p.add_argument("--namespace", default=os.getenv("PINECONE_NAMESPACE", ""))
     p.add_argument("--dry-run", action="store_true", help="Report what would be embedded, then stop")
-    p.add_argument("--no-upsert", action="store_true", help="Embed and cache, but skip Pinecone")
     p.add_argument("--resume", action="store_true", default=True, help="Reuse vectors already in the cache")
     p.add_argument("--no-resume", dest="resume", action="store_false")
     return p.parse_args()
@@ -320,48 +318,6 @@ async def embed_all(by_sha, cache, concurrency: int, cache_path: Path, checkpoin
     return results, failures, quota_hit.is_set()
 
 
-def upsert_to_pinecone(manifest, vectors_by_sha, namespace: str, batch_size: int):
-    """Push one vector per manifest row (duplicates share an embedding)."""
-    from pinecone import Pinecone
-
-    client = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
-    index_name = os.getenv("PINECONE_INDEX", "image-embeddings")
-    index = client.Index(index_name)
-
-    vectors = []
-    for entry in manifest:
-        vector = vectors_by_sha.get(entry["content_sha256"])
-        if vector is None:
-            continue
-        metadata = {
-            "post_user": entry["post_user"],
-            "dealer_id": entry["dealer_id"],
-            "date": entry["date"],
-            "entry_timestamp": entry["entry_timestamp"],
-            "filename": entry["filename"],
-            "content_sha256": entry["content_sha256"],
-            "source_url": entry["source_url"],
-            "mime_type": MIME_BY_SUFFIX.get(Path(entry["filename"]).suffix.lower(), "image/jpeg"),
-        }
-        # Range filters ($gte/$lte) only work on numbers, so the bounding-box
-        # pre-filter needs these stored as floats, not strings.
-        if entry["latitude"] is not None and entry["longitude"] is not None:
-            metadata["latitude"] = float(entry["latitude"])
-            metadata["longitude"] = float(entry["longitude"])
-            metadata["has_gps"] = True
-        else:
-            metadata["has_gps"] = False
-
-        vectors.append({"id": entry["image_id"], "values": [float(x) for x in vector], "metadata": metadata})
-
-    total = 0
-    for start in range(0, len(vectors), batch_size):
-        chunk = vectors[start:start + batch_size]
-        index.upsert(vectors=chunk, namespace=namespace or "")
-        total += len(chunk)
-        print(f"  upserted {total}/{len(vectors)}")
-    return total
-
 
 def write_manifest(out_dir: Path, manifest):
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -417,14 +373,6 @@ def main():
         print("The free tier allows 1,000 embed requests per day per model. Either enable "
               "billing on the Gemini project, or re-run this command tomorrow -- the cache "
               "makes the re-run resume where this one left off.")
-
-    if args.no_upsert:
-        print("--no-upsert set, skipping Pinecone")
-        return
-
-    print(f"upserting to Pinecone index '{os.getenv('PINECONE_INDEX', 'image-embeddings')}' namespace='{args.namespace}'")
-    total = upsert_to_pinecone(manifest, cache, args.namespace, args.batch_size)
-    print(f"done: {total} vectors in Pinecone")
 
 
 if __name__ == "__main__":

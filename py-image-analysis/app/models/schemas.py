@@ -551,10 +551,10 @@ class MixSlice(BaseModel):
 class CorpusReport(BaseModel):
     """What the index holds, and what putting it there cost.
 
-    Read from the scene CSV rather than from Pinecone: the questions this
+    Read from `image_scenes` rather than from the vectors: the questions this
     answers -- what are these pictures *of*, and where did the money go -- are
-    questions about the readable side of the corpus, and a vector database
-    cannot answer either without downloading every vector.
+    questions about the readable side of the corpus, and the vectors cannot
+    answer either without decoding all of them.
     """
 
     total_images: int = Field(default=0, description="Rows in `image_scenes`")

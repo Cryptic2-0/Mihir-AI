@@ -2,20 +2,17 @@
 
 The scene descriptions used to be embedded as a second vector each -- one
 `embedContent` call per image on top of the image's own -- and those vectors
-lived in a Pinecone namespace of their own, `scene`, mirrored into
-`image_vectors` under the same name. Nothing writes or reads them any more. This
-is the one-off that clears them out.
+lived in a namespace of their own, `scene`, in `image_vectors`. Nothing writes
+or reads them any more. This is the one-off that clears them out.
 
     python -m scripts.drop_scene_vectors --dry-run    # count them, delete nothing
     python -m scripts.drop_scene_vectors              # ask, then delete
     python -m scripts.drop_scene_vectors --yes        # do not ask
 
-Both sides are handled independently and a failure on one does not stop the
-other. That is deliberate, because the likely failure is specific: Pinecone's
-free tier caps reads at 1 GB a month and this project's is spent, so `list` and
-`describe_index_stats` come back 429 while the local mirror is perfectly
-reachable. A run that could not reach Pinecone still empties the mirror, and
-says which half it did.
+Each store is handled independently and a failure on one does not stop the
+others, which mattered while Pinecone held a `scene` namespace beside this one
+and answered 429 to every read. There is one store now; the loop is kept
+because it costs nothing and the reporting is written against it.
 
 **This deletes vectors and is not reversible.** They cost about $0.000116 each
 to produce (~258 tokens at PRICE_EMBED_PER_M) and re-creating them would mean
@@ -39,9 +36,9 @@ from app.config import get_settings  # noqa: E402
 
 logger = logging.getLogger("drop_scene_vectors")
 
-# What the namespace was called. It was `PINECONE_SCENE_NAMESPACE`, a setting
-# that no longer exists -- so the name lives here, in the script that is the
-# last thing to need it, rather than in the config of a service that does not.
+# What the namespace was called. It was a setting that no longer exists -- so
+# the name lives here, in the script that is the last thing to need it, rather
+# than in the config of a service that does not.
 SCENE_NAMESPACE = "scene"
 
 
@@ -64,24 +61,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def _stores(namespace: str, settings) -> List[Tuple[str, object]]:
     """The stores that could be holding these vectors, named for reporting.
 
-    Read off `VECTOR_BACKEND` rather than assuming both: an install that only
-    ever wrote Pinecone has no `image_vectors` table, and opening a record
-    database to prove it is empty would be a connection spent on nothing.
+    One now. There were two while Pinecone held a `scene` namespace of its own
+    alongside this table; the list shape is kept because the reporting and the
+    delete loop below are written against it, and because a second store here
+    would be a pgvector table beside this one rather than a rewrite.
     """
-    backend = settings.vector_backend
-    stores: List[Tuple[str, object]] = []
+    from app.core.vector_store_pg import PgVectorStore
 
-    if backend in ("pinecone", "both"):
-        from app.core.vector_store import PineconeVectorStore
-
-        stores.append(("Pinecone", PineconeVectorStore(namespace=namespace)))
-
-    if backend in ("postgres", "both"):
-        from app.core.vector_store_pg import PgVectorStore
-
-        stores.append(("the local mirror", PgVectorStore(namespace=namespace, settings=settings)))
-
-    return stores
+    return [("image_vectors", PgVectorStore(namespace=namespace, settings=settings))]
 
 
 def _count(label: str, store) -> Optional[int]:
@@ -105,9 +92,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     namespace = args.namespace
     stores = _stores(namespace, settings)
-    if not stores:
-        print(f"VECTOR_BACKEND is '{settings.vector_backend}', which holds no vectors anywhere.")
-        return 0
 
     print(f"\nScene vectors in namespace '{namespace}':")
     counted = [(label, store, _count(label, store)) for label, store in stores]

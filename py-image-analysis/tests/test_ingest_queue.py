@@ -362,7 +362,7 @@ def test_only_a_finished_row_can_be_requeued_by_hand(queue):
     """`POST /auto/queue/{image_id}/requeue`, and what it declines.
 
     The two cases a person asks for are an errored ingest worth another go, and a
-    `done` row whose vector has since been dropped -- a re-indexed Pinecone, a
+    `done` row whose vector has since been dropped -- an emptied `image_vectors`, a
     wiped local mirror. A `waiting` row is already in the line and a `running` one
     is being worked on, so resetting either would be doing something underneath
     whoever holds it.

@@ -43,7 +43,8 @@ GEMINI_PER_1M_TOKENS = 0.15
 GEMINI_BATCH_PER_1M_TOKENS = 0.075
 TOKENS_PER_IMAGE = 258
 
-# Pinecone serverless, Standard plan.
+# Pinecone serverless, Standard plan. Priced as an alternative only: the
+# service does not use Pinecone, it stores vectors in `image_vectors`.
 PINECONE_MIN_MONTHLY = 50.0
 PINECONE_STORAGE_GB_MONTH = 0.33
 PINECONE_READ_PER_1M = 8.25
@@ -78,8 +79,9 @@ def parse_args():
     p.add_argument("--alb", action="store_true", default=True, help="Front the service with an ALB")
     p.add_argument("--no-alb", dest="alb", action="store_false")
     p.add_argument("--alb-lcu", type=float, default=1.0, help="Average LCUs consumed")
-    p.add_argument("--vector-store", default="pinecone", choices=("pinecone", "s3vectors", "self-hosted"),
-                   help="pinecone = managed; s3vectors = S3 Vectors; self-hosted = pgvector on the same box")
+    p.add_argument("--vector-store", default="self-hosted", choices=("pinecone", "s3vectors", "self-hosted"),
+                   help="self-hosted = what the service actually runs (the vectors are a table in the "
+                        "record database); pinecone and s3vectors price the managed alternatives")
     p.add_argument("--gemini-batch", action="store_true",
                    help="Price embeddings at the 50%% batch-API rate")
     p.add_argument("--store-images", action="store_true", default=True,

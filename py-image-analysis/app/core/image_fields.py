@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Optional
 LIST_SEPARATOR = "; "
 
 # Observed live: a model degenerated into a repeat loop and returned 700+ array
-# entries of its own reasoning. Unbounded, all of that lands in Pinecone
+# entries of its own reasoning. Unbounded, all of that lands in the vector's
 # metadata. Measured across 145 real answers, the most brands ever read off one
 # image was 4, so six is the observed maximum plus headroom, not a guess.
 MAX_LIST_ITEMS = 6
@@ -826,7 +826,7 @@ def coerce_with(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> Dict[st
 
     Structured output should make most of this unnecessary. It is here because
     "should" is not a guarantee the rest of the pipeline can be written against:
-    an off-enum string that reaches Pinecone is a metadata filter that silently
+    an off-enum string that reaches the vector metadata is a filter that silently
     never matches, and a `null` in a boolean is a presence bias reintroduced.
     """
     out: Dict[str, Any] = {}

@@ -1,4 +1,4 @@
-"""The local vector mirror: the bytes, the scan, and the pairing with Pinecone.
+"""The vector store: the bytes, the filter language, and the scan.
 
 The table tests run against a real PostgreSQL and skip without one, because the
 parts worth testing here are the parts a fake would not have: that a float32
@@ -6,15 +6,16 @@ round trip through a `BYTEA` column returns the same numbers, that the keyset
 scan sees every row exactly once, and that two namespaces in one table stay
 apart. The pure-encoding tests above them need no database and always run.
 
-`DualVectorStore` is tested against fakes instead. What it does is decide which
-of two stores gets a call and what a failure of each one means, and a real
-Pinecone would only make that slower to check.
+There was a third section here, over `DualVectorStore` and the `VECTOR_BACKEND`
+that chose between this table and Pinecone. Both are gone with Pinecone, and so
+are their tests -- what is left is one store and the check that it has a
+database to live in.
 """
 import json
 
 import pytest
 
-from app.core.vector_store import DualVectorStore, MirrorWriteError, VectorStoreError
+from app.core.vector_store import VectorStoreError
 from app.core.vector_store_pg import (
     TABLE as VECTOR_TABLE,
     PgVectorStore,
@@ -180,9 +181,9 @@ def test_search_ranks_by_cosine_similarity(store):
     assert hits[0][1] == pytest.approx(1.0, abs=1e-6)
 
 
-def test_search_scores_are_clamped_to_the_pinecone_contract(store):
-    """An opposed vector is -1 cosine; Pinecone reports 0, so this must too --
-    the fraud thresholds are read against one scale, not two."""
+def test_search_scores_are_clamped_to_zero_and_one(store):
+    """An opposed vector is -1 cosine, and the contract is [0, 1] -- the fraud
+    thresholds in `Settings` are read against one scale, not two."""
     store.upsert(["opposed"], [unit(-1, 0, 0, 0)])
     assert store.search(unit(1, 0, 0, 0), top_k=1)[0][1] == 0.0
 
@@ -341,175 +342,30 @@ def test_unreadable_metadata_is_a_vector_with_none_not_a_failed_search(store):
     assert store.search(unit(1, 0, 0, 0), top_k=1)[0][2] is None
 
 
-# --- the pairing --------------------------------------------------------------
-
-
-class FakeStore:
-    """Records what it was asked to do, and can be told to refuse."""
-
-    def __init__(self, fails=False, count=0):
-        self.fails = fails
-        self.calls = []
-        self._count = count
-
-    def _record(self, name, *args):
-        self.calls.append((name, args))
-        if self.fails:
-            raise RuntimeError(f"{name} refused")
-
-    def upsert(self, ids, embeddings, metadatas=None):
-        self._record("upsert", tuple(ids))
-
-    def delete(self, ids):
-        self._record("delete", tuple(ids))
-
-    def clear(self):
-        self._record("clear")
-
-    def search(self, query_embedding, top_k=5, filter_metadata=None):
-        self._record("search")
-        return [("from-me", 1.0, None)]
-
-    def get(self, doc_id):
-        self._record("get", doc_id)
-        return {"who": "me"}
-
-    def exists(self, doc_id):
-        self._record("exists", doc_id)
-        return True
-
-    def count(self):
-        return self._count
-
-
-def dual(strict=False, mirror_fails=False):
-    read, mirror = FakeStore(count=7), FakeStore(fails=mirror_fails, count=3)
-    return DualVectorStore(read, mirror, strict=strict), read, mirror
-
-
-def test_a_write_goes_to_both():
-    store, read, mirror = dual()
-    store.upsert(["a"], [[1.0]], [{"k": 1}])
-    assert [name for name, _args in read.calls] == ["upsert"]
-    assert [name for name, _args in mirror.calls] == ["upsert"]
-
-
-def test_a_delete_goes_to_both():
-    store, read, mirror = dual()
-    store.delete(["a"])
-    assert read.calls[0][0] == "delete" and mirror.calls[0][0] == "delete"
-
-
-def test_a_clear_goes_to_both():
-    store, read, mirror = dual()
-    store.clear()
-    assert read.calls[0][0] == "clear" and mirror.calls[0][0] == "clear"
-
-
-@pytest.mark.parametrize("method, args", [("search", ([1.0],)), ("get", ("a",)), ("exists", ("a",))])
-def test_a_read_goes_only_to_the_read_backend(method, args):
-    store, read, mirror = dual()
-    getattr(store, method)(*args)
-    assert len(read.calls) == 1
-    assert mirror.calls == []
-
-
-def test_count_answers_for_the_read_backend_and_mirror_count_for_the_other():
-    store, _read, _mirror = dual()
-    assert store.count() == 7
-    assert store.mirror_count() == 3
-
-
-def test_a_failing_mirror_is_a_warning_not_a_failed_ingest(caplog):
-    """The image is embedded and indexed; only the backup is behind. Throwing
-    away a paid-for embedding because the mirror was unreachable is worse."""
-    store, _read, _mirror = dual(mirror_fails=True)
-    with caplog.at_level("WARNING"):
-        store.upsert(["a"], [[1.0]], None)
-    assert "mirror_vectors" in caplog.text
-
-
-def test_a_failing_mirror_raises_when_strict():
-    store, _read, _mirror = dual(strict=True, mirror_fails=True)
-    with pytest.raises(MirrorWriteError, match="mirror"):
-        store.upsert(["a"], [[1.0]], None)
-
-
-def test_a_failing_read_backend_always_raises_and_skips_the_mirror():
-    """Not "the mirror has it, carry on": the corpus does not, so the caller has
-    to know the vector is not searchable."""
-    read, mirror = FakeStore(fails=True), FakeStore()
-    store = DualVectorStore(read, mirror)
-    with pytest.raises(RuntimeError, match="refused"):
-        store.upsert(["a"], [[1.0]], None)
-    assert mirror.calls == []
-
-
-# --- choosing a backend -------------------------------------------------------
+# --- the store needs a database -----------------------------------------------
 
 
 def settings_with(**overrides):
     from app.config import Settings
 
-    # `record_db_host` is a default here because `postgres` and `both` keep
-    # their vectors in `image_vectors`, a table in the record database, and are
-    # refused without one -- see test_a_local_backend_needs_a_record_database.
-    # The tests in this section are about which STORE was chosen, so the host
-    # being present is scaffolding rather than the subject.
-    values = {
-        "gemini_api_key": "k",
-        "pinecone_api_key": "p",
-        "record_db_host": "db.example.com",
-    }
+    values = {"gemini_api_key": "k", "record_db_host": "db.example.com"}
     values.update(overrides)
     return Settings(_env_file=None, **values)
 
 
-def test_the_default_is_pinecone_alone():
-    """An install that has not asked for a mirror does not silently get one."""
-    assert settings_with().vector_backend == "pinecone"
-
-
-def test_a_misspelled_backend_is_refused_at_startup():
-    """`postgresql` would otherwise fall through to Pinecone alone -- an install
-    running with no mirror while its .env says it has one."""
-    with pytest.raises(ValueError, match="must be one of"):
-        settings_with(vector_backend="postgresql")
-
-
-def test_reading_a_backend_that_is_never_written_is_refused():
-    """It would search an empty table and answer "no match" to everything, which
-    in a fraud check is the failure that looks most like a pass."""
-    with pytest.raises(ValueError, match="never writes it"):
-        settings_with(vector_backend="pinecone", vector_read_backend="postgres")
-
-
-def test_pinecone_without_a_key_is_refused_at_startup_not_at_first_embed():
-    with pytest.raises(ValueError, match="PINECONE_API_KEY is empty"):
-        settings_with(vector_backend="both", pinecone_api_key="")
-
-
-def test_postgres_alone_needs_no_pinecone_key():
-    settings = settings_with(
-        vector_backend="postgres", vector_read_backend="postgres", pinecone_api_key=None
-    )
-    assert settings.vector_backend == "postgres"
-
-
-def test_a_local_backend_needs_a_record_database():
+def test_the_store_needs_a_record_database():
     """`image_vectors` is a table in `uzi_image_analysis`, so it needs the host.
 
-    There is no SQLite file behind this any more. Without the check, an install
-    with `VECTOR_BACKEND=postgres` and no `RECORD_DB_HOST` starts cleanly and
-    then cannot store a single vector -- so it is refused at startup, where the
-    Pinecone key is refused, and for the same reason.
+    There is no SQLite file behind this and no remote index beside it any more.
+    Without the check, an install with no `RECORD_DB_HOST` starts cleanly and
+    then cannot store a single vector -- which it would discover only after
+    paying Gemini to produce one.
     """
-    for backend, read in (("postgres", "postgres"), ("both", "pinecone")):
-        with pytest.raises(ValueError, match="RECORD_DB_HOST is empty"):
-            settings_with(
-                vector_backend=backend, vector_read_backend=read, record_db_host=None
-            )
+    with pytest.raises(ValueError, match="RECORD_DB_HOST is empty"):
+        settings_with(record_db_host=None)
 
-    # Pinecone alone is untouched: it stores nothing locally, so an install with
-    # no record database at all is still valid -- it just keeps no logs.
-    assert settings_with(record_db_host=None).vector_backend == "pinecone"
+
+def test_the_namespace_defaults_to_the_image_corpus():
+    """One live namespace, under the empty string. The column stays in the key
+    because the retired `scene` rows are still under the same ids."""
+    assert settings_with().vector_namespace == ""

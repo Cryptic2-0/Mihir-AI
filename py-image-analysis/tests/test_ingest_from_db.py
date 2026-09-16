@@ -230,7 +230,7 @@ def test_a_dead_link_is_logged_and_never_reaches_a_model(monkeypatch):
 def test_an_image_that_fails_downstream_still_carries_what_it_spent(fetches_ok):
     """ingest_image never raises; it returns an error result with its usage."""
     failed = EmbedResult(
-        image_id="img-2", status="error", message="Pinecone rejected the vector",
+        image_id="img-2", status="error", message="The vector store rejected the vector",
         usage=UsageReport(vision_input_tokens=2223, vision_output_tokens=2000, estimated=False),
     )
     service = FakeService(result=failed)

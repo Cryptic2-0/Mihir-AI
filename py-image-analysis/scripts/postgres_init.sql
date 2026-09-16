@@ -1069,12 +1069,13 @@ CREATE TABLE IF NOT EXISTS decoy_uploads (
 CREATE INDEX IF NOT EXISTS decoy_uploads_idx_filed_at ON decoy_uploads (filed_at);
 
 -- --------------------------------------------------------------------------
--- image_vectors -- the local copy of every embedding
+-- image_vectors -- every embedding the service holds
 --
--- Pinecone holds the corpus the service searches; this holds the same vectors
--- so that corpus survives the index being deleted or the account lapsing.
--- Re-embedding 59,000 images instead costs about $167 at the measured
--- $0.002828 an image, which is the whole reason this table exists.
+-- This is the corpus the service searches. It began as a local copy of a
+-- Pinecone index, so that corpus would survive the index being deleted or the
+-- account lapsing -- re-embedding 59,000 images costs about $167 at the
+-- measured $0.002828 an image. Pinecone is gone and the copy is now the
+-- original, so there is no second copy: back this table up.
 --
 -- Keyed by (namespace, doc_id), because the image namespace and the scene
 -- namespace both hold a vector for the same image_id and they are different
@@ -1264,8 +1265,8 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- --------------------------------------------------------------------------
 -- Retiring the scene vectors
 --
--- The scene descriptions used to be embedded as a second vector each, in their
--- own Pinecone namespace, and five columns across these three tables described
+-- The scene descriptions used to be embedded as a second vector each, in a
+-- namespace of their own, and five columns across these three tables described
 -- that vector or the tokens it cost. Nothing embeds text any more -- the image
 -- is the only thing that goes to `embedContent` -- so the columns are gone from
 -- the CREATE TABLE statements above and from the code that writes them.
@@ -1289,8 +1290,8 @@ GRANT ALL ON SCHEMA public TO uzi_image_ana;
 -- INSERT that omits them succeeds. They are then dead weight that a reader of
 -- the schema has to be told about, which is the only reason to drop them.
 --
--- The Pinecone side is not SQL. `python -m scripts.drop_scene_vectors` empties
--- the retired namespace and the mirrored rows that shadow it.
+-- The vectors themselves are not dropped by SQL here.
+-- `python -m scripts.drop_scene_vectors` empties the retired namespace.
 -- --------------------------------------------------------------------------
 
 -- ALTER TABLE image_urls   DROP COLUMN IF EXISTS scene_indexed;

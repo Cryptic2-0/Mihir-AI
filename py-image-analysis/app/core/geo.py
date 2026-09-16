@@ -32,7 +32,7 @@ def bounding_box(lat: float, lon: float, radius_m: float) -> Tuple[float, float,
 
 
 def bbox_filter(lat: float, lon: float, radius_m: float) -> Dict[str, Any]:
-    """A Pinecone metadata filter selecting everything inside the bounding box.
+    """A metadata filter selecting everything inside the bounding box.
 
     Range operators only apply to numeric metadata, which is why ingestion
     stores latitude and longitude as floats rather than strings.

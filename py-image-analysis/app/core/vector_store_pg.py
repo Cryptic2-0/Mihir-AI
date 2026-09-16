@@ -1,24 +1,19 @@
-"""The local copy of every vector, in `image_vectors` in `uzi_image_analysis`.
+"""Every vector this service holds, in `image_vectors` in `uzi_image_analysis`.
 
-Pinecone holds the vectors this service searches. It is also the only place they
-exist: an index deleted, a free tier expired or a project that somebody else
-owns takes 59,000 images' worth of embeddings with it, and the only way back is
-to pay Gemini for all of them a second time. That is the gap this table closes
--- the same vectors, on a server we run, written in the same call that writes
-Pinecone. See `DualVectorStore` in app/core/vector_store.py for the pairing.
-
-**It is a `VectorStore` in its own right, not a dump.** It answers `search`,
-`get`, `count` and the rest, so `VECTOR_BACKEND=postgres` runs the whole service
-with no Pinecone at all -- which is what makes the copy worth having, and what
-proves it is still a copy of something readable rather than a column of bytes
-nobody has decoded since the day it was written.
+This is the vector store. It used to be the *copy* of one: Pinecone held the
+corpus the service searched and this table was written beside it so an index
+deleted or a free tier lapsed did not take 59,000 images' worth of embeddings
+with it. Pinecone is gone -- its index was created at 3072 dimensions against
+the 1536 embedded here, and the free tier's monthly read allowance is spent --
+so the copy is now the original, which it was already equipped to be: it answers
+`search`, `get`, `count` and the rest, and had been serving every read.
 
 **Where it lives.** In `uzi_image_analysis`, through `get_record_db()`, which
 means it inherits that module's pooling and its error class -- and its
-requirement of a server, so `VECTOR_BACKEND=postgres` needs `RECORD_DB_HOST`
-set. One connection serves every table: an ingest already holds a borrowed
-connection to write `image_urls`, and opening a second pool beside it to write a
-vector would double the handshakes for no gain.
+requirement of a server, which is why `RECORD_DB_HOST` is checked at startup in
+`Settings._vector_store_is_configured`. One connection serves every table: an
+ingest already holds a borrowed connection to write `image_urls`, and opening a
+second pool beside it to write a vector would double the handshakes for no gain.
 
 **The bytes.** `BYTEA`, holding the vector as little-endian float32:
 `EMBEDDING_DIMENSION` is 1536, so a row is 6,144 bytes and 59,000 images are
@@ -35,14 +30,11 @@ unit length (`_l2_normalize` in app/core/gemini_client.py), so that dot product
 IS the cosine similarity, and the answer is exact rather than approximate: this
 scan cannot miss a neighbour the way an ANN index can. What it costs is time
 proportional to the corpus -- roughly a second per 100,000 vectors of 1,536
-dimensions, against Pinecone's few milliseconds.
+dimensions, against a managed index's few milliseconds.
 
-That is the right way round for what this is. Pinecone stays the read path
-(`VECTOR_READ_BACKEND`), the scan is what makes the mirror verifiable and what
-answers when Pinecone is gone. Install `pgvector` and this becomes an indexed
-search with an `ALTER TABLE`; until then, exactness is the compensation for the
-scan, and the scan is bounded by `VECTOR_SCAN_BATCH` so a 1M-row namespace is
-never held in memory at once.
+Exactness is the compensation for the scan, and the scan is bounded by
+`VECTOR_SCAN_BATCH` so a 1M-row namespace is never held in memory at once.
+Install `pgvector` and this becomes an indexed search with an `ALTER TABLE`.
 """
 import json
 import logging
@@ -71,19 +63,20 @@ TABLE = "image_vectors"
 _DTYPE = "<f4"
 _BYTES_PER_VALUE = 4
 
-# Pinecone's own ceilings, applied here so a vector that this table accepts is
-# one Pinecone would also have accepted -- a mirror that can hold rows the
-# primary cannot is not a mirror.
+# Inherited from Pinecone, which these columns were sized against while it was
+# the primary. Kept because the ids and namespaces in use are far below them
+# and a VARCHAR ceiling that has never been reached is not worth a migration
+# to widen.
 MAX_ID_LENGTH = 128
 MAX_NAMESPACE_LENGTH = 64
 
 # One row per vector, keyed by namespace AND id. There is one live namespace now
 # -- the image corpus -- and the key stays composite anyway, because the retired
 # `scene` namespace still has rows under the same `image_id`s until
-# `scripts/drop_scene_vectors.py` is run, and Pinecone's own model is namespaced.
-# `pinecone_namespace` is the empty string by default, which is a legal value for
-# the key and is why the column defaults to '' rather than being nullable -- NULL
-# would not be equal to NULL in the primary key.
+# `scripts/drop_scene_vectors.py` is run. `VECTOR_NAMESPACE` is the empty string
+# by default, which is a legal value for the key and is why the column defaults
+# to '' rather than being nullable -- NULL would not be equal to NULL in a
+# primary key.
 #
 # `doc_id` is indexed on its own for the cross-namespace question ("everything
 # stored about this image"), which the composite key cannot answer with the
@@ -194,11 +187,12 @@ def _compare(value: Any, operator: str, operand: Any) -> bool:
 
 
 def matches_filter(metadata: Optional[Dict[str, Any]], filter_metadata: Optional[Dict[str, Any]]) -> bool:
-    """Whether one row's metadata satisfies a Pinecone-style filter.
+    """Whether one row's metadata satisfies a filter.
 
     Implicit AND across keys, and either a bare value (equality) or a single
     operator object per key -- which is every filter this codebase's callers
-    build, and the great majority of what Pinecone's language allows.
+    build. The shape is Pinecone's, which is what those callers and
+    `app/core/geo.py` were written against and what they still produce.
 
     An operator outside `_OPERATORS`, and `$and`/`$or`, raise. That is
     deliberate and it is the important line in this module: a filter narrows a
@@ -213,16 +207,16 @@ def matches_filter(metadata: Optional[Dict[str, Any]], filter_metadata: Optional
     for key, condition in filter_metadata.items():
         if key.startswith("$"):
             raise VectorStoreError(
-                f"The PostgreSQL vector backend does not implement the '{key}' filter. "
-                "Use flat field conditions, or search with VECTOR_READ_BACKEND=pinecone."
+                f"The vector store does not implement the '{key}' filter. "
+                "Use flat field conditions."
             )
         value = fields.get(key)
         if isinstance(condition, dict):
             for operator, operand in condition.items():
                 if operator not in _OPERATORS:
                     raise VectorStoreError(
-                        f"The PostgreSQL vector backend does not implement the "
-                        f"'{operator}' filter operator (on field '{key}')."
+                        f"The vector store does not implement the '{operator}' "
+                        f"filter operator (on field '{key}')."
                     )
                 if not _compare(value, operator, operand):
                     return False
@@ -235,16 +229,15 @@ def matches_filter(metadata: Optional[Dict[str, Any]], filter_metadata: Optional
 
 
 class PgVectorStore(VectorStore):
-    """`image_vectors`, answering the same interface Pinecone does.
+    """`image_vectors`, as a `VectorStore`.
 
-    One instance per namespace, matching `PineconeVectorStore` -- the image
-    store and the scene store are two objects over one table, told apart by the
-    `namespace` column exactly as they are told apart by Pinecone's namespaces.
+    One instance per namespace: the image store and the retired scene store
+    are two objects over one table, told apart by the `namespace` column.
     """
 
     def __init__(self, namespace: Optional[str] = None, database=None, settings=None):
         self.settings = settings or get_settings()
-        self.namespace = self.settings.pinecone_namespace if namespace is None else namespace
+        self.namespace = self.settings.vector_namespace if namespace is None else namespace
         if len(self.namespace) > MAX_NAMESPACE_LENGTH:
             raise VectorStoreError(
                 f"Namespace '{self.namespace}' is longer than {MAX_NAMESPACE_LENGTH} characters"
@@ -258,10 +251,10 @@ class PgVectorStore(VectorStore):
     def db(self):
         """The record database, resolved late and its table created once.
 
-        Late because constructing a store must not open a connection: the
-        factories in app/core/vector_store.py build both stores at import-time
-        reach, and a service configured for Pinecone alone should never touch
-        PostgreSQL.
+        Late because constructing a store must not open a connection: `_build`
+        in app/core/vector_store.py runs at import-time reach, and a process
+        that never searches -- a `--help`, a config dump -- should not have
+        opened the record database to find that out.
         """
         if self._db is None:
             self._db = get_record_db()
@@ -353,11 +346,9 @@ class PgVectorStore(VectorStore):
     def get_vector(self, doc_id) -> Optional[List[float]]:
         """The stored vector itself. Not part of `VectorStore`.
 
-        Pinecone's `fetch` can return values too, but nothing in the service
-        needs them, so the interface does not carry it. This backend is asked
-        for them by one caller that the Pinecone one could never serve:
-        `scripts/mirror_vectors.py`, which compares the two copies value by
-        value to show the mirror really is a copy.
+        Nothing in the service needs one stored vector by id -- the comparison
+        path reads them in bulk through `get_vectors` -- so the `VectorStore`
+        interface does not carry it. It stays as the one-id form of that call.
         """
         row = self.db.select_one(
             f"SELECT embedding FROM {TABLE} WHERE namespace = %s AND doc_id = %s",
@@ -411,10 +402,9 @@ class PgVectorStore(VectorStore):
     def search(self, query_embedding, top_k=5, filter_metadata=None):
         """Exact nearest neighbours, by scanning the namespace.
 
-        Returns the same `(id, score, metadata)` triples as the Pinecone
-        backend, with the score on the same scale: cosine similarity clamped to
-        [0, 1], so the fraud thresholds in `Settings` read identically whichever
-        backend answered.
+        Returns `(id, score, metadata)` triples with the score as cosine
+        similarity clamped to [0, 1] -- the scale the fraud thresholds in
+        `Settings` are written against.
         """
         import numpy
 

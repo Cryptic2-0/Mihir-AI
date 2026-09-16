@@ -91,7 +91,7 @@ def test_a_failed_image_keeps_its_spend_in_the_total():
         index=2,
         url="https://example.invalid/dead.png",
         status="error",
-        message="Pinecone upsert rejected the vector",
+        message="The vector store rejected the upsert",
         usage=usage(),
     )
     report = report_of([ok_row(1), failed])

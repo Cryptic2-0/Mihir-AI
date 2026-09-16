@@ -14,6 +14,7 @@ from app.api.v1.router import api_router
 from app.config import get_settings
 from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.vector_store import VectorStoreError
+from app.core.vector_store_pg import TABLE as VECTOR_TABLE
 
 logger = logging.getLogger(__name__)
 
@@ -95,21 +96,19 @@ def configure_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Connect to Pinecone (creating the index if needed) and seed the sample."""
+    """Open the vector store, creating its table if needed, and seed the sample."""
     settings = get_settings()
     logger.info("Starting Image Embedding API")
     logger.info("Gemini model: %s (dim %d)", settings.gemini_embedding_model, settings.embedding_dimension)
-    logger.info("Pinecone index: %s (%s/%s)", settings.pinecone_index, settings.pinecone_cloud, settings.pinecone_region)
-    # Said out loud on every boot, because "the vectors are being backed up" is
-    # exactly the kind of belief that survives the config that stopped being true.
-    if settings.vector_backend == "both":
-        logger.info(
-            "Vectors: Pinecone AND image_vectors, searched in %s (mirror failures %s)",
-            settings.vector_read_backend,
-            "raise" if settings.vector_mirror_strict else "warn",
-        )
-    else:
-        logger.info("Vectors: %s only -- there is no second copy", settings.vector_backend)
+    # Said out loud on every boot, because a vector store is the one thing here
+    # with no second copy: re-filling it means paying Gemini to embed the whole
+    # corpus again.
+    logger.info(
+        "Vectors: %s in %s, %d dimensions -- the only copy",
+        VECTOR_TABLE,
+        settings.record_db_name,
+        settings.embedding_dimension,
+    )
     if settings.record_db_host:
         logger.info(
             "Record database: %s@%s:%s/%s (URL log %s, match log %s, scene log %s)",
@@ -188,7 +187,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Image Embedding & Match API",
         description=(
-            "Two APIs over Google Gemini embeddings and a Pinecone vector database. "
+            "Two APIs over Google Gemini embeddings and a PostgreSQL vector store. "
             "Both take image **URLs** — one or many; uploads are not accepted here.\n\n"
             "**API 1** `POST /api/v1/main/ingest` — download each URL, embed the image, "
             "read its scene with the vision probe, and store the vector with those answers "
