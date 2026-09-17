@@ -44,8 +44,9 @@ Without that last part a regression cannot even be attributed, let alone undone.
 
 **Version 0 is the code.** The built-in note in `image_fields.py` is the default
 and is not a row here: an empty table means the service runs on the wording that
-shipped with it. Activating nothing gets you back there, which is why
-`deactivate_all()` exists as a first-class operation rather than as a delete.
+shipped with it, and so does a table whose rows are all inactive. There is no
+route back to it once something is published -- the way back is to activate an
+earlier version, which is a wording somebody chose rather than one nobody did.
 
 **A database that is down falls back to the code, silently.** `active_body()`
 never raises. The alternative -- a questionnaire that refuses to run because a
@@ -370,12 +371,6 @@ class StagePromptStore:
         self.db.execute(f"UPDATE {TABLE} SET active = 1 WHERE version = %s", (int(version),))
         logger.info("Activated stage definitions v%d", version)
         return self.get(version)
-
-    def deactivate_all(self) -> int:
-        """Back to the wording in the code. Not a delete -- see the docstring."""
-        removed = self.db.execute(f"UPDATE {TABLE} SET active = 0 WHERE active = 1")
-        logger.info("Stage definitions reverted to the built-in wording")
-        return int(removed or 0)
 
     def clear(self) -> int:
         count = int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE}", (), 0))

@@ -841,6 +841,8 @@ def test_with_no_record_database_a_comparison_still_answers(client, monkeypatch)
 # One triggering value per rule, with the sentence the screen prints beside it.
 TRIGGERS = [
     ("too_similar", {"pair": "same_photo", "pair_reason": "one picture, two visits"}),
+    ("too_different", {"dealer_match": "too_different",
+                       "dealer_match_note": "the closest of 4 is 52% alike by image"}),
     ("not_progressing", {"progress": "no_change", "progress_note": "the same bare frame"}),
     ("not_progressing", {"progress": "regressed", "progress_note": "earlier than March"}),
     ("blurry", {"quality_left": "unfit", "quality_note": "nothing in it to read"}),
@@ -894,12 +896,14 @@ def test_the_reasons_are_worst_first(client, judging):
         judging,
         pair="same_photo",
         pair_reason="one picture, two visits",
+        dealer_match="too_different",
+        dealer_match_note="the closest of 4 is 52% alike by image",
         progress="regressed",
         progress_note="earlier than March",
         quality_left="unfit",
     )
     assert [flag["key"] for flag in save(client)["flags"]] == [
-        "too_similar", "not_progressing", "blurry",
+        "too_similar", "too_different", "not_progressing", "blurry",
     ]
 
 
@@ -1035,7 +1039,7 @@ def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judgin
 
     body = client.get("/api/v1/compare").json()
     raised = {one["key"]: one["rows"] for one in body["flag_mix"]}
-    assert raised == {"too_similar": 1, "not_progressing": 1, "blurry": 1}
+    assert raised == {"too_similar": 1, "too_different": 0, "not_progressing": 1, "blurry": 1}
     assert sum(raised.values()) == 3
     assert body["flagged_total"] == 1
 
@@ -1067,7 +1071,7 @@ def test_the_counters_do_not_move_with_the_filter(client, judging):
 # browser did.
 
 
-@pytest.mark.parametrize("key", ["too_similar", "not_progressing", "blurry"])
+@pytest.mark.parametrize("key", ["too_similar", "too_different", "not_progressing", "blurry"])
 def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, judging, key):
     """The load-bearing test again, per rule: `_flag_predicate(key)` in SQL has to
     pick the rows `flags_for` raises that key on, and no others."""
@@ -1075,7 +1079,8 @@ def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, jud
 
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
-    _judged(judging, quality_left="unfit")
+    _judged(judging, quality_left="unfit", dealer_match="too_different",
+            dealer_match_note="the closest of 4 is 52% alike by image")
     save(client, left=LEFT, right=THIRD)
     _judged(judging, progress="no_change", progress_note="the same bare frame")
     save(client, left=RIGHT, right=THIRD)

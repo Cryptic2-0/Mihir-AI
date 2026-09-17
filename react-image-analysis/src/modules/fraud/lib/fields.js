@@ -364,41 +364,6 @@ export const FRAUD_COLUMNS = [
   ["cost_usd", "num", "Cost"],
 ];
 
-/**
- * The auto-watch table: one row per **upload the watcher picked up**.
- *
- * Not one row per verdict, and that is the difference from every other table
- * here. The verdicts are ordinary saved comparisons and appear on the Verdict
- * screen; this answers the question that has no other home — *what happened to
- * the photograph that just came in*. So the fraud call leads, the counts that
- * say how hard it looked come next, and what it cost is last.
- *
- * `status` is beside the finding rather than buried, because on this screen the
- * two are read together: `no_circle` means the watcher looked and could not
- * check — no GPS fix on the visit, or nothing else filed near it — and a blank
- * finding on such a row is honest rather than reassuring.
- */
-export const AUTO_COLUMNS = [
-  ["worst_fraud", "badge", "Finding"],
-  ["status", "badge", "Outcome"],
-  ["stage", "id", "Stage"],
-  ["flagged", "num", "Flagged"],
-  ["top_similarity", "score", "Closest"],
-  ["worst_verdict", "badge", "Pair"],
-  ["dealer_id", "id", "Dealer"],
-  ["visit_date", "date", "Visited"],
-  ["detected_at", "date", "Picked up"],
-  ["in_radius", "num", "In the circle"],
-  ["compared", "num", "Compared"],
-  ["judged", "num", "Judged"],
-  ["embedded", "num", "Added"],
-  ["embed_wrong_kind", "num", "Wrong account kind"],
-  ["post_user", "id", "Logged by"],
-  ["location", "id", "Where"],
-  ["radius_m", "num", "Radius (m)"],
-  ["cost_usd", "num", "Cost"],
-];
-
 /** The history table: one row per check, folded from MATCH_COLUMNS. */
 export const HISTORY_COLUMNS = [
   ["checked_at", "date", "Checked"],

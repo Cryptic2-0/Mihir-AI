@@ -1071,11 +1071,6 @@ export function activateStageRules(base, version) {
   });
 }
 
-/** Back to the wording in the code. The versions stay on the list. */
-export function revertStageRules(base) {
-  return send(v1(base, "/rules/stages"), { method: "DELETE" });
-}
-
 // --- Corpus -------------------------------------------------------------------
 
 export function getCorpus(base, signal) {

@@ -36,12 +36,20 @@ against a second visit. That is `same_photo` / `reused_photograph` by identity,
 it is the single commonest finding this service exists for, and it is decided in
 Python without opening a call.
 
-**What the model is not allowed to say.** Exactly one thing, and `_bound_identity`
-is the whole of it: it may not claim two files are ONE photograph where the
-stored readings will not carry even one place. Everything else -- `same_place` at
-0.80, `close` at 0.99, any fraud kind that rests on the dates, the fixes or the
-questionnaires rather than on the bytes -- is its call at any similarity, because
-a model bound to the bars would be the bars.
+**What the model is not allowed to say.** Two things. `_bound_identity`: it may
+not claim two files are ONE photograph where the stored readings will not carry
+even one place. `_spare_same_dealer`: it may not call a photograph reused because
+it resembles another photograph of the SAME dealer, since one dealer's visits
+photograph one house -- only a byte-for-byte identical file is reuse there.
+Everything else -- `same_place` at 0.80, `close` at 0.99, any fraud kind that rests
+on the dates, the fixes or the questionnaires rather than on the bytes -- is its
+call at any similarity, because a model bound to the bars would be the bars.
+
+**And what it is not allowed to miss.** A photograph that looks like none of its
+dealer's other photographs, by image and by scene, is raised to `suspected` by
+`_raise_too_different` whatever the model said. Neither guard is a prompt rule:
+an exculpatory clause in the prompt generalises past its case and was measured
+collapsing duplicate detection everywhere, cross-dealer reuse included.
 """
 from __future__ import annotations
 
@@ -55,7 +63,7 @@ from app.core.candidates import Candidate, CandidateSet
 from app.core.costing import Usage, from_usage_metadata
 from app.core.gemini_client import GeminiAPIError, GeminiHTTPClient
 from app.core.image_fields import MODEL_FIELDS, salvage_json
-from app.core.scene_verdict import derive
+from app.core.scene_verdict import DealerMatch, derive, derive_dealer_match
 from app.core.verdict_model import (
     ASKED,
     ASKED_FIELDS,
@@ -434,6 +442,7 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         reason=reason,
         distance_m=named.distance_m,
         similarity=named.similarity,
+        dealer=_dealer_match(brief),
     )
     return Judgement(
         answered=True,
@@ -725,6 +734,112 @@ def _bound_identity(
     return notes
 
 
+# --- one dealer: resemblance is expected, difference is the finding ----------------
+#
+# Every visit to one IHB owner photographs the same house, so a photograph that
+# looks like the dealer's earlier ones is the visit working. The prompt still
+# reads a high cosine as reuse -- deliberately left alone, see the module
+# docstring -- so these two correct the answer in code, where the correction
+# reaches only the case it is about.
+
+
+def _spare_same_dealer(
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+) -> List[str]:
+    """Strike a reuse claim resting on resemblance to the same dealer. Mutates `answer`.
+
+    Only when the named candidate is PROVABLY the same dealer: an unreadable
+    account is not one account, and a photograph filed against two accounts is
+    still the finding. A byte-identical file is never spared -- identity is not
+    resemblance, and `by_identity` has already answered it.
+    """
+    pair = str(answer.get("pair") or "")
+    kind = str(answer.get("fraud_kind") or "")
+    if pair != "same_photo" and kind != _IDENTITY_KIND:
+        return []
+    if named is None or named.same_image or named.same_dealer is not True:
+        return []
+
+    notes: List[str] = []
+    if pair == "same_photo":
+        answer["pair"] = "same_place"
+        notes.append(
+            f"the model answered same_photo against candidate {named.index}, another "
+            f"photograph of this same dealer; one dealer's photographs are expected to look "
+            f"alike, so the pair reads same_place here"
+        )
+    if kind == _IDENTITY_KIND:
+        answer["fraud"] = "no_evidence"
+        answer["fraud_kind"] = "none"
+        answer["fraud_confidence"] = 0.0
+        notes.append(
+            f"the model called this a reused photograph on its resemblance to candidate "
+            f"{named.index}, filed against this same dealer; only a byte-for-byte identical "
+            f"file is reuse between one dealer's photographs, so the fraud call reads "
+            f"no_evidence here, which is not a finding that the visit was sound"
+        )
+        was = str(answer.get("reason") or "").strip()
+        spared = (
+            f"Candidate {named.index} is another photograph of this same dealer, and looking "
+            f"like it is expected."
+        )
+        answer["reason"] = f"{spared} The model said: {was}"[:300] if was else spared
+    return notes
+
+
+def _dealer_match(brief: Brief) -> DealerMatch:
+    """The upload against every other photograph of its dealer in the brief."""
+    if not brief.upload.dealer_id:
+        return DealerMatch(
+            note="The upload's dealer is not known, so it could not be set against a dealer's "
+                 "photographs. That is missing evidence, not a finding.",
+        )
+    return derive_dealer_match(
+        brief.upload.fields,
+        [
+            (one.index, one.similarity, one.fields)
+            for one in brief.candidates
+            if one.same_dealer is True and not one.same_image
+        ],
+    )
+
+
+def _raise_too_different(
+    answer: Dict[str, Any], brief: Brief, dealer: DealerMatch
+) -> List[str]:
+    """A photograph unlike all of its dealer's photographs is suspected. Mutates `answer`.
+
+    **Only ever raises**, like `_raise_without_construction`: a fraud call the
+    model reached on its own stands, with its kind. When the model named no
+    candidate, the dealer's closest photograph is named, so the verdict is filed
+    against that pair rather than against no row at all.
+    """
+    if dealer.reading != "too_different":
+        return []
+
+    raised = str(answer.get("fraud") or "") not in ("fraud", "suspected")
+    if raised:
+        answer["fraud"] = "suspected"
+        if not str(answer.get("fraud_kind") or "").strip() or answer.get("fraud_kind") == "none":
+            answer["fraud_kind"] = "wrong_place"
+    try:
+        existing = float(answer.get("fraud_confidence") or 0.0)
+    except (TypeError, ValueError):
+        existing = 0.0
+    # Two measured signals, not a sighting: see the table over
+    # `scene_verdict.derive_dealer_match`. Not above halfway on its own.
+    answer["fraud_confidence"] = max(existing, 0.5)
+    if _named(brief, answer.get("candidate")) is None and dealer.closest is not None:
+        answer["candidate"] = dealer.closest
+
+    note = str(dealer.note or "").strip()
+    was = str(answer.get("reason") or "").strip()
+    # The model's own sentence said nothing was wrong, and it no longer describes
+    # the call on the row; one it wrote about a finding of its own is kept.
+    answer["reason"] = (note if raised else f"{note} {was}").strip()[:300]
+    return []
+
+
 # --- the client ------------------------------------------------------------------
 
 
@@ -935,13 +1050,22 @@ class GeminiJudgeClient(GeminiHTTPClient):
         # readings refute. `answer` is what `merge` writes to the row, so this has
         # to happen here and not on the way out.
         overruled = _bound_identity(answer, named, brief)
+        # Resemblance to the SAME dealer's photographs is expected, not reuse.
+        # After `_bound_identity`, so a claim already struck is not struck twice.
+        overruled += _spare_same_dealer(answer, named, brief)
         # After the override, not before: what is worth saying about a reuse
         # claim depends on whether the claim survived.
         overruled += _note_selfie(answer, named, brief)
-        # And last, because it only raises: whatever the two above settled about
-        # the pair, a photograph with no building work in it is still a finding
-        # about the upload itself. See `SUSPECT_WITHOUT_CONSTRUCTION`.
+        # And last, because they only raise: whatever the guards above settled
+        # about the pair, a photograph with no building work in it, or one that
+        # looks like none of its dealer's photographs, is still a finding about
+        # the upload itself. See `SUSPECT_WITHOUT_CONSTRUCTION`.
         overruled += _raise_without_construction(answer, brief)
+        dealer = _dealer_match(brief)
+        overruled += _raise_too_different(answer, brief, dealer)
+        # Again: the raise may have named the dealer's closest photograph as the
+        # pair, so the verdict is filed against a row that exists.
+        named = _named(brief, answer.get("candidate"))
         reason = str(answer.get("reason") or "").strip()
         derived = derive(
             brief.upload.fields,
@@ -952,6 +1076,7 @@ class GeminiJudgeClient(GeminiHTTPClient):
             reason=reason,
             distance_m=named.distance_m if named else None,
             similarity=named.similarity if named else None,
+            dealer=dealer,
         )
         judgement = Judgement(
             answered=True,

@@ -32,6 +32,7 @@ from app.core.scene_verdict import (
     DERIVED_FIELDS,
     derive,
     derive_area_agreement,
+    derive_dealer_match,
     derive_progress,
     derive_quality,
 )
@@ -719,3 +720,83 @@ def test_indeterminate_is_last_so_a_missing_answer_is_not_a_finding():
 
     assert AREA_READINGS[-1] == "indeterminate"
     assert coerce({})["area_agreement"] == "indeterminate"
+
+
+# --- the whole questionnaire, and the dealer's other photographs -----------------
+
+
+def test_identical_questionnaires_agree_completely():
+    from app.core.scene_match import questionnaire_agreement
+
+    got = questionnaire_agreement(scene(), scene())
+    assert got.agreement == 1.0
+    assert got.differing_fields == []
+
+
+def test_a_field_either_side_could_not_settle_drops_out():
+    """`indeterminate` and a missing key are silence, not disagreement."""
+    from app.core.scene_match import questionnaire_agreement
+
+    got = questionnaire_agreement(
+        scene(image_quality="sharp"), scene(image_quality="indeterminate", storeys_visible=None)
+    )
+    assert got.agreement == 1.0
+    assert "image_quality" not in got.matched_fields + got.differing_fields
+
+
+def test_counts_within_one_agree_and_prose_is_never_compared():
+    from app.core.scene_match import questionnaire_agreement
+
+    got = questionnaire_agreement(
+        scene(people_count=3, description="one thing"),
+        scene(people_count=4, description="something else entirely"),
+    )
+    assert got.agreement == 1.0
+    assert "description" not in got.matched_fields
+
+
+def test_a_different_scene_names_what_differs():
+    from app.core.scene_match import questionnaire_agreement
+
+    got = questionnaire_agreement(scene(), scene(construction_stage="plinth", steel_visible=False))
+    assert set(got.differing_fields) == {"construction_stage", "steel_visible"}
+    assert 0.0 < got.agreement < 1.0
+
+
+def test_no_dealer_photo_on_file_is_not_a_finding():
+    got = derive_dealer_match(scene(), [])
+    assert got.reading == "no_earlier_photograph"
+    assert flags_for(got.fields()) == []
+
+
+def test_both_signals_below_their_bars_is_too_different():
+    other = {"primary_subject": "dealer_shop_interior", "construction_present": False,
+             "work_activity": "no_workers", "steel_visible": False, "image_quality": "blurry"}
+    got = derive_dealer_match(scene(), [(1, 0.5, other)], similarity_bar=0.75, scene_bar=0.70)
+    assert got.reading == "too_different"
+    assert got.closest == 1
+    assert "too_different" in [flag["key"] for flag in flags_for(got.fields())]
+
+
+@pytest.mark.parametrize("cosine, fields", [(0.9, {"primary_subject": "dealer_shop_interior"}),
+                                            (0.5, None)])
+def test_one_signal_alone_is_never_too_different(cosine, fields):
+    got = derive_dealer_match(scene(), [(1, cosine, fields if fields is not None else scene())],
+                              similarity_bar=0.75, scene_bar=0.70)
+    assert got.reading == "matches"
+
+
+def test_no_scene_reading_is_indeterminate_not_a_finding():
+    got = derive_dealer_match(scene(), [(1, 0.4, {})], similarity_bar=0.75, scene_bar=0.70)
+    assert got.reading == "indeterminate"
+
+
+def test_the_best_of_each_signal_is_taken_over_every_photo():
+    got = derive_dealer_match(
+        scene(), [(1, 0.4, {"primary_subject": "vehicle"}), (2, 0.6, scene())],
+        similarity_bar=0.75, scene_bar=0.70,
+    )
+    assert got.similarity == 0.6
+    assert got.scene_agreement == 1.0
+    assert got.closest == 2
+    assert got.reading == "matches"

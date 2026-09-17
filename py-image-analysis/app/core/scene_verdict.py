@@ -68,16 +68,19 @@ is evidence about whether a *timeline* exists here at all.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.stage_model import is_ladder_stage, stage_index, stage_label
 
 __all__ = [
     "DERIVED_FIELDS",
+    "DealerMatch",
     "area_agreement_floor",
     "derive",
     "derive_area_agreement",
+    "derive_dealer_match",
     "derive_quality",
     "derive_progress",
     "mismatch_bar",
@@ -94,6 +97,13 @@ DERIVED_FIELDS: Tuple[str, ...] = (
     "quality_right",
     "quality_note",
     "same_site",
+    "scene_agreement",
+    "scene_differences",
+    "dealer_match",
+    "dealer_match_note",
+    "dealer_photos",
+    "dealer_similarity",
+    "dealer_scene_agreement",
     "progress",
     "progress_note",
     "area_agreement",
@@ -786,6 +796,155 @@ def _day(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
+# --- one dealer, and a photograph that looks like none of theirs -----------------
+#
+# **The same dealer's photographs are supposed to look alike.** An IHB owner is one
+# house, and every visit photographs it again: a second picture that resembles the
+# first is the visit working as intended, not a reuse. What does not belong is the
+# photograph that looks like NONE of the dealer's other photographs -- a picture of
+# somewhere else, filed against this account.
+#
+# **Two signals, and both have to fail.** The cosine alone is swayed by the face,
+# which is most of a visit selfie; the questionnaire alone is swayed by a stage
+# that moved on. So a photograph is `too_different` only when its closest image
+# match AND its closest scene match among the dealer's photographs are both below
+# their bars. Each is the best over all of them, so one good match clears it.
+#
+# Measured 2026-09-17 over 1,916 stored photographs with at least one other
+# photograph on the same account. A photograph of somewhere else was stood in for
+# by the same number of photographs drawn from other accounts:
+#
+#   rule                          own flagged   other account   same field user,
+#                                                               other account
+#   cosine < 0.75 & scene < 0.70       3.0%          22.0%           11.2%
+#   cosine < 0.75 & scene < 0.75       5.1%          35.0%           17.1%
+#   blended score < 0.65               2.8%          16.4%            6.9%
+#
+# "Own flagged" is an upper bound on false flags: an account's photographs on
+# file are not certified honest. The last column is the hard case -- one field
+# user's selfie from another client -- and the face is why it mostly passes.
+
+DEALER_READINGS: Tuple[str, ...] = (
+    "matches",
+    "too_different",
+    "no_earlier_photograph",
+    "indeterminate",
+)
+
+
+@dataclass
+class DealerMatch:
+    """How the upload stands against the dealer's other photographs."""
+
+    reading: str = "indeterminate"
+    note: Optional[str] = None
+    photos: int = 0
+    # The best of each signal, over every one of the dealer's photographs.
+    similarity: Optional[float] = None
+    scene_agreement: Optional[float] = None
+    # The candidate index of the closest image match, so a verdict raised on
+    # this reading can be filed against a real pair.
+    closest: Optional[int] = None
+
+    def fields(self) -> Dict[str, Any]:
+        return {
+            "dealer_match": self.reading,
+            "dealer_match_note": self.note,
+            "dealer_photos": self.photos,
+            "dealer_similarity": self.similarity,
+            "dealer_scene_agreement": self.scene_agreement,
+        }
+
+
+def dealer_bars(
+    similarity: Optional[float] = None, scene: Optional[float] = None
+) -> Tuple[float, float]:
+    """`DEALER_MISMATCH_SIMILARITY` and `DEALER_MISMATCH_SCENE_AGREEMENT`.
+
+    Either at 0 switches the finding off: nothing is ever below 0.
+    """
+    defaults = (0.75, 0.70)
+    try:
+        from app.config import get_settings
+
+        settings = get_settings()
+        defaults = (
+            float(settings.dealer_mismatch_similarity),
+            float(settings.dealer_mismatch_scene_agreement),
+        )
+    except Exception:
+        pass
+    return (
+        defaults[0] if similarity is None else float(similarity),
+        defaults[1] if scene is None else float(scene),
+    )
+
+
+def derive_dealer_match(
+    upload: Optional[Dict[str, Any]],
+    others: Sequence[Tuple[int, Optional[float], Optional[Dict[str, Any]]]],
+    *,
+    similarity_bar: Optional[float] = None,
+    scene_bar: Optional[float] = None,
+) -> DealerMatch:
+    """The upload against every other photograph on its dealer's account.
+
+    `others` is `(candidate index, cosine, questionnaire)` per photograph, and
+    must already exclude byte-identical files: a file is not evidence about
+    itself, and `judgement.by_identity` answers that case on its own.
+    """
+    from app.core.scene_match import questionnaire_agreement
+
+    photos = len(others)
+    if not photos:
+        return DealerMatch(
+            reading="no_earlier_photograph",
+            note="No other photograph of this dealer is on file, so there is nothing to set "
+                 "this one against. That is not a finding.",
+        )
+
+    scored = [(index, cosine) for index, cosine, _ in others if cosine is not None]
+    scenes = [
+        agreement
+        for agreement in (
+            questionnaire_agreement(upload, fields).agreement for _, _, fields in others
+        )
+        if agreement is not None
+    ]
+    best_index, best_cosine = max(scored, key=lambda one: one[1]) if scored else (None, None)
+    best_scene = max(scenes) if scenes else None
+    found = DealerMatch(
+        photos=photos,
+        similarity=None if best_cosine is None else round(float(best_cosine), 4),
+        scene_agreement=None if best_scene is None else round(best_scene, 4),
+        closest=best_index,
+    )
+
+    image_words = "no image reading" if best_cosine is None else f"{best_cosine:.0%} alike by image"
+    scene_words = "no scene reading" if best_scene is None else f"{best_scene:.0%} of its scene readings shared"
+    closest = f"the closest of this dealer's {photos} other photograph(s) is {image_words}, {scene_words}"
+    if best_cosine is None or best_scene is None:
+        found.reading = "indeterminate"
+        found.note = _text(
+            f"Only one of the two comparisons could be made -- {closest} -- and this check "
+            f"takes both. That is missing evidence, not a finding."
+        )[:300]
+        return found
+
+    cut, line = dealer_bars(similarity_bar, scene_bar)
+    if best_cosine < cut and best_scene < line:
+        found.reading = "too_different"
+        found.note = _text(
+            f"Looks like none of this dealer's other photographs: {closest}, below the "
+            f"{cut:.0%} and {line:.0%} one dealer's photographs read. A reason to look, not "
+            f"proof of anything."
+        )[:300]
+        return found
+    found.reading = "matches"
+    found.note = _text(closest[0].upper() + closest[1:] + ".")[:300]
+    return found
+
+
 # --- people, activity, protective equipment --------------------------------------
 
 _ACTIVITY = {
@@ -935,8 +1094,14 @@ def derive(
     distance_m: Optional[float] = None,
     radius_m: Optional[float] = None,
     similarity: Optional[float] = None,
+    dealer: Optional[DealerMatch] = None,
 ) -> Dict[str, Any]:
     """Every derived field for one row. Pure, and free.
+
+    `scene_agreement` and `scene_differences` compare the two whole stored
+    questionnaires, beside layer two's cosine: the image and the scene, not the
+    image alone. `dealer` is the upload against all of its dealer's photographs,
+    computed by the caller because it needs every candidate, not one.
 
     **The first argument is the photograph being judged and the second is only
     evidence about it.** Every observation below reads `upload_fields`; the
@@ -980,12 +1145,18 @@ def derive(
     )
     activity, activity_note = _site_activity(upload)
     safety, safety_observations = _safety(activity, upload)
+    from app.core.scene_match import questionnaire_agreement
+
+    scene = questionnaire_agreement(upload, reference)
 
     derived: Dict[str, Any] = {
         "quality_left": quality_left,
         "quality_right": quality_right,
         "quality_note": _quality_note(quality_left, upload),
         "same_site": _SAME_SITE.get(_text(pair), "indeterminate"),
+        "scene_agreement": None if scene.agreement is None else round(scene.agreement, 4),
+        "scene_differences": scene.differing_fields,
+        **(dealer or DealerMatch()).fields(),
         "progress": progress,
         "progress_note": progress_note,
         "area_agreement": area_agreement,

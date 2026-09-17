@@ -2087,6 +2087,39 @@ class ComparisonJudgement(BaseModel):
     )
     pair_reason: Optional[str] = None
 
+    # --- 2a. the scene, beside the image --------------------------------------
+    scene_agreement: Optional[float] = Field(
+        default=None,
+        description="How much of the two stored questionnaires agree, 0 to 1 -- the scene "
+                    "comparison that sits beside `similarity`, the image one. Null when no "
+                    "field was answered on both sides.",
+    )
+    scene_differences: List[str] = Field(
+        default_factory=list,
+        description="The questionnaire fields the two photographs answered differently.",
+    )
+
+    # --- 2b. against the dealer's other photographs ---------------------------
+    dealer_match: Optional[str] = Field(
+        default=None,
+        description="matches, too_different, no_earlier_photograph or indeterminate. "
+                    "`too_different` raises the flag of that name: the best image match AND "
+                    "the best scene match among the dealer's other photographs are both "
+                    "below DEALER_MISMATCH_SIMILARITY and DEALER_MISMATCH_SCENE_AGREEMENT. "
+                    "Resembling the dealer's photographs is expected and is not a finding.",
+    )
+    dealer_match_note: Optional[str] = None
+    dealer_photos: Optional[int] = Field(
+        default=None, description="How many of the dealer's other photographs were compared."
+    )
+    dealer_similarity: Optional[float] = Field(
+        default=None, description="The best cosine against the dealer's other photographs."
+    )
+    dealer_scene_agreement: Optional[float] = Field(
+        default=None,
+        description="The best questionnaire agreement against the dealer's other photographs.",
+    )
+
     # --- 3. has it moved on since the earlier photographs -------------------
     #
     # The one stage-shaped answer left on a verdict. The rung itself -- and what
@@ -2256,7 +2289,9 @@ class VerdictFlag(BaseModel):
 
     key: str = Field(
         default="",
-        description="too_similar, not_progressing or blurry. Stable; safe to switch on. PPE "
+        description="too_similar, too_different, not_progressing or blurry. Stable; safe to "
+                    "switch on. too_similar is not raised between two photographs of one dealer "
+                    "unless they are the identical file. PPE "
                     "was removed: a missing helmet is a safety observation, not a fraud, and "
                     "`ppe` is still read and stored without raising a flag.",
     )
@@ -2656,6 +2691,33 @@ class WatcherStatus(BaseModel):
     )
     max_cost_per_upload: float = Field(
         default=1.0, description="The ceiling on one upload's whole pipeline. 0 means no ceiling."
+    )
+
+    # --- what this session is set against -------------------------------------
+    #
+    # The four buckets `app/core/candidates.py` fills, as this session is running
+    # them: the deployment's numbers until a start overrode them, and then that
+    # start's for as long as it lasts. On the response because a screen offering
+    # to edit them has to show what they currently are, and "what the .env says"
+    # is the wrong answer while a watcher started with others is still going.
+    candidate_same_dealer: int = Field(
+        default=10, description="This dealer's own recent visits one upload is judged against"
+    )
+    candidate_nearest_date: int = Field(
+        default=10, description="Photographs filed closest in time to it"
+    )
+    candidate_nearest_place: int = Field(
+        default=10, description="The circle's nearest photographs"
+    )
+    candidate_nearest_match: int = Field(
+        default=5,
+        description="Photographs that merely look like it -- nearest by vector, wherever they "
+                    "were filed. The bucket that catches a reuse no geofence can see.",
+    )
+    candidate_max: int = Field(
+        default=25,
+        description="The ceiling on the four together, and therefore on how many photographs "
+                    "are in one judge prompt. Follows the four when a start sets them.",
     )
     account_type_id: int = Field(
         default=0,
@@ -3154,8 +3216,9 @@ class StageRulesResponse(BaseModel):
     )
     default_body: str = Field(
         default="",
-        description="The definitions in the code, which are the fallback and the state a "
-                    "revert returns to.",
+        description="The definitions in the code, which are what every read uses until "
+                    "something is published and whenever the record database cannot be "
+                    "reached.",
     )
     live_body: str = Field(
         default="",

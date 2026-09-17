@@ -40,10 +40,10 @@ import {
   draftStageRules,
   getStageRules,
   publishStageRules,
-  revertStageRules,
   saveStageDraft,
 } from "../api.js";
 import { count, shortDate, usd } from "../lib/format.js";
+import WatchControls from "../components/WatchControls.jsx";
 
 /**
  * One body as `{rung: definition}`, plus whatever preamble sat above the rungs.
@@ -80,19 +80,29 @@ function parse(body, stages) {
  * which is the distinction the two lists further down draw.
  */
 function RungName({ rung, step }) {
+  const name = String(rung);
+  // The stored key read as a person would say it. The key itself stays
+  // underneath rather than being replaced: it is what the response schema, the
+  // database column and every stage reading hold, so somebody matching a
+  // reading against a definition is looking for that exact string.
+  const said = name.replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
   return (
     <span
-      className="shrink-0 sm:w-44 px-3 py-2 rounded-lg border border-divider bg-subtle
-        flex flex-col justify-center gap-0.5"
+      className="shrink-0 sm:w-52 px-3 py-2.5 rounded-lg border border-divider bg-subtle
+        flex items-center gap-2.5"
     >
-      <span className="font-mono text-[11px] font-semibold text-foreground break-all">
-        {rung}
-      </span>
       {step != null && (
-        <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+        <span
+          className="shrink-0 w-6 h-6 grid place-items-center rounded-full
+            bg-primary/10 text-primary text-[11px] font-semibold tabular-nums"
+        >
           {step}
         </span>
       )}
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-xs font-semibold leading-tight text-foreground">{said}</span>
+     
+      </span>
     </span>
   );
 }
@@ -252,15 +262,16 @@ function RungList({ body, stages, ladder, offLadder }) {
       )}
       <div className="flex flex-col gap-2">
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-          The ladder — earliest first
+          The ladder — earliest first · {count(ladder.length)} rungs
         </span>
         <div className="flex flex-col gap-2">
           {ladder.map((rung, index) => (
+            
             <RungCard
               key={rung}
               rung={rung}
               definition={parsed.rungs[rung]}
-              step={`${index + 1}/${ladder.length}`}
+              step={index + 1}
             />
           ))}
         </div>
@@ -452,7 +463,7 @@ function DraftModal({ row, liveBody, onClose, onEdit, onPublish, onDelete, ...re
   );
 }
 
-export default function RulesPage({ baseUrl, live, revision }) {
+export default function RulesPage({ baseUrl, live, onChanged, revision }) {
   const [data, setData] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -652,17 +663,6 @@ export default function RulesPage({ baseUrl, live, revision }) {
     }
   }
 
-  async function revert() {
-    setError("");
-    try {
-      const answer = await revertStageRules(baseUrl);
-      setData(answer);
-      setSaid(answer.message || "Back to the wording in the code.");
-    } catch (exc) {
-      setError(exc.message);
-    }
-  }
-
   // Whether what is live differs from what ships in the code. Worth saying on
   // its own: it is the difference between "somebody changed this" and "this is
   // how it came".
@@ -672,25 +672,37 @@ export default function RulesPage({ baseUrl, live, revision }) {
   );
 
   if (!loaded) {
-    return error ? (
-      <PageState
-        kind="database"
-        title="The stage rules did not load"
-        detail={error}
-        action="Try again"
-        onRetry={() => load()}
-      />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading the stage rules…"
-        detail="Reading what each rung of the ladder currently means."
-      />
+    // The switch is drawn even here. The watcher does not depend on the stage
+    // rules loading, and a record database that is down is exactly when
+    // somebody needs to be able to turn it off.
+    return (
+      <div className="flex flex-col gap-6">
+        <WatchControls baseUrl={baseUrl} live={live} onChanged={onChanged} />
+        {error ? (
+          <PageState
+            kind="database"
+            title="The stage rules did not load"
+            detail={error}
+            action="Try again"
+            onRetry={() => load()}
+          />
+        ) : (
+          <PageState
+            kind="loading"
+            title="Loading the stage rules…"
+            detail="Reading what each rung of the ladder currently means."
+          />
+        )}
+      </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-6">
+      {/* The watcher lives here rather than on a screen of its own: it is two
+          presses and five numbers, and everything it finds is on Pipeline. */}
+      <WatchControls baseUrl={baseUrl} live={live} onChanged={onChanged} />
+
       {!live && <Notice tone="warn">Not connected — nothing to show.</Notice>}
       {!data?.saving && (
         <Notice tone="warn">
@@ -704,7 +716,7 @@ export default function RulesPage({ baseUrl, live, revision }) {
 
       {/* What is in force, said plainly before anything editable. */}
       <Section
-        title="What is in force"
+        title="Published Rules"
         aside={
           <span className="flex items-center gap-2">
             {overridden ? (
@@ -716,11 +728,7 @@ export default function RulesPage({ baseUrl, live, revision }) {
         }
       >
         <div className="flex flex-col gap-4">
-          <p className="m-0 text-[11px] text-muted-foreground">
-            The names are fixed — {ladder.length} rungs on the ladder
-            {offLadder.length ? ` and ${offLadder.length} answers off it` : ""}. Only what they
-            mean is editable here, and a body that drops one or invents one is refused.
-          </p>
+
 
           {/* The opening guidance, which is not a rung and used to be printed as
               though it were the first one. */}
@@ -731,17 +739,8 @@ export default function RulesPage({ baseUrl, live, revision }) {
             offLadder={offLadder}
           />
 
-          {overridden && (
-            <div className="flex items-center gap-2">
-              <GhostButton size="sm" onClick={revert}>
-                Back to the wording in the code
-              </GhostButton>
-              {data.active?.summary && (
-                <span className="text-[11px] text-muted-foreground">
-                  {data.active.summary}
-                </span>
-              )}
-            </div>
+          {overridden && data.active?.summary && (
+            <span className="text-[11px] text-muted-foreground">{data.active.summary}</span>
           )}
         </div>
       </Section>
@@ -788,11 +787,6 @@ export default function RulesPage({ baseUrl, live, revision }) {
             </GhostButton>
             {busy && <Spinner />}
           </div>
-          <span className="text-[11px] text-muted-foreground">
-            Generating is one text-only call — no photograph, $0.005301 measured, about
-            1.9× what reading a real photograph costs, so iterating is not free. Saving a
-            draft costs nothing. Neither one goes live.
-          </span>
 
           {editing && (
             <div className="flex flex-col gap-3 pt-2 border-t border-divider">

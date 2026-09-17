@@ -6,10 +6,10 @@
  * finding, and a reviewer who learned to read it on one screen must not have to
  * learn it again on the other.
  *
- * ─── Five things, and deliberately only five ─────────────────────────────────
- * The fraud call and how sure of it, the sentence behind that number, whether
- * anyone was working, what the site was doing, and where the account is
- * registered. This panel used to carry the construction stage, the floor level,
+ * ─── Six things, and deliberately only six ───────────────────────────────────
+ * The fraud call and how sure of it, the sentence behind that number, the image
+ * and scene comparison it rests on, whether anyone was working, what the site
+ * was doing, and where the account is registered. This panel used to carry the construction stage, the floor level,
  * the progress badge, both quality readings, the indicator lists, the structural
  * observations and a paragraph of provenance — all of it true, none of it what
  * the panel is opened for, and together enough to bury the one number that is.
@@ -68,6 +68,34 @@ const SAFETY_TONE = {
   indeterminate: "none",
 };
 
+/**
+ * The upload against its dealer's other photographs. Resembling them is the
+ * ordinary outcome, so it is outlined; looking like none of them is the finding.
+ */
+const DEALER_TONE = {
+  too_different: "near",
+  matches: "clear",
+  no_earlier_photograph: "none",
+  indeterminate: "none",
+};
+
+const DEALER_WORD = {
+  too_different: "Unlike the dealer's photos",
+  matches: "Like the dealer's photos",
+  no_earlier_photograph: "No other photos of this dealer",
+  indeterminate: "Dealer check not possible",
+};
+
+/** How many differing scene fields to name before summarising the rest. */
+const DIFFERENCES_SHOWN = 8;
+
+/** A 0–1 share as a whole percentage, or the dash. */
+function share(value) {
+  if (value === null || value === undefined || value === "") return EMPTY;
+  const number = Number(value);
+  return Number.isFinite(number) ? `${Math.round(number * 100)}%` : EMPTY;
+}
+
 /** A confidence as a percentage. Two decimals of a model's own guess decide nothing. */
 function confidence(value) {
   if (value === null || value === undefined) return EMPTY;
@@ -89,7 +117,7 @@ function workers(count) {
   return `${number}`;
 }
 
-export default function JudgementPanel({ judgement, band, verdict, decidedBy, place }) {
+export default function JudgementPanel({ judgement, band, verdict, decidedBy, place, similarity }) {
   if (!judgement) return null;
 
   // Not judged at all. Said plainly and once, because the alternative — a panel
@@ -118,6 +146,8 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
   // the number above unexplained on the majority of rows.
   const reason = judgement.pair_reason || judgement.fraud_reasons?.[0] || "";
   const working = workers(judgement.workers_visible);
+  const differences = judgement.scene_differences || [];
+  const dealer = judgement.dealer_match || "";
 
   return (
     <Section
@@ -145,6 +175,39 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
           {reason}
         </p>
       )}
+
+      {/* What the verdict rests on: the image embedding AND the scene
+          questionnaire, for this pair and against the dealer's other photos.
+          Never the image alone. Rows saved before the scene comparison existed
+          carry no dealer reading, and the second line is left off them. */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[11px] text-muted-foreground">This pair</span>
+          <Chip label="image">{share(similarity)}</Chip>
+          <Chip label="scene">{share(judgement.scene_agreement)}</Chip>
+        </div>
+        {differences.length > 0 && (
+          <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
+            Scene differs on {differences.slice(0, DIFFERENCES_SHOWN).map(humanize).join(", ")}
+            {differences.length > DIFFERENCES_SHOWN &&
+              ` and ${differences.length - DIFFERENCES_SHOWN} more`}
+          </p>
+        )}
+        {dealer && (
+          <div className="flex flex-wrap gap-1.5 items-center">
+            <Badge word={DEALER_TONE[dealer] || "none"}>
+              {DEALER_WORD[dealer] || humanize(dealer)}
+            </Badge>
+            {judgement.dealer_photos > 0 && (
+              <>
+                <Chip label="compared">{judgement.dealer_photos}</Chip>
+                <Chip label="best image">{share(judgement.dealer_similarity)}</Chip>
+                <Chip label="best scene">{share(judgement.dealer_scene_agreement)}</Chip>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Who was there and what the site was doing. Everything else the
           questionnaire read — stage, floor, structure, both quality figures —

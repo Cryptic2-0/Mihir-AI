@@ -307,6 +307,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         verdict={row.verdict}
         decidedBy={row.decided_by}
         place={row.dealer_place}
+        similarity={row.similarity}
       />
 
       {row.note && (

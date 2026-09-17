@@ -20,7 +20,7 @@ import asyncio
 import pytest
 
 from app.config import Settings
-from app.core.auto_watch import AutoWatcher
+from app.core.auto_watch import AutoWatcher, with_candidate_caps
 from app.core.comparison import Comparison
 from app.core.dealer_area import AreaCandidate, AreaReport
 from app.core.visit_db import VisitDetail
@@ -881,3 +881,66 @@ async def test_the_watcher_override_wins_over_the_service_wide_rule(watcher, mon
         update={"auto_watcher_account_type_id": 4, "account_type_id": 10}
     )
     assert watch._account_kind() == 4
+
+
+# ── The buckets a session is started with ────────────────────────────────────
+#
+# Editable per session rather than per deploy because the watcher is the one
+# caller that runs unattended: somebody turning it on decides how wide each
+# bucket is, and `POST /auto/start` carries the four the same way it carries the
+# radius. What is worth pinning is that a start sending none of them changes
+# nothing, and that CANDIDATE_MAX follows the four rather than silently clipping
+# them.
+
+
+def test_a_start_that_sends_no_buckets_runs_on_the_deployments_own():
+    settings = Settings(candidate_same_dealer=10, candidate_max=25)
+
+    assert with_candidate_caps(settings, None) is settings
+    assert with_candidate_caps(settings, {}) is settings
+    assert with_candidate_caps(settings, {"candidate_same_dealer": None}) is settings
+
+
+def test_the_session_buckets_are_laid_over_the_deployments():
+    settings = Settings(
+        candidate_same_dealer=10,
+        candidate_nearest_date=10,
+        candidate_nearest_place=10,
+        candidate_nearest_match=5,
+    )
+
+    laid = with_candidate_caps(settings, {"candidate_same_dealer": 20})
+
+    assert laid.candidate_same_dealer == 20
+    # Untouched buckets keep the deployment's numbers rather than a default.
+    assert laid.candidate_nearest_date == 10
+    assert laid.candidate_nearest_match == 5
+    # And the deployment's own object is not mutated under it.
+    assert settings.candidate_same_dealer == 10
+
+
+def test_the_total_follows_the_four_rather_than_clipping_them():
+    """CANDIDATE_MAX left at 25 while somebody raises the buckets past it would
+    take the numbers and throw half of them away."""
+    settings = Settings(
+        candidate_same_dealer=10,
+        candidate_nearest_date=10,
+        candidate_nearest_place=10,
+        candidate_nearest_match=5,
+        candidate_max=25,
+    )
+
+    laid = with_candidate_caps(settings, {"candidate_same_dealer": 20})
+    assert laid.candidate_max == 45
+
+    # And downwards: four small buckets cannot be topped up to the old ceiling.
+    lowered = with_candidate_caps(
+        settings,
+        {
+            "candidate_same_dealer": 2,
+            "candidate_nearest_date": 2,
+            "candidate_nearest_place": 2,
+            "candidate_nearest_match": 2,
+        },
+    )
+    assert lowered.candidate_max == 8

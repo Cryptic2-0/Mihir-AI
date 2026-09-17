@@ -300,6 +300,48 @@ def _rank(value: Optional[str], order) -> int:
     return order.index(text) if text in order else len(order)
 
 
+# The four ways of choosing what an upload is judged against, in the order
+# `app/core/candidates.py` fills them. They are a per-session ceiling on the
+# watcher rather than a per-deploy one because the watcher is the only caller
+# that runs unattended: somebody turning it on for a night decides how wide each
+# bucket is, and that decision has to hold for the whole session or two rows of
+# one table mean different things -- the same reason the radius is fixed at
+# start.
+CANDIDATE_BUCKETS = (
+    "candidate_same_dealer",
+    "candidate_nearest_date",
+    "candidate_nearest_place",
+    "candidate_nearest_match",
+)
+
+
+def with_candidate_caps(settings, caps: Optional[Dict[str, int]]):
+    """`settings` with this session's bucket ceilings laid over the deployment's.
+
+    `CANDIDATE_MAX` follows the four rather than staying at its own default,
+    because it is the ceiling on the total: leaving it at 25 while somebody
+    raises the buckets past that would take the numbers and quietly throw half
+    of them away. The total is therefore exactly what was asked for -- which is
+    also what makes it costable, since the judge reads every candidate that
+    survives the cap and the prompt is priced by what is in it.
+
+    Returns `settings` unchanged when nothing was asked for, so a watcher started
+    without any of this runs on the deployment's own numbers.
+    """
+    wanted = {
+        name: max(0, int(value))
+        for name, value in (caps or {}).items()
+        if name in CANDIDATE_BUCKETS and value is not None
+    }
+    if not wanted:
+        return settings
+    merged = {name: int(getattr(settings, name)) for name in CANDIDATE_BUCKETS}
+    merged.update(wanted)
+    return settings.model_copy(
+        update={**merged, "candidate_max": max(1, sum(merged.values()))}
+    )
+
+
 class AutoWatcher:
     """One background loop, started and stopped by request.
 
@@ -395,6 +437,7 @@ class AutoWatcher:
         backlog: int = 0,
         source: str = "live",
         start_at: Optional[int] = None,
+        candidates: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """Begin watching. Idempotent -- starting a running watcher changes nothing.
 
@@ -429,7 +472,12 @@ class AutoWatcher:
         if self.running:
             return self.state.snapshot()
 
-        self.settings = get_settings()
+        # Read fresh, then laid over with whatever this session was started
+        # with. Held on `self.settings` and not passed down call by call: every
+        # step of an upload reads the same object, and a session whose buckets
+        # changed halfway through would be the moving-target the radius comment
+        # above warns about.
+        self.settings = with_candidate_caps(get_settings(), candidates)
         if radius_m is not None:
             self._radius = float(radius_m)
         else:

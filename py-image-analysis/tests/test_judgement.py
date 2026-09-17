@@ -922,3 +922,170 @@ def test_the_rule_can_be_switched_off():
         answer, _brief_reading(construction_present=False), _off()
     ) == []
     assert answer["fraud"] == "no_evidence"
+
+
+# --- one dealer: resemblance is expected, difference is the finding ----------------
+#
+# A dealer's visits photograph one house. Looking like the dealer's other photos
+# is the visit working; looking like none of them, by image AND by scene, is the
+# flag. Across two accounts nothing changed: that is still reuse.
+
+
+def _elsewhere(**overrides):
+    """A questionnaire that shares almost nothing with `scene()`."""
+    row = {
+        "primary_subject": "dealer_shop_interior",
+        "construction_present": False,
+        "work_activity": "no_workers",
+        "people_count": 0,
+        "people_activity": "none",
+        "equipment_present": [],
+        "materials_present": ["paint"],
+        "steel_visible": False,
+        "image_quality": "blurry",
+        "shop_name_text": "Sharma Electricals",
+        "description": "A shop counter.",
+    }
+    row.update(overrides)
+    return row
+
+
+def _same_dealer(index=1, image_id="img_other", **overrides):
+    return candidate_side(
+        index, image_id,
+        same_dealer=True, dealer_id="40219", distance_m=overrides.pop("distance_m", 12.0),
+        buckets=["same_dealer"], **overrides,
+    )
+
+
+NOTHING_WRONG = answer(candidate=None, pair="different", fraud="no_evidence",
+                       fraud_confidence=0.1, fraud_kind=None, reason="Nothing here says fraud.")
+
+
+async def test_resembling_the_same_dealer_is_not_reuse(judging):
+    from app.core.verdict_model import flags_for
+
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.96, fields=scene())), client=FakeJudge(), settings=judging
+    )
+
+    assert result.get("pair") == "same_place"
+    assert result.get("fraud") == "no_evidence"
+    assert result.flagged is False
+    assert "too_similar" not in [flag["key"] for flag in flags_for(result.fields)]
+    assert result.get("dealer_match") == "matches"
+    assert any("same dealer" in gap for gap in result.gaps)
+
+
+async def test_an_unreadable_account_is_not_spared(judging):
+    """None is "could not tell", not "the same dealer"."""
+    result = await judge_upload(
+        found(candidate_side(same_dealer=None)), client=FakeJudge(), settings=judging
+    )
+
+    assert result.get("pair") == "same_photo"
+    assert result.get("fraud_kind") == "reused_photograph"
+
+
+async def test_the_identical_file_on_one_dealer_is_still_flagged(judging):
+    from app.core.verdict_model import flags_for
+
+    result = await judge_upload(
+        found(_same_dealer(image_id="img_upload", same_image=True)),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert result.get("fraud") == "suspected"
+    assert "too_similar" in [flag["key"] for flag in flags_for(result.fields)]
+
+
+async def test_unlike_every_dealer_photo_is_suspected(judging):
+    from app.core.verdict_model import flags_for
+
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("dealer_match") == "too_different"
+    assert result.get("fraud") == "suspected"
+    assert result.get("fraud_kind") == "wrong_place"
+    assert result.get("fraud_confidence") == 0.5
+    # Filed against the dealer's closest photo, so the verdict lands on a real pair.
+    assert result.candidate == 1
+    assert result.get("pair_reason").startswith("Looks like none of this dealer's")
+    assert "too_different" in [flag["key"] for flag in flags_for(result.fields)]
+    assert result.get("dealer_photos") == 1
+    assert result.get("dealer_similarity") == 0.52
+    assert result.get("dealer_scene_agreement") < 0.70
+
+
+async def test_one_matching_dealer_photo_clears_it(judging):
+    result = await judge_upload(
+        found(
+            _same_dealer(1, similarity=0.52, fields=_elsewhere()),
+            _same_dealer(2, image_id="img_third", similarity=0.88, fields=scene()),
+        ),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("dealer_match") == "matches"
+    assert result.get("fraud") == "no_evidence"
+    assert result.get("dealer_photos") == 2
+
+
+async def test_a_low_cosine_alone_is_not_too_different(judging):
+    """The face moves the cosine. The scene has to disagree as well."""
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=scene())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("dealer_match") == "matches"
+    assert result.get("fraud") == "no_evidence"
+
+
+async def test_other_dealers_photos_never_count_as_the_dealers(judging):
+    result = await judge_upload(
+        found(candidate_side(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("dealer_match") == "no_earlier_photograph"
+    assert result.get("fraud") == "no_evidence"
+
+
+async def test_a_fraud_call_of_the_models_own_keeps_its_kind(judging):
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(answer(pair="different", fraud="fraud",
+                                         fraud_kind="wrong_time", fraud_confidence=0.8,
+                                         reason="The burned-in date reads March."))),
+        settings=judging,
+    )
+
+    assert result.get("fraud") == "fraud"
+    assert result.get("fraud_kind") == "wrong_time"
+    assert result.get("fraud_confidence") == 0.8
+    assert "The burned-in date reads March." in result.get("pair_reason")
+
+
+async def test_the_dealer_bars_at_zero_switch_the_flag_off(judging, monkeypatch):
+    monkeypatch.setattr(judging, "dealer_mismatch_similarity", 0.0, raising=False)
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("dealer_match") == "matches"
+    assert result.get("fraud") == "no_evidence"
+
+
+async def test_the_pair_carries_its_scene_comparison_beside_the_cosine(judging):
+    result = await judge_upload(
+        found(candidate_side(fields=scene(construction_stage="structural_frame"))),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert 0.0 < result.get("scene_agreement") < 1.0
+    assert result.get("scene_differences") == ["construction_stage"]

@@ -5,30 +5,34 @@ import { useAbility } from "@/context/AbilityContext";
 import { usePageBreadcrumbs } from "@/context/BreadcrumbContext";
 import ForbiddenNotice from "@/shared/ui/ForbiddenNotice";
 
-import AutoWatchPage from "./pages/AutoWatchPage.jsx";
 import DecoyPage from "./pages/DecoyPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import PipelinePage from "./pages/PipelinePage.jsx";
-import ReviewPage from "./pages/ReviewPage.jsx";
 import RulesPage from "./pages/RulesPage.jsx";
 import StageDetectionPage from "./pages/StageDetectionPage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
 import WorkflowPage from "./pages/WorkflowPage.jsx";
 import { SubjectProvider } from "./components/Subject.jsx";
-import { GhostButton, Notice, PageState, Segmented } from "./components/ui.jsx";
+import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
 import { routeFor, screenFromLocation } from "./routes.js";
 
-const REPORT_VIEWS = [
-  { value: "pipeline", label: "Pipeline" },
-  { value: "verdict", label: "Verdict" },
-  { value: "review", label: "Head office" },
-  { value: "stage", label: "Stage detection" },
+/**
+ * Detection's two halves, in the order they happen to a photograph, and the one
+ * toggle this module still draws.
+ *
+ * They are one nav entry because they are read together: a pair that was
+ * flagged and a photograph that never got as far as being compared are two
+ * outcomes of the same intake, and which one a photograph reached is not a
+ * reason to look in two places for it.
+ */
+const DETECTION_VIEWS = [
+  { value: "verdict", label: "Flagged pairs" },
   { value: "intake", label: "Turned away" },
 ];
 
-const REPORT_SCREENS = new Set(REPORT_VIEWS.map((view) => view.value));
+const DETECTION_SCREENS = new Set(DETECTION_VIEWS.map((view) => view.value));
 
 const SCREEN_COPY = {
   workflow: [
@@ -40,10 +44,8 @@ const SCREEN_COPY = {
     "Where every photograph reached across the verification gates, including stuck and failed work.",
   ],
   verdict: ["Pipeline report", "Flagged pairs, duplicate photos, unmoved sites and unreadable images."],
-  review: ["Pipeline report", "Fraud findings and objections waiting for a head-office decision."],
   stage: ["Pipeline report", "Construction progress inferred from the photographs filed for each site."],
   intake: ["Pipeline report", "Photographs rejected before they were embedded or indexed."],
-  watch: ["Auto watch", "New visit photographs compared and judged automatically as they are filed."],
   decoy: ["Decoy upload", "File a controlled visit photograph and follow it through the real pipeline."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
@@ -80,7 +82,7 @@ export default function FraudModule() {
   const routerNavigate = useNavigate();
   const { can, ready: abilityReady } = useAbility();
   const screen = screenFromLocation(location.pathname);
-  const inReport = REPORT_SCREENS.has(screen);
+  const inDetection = DETECTION_SCREENS.has(screen);
   const [title, blurb] = SCREEN_COPY[screen] || SCREEN_COPY.rules;
   const requireGrant = import.meta.env.VITE_REQUIRE_FRAUD_GRANT === "true";
 
@@ -199,18 +201,17 @@ export default function FraudModule() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <p className="max-w-4xl text-sm leading-6 text-slate-500">{blurb}</p>
           <div className="flex shrink-0 items-center gap-2">
-            {(screen === "rules" || screen === "watch") && (
-              <GhostButton onClick={() => navigate(screen === "rules" ? "watch" : "rules")}>
-                {screen === "rules" ? "Auto watch →" : "← Stage rules"}
-              </GhostButton>
-            )}
             <StatusPill live={live} offline={offline} label={connectionLabel} />
           </div>
         </div>
 
-        {inReport && (
+        {/* Only Detection's own two halves. Pipeline, Detection and Stage
+            detection are siblings in the console's nav and were drawn a second
+            time here as a row of tabs -- one list of the same three places, in
+            two styles, in two corners of the screen. */}
+        {inDetection && (
           <div>
-            <Segmented options={REPORT_VIEWS} value={screen} onChange={navigate} />
+            <Segmented options={DETECTION_VIEWS} value={screen} onChange={navigate} />
           </div>
         )}
 
@@ -258,12 +259,10 @@ export default function FraudModule() {
             {screen === "workflow" && <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />}
             {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
             {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
-            {screen === "review" && <ReviewPage {...shared} onNavigate={navigate} />}
             {screen === "stage" && (
               <StageDetectionPage {...shared} onNavigate={navigate} subject={location.state?.subject || null} />
             )}
             {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
-            {screen === "watch" && <AutoWatchPage {...shared} />}
             {screen === "decoy" && (
               <DecoyPage
                 {...shared}

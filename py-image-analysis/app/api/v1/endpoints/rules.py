@@ -337,28 +337,3 @@ async def activate_stage_rules(version: int):
     answer.message = f"v{version} is live again."
     return answer
 
-
-@router.delete("/stages", response_model=StageRulesResponse, tags=[TAG])
-async def revert_stage_rules():
-    """Back to the wording in the code.
-
-    Not a delete: the versions stay, none of them is active, and
-    `image_fields.DEFAULT_STAGE_NOTE` is what every read uses again. This is the
-    one state that needs no row to exist, which is why it is reachable even from
-    a history somebody wants to keep.
-    """
-    if not record_db_enabled():
-        raise HTTPException(
-            status_code=404, detail="No record database is configured."
-        )
-    try:
-        store = get_stage_prompt_store()
-        await run_in_threadpool(store.deactivate_all)
-        _refresh_vision_client()
-        answer = await run_in_threadpool(_state, store)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    answer.message = (
-        "Back to the definitions in the code. The published versions are still on the list."
-    )
-    return answer

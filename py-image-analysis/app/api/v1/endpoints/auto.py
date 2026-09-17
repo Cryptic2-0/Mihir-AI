@@ -171,9 +171,19 @@ def current_status(message: str = "") -> WatcherStatus:
     watcher = get_watcher()
     snapshot = watcher.state.snapshot()
     radius = getattr(watcher, "_radius", float(settings.auto_watcher_radius_m))
+    # The buckets come off the running watcher's own copy, which is the
+    # deployment's until a start laid this session's over it. Stopped, they are
+    # the deployment's again -- what the next start would use if it sent none,
+    # rather than what the last session happened to be started with.
+    running_with = (watcher.settings or settings) if watcher.running else settings
     return WatcherStatus(
         **snapshot,
         radius_m=float(radius),
+        candidate_same_dealer=int(running_with.candidate_same_dealer),
+        candidate_nearest_date=int(running_with.candidate_nearest_date),
+        candidate_nearest_place=int(running_with.candidate_nearest_place),
+        candidate_nearest_match=int(running_with.candidate_nearest_match),
+        candidate_max=int(running_with.candidate_max),
         poll_interval_s=float(settings.auto_watcher_poll_interval_s),
         max_neighbours=int(settings.auto_watcher_max_neighbours),
         max_embeds=int(settings.auto_watcher_max_embeds),
@@ -333,6 +343,36 @@ async def start_watching(
                     "changes the poll and nothing else: the circle, the neighbours and every "
                     "visit row read for them still come from the real table.",
     ),
+    candidate_same_dealer: Optional[int] = Form(
+        default=None,
+        ge=0,
+        le=50,
+        description="How many of this dealer's own recent visits one upload is judged against. "
+                    "Defaults to CANDIDATE_SAME_DEALER (10).",
+    ),
+    candidate_nearest_date: Optional[int] = Form(
+        default=None,
+        ge=0,
+        le=50,
+        description="How many photographs filed closest in time to the upload it is judged "
+                    "against. Defaults to CANDIDATE_NEAREST_DATE (10).",
+    ),
+    candidate_nearest_place: Optional[int] = Form(
+        default=None,
+        ge=0,
+        le=50,
+        description="How many of the circle's nearest photographs it is judged against. "
+                    "Defaults to CANDIDATE_NEAREST_PLACE (10).",
+    ),
+    candidate_nearest_match: Optional[int] = Form(
+        default=None,
+        ge=0,
+        le=50,
+        description="How many photographs that merely LOOK like it -- nearest by vector, "
+                    "wherever they were filed -- it is judged against. This is the bucket "
+                    "that catches a reuse no geofence can see. Defaults to "
+                    "CANDIDATE_NEAREST_MATCH (5).",
+    ),
     from_start: bool = Form(
         default=False,
         description="Walk the whole table from the beginning instead of watching from now on. "
@@ -398,7 +438,18 @@ async def start_watching(
 
     try:
         await watcher.start(
-            from_start=from_start, radius_m=radius_m, backlog=backlog, source=wanted
+            from_start=from_start,
+            radius_m=radius_m,
+            backlog=backlog,
+            source=wanted,
+            # Omitted fields are absent rather than zero, so a start that sends
+            # none of them runs on the deployment's own numbers.
+            candidates={
+                "candidate_same_dealer": candidate_same_dealer,
+                "candidate_nearest_date": candidate_nearest_date,
+                "candidate_nearest_place": candidate_nearest_place,
+                "candidate_nearest_match": candidate_nearest_match,
+            },
         )
     except (VisitDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

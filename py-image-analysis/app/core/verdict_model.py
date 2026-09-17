@@ -107,6 +107,7 @@ from app.core.image_fields import (
     text,
     validate_against,
 )
+from app.core.scene_verdict import DEALER_READINGS
 
 __all__ = [
     "AREA_READINGS",
@@ -238,7 +239,37 @@ FIELDS: List[Dict[str, Any]] = [
               "the building, the frontage, the surroundings -- and use the distance and the "
               "dates as support, not as the answer"),
 
-    # --- 2b. same spot, and yet not the same place ---------------------------
+    # --- 2a. the scene, beside the image --------------------------------------
+    #
+    # The cosine on the row compares two embeddings. This compares the two whole
+    # stored questionnaires, field by field -- `scene_match.questionnaire_agreement`
+    # -- so a reviewer sees both halves of the comparison, not the vector alone.
+    number("scene_agreement", low=0.0, high=1.0, null=True,
+           note="the share of questionnaire fields both photographs answered that they answered "
+                "alike, 0 to 1. Null when no field was answered on both sides"),
+    items("scene_differences", max_len=40, max_items=60,
+          note="the questionnaire fields the two photographs answered differently"),
+
+    # --- 2b. against every other photograph on the dealer's account -----------
+    #
+    # **The dealer's photographs are supposed to look alike**; one that resembles
+    # none of them is the finding. Derived, never asked -- see
+    # `scene_verdict.derive_dealer_match` for the rule and what it was measured on.
+    enum("dealer_match", list(DEALER_READINGS), null=False,
+         note="too_different when the closest image match AND the closest scene match among "
+              "the dealer's other photographs are both below their bars. no_earlier_photograph "
+              "when the dealer has no other photograph on file, which is not a finding"),
+    text("dealer_match_note", max_len=300,
+         note="the closest image and scene match among the dealer's photographs, and how many "
+              "were compared"),
+    count("dealer_photos", low=0, high=200, null=True,
+          note="how many of the dealer's other photographs were compared"),
+    number("dealer_similarity", low=0.0, high=1.0, null=True,
+           note="the best cosine against any of the dealer's other photographs"),
+    number("dealer_scene_agreement", low=0.0, high=1.0, null=True,
+           note="the best questionnaire agreement against any of the dealer's other photographs"),
+
+    # --- 2c. same spot, and yet not the same place ---------------------------
     #
     # A separate answer from `same_site` above, not a restatement of it.
     # `same_site` reads what the two FRAMES show, off the model's own pair call.
@@ -501,9 +532,24 @@ FLAG_RULES = (
         "key": "too_similar",
         "label": "Same photograph",
         "columns": ("pair",),
+        # **No longer raised between two photographs of ONE dealer**, unless they
+        # are byte-for-byte one file. A dealer's visits photograph the same house,
+        # and resembling an earlier one is expected; `judgement._spare_same_dealer`
+        # takes `same_photo` off such a pair before it reaches this column. What
+        # still arrives here is a photograph filed against two accounts, one whose
+        # accounts could not be read, and the identical file.
         "values": ("same_photo",),
         "detail": "pair_reason",
         "reason": "this is one photograph filed twice, not two pictures of one thing",
+    },
+    {
+        "key": "too_different",
+        "label": "Unlike the dealer's photos",
+        "columns": ("dealer_match",),
+        "values": ("too_different",),
+        "detail": "dealer_match_note",
+        "reason": "the photograph looks like none of the dealer's other photographs, by image "
+                  "or by scene",
     },
     {
         "key": "not_progressing",

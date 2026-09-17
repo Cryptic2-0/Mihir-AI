@@ -1052,8 +1052,9 @@ class Settings(BaseSettings):
     #
     # This is the third: how much of the questionnaire two photographs of one place
     # have to agree on. It was measured, and the measurement says the reading is
-    # NOT yet fit to raise a flag -- which is why `too_different` is absent from
-    # FLAG_RULES and this column is recorded and nothing more.
+    # NOT yet fit to raise a flag -- which is why no rule in FLAG_RULES reads
+    # `area_agreement` and this column is recorded and nothing more. (The
+    # `too_different` flag is a different reading, `dealer_match`, below.)
     #
     # `scripts/area_disagreement_report.py` over 360 saved comparisons, 275 with a
     # scene row on both sides:
@@ -1091,6 +1092,16 @@ class Settings(BaseSettings):
     # the questionnaire half off; the cosine alone can never reach `disagrees`, so
     # 0 disables the finding entirely without touching FLAG_RULES.
     verdict_area_agreement_floor: float = 0.5
+
+    # The `too_different` flag: a photograph that looks like none of its dealer's
+    # other photographs. Raised only when BOTH the best cosine and the best
+    # whole-questionnaire agreement against the dealer's photographs fall below
+    # these -- see `scene_verdict.derive_dealer_match`. Measured 2026-09-17 over
+    # 1,916 stored photographs: 0.75 / 0.70 flags 3.0% of an account's own
+    # photographs and catches 22% of photographs from another account. 0.75 /
+    # 0.75 is 5.1% and 35%. Either at 0 switches the flag off.
+    dealer_mismatch_similarity: float = 0.75
+    dealer_mismatch_scene_agreement: float = 0.70
 
     # --- The rule engine: rewriting the stage definitions ----------------------
     # `app/core/stage_prompt_writer.py`. Plain English in, the definitions block

@@ -47,13 +47,12 @@ export default function ConsoleLayout() {
       icon: <HiOutlineShieldCheck className="h-4 w-4" />,
       items: [
         { label: 'Stage rules', to: '/fraud/rules', exact: true },
-        { label: 'Workflow', to: '/fraud/workflow' },
         { label: 'Pipeline', to: '/fraud/report/pipeline', exact: true },
-        { label: 'Verdict', to: '/fraud/report/verdict', exact: true },
-        { label: 'Head office', to: '/fraud/report/review', exact: true },
+        // Flagged pairs and Turned away are one tab inside the module, so they
+        // are one entry here: the screen's own toggle moves between the two, and
+        // a nav that offered both would disagree with it.
+        { label: 'Detection', to: '/fraud/report/verdict', match: () => location.pathname.startsWith('/fraud/report/verdict') || location.pathname.startsWith('/fraud/report/intake') || location.pathname.startsWith('/fraud/report/detection') },
         { label: 'Stage detection', to: '/fraud/report/stage', exact: true },
-        { label: 'Turned away', to: '/fraud/report/intake', exact: true },
-        { label: 'Auto watch', to: '/fraud/watch', exact: true },
         { label: 'Decoy upload', to: '/fraud/decoy', exact: true },
         { label: 'History', to: '/fraud/history', exact: true },
       ],

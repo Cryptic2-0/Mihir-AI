@@ -1619,6 +1619,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                   verdict={facts.verdict.verdict}
                   decidedBy={facts.verdict.decided_by}
                   place={facts.verdict.dealer_place}
+                  similarity={facts.verdict.similarity}
                 />
 
                 {(facts.verdict.judgement?.judge_gaps || []).length > 0 && (

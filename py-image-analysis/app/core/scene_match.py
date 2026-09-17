@@ -129,6 +129,81 @@ def compare_fields(query: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -
     return result
 
 
+# --- the whole questionnaire, field by field -------------------------------------
+#
+# `compare_fields` above reads six legacy columns. This reads every field the
+# questionnaire in `app/core/image_fields.py` asks, which is what the verdict's
+# scene comparison is: measured 2026-09-17 over 1,916 stored photographs, telling
+# a dealer's own photographs apart from another dealer's, it scores AUC 0.827 on
+# its own against 0.665 for `scene_verdict._place_agreement`'s seven durable
+# fields. More fields, each weakly informative, beat a few chosen ones.
+
+# Never compared: prose written fresh on every look, and a nested schedule.
+_UNCOMPARED = frozenset({"description", "floor_stages"})
+# Answers that say the question could not be settled. They drop the field the
+# way a null does, rather than disagreeing with a real reading.
+_SILENT = frozenset({"", "indeterminate", "not_visible", "unknown"})
+
+
+def questionnaire_agreement(
+    left: Optional[Dict[str, Any]], right: Optional[Dict[str, Any]]
+) -> SceneComparison:
+    """How much of the stored questionnaire two photographs answer alike.
+
+    Enums and flags agree on equality, counts within one of each other, lists
+    and free text by word overlap. A field either side left unanswered drops
+    out of the average rather than scoring zero, for the reason `jaccard` gives.
+    `agreement` is None when no field was answered on both sides.
+    """
+    from app.core.image_fields import FIELDS
+
+    result = SceneComparison()
+    if not left or not right:
+        return result
+    scored: List[float] = []
+    for spec in FIELDS:
+        name = spec["name"]
+        if name in _UNCOMPARED or name not in left or name not in right:
+            continue
+        agreed = _field_agreement(spec["kind"], left.get(name), right.get(name))
+        if agreed is None:
+            continue
+        scored.append(agreed)
+        (result.matched_fields if agreed >= 0.5 else result.differing_fields).append(name)
+    result.agreement = sum(scored) / len(scored) if scored else None
+    return result
+
+
+def _field_agreement(kind: str, left: Any, right: Any) -> Optional[float]:
+    if left is None or right is None:
+        return None
+    if kind in ("enum", "bool"):
+        one, two = str(left).strip().lower(), str(right).strip().lower()
+        if one in _SILENT or two in _SILENT:
+            return None
+        return 1.0 if one == two else 0.0
+    if kind in ("int", "number"):
+        try:
+            return 1.0 if abs(float(left) - float(right)) <= 1 else 0.0
+        except (TypeError, ValueError):
+            return None
+    if kind == "list":
+        from app.core.scene_record import split_list
+
+        return jaccard(split_list(left), split_list(right))
+    if kind == "text":
+        one, two = _words(left), _words(right)
+        if not one or not two:
+            return None
+        return len(one & two) / len(one | two)
+    return None
+
+
+def _words(value: Any) -> set:
+    text = "".join(ch if ch.isalnum() else " " for ch in str(value).lower())
+    return {word for word in text.split() if len(word) > 1}
+
+
 def combined_score(
     image_score: float,
     comparison: SceneComparison,

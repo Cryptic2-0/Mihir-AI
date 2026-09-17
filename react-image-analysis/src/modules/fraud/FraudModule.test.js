@@ -5,12 +5,14 @@ import { routeFor, screenFromLocation } from "./routes.js";
 describe("fraud module routes", () => {
   it.each([
     ["/fraud/rules", "rules"],
-    ["/fraud/watch", "watch"],
     ["/fraud/report/pipeline", "pipeline"],
     ["/fraud/report/verdict", "verdict"],
-    ["/fraud/report/review", "review"],
     ["/fraud/report/stage", "stage"],
     ["/fraud/report/intake", "intake"],
+    // The Detection tab itself, which opens on the first of its two halves.
+    ["/fraud/report/detection", "verdict"],
+    // A report route nobody serves falls back rather than blanking the screen.
+    ["/fraud/report/review", "pipeline"],
     ["/fraud/history", "history"],
     ["/fraud/workflow/image-123", "workflow"],
     ["/fraud/decoy", "decoy"],
@@ -25,6 +27,6 @@ describe("fraud module routes", () => {
   });
 
   it("keeps report navigation inside the report route", () => {
-    expect(routeFor("review")).toBe("/fraud/report/review");
+    expect(routeFor("intake")).toBe("/fraud/report/intake");
   });
 });
