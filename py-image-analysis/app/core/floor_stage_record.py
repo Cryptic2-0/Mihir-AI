@@ -611,8 +611,13 @@ class FloorReadingStore:
             clauses.append("dealer_id = %s")
             params.append(str(dealer_id).strip())
         if headline_stage:
-            clauses.append("LOWER(headline_stage) = %s")
-            params.append(str(headline_stage).strip().lower())
+            # Widened to every name the stage has had, so a renamed stage still
+            # finds the readings stored under its old name.
+            from app.core.stage_ladder import stage_filter
+
+            clause, names = stage_filter("headline_stage", headline_stage)
+            clauses.append(clause)
+            params.extend(names)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM {FLOOR_READINGS_TABLE} {where} {_FR_ORDER_BY}"
         if limit is not None:
@@ -648,8 +653,13 @@ class FloorReadingStore:
             clauses.append("dealer_id = %s")
             params.append(str(dealer_id).strip())
         if headline_stage:
-            clauses.append("LOWER(headline_stage) = %s")
-            params.append(str(headline_stage).strip().lower())
+            # Widened to every name the stage has had, so a renamed stage still
+            # finds the readings stored under its old name.
+            from app.core.stage_ladder import stage_filter
+
+            clause, names = stage_filter("headline_stage", headline_stage)
+            clauses.append(clause)
+            params.extend(names)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return int(
             self.db.scalar(

@@ -24,6 +24,7 @@ import {
   ApprovalButtons,
   Badge,
   DealerSearch,
+  Dropdown,
   GhostButton,
   Modal,
   MultiSelect,
@@ -33,8 +34,7 @@ import {
   Section,
   Segmented,
   Spinner,
-  Stat,
-  StatRow,
+  SummaryLine,
 } from "../components/ui.jsx";
 import { clearApproval, deleteVerdict, getVerdicts, setApproval } from "../api.js";
 import { EMPTY, count, dayOnly, shortDate } from "../lib/format.js";
@@ -669,34 +669,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Read across every saved row, narrowed only by the dealer, so they do
-          not move while paging or filtering. Counters, not controls: the four
-          reasons are the buttons below and "needs a look" is the segmented
-          control in the band — a tile that also filtered was a third way to set
-          state somebody had already set twice. */}
-      <StatRow min="130px" size="sm">
-        <Stat
-          label="Needs a look"
-          value={count(flaggedTotal)}
-          note="rows with a reason"
-          tone={flaggedTotal > 0 ? "danger" : "default"}
-        />
-        <Stat
-          label="Nothing flagged"
-          value={count(Math.max(checkedTotal - flaggedTotal, 0))}
-          note="no reason raised"
-        />
-        <Stat label="Checked" value={count(checkedTotal)} note="pairs saved" tone="muted" />
-        <Stat
-          label="Flagged"
-          // Off `checkedTotal`, which the API narrows by the dealer exactly as it
-          // narrows `flaggedTotal`. The unfiltered `mix` would read over 100%
-          // the moment somebody searched a dealer.
-          value={checkedTotal ? `${Math.round((flaggedTotal / checkedTotal) * 100)}%` : EMPTY}
-          note="of everything checked"
-        />
-      </StatRow>
-
       {/* One button per reason, with how many rows raise it. No heading: the
           words on the buttons say what they are, and the row sits directly under
           the counters it breaks down. Pressing the one already on turns it off —
@@ -718,7 +690,38 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
       <Section
         title="What has been checked"
-        aside={<span className="text-xs text-muted-foreground">{count(total)} row(s)</span>}
+        aside={
+          // Read across every saved row, narrowed only by the dealer, so it does
+          // not move while paging or filtering. Counters, not controls: the four
+          // reasons are the buttons above and "needs a look" is the segmented
+          // control in the band below.
+          <Dropdown
+            label="Summary"
+            tone={flaggedTotal > 0 ? "danger" : "default"}
+            panelClass="w-64"
+          >
+            <SummaryLine
+              label="Needs a look"
+              value={count(flaggedTotal)}
+              note="rows with a reason"
+              danger={flaggedTotal > 0}
+            />
+            <SummaryLine
+              label="Nothing flagged"
+              value={count(Math.max(checkedTotal - flaggedTotal, 0))}
+              note="no reason raised"
+            />
+            <SummaryLine label="Checked" value={count(checkedTotal)} note="pairs saved" />
+            <SummaryLine
+              label="Flagged"
+              // Off `checkedTotal`, which the API narrows by the dealer exactly as
+              // it narrows `flaggedTotal`. The unfiltered `mix` would read over
+              // 100% the moment somebody searched a dealer.
+              value={checkedTotal ? `${Math.round((flaggedTotal / checkedTotal) * 100)}%` : EMPTY}
+              note="of everything checked"
+            />
+          </Dropdown>
+        }
         bodyless
       >
         {/* One band of controls, not three labelled boxes. The reason filter is

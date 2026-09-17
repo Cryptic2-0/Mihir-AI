@@ -6,7 +6,10 @@
     DELETE /api/v1/rules/stages/drafts/{id}  throw a candidate away
     POST /api/v1/rules/stages            publish a candidate
     POST /api/v1/rules/stages/{v}/activate   roll back to an earlier version
-    DELETE /api/v1/rules/stages          back to the wording in the code
+    POST   /api/v1/rules/stages/ladder              add a stage, with its definition
+    PATCH  /api/v1/rules/stages/ladder/{id}         rename a stage
+    DELETE /api/v1/rules/stages/ladder/{id}         delete a stage (its findings stay)
+    POST   /api/v1/rules/stages/ladder/{id}/move    move a rung
 
 **Generating and saving are separate presses, and neither is automatic.**
 `/stages/draft` spends a Gemini call and returns a candidate; `/stages/drafts`
@@ -15,12 +18,13 @@ matters: improving the wording must not cost $0.005 a press just to get an
 editable starting point. Only `POST /stages` puts anything in front of a
 photograph.
 
-**Only the meaning is editable.** The rung names come from `stage_model.LADDER`,
-are asserted equal to `image_fields.CONSTRUCTION_STAGES`, and are what the
-response schema and the `image_scenes` column hold. `stage_prompt.validate()`
-refuses a body that fails to define a known rung or appears to define an unknown
-one, and it runs on both the draft and the publish -- the draft so the reviewer
-sees the problem, the publish so a hand-edited body cannot get round it.
+**The wording and the stages are edited through different doors.** A body
+publish changes what the stages MEAN; the `/stages/ladder` routes change which
+stages there are, and each of those rewrites the matching `name:` line in the same
+publish, so the list and the definitions never disagree -- see
+`app/core/stage_ladder.py`. `stage_prompt.validate()` refuses a body that fails to
+define a live stage or appears to define one the ladder does not have, and it runs
+on the draft, the publish and every stage edit.
 
 **A publish is live on the next photograph.** `GeminiVisionClient` reads
 `build_prompt()` when it is constructed and is cached one per process, so
@@ -47,15 +51,17 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Body, Form, HTTPException, Query
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.core import stage_ladder
 from app.core.gemini_client import GeminiAPIError
-from app.core.image_fields import CONSTRUCTION_STAGES, DEFAULT_STAGE_NOTE, stage_note
-from app.core.stage_model import LADDER, OFF_LADDER_ANSWERS
+from app.core.image_fields import DEFAULT_STAGE_NOTE, stage_note
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.stage_draft import get_stage_draft_store
 from app.core.stage_prompt import get_stage_prompt_store, validate
 from app.models.schemas import (
+    StageRow,
     StageRuleDraft,
     StageRulesDraftResponse,
     StageRulesResponse,
@@ -99,15 +105,24 @@ def _drafts() -> list:
         return []
 
 
+def _ladder_fields(ladder) -> dict:
+    """The stage lists as the response carries them, off one ladder so they agree."""
+    return {
+        "stages": list(ladder.answers()),
+        # Split so the screen can draw a sequence as a sequence. Retired and
+        # deleted stages are in neither: a stage nobody may answer with must never
+        # be offered as something to define. They are in `stage_rows`, flagged.
+        "ladder": list(ladder.names()),
+        "off_ladder": list(ladder.off_names()),
+        "stage_rows": [StageRow(**row) for row in ladder.rows()],
+    }
+
+
 def _state(store, limit: int = 50) -> StageRulesResponse:
     active = store.active()
+    stage_ladder.invalidate()
     return StageRulesResponse(
-        stages=list(CONSTRUCTION_STAGES),
-        # Split so the screen can draw a sequence as a sequence. `LEGACY_STAGES`
-        # is deliberately in neither: a retired spelling is recognised on read
-        # and must never be offered as something to define.
-        ladder=list(LADDER),
-        off_ladder=list(OFF_LADDER_ANSWERS),
+        **_ladder_fields(stage_ladder.current()),
         default_body=DEFAULT_STAGE_NOTE,
         live_body=stage_note(),
         active=StageRuleVersion(**active) if active else None,
@@ -133,9 +148,7 @@ async def read_stage_rules(
         # Still answerable, and the honest answer is the wording in the code:
         # with nowhere to store a version, that is what every read uses.
         return StageRulesResponse(
-            stages=list(CONSTRUCTION_STAGES),
-            ladder=list(LADDER),
-            off_ladder=list(OFF_LADDER_ANSWERS),
+            **_ladder_fields(stage_ladder.seed()),
             default_body=DEFAULT_STAGE_NOTE,
             live_body=DEFAULT_STAGE_NOTE,
             active=None,
@@ -184,7 +197,7 @@ async def draft_stage_rules(
         from app.core.stage_prompt_writer import get_stage_prompt_client
 
         drafted = await get_stage_prompt_client().draft(
-            text, current, list(CONSTRUCTION_STAGES)
+            text, current, list(stage_ladder.current().answers())
         )
     except GeminiAPIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
@@ -337,3 +350,124 @@ async def activate_stage_rules(version: int):
     answer.message = f"v{version} is live again."
     return answer
 
+
+
+# --- the stages themselves ---------------------------------------------------------
+#
+# Each edit publishes a new version carrying the changed ladder AND the matching
+# definitions, so everything above -- history, rollback, the version on every scene
+# row -- covers stage edits with no extra machinery. A stage is never removed from
+# the registry: a delete is a version without it, and the findings citing it stay.
+
+
+async def _edit(action, success: str) -> StageRulesResponse:
+    if not record_db_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail="No record database is configured, so the stages cannot be changed.",
+        )
+    try:
+        result = await run_in_threadpool(action)
+    except stage_ladder.StageNameTaken as exc:
+        # 409 with the free name alongside, so the screen can warn and offer it
+        # rather than make the person guess the next suffix.
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "name": exc.name, "proposed": exc.proposed},
+        )
+    except stage_ladder.LadderEditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    _refresh_vision_client()
+    try:
+        answer = await run_in_threadpool(_state, get_stage_prompt_store())
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    version = (result.get("version") or {}).get("version")
+    answer.warnings = list(result.get("warnings") or [])
+    answer.message = f"{success} Published as v{version}; the next photograph reads under it."
+    return answer
+
+
+@router.post("/stages/ladder", response_model=StageRulesResponse, tags=[TAG])
+async def add_stage(
+    name: str = Body(..., embed=True, description="The new stage's name. Saved as snake_case."),
+    definition: str = Body(
+        ..., embed=True, description="What the stage looks like in a photograph. One line."
+    ),
+    position: Optional[int] = Body(
+        None, embed=True,
+        description="Where on the ladder it goes, 0 first. Omit to add it as the last rung.",
+    ),
+    kind: str = Body(
+        "ladder", embed=True,
+        description="`ladder` for a position in the sequence of works, `off_ladder` for an "
+                    "answer with no position.",
+    ),
+    author: Optional[str] = Body(None, embed=True, description="Who is adding it"),
+):
+    """Add a stage, with its definition, as a new version.
+
+    **409 when the name has ever been used** -- by a live stage, a deleted one, or
+    one renamed away from it. A name is never given to a second stage, because a
+    finding holding that word would then point at the wrong one. The response
+    carries `proposed`, the next free `_v1`, `_v2`; sending that name succeeds.
+    """
+    clean = stage_ladder.normalise_name(name)
+    return await _edit(
+        lambda: stage_ladder.add_stage(
+            name, definition, position=position, kind=kind, author=str(author or ""),
+        ),
+        f"Added `{clean}`.",
+    )
+
+
+@router.patch("/stages/ladder/{stage_id}", response_model=StageRulesResponse, tags=[TAG])
+async def rename_stage(
+    stage_id: int,
+    name: str = Body(..., embed=True, description="The new name. Saved as snake_case."),
+    author: Optional[str] = Body(None, embed=True, description="Who is renaming it"),
+):
+    """Rename a live stage. Its definition line is renamed in the same version.
+
+    Findings read under the old name keep pointing at this stage: the old name is
+    kept on it, and resolves to it for good. 409 as for an add when the new name has
+    ever belonged to another stage.
+    """
+    clean = stage_ladder.normalise_name(name)
+    return await _edit(
+        lambda: stage_ladder.rename_stage(stage_id, name, author=str(author or "")),
+        f"Renamed to `{clean}`.",
+    )
+
+
+@router.delete("/stages/ladder/{stage_id}", response_model=StageRulesResponse, tags=[TAG])
+async def delete_stage(
+    stage_id: int,
+    author: Optional[str] = Query(None, description="Who is deleting it"),
+):
+    """Take a stage off the ladder, as a new version. **Nothing is erased.**
+
+    The stage stays in the registry and every finding that cites it still resolves
+    to it; it is simply no longer offered to the model. Rolling back to the version
+    before brings it back. The fallback stage cannot be deleted.
+    """
+    return await _edit(
+        lambda: stage_ladder.delete_stage(stage_id, author=str(author or "")),
+        "Stage deleted; its findings are kept.",
+    )
+
+
+@router.post("/stages/ladder/{stage_id}/move", response_model=StageRulesResponse, tags=[TAG])
+async def move_stage(
+    stage_id: int,
+    position: int = Body(..., embed=True, description="The rung's new position, 0 first"),
+    author: Optional[str] = Body(None, embed=True, description="Who is moving it"),
+):
+    """Move a rung. Progress between photographs read either side of the move is not
+    compared across the stretch that changed -- see `stage_ladder.comparable`."""
+    return await _edit(
+        lambda: stage_ladder.move_stage(stage_id, position, author=str(author or "")),
+        "Stage moved.",
+    )

@@ -9,15 +9,14 @@ edit in the service, and until now it needed a code change and a deploy.
 
 This module holds an override for it, one row per version.
 
-**What can be edited and what cannot.** The BODY -- the prose defining each rung
--- is editable. The rung NAMES are not, and that boundary is the whole reason
-this is safe to expose. `image_fields.CONSTRUCTION_STAGES` is asserted equal to
-`stage_model.LADDER + OFF_LADDER_ANSWERS` by `tests/test_stage_model.py`, the
-enum on the response schema is generated from it, and `image_scenes` stores the
-answer as one of those strings. A rung invented in the prose would be a value the
-schema rejects, the ladder cannot place and the column has never held. So
-`validate()` refuses a body that fails to define any known rung, and refuses one
-that appears to define a rung nobody has heard of.
+**What can be edited here and what cannot.** The BODY -- the prose defining each
+rung -- is editable. The rung NAMES belong to the ladder the version carries
+(`ladder` on each row, see `app/core/stage_ladder.py`), and they change only
+through that module's add, rename, delete and move, which rewrite the body in the
+same publish. A rung invented in the prose alone would be a value the schema
+rejects and the ladder cannot place, so `validate()` refuses a body that fails to
+define any live rung, and refuses one that appears to define a rung the ladder
+does not have.
 
 **No column changes, ever.** This is a note, not a field. The questionnaire's
 field list is untouched, so `scene_record.SCENE_COLUMNS` -- which is generated
@@ -54,8 +53,9 @@ prompt override could not be read -- would take the pipeline down to protect a
 customisation, which is the wrong way round.
 """
 import logging
+import re
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -73,7 +73,7 @@ __all__ = [
 
 TABLE = "stage_prompt_versions"
 
-VERSION_COLUMNS = ["version", "body", "author", "summary", "active", "created_at"]
+VERSION_COLUMNS = ["version", "body", "author", "summary", "active", "created_at", "ladder"]
 
 # Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
 # authority and this copy is the safety net, applied through
@@ -91,9 +91,11 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   summary     VARCHAR(500)  NOT NULL DEFAULT '',
   active      SMALLINT      NULL,
   created_at  TIMESTAMP     NULL,
+  ladder      TEXT          NULL,
   PRIMARY KEY (version)
 );
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_active ON {TABLE} (active);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_active ON {TABLE} (active);
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ladder TEXT NULL;"""
 
 # `DO NOTHING`, emphatically not `DO UPDATE`. `next_version()` reads MAX+1, so
 # two publishes landing together compute the SAME number -- and an upsert would
@@ -101,9 +103,16 @@ CREATE INDEX IF NOT EXISTS {TABLE}_idx_active ON {TABLE} (active);"""
 # told had been published and that scene rows may already cite. Refusing the
 # insert instead leaves the row intact and lets the caller pick a fresh number;
 # `publish()` retries, and the rowcount is how it knows it needs to.
+#
+# `ladder` falls back to the ACTIVE row's own ladder when the caller sends none. A
+# publish that only rewords a definition must not quietly drop the stages an
+# earlier publish added, and reading the active ladder inside the INSERT rather
+# than before the transaction keeps a concurrent stage edit from being undone.
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(VERSION_COLUMNS)}) "
-    f"VALUES ({', '.join(['%s'] * len(VERSION_COLUMNS))}) "
+    f"VALUES ({', '.join(['%s'] * (len(VERSION_COLUMNS) - 1))}, "
+    f"COALESCE(%s, (SELECT prior.ladder FROM {TABLE} prior "
+    f"WHERE prior.active = 1 ORDER BY prior.version DESC LIMIT 1))) "
     f"ON CONFLICT (version) DO NOTHING"
 )
 
@@ -165,11 +174,22 @@ def default_body() -> str:
     return DEFAULT_STAGE_NOTE
 
 
-def validate(body: str) -> List[str]:
+def _defines(text: str, rung: str) -> bool:
+    """Whether a line of the body starts `rung:`.
+
+    A line start and not a substring: `cast:` is inside `slab_cast:`, and a stage
+    named `cast` must not count as defined by another stage's line.
+    """
+    pattern = rf"^\s*{re.escape(rung)}\s*:"
+    return re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+
+
+def validate(body: str, ladder=None) -> List[str]:
     """What is wrong with a candidate body, as a list of sentences.
 
     Empty means it is publishable. This is the boundary the module docstring
-    describes: prose is free, the rung names are not.
+    describes: prose is free, the rung names are the ladder's. `ladder` is the one
+    the body would be published with, and the one in force when omitted.
 
     Checked rather than trusted, because the body arrives from a model. A
     generation that quietly drops `plinth` would leave the questionnaire asking
@@ -178,7 +198,9 @@ def validate(body: str) -> List[str]:
     That is exactly the kind of silent drift versions exist to undo, and it is
     cheaper to refuse it here.
     """
-    from app.core.image_fields import CONSTRUCTION_STAGES
+    from app.core.stage_ladder import NAME_PATTERN, current
+
+    answers = (ladder if ladder is not None else current()).answers()
 
     problems: List[str] = []
     text = _text(body)
@@ -190,8 +212,7 @@ def validate(body: str) -> List[str]:
             f"then on pays for this text."
         )
 
-    lowered = text.lower()
-    missing = [rung for rung in CONSTRUCTION_STAGES if f"{rung}:" not in lowered]
+    missing = [rung for rung in answers if not _defines(text, rung)]
     if missing:
         problems.append(
             "These rungs are never defined: " + ", ".join(missing)
@@ -202,7 +223,11 @@ def validate(body: str) -> List[str]:
     # Anything shaped like a definition whose name is not a rung. Caught by
     # looking for `word:` at the start of a line, which is the shape every real
     # definition takes.
-    known = {rung.lower() for rung in CONSTRUCTION_STAGES}
+    #
+    # The name test is the ladder's own pattern, digits included: `slab_cast_v1` is
+    # a legal stage name, and a check that skipped anything with a digit in it
+    # would wave an invented `slab_cast_v2` straight through.
+    known = {rung.lower() for rung in answers}
     invented = []
     for line in text.splitlines():
         head = line.strip().split(":", 1)
@@ -211,15 +236,34 @@ def validate(body: str) -> List[str]:
         name = head[0].strip().lower()
         if not name or " " in name or name in known:
             continue
-        if name.replace("_", "").isalpha():
+        if NAME_PATTERN.match(name):
             invented.append(head[0].strip())
     if invented:
         problems.append(
             "These are not rungs on the ladder: " + ", ".join(sorted(set(invented)))
-            + ". The names are fixed by `stage_model.LADDER` and the response schema; only "
-            "what they mean can be edited here."
+            + ". A stage is added or renamed on the ladder itself, which rewrites these lines "
+            "in the same publish; here only what the stages mean can be edited."
         )
     return problems
+
+
+def _ladder_from_json(raw: Optional[str]):
+    """The ladder a publish will carry, for validating its body. None is the one in force."""
+    if not raw:
+        return None
+    from app.core.stage_ladder import _from_version_row
+
+    return _from_version_row({"version": 0, "ladder": raw})
+
+
+def _forget_ladder() -> None:
+    """Drop this process's copy of the ladder, so the next read sees the new version."""
+    try:
+        from app.core.stage_ladder import invalidate
+
+        invalidate()
+    except Exception as exc:  # noqa: BLE001 -- a cache drop must not fail a publish
+        logger.warning("Could not drop the cached stage ladder: %s", exc)
 
 
 def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -231,6 +275,7 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
         "summary": row.get("summary") or "",
         "active": bool(active) if active is not None else False,
         "created_at": _as_timestamp(row.get("created_at")),
+        "ladder": row.get("ladder") or None,
     }
 
 
@@ -302,7 +347,15 @@ class StagePromptStore:
 
     # --- writing --------------------------------------------------------------
 
-    def publish(self, body: str, author: str = "", summary: str = "") -> Dict[str, Any]:
+    def publish(
+        self,
+        body: str,
+        author: str = "",
+        summary: str = "",
+        *,
+        ladder: Optional[str] = None,
+        before_activate: Optional[Callable[[Any], None]] = None,
+    ) -> Dict[str, Any]:
         """Write a new version and make it the live one.
 
         Refuses an invalid body rather than storing it: a version that cannot be
@@ -322,8 +375,14 @@ class StagePromptStore:
           row was active and every photograph was quietly read under the wording
           in the code instead. The flip now happens after the row exists, in the
           same transaction, so either all three statements land or none do.
+
+        `ladder` is the stage list this version carries, as `Ladder.to_json()`;
+        None carries the active one forward. `before_activate` runs on the same
+        cursor after the insert and before the flip -- it is where a stage edit
+        writes its registry row, so the stage and the version citing it land
+        together or not at all.
         """
-        problems = validate(body)
+        problems = validate(body, _ladder_from_json(ladder))
         if problems:
             raise ValueError(" ".join(problems))
         row = {
@@ -338,6 +397,7 @@ class StagePromptStore:
             # cannot leave two active rows or none.
             "active": 0,
             "created_at": _as_timestamp(datetime.now()),
+            "ladder": ladder,
         }
         db = self.db  # `ensure_table` before the transaction opens, not inside it.
         with db.transaction() as cursor:
@@ -352,6 +412,8 @@ class StagePromptStore:
                     f"Could not find a free version number in {_PUBLISH_ATTEMPTS} attempts. "
                     f"Nothing was published and the wording in force is unchanged."
                 )
+            if before_activate is not None:
+                before_activate(cursor)
             cursor.execute(f"UPDATE {TABLE} SET active = 0 WHERE active = 1")
             cursor.execute(
                 f"UPDATE {TABLE} SET active = 1 WHERE version = %s", (row["version"],)
@@ -360,6 +422,7 @@ class StagePromptStore:
         logger.info(
             "Published stage definitions v%d by %r", row["version"], row["author"] or "unknown"
         )
+        _forget_ladder()
         return normalise(row)
 
     def activate(self, version: int) -> Optional[Dict[str, Any]]:
@@ -370,6 +433,7 @@ class StagePromptStore:
         self.db.execute(f"UPDATE {TABLE} SET active = 0 WHERE active = 1")
         self.db.execute(f"UPDATE {TABLE} SET active = 1 WHERE version = %s", (int(version),))
         logger.info("Activated stage definitions v%d", version)
+        _forget_ladder()
         return self.get(version)
 
     def clear(self) -> int:

@@ -48,8 +48,17 @@ from typing import Any, Dict, List, Optional
 from app.core.stage_model import is_ladder_stage, stage_index, stage_label
 
 # The one rung whose meaning is finished off here rather than in the
-# questionnaire. See `_roof_call`.
+# questionnaire. See `_roof_call`. This is the SEED name; the rung is found by its
+# `roof_slab` role, so renaming it does not switch the roof question off.
 SLAB_CAST = "slab_cast"
+
+
+def _is_slab(stage: Optional[str]) -> bool:
+    """Whether a reading's rung is the one the roof question is asked of."""
+    from app.core.stage_ladder import ROLE_ROOF_SLAB, current
+
+    name = current().role_name(ROLE_ROOF_SLAB)
+    return bool(stage) and name is not None and str(stage).strip().lower() == name
 
 
 def _roof_call(stage: str, floor: Optional[int],
@@ -90,7 +99,7 @@ def _roof_call(stage: str, floor: Optional[int],
     None therefore means "not established", never "no". Rendering it as "not the
     roof" would be the same class of mistake this rename was made to fix.
     """
-    if stage != SLAB_CAST:
+    if not _is_slab(stage):
         return None
     if floor is None or floors_estimated is None or floors_estimated <= 0:
         return None
@@ -114,9 +123,16 @@ __all__ = [
 BASIS = ("floor_stages", "construction_stage", "none")
 
 # Rungs that are not a position on the ladder, so a floor carrying one cannot be
-# the headline on the strength of its rung alone. `stage_model.OFF_LADDER`'s two
-# values plus the reading that says the picture is not of building work.
+# the headline on the strength of its rung alone: the off-ladder answers in force
+# plus the reading that says the picture is not of building work. This is the SEED
+# set; `_unplaceable()` is what the code reads.
 _UNPLACEABLE = frozenset({"renovation", "indeterminate", "not_a_construction_site", ""})
+
+
+def _unplaceable() -> frozenset:
+    from app.core.stage_ladder import current
+
+    return frozenset({*current().off_names(), "not_a_construction_site", ""})
 
 
 @dataclass
@@ -190,7 +206,7 @@ class FloorReading:
             is_roof None   ->  slab cast
         """
         rung = stage_label(self.stage) or self.stage
-        if self.stage != SLAB_CAST:
+        if not _is_slab(self.stage):
             return rung
         if self.is_roof is True:
             return "roof slab"
@@ -357,7 +373,7 @@ def resolve(
 
     if not rows:
         fallback = str(whole_building_stage or "").strip().lower()
-        if fallback and fallback not in _UNPLACEABLE:
+        if fallback and fallback not in _unplaceable():
             # The whole-building storey count, which is asked of every photograph.
             # `basis` stays `construction_stage` -- it records what answered the
             # RUNG, and the rung still came from the whole-building reading.

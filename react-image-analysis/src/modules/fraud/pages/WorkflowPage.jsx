@@ -14,6 +14,8 @@ import { Badge, GhostButton, Modal, Spinner } from "../components/ui.jsx";
 import JudgementPanel from "../components/JudgementPanel.jsx";
 import PairView from "../components/PairView.jsx";
 import FloorReadingView, { FloorReadingHeading } from "../components/FloorReadingView.jsx";
+import { liveStage, rememberLadder } from "../lib/stages.js";
+
 import {
   challengeIntake,
   fileDecoyUpload,
@@ -29,6 +31,12 @@ import {
   intakePhotoUrl,
   setApproval,
 } from "../api.js";
+
+/** Hand a ladder answer to `lib/stages.js` on its way into state, and pass it on. */
+function remembered(body) {
+  rememberLadder(body);
+  return body;
+}
 
 const CENTERS = [
   [170, 140],
@@ -406,7 +414,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         verdict: verdictAgrees ? verdictRow : null,
         decoy: anchor,
         floor: (!reading || agrees(reading.image_id)) ? reading : null,
-        ladder: value(ladder),
+        ladder: remembered(value(ladder)),
         stageReaderMissing: floors.status !== "fulfilled",
       });
     } catch (exc) {
@@ -452,8 +460,10 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       // back to `verdict.judgement.stage`, which stopped existing when the stage
       // came off the verdict questionnaire. So it was always null and the ladder
       // never marked the rung the site had reached.
+      // What that stage is called now, so a reading stored under a name the
+      // stage has since been renamed from still marks its rung on the ladder.
       floorStage:
-        real?.floor?.headline_stage || real?.floor?.whole_building_stage || null,
+        liveStage(real?.floor?.headline_stage || real?.floor?.whole_building_stage) || null,
       gates: [refused ? 1 : -1, flagged ? 2 : -1].filter((one) => one > 0),
       // The ANCHOR's identity, so the card under station 01 names the same
       // photograph the other three steps are about. It used to prefer the intake
@@ -1668,7 +1678,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
           size="wide"
         >
           <div className="flex flex-col gap-4">
-            {/* 7-step horizontal ladder */}
+            {/* The ladder in force, one step per rung -- however many there are. */}
             <div className="flex items-stretch gap-1.5 overflow-x-auto pb-2 scroll-thin">
               {(real?.ladder?.stages || []).map((rung, idx) => {
                 const reached =

@@ -49,11 +49,23 @@ __all__ = [
     "CompletionModel",
     "completion_model",
     "is_ladder_stage",
+    "ladder",
     "later_stage",
+    "legacy_stages",
+    "off_ladder_answers",
     "reset_completion_model",
+    "stage_count",
     "stage_index",
     "stage_label",
 ]
+
+
+# **The constants below are the SEED, not the ladder in force.** Stages are rows
+# now -- added, renamed and deleted without a deploy, see `app/core/stage_ladder.py`
+# -- and these tuples are what that module starts from and falls back to. Code that
+# asks "which stages are there" calls `ladder()`, `off_ladder_answers()` and
+# `stage_count()` below; code that imports `LADDER` by value is reading the seed,
+# and would keep reading it after somebody added a stage.
 
 
 # The stages in the order the work happens. A subset of the `construction_stage`
@@ -135,24 +147,47 @@ OFF_LADDER: Tuple[str, ...] = OFF_LADDER_ANSWERS + LEGACY_STAGES
 
 STAGE_COUNT = len(LADDER)
 
-_INDEX: Dict[str, int] = {stage: position for position, stage in enumerate(LADDER)}
+
+def _ladder():
+    from app.core.stage_ladder import current
+
+    return current()
+
+
+def ladder() -> Tuple[str, ...]:
+    """The rungs in force, in order."""
+    return _ladder().names()
+
+
+def off_ladder_answers() -> Tuple[str, ...]:
+    """The real answers in force that carry no position."""
+    return _ladder().off_names()
+
+
+def legacy_stages() -> Tuple[str, ...]:
+    """Every stage that has existed and is no longer answerable: retired and deleted."""
+    return _ladder().retired_names()
+
+
+def stage_count() -> int:
+    return len(_ladder().rungs)
 
 
 def is_ladder_stage(stage: Optional[str]) -> bool:
     """True only for a value with a position in the sequence of works."""
-    return bool(stage) and stage in _INDEX
+    return stage_index(stage) is not None
 
 
 def stage_index(stage: Optional[str]) -> Optional[int]:
-    """Where one stage sits, 0 for `not_started`; None when it sits nowhere.
+    """Where one stage sits, 0 for the first rung; None when it sits nowhere.
 
-    None for `renovation`, for `indeterminate`, for a null stage and for
-    anything off-enum -- four different reasons, all of which mean the same
-    thing to a caller trying to order it.
+    None for `renovation`, for `indeterminate`, for a null stage, for a deleted
+    stage and for anything off-enum -- different reasons, all of which mean the
+    same thing to a caller trying to order it.
     """
     if not stage:
         return None
-    return _INDEX.get(str(stage).strip().lower())
+    return _ladder().index(stage)
 
 
 def stage_label(stage: Optional[str]) -> str:
@@ -190,24 +225,38 @@ class CompletionModel:
     substituting a plausible number.
     """
 
-    def __init__(self, raw: str = ""):
+    def __init__(
+        self,
+        raw: str = "",
+        rungs: Optional[Tuple[str, ...]] = None,
+        stored: Optional[Dict[str, float]] = None,
+    ):
         self.raw = str(raw or "").strip()
+        # The ladder this model was parsed against, captured once so a stage edit
+        # halfway through a report cannot make one table disagree with itself.
+        self.rungs: Tuple[str, ...] = tuple(rungs) if rungs is not None else ladder()
         self.percentages: Dict[str, float] = {}
         self.problems: List[str] = []
+        # Percentages set on the stage rows themselves (`construction_stages.
+        # completion_pct`). The setting wins when it is set at all -- it is the
+        # older and more deliberate of the two -- and these answer otherwise.
+        self.stored = {k: v for k, v in (stored or {}).items() if k in set(self.rungs)}
         self._parse()
 
     def _parse(self) -> None:
         if not self.raw:
+            self.percentages = dict(self.stored)
             return
+        known = set(self.rungs)
         for clause in self.raw.split(","):
             if not clause.strip():
                 continue
             name, _, value = clause.partition("=")
             stage = name.strip().lower()
-            if not is_ladder_stage(stage):
+            if stage not in known:
                 self.problems.append(
                     f"{name.strip()!r} is not a stage on the ladder; "
-                    f"expected one of {', '.join(LADDER)}"
+                    f"expected one of {', '.join(self.rungs)}"
                 )
                 continue
             try:
@@ -224,7 +273,7 @@ class CompletionModel:
         # look as though it had regressed when it had advanced. Reported rather
         # than corrected: which of the two numbers is wrong is not ours to say.
         ordered = [
-            (stage, self.percentages[stage]) for stage in LADDER if stage in self.percentages
+            (stage, self.percentages[stage]) for stage in self.rungs if stage in self.percentages
         ]
         for (earlier, low), (later, high) in zip(ordered, ordered[1:]):
             if high < low:
@@ -246,7 +295,9 @@ class CompletionModel:
     @property
     def basis(self) -> str:
         """One word for where a percentage came from, for the response to carry."""
-        return "stage_completion_pct" if self.configured else "unconfigured"
+        if not self.configured:
+            return "unconfigured"
+        return "stage_completion_pct" if self.raw else "stage_registry"
 
     def percent(self, stage: Optional[str]) -> Optional[float]:
         """The percentage for one stage, or None.
@@ -266,27 +317,38 @@ class CompletionModel:
         with none is the interesting row, because it is the one that will answer
         `completion_pct: null`.
         """
-        return [
-            {
+        live = _ladder()
+        rows = []
+        for position, stage in enumerate(self.rungs):
+            found = live.live(stage)
+            rows.append({
                 "stage": stage,
                 "label": stage_label(stage),
                 "index": position,
                 "completion_pct": self.percentages.get(stage),
-            }
-            for position, stage in enumerate(LADDER)
-        ]
+                "stage_id": found.stage_id if found is not None else None,
+                "role": found.role if found is not None else None,
+            })
+        return rows
 
 
 _model: Optional[CompletionModel] = None
 
 
 def completion_model() -> CompletionModel:
-    """The parsed completion model, built once per process."""
+    """The parsed completion model, rebuilt whenever the rungs in force change."""
     global _model
-    if _model is None:
+    live = _ladder()
+    rungs = live.names()
+    stored = {
+        stage.name: stage.completion_pct for stage in live.rungs if stage.completion_pct is not None
+    }
+    if _model is None or _model.rungs != rungs or _model.stored != stored:
         from app.config import get_settings
 
-        _model = CompletionModel(getattr(get_settings(), "stage_completion_pct", ""))
+        _model = CompletionModel(
+            getattr(get_settings(), "stage_completion_pct", ""), rungs, stored
+        )
     return _model
 
 

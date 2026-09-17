@@ -556,25 +556,61 @@ def schema_for(fields: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _live_fields() -> List[Dict[str, Any]]:
-    """`FIELDS` with the stage definitions as they stand right now.
+def stage_answers() -> List[str]:
+    """The stage values in force, fallback last. Never raises.
 
-    **`FIELDS` is built at import, so the note on it is whatever was in force
-    when the module loaded.** That is the right thing for every other field --
-    they are fixed by the code -- and the wrong thing for this one, which a
-    publish can change while the process is running. Both renderers go through
-    here so the prompt and the schema `description` are always the same wording.
-
-    A shallow copy of the one field that moves, not a deep copy of the list: the
-    other fifty-eight are shared, and nothing here mutates them.
+    `CONSTRUCTION_STAGES` above is the seed; the stages themselves are rows now
+    and can be added, renamed and deleted while the process runs -- see
+    `app/core/stage_ladder.py`. The fallback-last order is what `_as_enum` relies
+    on for a non-nullable stage it could not place.
     """
-    note = stage_note()
+    try:
+        from app.core.stage_ladder import current
+
+        return list(current().answers())
+    except Exception:  # noqa: BLE001 -- the vocabulary must never fail a read
+        return list(CONSTRUCTION_STAGES)
+
+
+def _with_stages(fields: List[Dict[str, Any]], answers: List[str],
+                 note: Optional[str] = None) -> List[Dict[str, Any]]:
+    """`fields` with both stage enums set to `answers` and, if given, the stage note.
+
+    Two fields ask the stage -- `construction_stage` for the building and
+    `floor_stages[].stage` per floor -- and they must be the same closed set, so
+    they are swapped together or not at all. Shallow copies of the fields that
+    move; the other fifty-odd are shared and nothing here mutates them.
+    """
     out: List[Dict[str, Any]] = []
-    for spec in FIELDS:
-        if spec.get("name") == "construction_stage" and spec.get("note") != note:
-            spec = {**spec, "note": note}
+    for spec in fields:
+        name = spec.get("name")
+        if name == "construction_stage":
+            spec = {**spec, "values": list(answers)}
+            if note is not None:
+                spec["note"] = note
+        elif name == "floor_stages":
+            spec = {
+                **spec,
+                "fields": [
+                    {**inner, "values": list(answers)} if inner.get("name") == "stage" else inner
+                    for inner in spec["fields"]
+                ],
+            }
         out.append(spec)
     return out
+
+
+def _live_fields() -> List[Dict[str, Any]]:
+    """`FIELDS` with the stage vocabulary and definitions as they stand right now.
+
+    **`FIELDS` is built at import, so the stage values and note on it are
+    whatever was in force when the module loaded.** That is the right thing for
+    every other field -- they are fixed by the code -- and the wrong thing for the
+    stage, whose names and definitions a publish can change while the process is
+    running. Both renderers go through here so the prompt, the schema enum and
+    the schema `description` always agree.
+    """
+    return _with_stages(FIELDS, stage_answers(), note=stage_note())
 
 
 def build_schema() -> Dict[str, Any]:
@@ -814,8 +850,8 @@ def validate_against(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> Li
 
 
 def validate(answer: Dict[str, Any]) -> List[str]:
-    """`validate_against` over this module's own questionnaire."""
-    return validate_against(FIELDS, answer)
+    """`validate_against` over this module's own questionnaire, stages as in force."""
+    return validate_against(_with_stages(FIELDS, stage_answers()), answer)
 
 
 # --- coercion ------------------------------------------------------------------
@@ -880,7 +916,9 @@ def coerce(answer: Dict[str, Any]) -> Dict[str, Any]:
     correct-looking stage on the wrong ladder, in a site reading that never
     mentions the photograph it came from.
     """
-    out = coerce_with(FIELDS, answer)
+    # The stages as in force, not as imported: a stage added since the module
+    # loaded is a legal answer, and snapping it to the fallback would lose it.
+    out = coerce_with(_with_stages(FIELDS, stage_answers()), answer)
     if not out.get("construction_present"):
         for name in ("footprint_band", "storeys_planned", "structural_system"):
             out[name] = None

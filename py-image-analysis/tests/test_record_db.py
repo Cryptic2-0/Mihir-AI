@@ -31,6 +31,8 @@ from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
 from app.core.image_project import TABLE as IMAGE_PROJECT_TABLE
 from app.core.stage_draft import CREATE_TABLE_SQL as STAGE_DRAFT_DDL
 from app.core.stage_draft import TABLE as STAGE_DRAFT_TABLE
+from app.core.stage_ladder import CREATE_TABLE_SQL as STAGE_REGISTRY_DDL
+from app.core.stage_ladder import TABLE as STAGE_REGISTRY_TABLE
 from app.core.stage_prompt import CREATE_TABLE_SQL as STAGE_PROMPT_DDL
 from app.core.stage_prompt import TABLE as STAGE_PROMPT_TABLE
 from app.core.intake_challenge import CREATE_TABLE_SQL as CHALLENGE_DDL
@@ -146,6 +148,10 @@ def migration_sql():
         # published version that a fresh admin install cannot store.
         (STAGE_PROMPT_TABLE, STAGE_PROMPT_DDL),
         (STAGE_DRAFT_TABLE, STAGE_DRAFT_DDL),
+        # The stage registry. Every published ladder cites its ids, so a column
+        # one copy has and the other lacks is a stage edit a fresh install
+        # cannot store.
+        (STAGE_REGISTRY_TABLE, STAGE_REGISTRY_DDL),
         # Which CRM site each photograph is of. Three indexes, and the
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
@@ -153,7 +159,8 @@ def migration_sql():
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
-         PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE],
+         PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
+         IMAGE_PROJECT_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)

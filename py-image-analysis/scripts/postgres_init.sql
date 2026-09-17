@@ -660,13 +660,14 @@ CREATE INDEX IF NOT EXISTS image_intake_challenges_idx_challenged ON image_intak
 -- excavation_foundation or plinth. This table lets that prose be rewritten
 -- without a deploy, one row per version.
 --
--- The rung NAMES are not editable and are not here. They come from
--- stage_model.LADDER, are asserted equal to image_fields.CONSTRUCTION_STAGES by
--- tests/test_stage_model.py, and are what the response schema and the
--- image_scenes column hold. Only the meaning is editable; the vocabulary is not.
+-- `ladder` is WHICH stages are live under this version, in order, under which
+-- names -- a JSON object of {stage_id, name} lists, see app/core/stage_ladder.py.
+-- NULL means the seed ladder in the code, which is every version published before
+-- stages became editable. The names and the definitions live on one row because
+-- they must move together: a rollback restores both.
 --
--- No column ever changes because of a row in here. This is a note, not a field,
--- so image_scenes keeps exactly the shape image_fields.FIELDS gives it.
+-- No column ever changes because of a row in here. The stage is one text column
+-- on image_scenes whatever its vocabulary, so a stage edit needs no migration.
 --
 -- Version 0 is the code: an empty table means the service runs on the wording it
 -- shipped with, and active = 0 on every row gets back there. Versions exist
@@ -686,9 +687,45 @@ CREATE TABLE IF NOT EXISTS stage_prompt_versions (
   summary     VARCHAR(500)  NOT NULL DEFAULT '',
   active      SMALLINT      NULL,
   created_at  TIMESTAMP     NULL,
+  ladder      TEXT          NULL,
   PRIMARY KEY (version)
 );
 CREATE INDEX IF NOT EXISTS stage_prompt_versions_idx_active ON stage_prompt_versions (active);
+ALTER TABLE stage_prompt_versions ADD COLUMN IF NOT EXISTS ladder TEXT NULL;
+
+-- --------------------------------------------------------------------------
+-- construction_stages -- every construction stage there has ever been
+--
+-- The registry behind stage_prompt_versions.ladder. One row per stage, never
+-- deleted: a deleted stage is a version whose ladder leaves it out, and every
+-- finding that cites it still resolves here. `aliases` is a JSON array of every
+-- name the stage has had, which is how a reading stored under an old name keeps
+-- pointing at its stage after a rename -- and why no name is ever given to a
+-- second stage (the service offers the next free `_v1`, `_v2` instead).
+--
+-- `role` is what the code hooks on (roof_slab, fallback, ...) so renaming a stage
+-- never switches a behaviour off. `phase_by_system`, `tmt_group` and
+-- `completion_pct` are what the forecasts read; NULL on a new stage means "the
+-- same as the rung below it".
+--
+-- Rows 1-13 are the seed and are written by the first stage edit; until then the
+-- service reads them from the code. Written by app/core/stage_ladder.py, whose
+-- CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS construction_stages (
+  stage_id         INTEGER       NOT NULL,
+  name             VARCHAR(64)   NOT NULL,
+  aliases          TEXT          NOT NULL DEFAULT '',
+  role             VARCHAR(32)   NULL,
+  tmt_group        VARCHAR(32)   NULL,
+  phase_by_system  TEXT          NULL,
+  completion_pct   REAL          NULL,
+  created_by       VARCHAR(64)   NOT NULL DEFAULT '',
+  created_at       TIMESTAMP     NULL,
+  PRIMARY KEY (stage_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS construction_stages_idx_name ON construction_stages (name);
 CREATE INDEX IF NOT EXISTS image_intake_challenges_idx_released ON image_intake_challenges (released);
 
 -- --------------------------------------------------------------------------

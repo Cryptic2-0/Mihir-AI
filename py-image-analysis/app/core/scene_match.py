@@ -34,6 +34,20 @@ LABEL_FIELDS = ("scene", "construction_state", "activity_level")
 # helmet-then-gloves where another listed gloves-then-helmet is agreement.
 LIST_FIELDS = ("equipment", "materials", "ppe_observed")
 
+# The two fields that hold a construction stage. Stages can be renamed, and a
+# photograph read before the rename stores the old word, so equality is taken on
+# what each word is called NOW -- otherwise one stage under two names reads as a
+# disagreement between two photographs of the same site.
+_STAGE_FIELDS = ("construction_stage", "construction_state")
+
+
+def _stage_word(name: str, value: Any) -> Any:
+    if name not in _STAGE_FIELDS or not value:
+        return value
+    from app.core.stage_ladder import live_name
+
+    return live_name(str(value).strip().lower())
+
 
 @dataclass
 class SceneComparison:
@@ -96,7 +110,7 @@ def compare_fields(query: Dict[str, Any], candidate: Optional[Dict[str, Any]]) -
 
     scored: List[float] = []
     for name in LABEL_FIELDS:
-        left, right = query.get(name), candidate.get(name)
+        left, right = _stage_word(name, query.get(name)), _stage_word(name, candidate.get(name))
         if not left or not right:
             continue
         same = str(left).strip().lower() == str(right).strip().lower()
@@ -165,7 +179,9 @@ def questionnaire_agreement(
         name = spec["name"]
         if name in _UNCOMPARED or name not in left or name not in right:
             continue
-        agreed = _field_agreement(spec["kind"], left.get(name), right.get(name))
+        agreed = _field_agreement(
+            spec["kind"], _stage_word(name, left.get(name)), _stage_word(name, right.get(name))
+        )
         if agreed is None:
             continue
         scored.append(agreed)

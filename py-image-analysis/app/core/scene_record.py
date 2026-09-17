@@ -535,8 +535,12 @@ class SceneRecordStore:
             clauses.append("LOWER(scene) = %s")
             params.append(str(scene).strip().lower())
         if construction_state:
-            clauses.append("LOWER(construction_state) = %s")
-            params.append(str(construction_state).strip().lower())
+            # Every name the stage has had, so a rename does not hide its history.
+            from app.core.stage_ladder import stage_filter
+
+            clause, names = stage_filter("construction_state", construction_state)
+            clauses.append(clause)
+            params.extend(names)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 

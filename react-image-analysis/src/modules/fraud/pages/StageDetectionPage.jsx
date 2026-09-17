@@ -15,6 +15,7 @@ import { DealerName, ProjectName, SubjectLabel } from "../components/Subject.jsx
 import {
   Badge,
   DealerSearch,
+  Dropdown,
   GhostButton,
   Modal,
   MultiSelect,
@@ -24,12 +25,21 @@ import {
   Section,
   Segmented,
   Spinner,
-  Stat,
-  StatRow,
+  SummaryLine,
 } from "../components/ui.jsx";
 import FloorReadingView, { FloorReadingHeading } from "../components/FloorReadingView.jsx";
 import { getFloorReadings, getStageLadder, runStageDetection } from "../api.js";
-import { EMPTY, count, humanize, shortDate } from "../lib/format.js";
+import { EMPTY, count, shortDate } from "../lib/format.js";
+// Stage words, tones and "is this the finished rung" come from the ladder in force
+// rather than literal names: stages can be renamed, added and deleted on the server.
+import {
+  isStartStage,
+  isTerminalStage,
+  liveStage,
+  rememberLadder,
+  stageTone,
+  stageWord,
+} from "../lib/stages.js";
 
 const PAGE = 25;
 
@@ -46,29 +56,7 @@ const VIEWS = [
 // which is honest: nothing is known about what the rungs are.
 const NO_LADDER = { stages: [], set: new Set() };
 
-function stageWord(stage) {
-  if (!stage) return "No stage";
-  return humanize(stage);
-}
 
-/**
- * The weight a rung is drawn at, using tones `BADGE_TONES` actually defines.
- *
- * `subtle` and `warn` are not keys in it -- both fell through to NEUTRAL, so the
- * grid's "Exceeds estimate" badge was rendering as an ordinary grey pill.
- *
- * And `flagged` is not for a rung. `ui.jsx` reserves that solid fill for "the
- * single fact the whole section exists to surface"; a site being at
- * `structural_frame` is the ordinary case -- it was on eight of thirteen rows,
- * so the whole table shouted and nothing stood out. The solid fill belongs to
- * the one finding this screen has, which is a site past its estimate.
- */
-function stageTone(stage) {
-  if (!stage) return "none";
-  if (stage === "complete") return "clear";
-  if (stage === "renovation" || stage === "indeterminate") return "none";
-  return "near";
-}
 
 function floorName(index) {
   if (index === null || index === undefined) return "Whole building";
@@ -226,7 +214,8 @@ function ReadingModal({ reading, onClose, onPrev, onNext, loading, ladderSet, ba
   // from not knowing.
   const finished = floors.length ? floors.filter((one) => one.work_complete).length : null;
   const retired =
-    Boolean(reading.headline_stage) && ladderSet && !ladderSet.has(reading.headline_stage);
+    Boolean(reading.headline_stage) && ladderSet
+    && !ladderSet.has(liveStage(reading.headline_stage));
   const plural = (n) => (n === 1 ? "floor" : "floors");
 
   return (
@@ -334,6 +323,7 @@ export default function StageDetectionPage({
     const controller = new AbortController();
     getStageLadder(baseUrl, controller.signal)
       .then((body) => {
+        rememberLadder(body);
         const rungs = (body.stages || []).map((one) => one.stage);
         setLadder({
           // Off-ladder answers are filterable too -- `renovation` is a real
@@ -380,13 +370,6 @@ export default function StageDetectionPage({
             readings: body.items || [],
             total: body.total || 0,
             saving: body.saving !== false,
-            // What the route's reconciliation found: how many photographs pass
-            // the verdict gate, and how many of those still have no reading.
-            // Every one of them is supposed to be on this screen, so a gap has
-            // to be visible rather than absent -- see the notice below.
-            passedGate: body.passed_gate ?? null,
-            unread: body.unread ?? null,
-            unreadNote: body.unread_note || "",
             loadedOffset: offset,
           });
           // Only on success. Set in a `finally` it was also set when the read
@@ -429,7 +412,7 @@ export default function StageDetectionPage({
     }
   }
 
-  const { readings, total, saving, loadedOffset, passedGate, unread, unreadNote } = data;
+  const { readings, total, saving, loadedOffset } = data;
   // `tmt_balance` as a sortable number beside the nested object the cell draws
   // from: DataTable sorts on the row value, and sorting on `[object Object]`
   // puts every row in insertion order while looking like it worked.
@@ -492,18 +475,20 @@ export default function StageDetectionPage({
     const on = (test) => readings.filter(test).length;
     return {
       total,
-      inProgress: on((r) => r.headline_stage && r.headline_stage !== "complete"
-        && r.headline_stage !== "not_started"),
-      completed: on((r) => r.headline_stage === "complete"),
+      inProgress: on((r) => r.headline_stage && !isTerminalStage(r.headline_stage)
+        && !isStartStage(r.headline_stage)),
+      completed: on((r) => isTerminalStage(r.headline_stage)),
       beyond: on((r) => r.beyond_estimate),
       hoApproved: on((r) => r.passed_gate === "ho_approved"),
       // Readings whose rung is not on the current ladder at all. Written before
       // `walls_masonry` became `structural_frame` and never rewritten, so they
       // sort nowhere and match no filter. Named here rather than hidden: it is a
       // fact about the data and `scripts/rename_construction_stages.py` is the fix.
-      retired: on((r) => r.headline_stage && !ladder.set.has(r.headline_stage)),
+      retired: on((r) => r.headline_stage && !ladder.set.has(liveStage(r.headline_stage))),
     };
-  }, [readings, total]);
+    // `ladder` belongs here: without it the tile kept counting against the empty
+    // ladder the screen starts with, and called every row retired.
+  }, [readings, total, ladder]);
 
   const filtered = Boolean(dealerId.trim()) || stages.length > 0;
 
@@ -524,7 +509,7 @@ export default function StageDetectionPage({
       stage: (r) => (
         <span className="inline-flex items-center gap-1.5">
           <Badge word={stageTone(r.headline_stage)}>{stageWord(r.headline_stage)}</Badge>
-          {r.headline_stage && !ladder.set.has(r.headline_stage) && (
+          {r.headline_stage && !ladder.set.has(liveStage(r.headline_stage)) && (
             <span className="text-[11px] text-destructive" title="Not on the current ladder">
               retired rung
             </span>
@@ -539,7 +524,7 @@ export default function StageDetectionPage({
       },
       status: (r) => {
         if (r.beyond_estimate) return <Badge word="flagged">Exceeds estimate</Badge>;
-        if (r.headline_stage === "complete") return <Badge word="clear">Complete</Badge>;
+        if (isTerminalStage(r.headline_stage)) return <Badge word="clear">Complete</Badge>;
         return <Badge word="near">In progress</Badge>;
       },
       tmt: (r) => {
@@ -571,7 +556,9 @@ export default function StageDetectionPage({
         </Badge>
       ),
     }),
-    [],
+    // `ladder`, not `[]`: the stage column's "retired rung" check reads it, and
+    // with no deps it stayed the empty starting ladder, flagging every row.
+    [ladder],
   );
 
   // Before the first answer: the card, not the screen. Every tile here starts at
@@ -597,63 +584,30 @@ export default function StageDetectionPage({
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Counters over the page, which is what the route can answer for. `total`
-          is the only one narrowed server-side; the rest describe these rows. */}
-      <StatRow min="130px" size="sm">
-        <Stat label="Readings" value={count(stats.total)} note="verdict-passed photos" />
-        <Stat label="In progress" value={count(stats.inProgress)} note="work outstanding" />
-        <Stat label="Complete" value={count(stats.completed)} note="every floor finished" />
-        <Stat
-          label="Exceeds estimate"
-          value={count(stats.beyond)}
-          note="observed over CRM"
-          tone={stats.beyond > 0 ? "danger" : "default"}
-        />
-        <Stat label="HO approved" value={count(stats.hoApproved)} note="cleared by head office" tone="muted" />
-      </StatRow>
-
-      {/* **Every photograph that passes the verdict gate belongs on this screen,
-          and this is where the screen admits when one does not.** The route
-          reconciles on each load -- an upload nothing flagged, and one flagged and
-          then ticked by a reviewer, both pass and both get a reading made -- so a
-          remaining gap is never "not run yet". It is a photograph that passes and
-          yields nothing: no stored questionnaire, no stage in it, or not a
-          construction photograph. Saying so is the point; a count that quietly
-          does not add up is worse than a smaller count that explains itself. */}
-      {unread > 0 && (
-        <Notice tone="warn">
-          {count(unread)} of {count(passedGate)} photograph(s) past the verdict gate have
-          no stage reading. {unreadNote}
-        </Notice>
-      )}
-
-      {/* One button per rung, with how many of these rows are on it. Pressing the
-          one already on turns it off — a control you can enter and not leave is a
-          trap. Off the page rather than a server mix, so it says "on this page". */}
-      {ladder.stages.length > 0 && (
-      <Section bodyLayout="flex flex-wrap gap-2">
-        {ladder.stages.map((one) => {
-          const n = readings.filter((r) => r.headline_stage === one).length;
-          return (
-            <GhostButton
-              key={one}
-              size="sm"
-              active={stages.length === 1 && stages[0] === one}
-              onClick={() =>
-                narrow({ stages: stages.length === 1 && stages[0] === one ? [] : [one] })
-              }
-            >
-              {stageWord(one)}
-              {n > 0 ? ` · ${count(n)}` : ""}
-            </GhostButton>
-          );
-        })}
-      </Section>
-      )}
-
       <Section
         title="Stage readings"
-        aside={<span className="text-xs text-muted-foreground">{count(total)} row(s)</span>}
+        aside={
+          // Counters over the page, which is what the route can answer for.
+          // `total` is the only one narrowed server-side; the rest describe
+          // these rows. Tinted when a site exceeds its estimate, so the one
+          // count that is a finding is not hidden behind a closed button.
+          <Dropdown
+            label="Summary"
+            tone={stats.beyond > 0 ? "danger" : "default"}
+            panelClass="w-64"
+          >
+            <SummaryLine label="Readings" value={count(stats.total)} note="verdict-passed photos" />
+            <SummaryLine label="In progress" value={count(stats.inProgress)} note="work outstanding" />
+            <SummaryLine label="Complete" value={count(stats.completed)} note="every floor finished" />
+            <SummaryLine
+              label="Exceeds estimate"
+              value={count(stats.beyond)}
+              note="observed over CRM"
+              danger={stats.beyond > 0}
+            />
+            <SummaryLine label="HO approved" value={count(stats.hoApproved)} note="cleared by head office" />
+          </Dropdown>
+        }
         bodyless
       >
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">

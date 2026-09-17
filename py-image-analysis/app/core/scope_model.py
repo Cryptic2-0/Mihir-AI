@@ -374,8 +374,12 @@ def slot_for_rung(
     if not rung:
         return None
     system = str(structural_system or "").strip().lower()
-    table = SLOT_RUNGS.get(system) or SLOT_RUNGS["indeterminate"]
-    return table.get(rung)
+    # Off the stage rows rather than `SLOT_RUNGS`, which is now only their seed: a
+    # stage added at runtime carries its own phase, or inherits the phase of the
+    # rung below it -- see `stage_ladder.Ladder.phase`.
+    from app.core.stage_ladder import current
+
+    return current().phase(system if system in SLOT_RUNGS else "indeterminate", rung)
 
 
 def works_for(slot: Optional[str], structural_system: Optional[str] = None) -> str:

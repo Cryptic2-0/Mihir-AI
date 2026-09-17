@@ -58,17 +58,31 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.geo import haversine_m
 from app.core.stage_model import (
-    LADDER,
-    STAGE_COUNT,
     completion_model,
     is_ladder_stage,
+    ladder,
     later_stage,
+    stage_count,
     stage_index,
     stage_label,
 )
 from app.core.visit_db import VisitDetail, median_fix
 
 logger = logging.getLogger(__name__)
+
+
+def _renovation_name() -> Optional[str]:
+    """The live stage for work on a building that already stands, found by its role."""
+    from app.core.stage_ladder import ROLE_RENOVATION, current
+
+    return current().role_name(ROLE_RENOVATION)
+
+
+def _fallback_name() -> Optional[str]:
+    """The live "cannot tell" stage, found by its role."""
+    from app.core.stage_ladder import ROLE_FALLBACK, current
+
+    return current().role_name(ROLE_FALLBACK)
 
 __all__ = [
     "CONFIDENCE_WEIGHT",
@@ -471,7 +485,7 @@ def _observe(
     if present is False:
         observation.dropped = "no_construction"
         return observation
-    if stage == "renovation":
+    if stage and stage == _renovation_name():
         observation.dropped = "renovation"
         return observation
     if not is_ladder_stage(stage):
@@ -495,7 +509,9 @@ class StageReading:
     label: str = ""
     confidence: float = 0.0
     stage_index: Optional[int] = None
-    stage_count: int = STAGE_COUNT
+    # A factory and not `STAGE_COUNT`: that constant is the seed, and a default
+    # captured at import would keep saying seven after a stage was added.
+    stage_count: int = field(default_factory=stage_count)
     completion_pct: Optional[float] = None
     completion_basis: str = "unconfigured"
     images_read: int = 0
@@ -587,7 +603,8 @@ def consolidate(
     # whichever key the dict happened to yield first.
     winner: Optional[str] = None
     best = 0.0
-    for stage in LADDER:
+    rungs = ladder()
+    for stage in rungs:
         weight = votes.get(stage, 0.0)
         if weight <= 0.0:
             continue
@@ -603,7 +620,7 @@ def consolidate(
     reading.confidence = (best / total) if total > 0 else 0.0
     reading.completion_pct = model.percent(winner)
     reading.votes = {
-        stage: votes[stage] for stage in LADDER if votes.get(stage, 0.0) > 0.0
+        stage: votes[stage] for stage in rungs if votes.get(stage, 0.0) > 0.0
     }
     reading.message = _reading_message(reading)
     return reading
@@ -1471,7 +1488,10 @@ def stage_summary(
 
     model = completion_model()
     images = construction = on_ladder = indeterminate = renovation = 0
-    per_stage: Dict[str, int] = {stage: 0 for stage in LADDER}
+    rungs = ladder()
+    renovation_name = _renovation_name()
+    fallback_name = _fallback_name()
+    per_stage: Dict[str, int] = {stage: 0 for stage in rungs}
     months: Dict[str, Dict[str, Any]] = {}
 
     for row in rows:
@@ -1485,9 +1505,9 @@ def stage_summary(
         images += count
         if present:
             construction += count
-        if stage == "renovation":
+        if stage and stage == renovation_name:
             renovation += count
-        elif stage == "indeterminate":
+        elif stage and stage == fallback_name:
             indeterminate += count
         elif is_ladder_stage(stage):
             on_ladder += count
@@ -1521,7 +1541,7 @@ def stage_summary(
                 "share": round(per_stage[stage] / on_ladder, 6) if on_ladder else 0.0,
                 "completion_pct": model.percent(stage),
             }
-            for position, stage in enumerate(LADDER)
+            for position, stage in enumerate(rungs)
         ],
         "by_month": [months[month] for month in sorted(months)],
         "completion_basis": model.basis,

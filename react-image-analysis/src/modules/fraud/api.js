@@ -65,13 +65,18 @@ async function send(url, init) {
 
   if (!response.ok) {
     const detail = data?.detail;
-    throw new Error(
+    const error = new Error(
       typeof detail === "string"
         ? detail
         : detail
           ? JSON.stringify(detail) // 422s arrive as an array of field errors
           : `Request failed (${response.status})`
     );
+    // The status and the whole body ride along, for the few answers that carry
+    // more than a sentence -- a 409 on a stage name brings the free name with it.
+    error.status = response.status;
+    error.body = data;
+    throw error;
   }
   return data;
 }
@@ -1069,6 +1074,53 @@ export function activateStageRules(base, version) {
   return send(v1(base, `/rules/stages/${encodeURIComponent(version)}/activate`), {
     method: "POST",
   });
+}
+
+// --- The stages themselves ----------------------------------------------------
+//
+// Each of these publishes a new version carrying the changed stage list and the
+// matching definitions, so history and rollback cover them like any publish.
+// A name any stage has ever had answers 409, and the error carries `proposed`,
+// the next free `_v1`, `_v2`.
+
+function json(method, body) {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+/** Add a stage with its definition. `position` 0 is first; omit for last. */
+export function addStage(base, { name, definition, position, kind = "ladder", author = "admin" }) {
+  return send(
+    v1(base, "/rules/stages/ladder"),
+    json("POST", { name, definition, position: position ?? null, kind, author }),
+  );
+}
+
+/** Rename a live stage. Findings under the old name keep pointing at it. */
+export function renameStage(base, stageId, name, author = "admin") {
+  return send(
+    v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}`),
+    json("PATCH", { name, author }),
+  );
+}
+
+/** Take a stage off the ladder. Nothing is erased; its findings stay. */
+export function deleteStage(base, stageId, author = "admin") {
+  return send(
+    v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}${query({ author })}`),
+    { method: "DELETE" },
+  );
+}
+
+/** Move a rung to another position, 0 first. */
+export function moveStage(base, stageId, position, author = "admin") {
+  return send(
+    v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}/move`),
+    json("POST", { position, author }),
+  );
 }
 
 // --- Corpus -------------------------------------------------------------------

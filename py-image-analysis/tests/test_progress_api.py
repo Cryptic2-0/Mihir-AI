@@ -114,8 +114,12 @@ def test_stages_lists_the_ladder_and_admits_the_model_is_unconfigured(client):
     assert body["off_ladder"] == ["renovation", "indeterminate"]
     # ...and the retired rungs are served apart, for filtering HISTORY. They are
     # deliberately not aliased forward to `slab_cast`: the rename cannot recover
-    # the roof/floor distinction, because `roof_slab` never held it.
-    assert body["legacy_stages"] == ["roof_slab"]
+    # the roof/floor distinction, because `roof_slab` never held it. All four old
+    # spellings are listed since stages became rows -- each is a registry entry of
+    # its own, so a finding stored under any of them still resolves to a stage.
+    assert body["legacy_stages"] == [
+        "roof_slab", "walls_masonry", "roofing_slab", "plastering_finishing",
+    ]
     assert not set(body["legacy_stages"]) & set(body["off_ladder"])
     assert "roof_slab" not in [row["stage"] for row in body["stages"]]
     assert body["completion_configured"] is False

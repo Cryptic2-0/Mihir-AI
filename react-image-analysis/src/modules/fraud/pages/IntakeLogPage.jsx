@@ -36,6 +36,7 @@ import {
   Btn,
   Chip,
   DealerSearch,
+  Dropdown,
   Field,
   GhostButton,
   ImageFrame,
@@ -47,8 +48,7 @@ import {
   Section,
   Segmented,
   Spinner,
-  Stat,
-  StatRow,
+  SummaryLine,
   areaClass,
   fieldClass,
 } from "../components/ui.jsx";
@@ -716,22 +716,6 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <StatRow min="130px" size="sm">
-        <Stat
-          label="Turned away"
-          value={count(refused)}
-          note="never entered the corpus"
-          tone={refused > 0 ? "danger" : "default"}
-        />
-        <Stat label="Let through" value={count(accepted)} note="no rule fired" />
-        <Stat label="Check failed" value={count(errored)} note="neither" tone="muted" />
-        <Stat
-          label="Refused"
-          value={checked ? `${Math.round((refused / checked) * 100)}%` : EMPTY}
-          note="of everything checked"
-        />
-      </StatRow>
-
       {/* One button per refusal rule, with how often it fired. No heading: the
           words on the buttons say what they are, and the row sits directly under
           the counters it breaks down. */}
@@ -758,7 +742,23 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
 
       <Section
         title="Every check"
-        aside={<span className="text-xs text-muted-foreground">{count(total)} row(s)</span>}
+        aside={
+          <Dropdown label="Summary" tone={refused > 0 ? "danger" : "default"} panelClass="w-64">
+            <SummaryLine
+              label="Turned away"
+              value={count(refused)}
+              note="never entered the corpus"
+              danger={refused > 0}
+            />
+            <SummaryLine label="Let through" value={count(accepted)} note="no rule fired" />
+            <SummaryLine label="Check failed" value={count(errored)} note="neither" />
+            <SummaryLine
+              label="Refused"
+              value={checked ? `${Math.round((refused / checked) * 100)}%` : EMPTY}
+              note="of everything checked"
+            />
+          </Dropdown>
+        }
         bodyless
       >
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">

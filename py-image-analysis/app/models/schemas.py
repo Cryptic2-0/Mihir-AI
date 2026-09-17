@@ -1260,6 +1260,8 @@ class StageMasterRow(BaseModel):
     label: str
     index: int
     completion_pct: Optional[float] = None
+    stage_id: Optional[int] = None
+    role: Optional[str] = None
 
 
 class StageMasterResponse(BaseModel):
@@ -1293,6 +1295,13 @@ class StageMasterResponse(BaseModel):
                     "and are NOT aliased forward, because a rename cannot recover a "
                     "distinction the old value never held. Offer these when filtering "
                     "HISTORY; never as a live choice.",
+    )
+    renamed: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Old name -> current name, for every live stage renamed since stages became "
+                    "editable. A finding stored under the old word is the same stage, and a "
+                    "screen should show it under the current one rather than as retired. "
+                    "Unlike `legacy_stages`, these ARE the same question under a new name.",
     )
     completion_configured: bool = False
     completion_basis: str = "unconfigured"
@@ -3199,8 +3208,8 @@ class StageRulesResponse(BaseModel):
     stages: List[str] = Field(
         default_factory=list,
         description="Every value the questionnaire may answer, in order: the ladder then the "
-                    "off-ladder answers. **Fixed** -- no publish can change them. Only what "
-                    "they MEAN is editable.",
+                    "off-ladder answers. Changed only by the stage edits, which rewrite the "
+                    "definitions in the same publish.",
     )
     ladder: List[str] = Field(
         default_factory=list,
@@ -3243,7 +3252,48 @@ class StageRulesResponse(BaseModel):
         description="False when no record database is configured, so no version can be kept "
                     "and every read uses the wording in the code.",
     )
+    stage_rows: List["StageRow"] = Field(
+        default_factory=list,
+        description="Every stage there has ever been: the ladder in order, then the off-ladder "
+                    "answers, then the deleted and retired ones. The ids are what an edit "
+                    "addresses.",
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Things an edit did that are legal and worth a second look -- two live "
+                    "stages with near-identical names, a role left with no live stage.",
+    )
     message: str = ""
+
+
+class StageRow(BaseModel):
+    """One construction stage, live or not."""
+
+    stage_id: int = Field(description="Stable for good. Never reused, never renumbered.")
+    name: str = Field(description="The word the model answers with, under the ladder in force.")
+    label: str = Field(description="The name for a person to read.")
+    kind: Optional[str] = Field(
+        default=None,
+        description="`ladder` for a position in the sequence of works, `off_ladder` for a real "
+                    "answer with no position, null for a deleted or retired stage.",
+    )
+    position: Optional[int] = Field(default=None, description="0 is the first rung; null off it.")
+    role: Optional[str] = Field(
+        default=None,
+        description="What the code hooks on: `start`, `terminal`, `roof_slab`, `renovation`, "
+                    "`fallback`. Set by the seed and not editable.",
+    )
+    deleted: bool = Field(
+        default=False,
+        description="True when the stage is in no live list. Its findings still cite it.",
+    )
+    aliases: List[str] = Field(
+        default_factory=list,
+        description="Names this stage used to have. Old findings holding them resolve here.",
+    )
+
+
+StageRulesResponse.model_rebuild()
 
 
 class StageRulesDraftResponse(BaseModel):

@@ -433,6 +433,111 @@ export function MultiSelect({
 }
 
 /**
+ * A button that opens a panel of anything under it — the template for tucking
+ * context away behind one control. `MultiSelect` is the same button for a list
+ * of choices; this one takes any children.
+ *
+ * The panel hangs from the button's right edge by default (`align="right"`),
+ * because the place this is built for is a card header's top-right corner, where
+ * a left-hung panel would run off the card. Closes on a click elsewhere and on
+ * Escape, for the reason `MultiSelect` gives.
+ *
+ * @param tone  `danger` tints the closed button, so a count that is a finding is
+ *   not hidden by the panel being shut.
+ */
+export function Dropdown({
+  label,
+  children,
+  align = "right",
+  tone = "default",
+  panelClass = "min-w-56",
+  className = "",
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (event) => {
+      if (boxRef.current && !boxRef.current.contains(event.target)) setOpen(false);
+    };
+    const key = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
+  const tint =
+    tone === "danger"
+      ? "bg-card text-destructive border-destructive/40 hover:bg-destructive/5"
+      : open
+        ? "bg-primary/10 text-primary border-primary/40"
+        : "bg-card text-foreground border-border hover:bg-muted";
+
+  return (
+    <div ref={boxRef} className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((was) => !was)}
+        aria-expanded={open}
+        aria-haspopup="true"
+        className={`${BTN_BASE} ${BTN_SIZES.sm} ${tint}`}
+      >
+        <span className="truncate">{label}</span>
+        <svg viewBox="0 0 24 24" className={`w-3 h-3 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+             fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          className={`absolute z-30 mt-1 ${align === "left" ? "left-0" : "right-0"} ${panelClass}
+            max-h-96 overflow-y-auto scroll-thin bg-card border border-border rounded-md shadow-lg
+            p-1 divide-y divide-divider`}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One counter inside a `Dropdown` panel: a label with its note, the number
+ * right-aligned. The shared row for a `Summary` dropdown replacing what used to
+ * be a `StatRow` of tiles — the count still reads first, it is just one click
+ * away instead of always on screen.
+ *
+ * `value` is drawn as given, not run through `count()` — some of these are a
+ * percentage, not a count, and this component does not know which.
+ */
+export function SummaryLine({ label, value, note, danger }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 px-2.5 py-2">
+      <span className="flex flex-col min-w-0">
+        <span className={`text-xs font-medium ${danger ? "text-destructive" : "text-foreground"}`}>
+          {label}
+        </span>
+        {note && <span className="text-[11px] text-muted-foreground">{note}</span>}
+      </span>
+      <span
+        className={`font-mono tabular-nums text-base font-bold shrink-0 ${
+          danger ? "text-destructive" : "text-foreground"
+        }`}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
+/**
  * The dealer box: a search field that offers the recent ones when you click it.
  *
  * The box takes a number OR a name and the server decides which — so it cannot

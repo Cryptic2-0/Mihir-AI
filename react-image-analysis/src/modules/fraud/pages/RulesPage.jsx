@@ -8,12 +8,11 @@
  *
  * The loop is: write what should change, generate, read what changed, publish.
  *
- * **Only the meaning is editable.** The rung NAMES come from the ladder and are
- * what the response schema and the database column hold; the server refuses a
- * body that drops a known rung or invents a new one. So the diff below is always
- * rung-by-rung — there is no case where a rung appears or disappears, which is
- * exactly why a per-rung comparison is the readable one and a character diff
- * would be noise.
+ * **The wording and the stages are edited separately.** "Change it" edits what
+ * the stages MEAN; the server refuses a body that drops a live stage or invents
+ * one, so that diff is always rung-by-rung. "Edit stages" changes WHICH stages
+ * there are -- add, rename, move, delete -- and each of those publishes a version
+ * whose definition lines are rewritten to match, server-side.
  *
  * **Publishing is live on the next photograph and is not measured.** That is a
  * deliberate trade and worth knowing: prompt wording in this service has broken
@@ -25,21 +24,29 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Chip,
+  Field,
   GhostButton,
   Modal,
   Notice,
   PageState,
   PrimaryButton,
   Section,
+  Segmented,
+  Select,
   Spinner,
   areaClass,
+  fieldClass,
 } from "../components/ui.jsx";
 import {
   activateStageRules,
+  addStage,
+  deleteStage,
   deleteStageDraft,
   draftStageRules,
   getStageRules,
+  moveStage,
   publishStageRules,
+  renameStage,
   saveStageDraft,
 } from "../api.js";
 import { count, shortDate, usd } from "../lib/format.js";
@@ -297,6 +304,307 @@ function RungList({ body, stages, ladder, offLadder }) {
 }
 
 /**
+ * The stages themselves, editable: rename, move, delete, add.
+ *
+ * Every press here publishes a new version -- the stage list and the matching
+ * definition lines change together, server-side, so the list and the wording
+ * can never disagree and the version history can roll either back. That is also
+ * why nothing is batched: one press, one version, one line in the history saying
+ * what changed.
+ *
+ * **A name is never given to a second stage.** The server answers 409 with the
+ * next free `_v1`, `_v2`, and this offers it rather than making anyone guess --
+ * old findings still carry the taken name, and reusing it would point them at the
+ * wrong stage.
+ *
+ * **Delete takes nothing away from history.** The stage leaves the list the model
+ * is offered; its row, and every finding that cites it, stays. Deleted and retired
+ * stages are listed at the bottom for that reason.
+ */
+function StageEditor({ baseUrl, data, onAnswer, onError }) {
+  const rows = data?.stage_rows || [];
+  const rungs = rows.filter((row) => row.kind === "ladder")
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+  const off = rows.filter((row) => row.kind === "off_ladder");
+  const gone = rows.filter((row) => row.deleted);
+  const definitions = useMemo(
+    () => parse(data?.live_body, data?.stages || []).rungs,
+    [data],
+  );
+
+  const [busy, setBusy] = useState("");
+  const [renaming, setRenaming] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+  const [conflict, setConflict] = useState(null);
+  const [draft, setDraft] = useState({ name: "", definition: "", position: "", kind: "ladder" });
+
+  async function run(key, call, retry) {
+    setBusy(key);
+    setConflict(null);
+    onError("");
+    try {
+      onAnswer(await call());
+      return true;
+    } catch (exc) {
+      if (exc.status === 409 && exc.body?.proposed) {
+        setConflict({ message: exc.message, proposed: exc.body.proposed, retry });
+      } else {
+        onError(exc.message);
+      }
+      return false;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function rename(row, name) {
+    const retry = (proposed) => rename(row, proposed);
+    if (await run(`rename-${row.stage_id}`, () => renameStage(baseUrl, row.stage_id, name), retry)) {
+      setRenaming(null);
+    }
+  }
+
+  async function add(name) {
+    const position = draft.kind === "ladder" && draft.position !== "" ? Number(draft.position) : null;
+    const retry = (proposed) => add(proposed);
+    const done = await run(
+      "add",
+      () => addStage(baseUrl, { name, definition: draft.definition, position, kind: draft.kind }),
+      retry,
+    );
+    if (done) setDraft({ name: "", definition: "", position: "", kind: draft.kind });
+  }
+
+  const positions = [
+    { value: "", label: "At the end" },
+    { value: "0", label: "First" },
+    ...rungs.map((row, index) => ({ value: String(index + 1), label: `After ${row.label}` })),
+  ];
+
+  // Render functions, not components: a component defined in here is a new type
+  // on every render, which remounts the rename box and drops its focus per key.
+  function actions(row, index, total, movable) {
+    const key = row.stage_id;
+    if (deleting === key) {
+      return (
+        <span className="flex items-center gap-1.5 whitespace-nowrap">
+          <span className="text-[11px] text-muted-foreground">Delete?</span>
+          <GhostButton
+            size="sm"
+            disabled={Boolean(busy)}
+            onClick={async () => {
+              if (await run(`delete-${key}`, () => deleteStage(baseUrl, key))) setDeleting(null);
+            }}
+          >
+            Delete
+          </GhostButton>
+          <GhostButton size="sm" onClick={() => setDeleting(null)}>Keep</GhostButton>
+        </span>
+      );
+    }
+    return (
+      <span className="flex items-center gap-1 whitespace-nowrap">
+        {movable && (
+          <>
+            <GhostButton
+              size="sm"
+              title="Move up"
+              disabled={Boolean(busy) || index === 0}
+              onClick={() => run(`move-${key}`, () => moveStage(baseUrl, key, index - 1))}
+            >
+              ↑
+            </GhostButton>
+            <GhostButton
+              size="sm"
+              title="Move down"
+              disabled={Boolean(busy) || index === total - 1}
+              onClick={() => run(`move-${key}`, () => moveStage(baseUrl, key, index + 1))}
+            >
+              ↓
+            </GhostButton>
+          </>
+        )}
+        <GhostButton
+          size="sm"
+          disabled={Boolean(busy)}
+          onClick={() => setRenaming({ id: key, value: row.name })}
+        >
+          Rename
+        </GhostButton>
+        <GhostButton
+          size="sm"
+          disabled={Boolean(busy) || row.role === "fallback"}
+          title={
+            row.role === "fallback"
+              ? "What an unreadable floor falls back to. It can be renamed, not deleted."
+              : undefined
+          }
+          onClick={() => setDeleting(key)}
+        >
+          Delete
+        </GhostButton>
+      </span>
+    );
+  }
+
+  function renderRow(row, index, total, movable) {
+    const editing = renaming?.id === row.stage_id;
+    return (
+      <div key={row.stage_id} className="flex flex-col sm:flex-row items-stretch gap-2 sm:gap-3">
+        {editing ? (
+          <span className="shrink-0 sm:w-52 flex flex-col gap-1.5">
+            <input
+              className={fieldClass}
+              value={renaming.value}
+              autoFocus
+              onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") rename(row, renaming.value);
+                if (event.key === "Escape") setRenaming(null);
+              }}
+            />
+            <span className="flex gap-1.5">
+              <GhostButton
+                size="sm"
+                disabled={Boolean(busy) || !renaming.value.trim()}
+                onClick={() => rename(row, renaming.value)}
+              >
+                Save
+              </GhostButton>
+              <GhostButton size="sm" onClick={() => setRenaming(null)}>Cancel</GhostButton>
+            </span>
+          </span>
+        ) : (
+          <RungName rung={row.name} step={movable ? index + 1 : null} />
+        )}
+        <span className="flex-1 min-w-0 flex flex-col">
+          <Definition>
+            {definitions[row.name] || (
+              <em className="text-muted-foreground">Not defined in the wording in force.</em>
+            )}
+          </Definition>
+        </span>
+        <span className="shrink-0 flex items-center">
+          {actions(row, index, total, movable)}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {conflict && (
+        <Notice tone="warn">
+          <span className="flex flex-col gap-2">
+            <span>{conflict.message}</span>
+            <span>
+              <GhostButton
+                size="sm"
+                disabled={Boolean(busy)}
+                onClick={() => conflict.retry?.(conflict.proposed)}
+              >
+                Use {conflict.proposed}
+              </GhostButton>
+            </span>
+          </span>
+        </Notice>
+      )}
+
+      <div className="flex flex-col gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          The ladder — earliest first · {count(rungs.length)} rungs
+        </span>
+        {rungs.map((row, index) => renderRow(row, index, rungs.length, true))}
+      </div>
+
+      {off.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Off the ladder — real answers, no position
+          </span>
+          {off.map((row, index) => renderRow(row, index, off.length, false))}
+        </div>
+      )}
+
+      {/* Adding. The definition is required: a stage the model is offered and
+          never told the meaning of is a stage its readings will not use. */}
+      <div className="flex flex-col gap-3 p-4 rounded-lg border border-divider bg-subtle">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Add a stage
+        </span>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <Field label="Name" hint="Saved as lowercase with underscores.">
+            <input
+              className={fieldClass}
+              value={draft.name}
+              placeholder="brickwork"
+              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+            />
+          </Field>
+          <Field label="Kind">
+            <Segmented
+              options={[
+                { value: "ladder", label: "On the ladder" },
+                { value: "off_ladder", label: "Off the ladder" },
+              ]}
+              value={draft.kind}
+              onChange={(kind) => setDraft({ ...draft, kind })}
+            />
+          </Field>
+          {draft.kind === "ladder" && (
+            <Field label="Position">
+              <Select
+                value={draft.position}
+                onChange={(position) => setDraft({ ...draft, position })}
+                options={positions}
+              />
+            </Field>
+          )}
+        </div>
+        <Field label="What it looks like in a photograph">
+          <textarea
+            className={areaClass}
+            rows={2}
+            value={draft.definition}
+            placeholder="brick or block walls rising between standing columns, with no plaster on them yet"
+            onChange={(event) => setDraft({ ...draft, definition: event.target.value })}
+          />
+        </Field>
+        <div className="flex items-center gap-2">
+          <PrimaryButton
+            onClick={() => add(draft.name)}
+            busy={busy === "add"}
+            disabled={Boolean(busy) || !draft.name.trim() || !draft.definition.trim()}
+          >
+            Add stage
+          </PrimaryButton>
+          <span className="text-[11px] text-muted-foreground">
+            Publishes a new version. Photographs already read keep the stages they were read
+            under.
+          </span>
+        </div>
+      </div>
+
+      {gone.length > 0 && (
+        <details>
+          <summary className="text-[11px] text-muted-foreground cursor-pointer">
+            Deleted and retired stages — {count(gone.length)}, kept so older findings still
+            resolve
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {gone.map((row) => (
+              <Chip key={row.stage_id} label={`#${row.stage_id}`}>
+                {row.name}
+              </Chip>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/**
  * One body, opened: read it, or compare it with what is live.
  *
  * The whole point of keeping a wording -- published or still a draft -- is being
@@ -469,6 +777,10 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [said, setSaid] = useState("");
+  // Legal and worth a second look: two live stages with near-identical names, a
+  // role left with no live stage. Replaced by each stage edit's own answer.
+  const [warnings, setWarnings] = useState([]);
+  const [editingStages, setEditingStages] = useState(false);
 
   // What the person is asking for, and what came back.
   const [rules, setRules] = useState("");
@@ -714,6 +1026,10 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
       {error && <Notice tone="bad">{error}</Notice>}
       {said && <Notice tone="ok">{said}</Notice>}
 
+      {warnings.map((warning) => (
+        <Notice key={warning} tone="warn">{warning}</Notice>
+      ))}
+
       {/* What is in force, said plainly before anything editable. */}
       <Section
         title="Published Rules"
@@ -724,20 +1040,40 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
             ) : (
               <Badge word="clear">the wording in the code</Badge>
             )}
+            {data?.saving && (
+              <GhostButton
+                size="sm"
+                active={editingStages}
+                onClick={() => setEditingStages((on) => !on)}
+              >
+                {editingStages ? "Done" : "Edit stages"}
+              </GhostButton>
+            )}
           </span>
         }
       >
         <div className="flex flex-col gap-4">
-
-
-          {/* The opening guidance, which is not a rung and used to be printed as
-              though it were the first one. */}
-          <RungList
-            body={liveBody}
-            stages={stages}
-            ladder={ladder}
-            offLadder={offLadder}
-          />
+          {editingStages ? (
+            <StageEditor
+              baseUrl={baseUrl}
+              data={data}
+              onError={setError}
+              onAnswer={(answer) => {
+                setData(answer);
+                setSaid(answer.message || "");
+                setWarnings(answer.warnings || []);
+              }}
+            />
+          ) : (
+            // The opening guidance, which is not a rung and used to be printed
+            // as though it were the first one.
+            <RungList
+              body={liveBody}
+              stages={stages}
+              ladder={ladder}
+              offLadder={offLadder}
+            />
+          )}
 
           {overridden && data.active?.summary && (
             <span className="text-[11px] text-muted-foreground">{data.active.summary}</span>

@@ -121,8 +121,13 @@ def group_of(stage: Optional[str]) -> Optional[str]:
     None means no figure can be produced from this reading -- not that the
     requirement is zero. `renovation`, `indeterminate` and an unrecognised rung
     all land here, and a screen must say nothing rather than say 100%.
+
+    Read off the stage rows; `_GROUPS` above is their seed. A stage added at
+    runtime with no group of its own takes the group of the rung below it.
     """
-    return _GROUPS.get(str(stage or "").strip().lower())
+    from app.core.stage_ladder import current
+
+    return current().tmt_group(stage)
 
 
 def total_required(area_sqft: float, floors: int) -> float:
@@ -273,27 +278,28 @@ def forecast(
     """
     group = group_of(stage)
     if group is None:
+        from app.core.stage_ladder import ROLE_RENOVATION, current
+
+        ladder = current()
         rung = str(stage or "").strip().lower()
         if not rung:
             why = "The photograph has no stage reading, so there is no milestone to price."
-        elif rung in OFF_LADDER:
+        elif rung in ladder.off_names():
             why = (
                 "Renovation is work on a building that already stands and indeterminate means "
                 "the photographs did not say, so neither carries a structural steel "
                 "requirement."
-                if rung == "renovation"
+                if rung == ladder.role_name(ROLE_RENOVATION)
                 else "The photographs did not say what stage the site is at, so no requirement "
                      "can be worked out."
             )
         else:
-            # A rung that is not on the ladder at all -- `walls_masonry`, read
-            # before the ladder was renamed. Saying "renovation carries no
-            # requirement" about it was simply wrong, and it hid a repair that
-            # exists: the rename script rewrites these rows.
+            # A rung that is not on the ladder in force -- `walls_masonry`, read
+            # before the ladder was renamed, or a stage deleted since. Saying
+            # "renovation carries no requirement" about it was simply wrong.
             why = (
                 f"`{stage}` is not on the current ladder, so it maps to no requirement group. "
-                f"It was read before the ladder was renamed; "
-                f"scripts/rename_construction_stages.py rewrites these rows."
+                f"It was read under a ladder that has since changed."
             )
         return Forecast(why=why, group=None)
     area = float(area_sqft or 0)

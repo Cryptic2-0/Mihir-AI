@@ -21,27 +21,12 @@
 import { Badge, Chip, ImageFrame, Notice } from "./ui.jsx";
 import { DealerName, ProjectName } from "./Subject.jsx";
 import { photoSrc } from "../api.js";
-import { count, humanize } from "../lib/format.js";
+import { count } from "../lib/format.js";
+import { liveStage, stageTone, stageWord } from "../lib/stages.js";
 
-export function stageWord(stage) {
-  if (!stage) return "No stage";
-  return humanize(stage);
-}
-
-/**
- * The weight a rung is drawn at, using tones `BADGE_TONES` actually defines.
- *
- * `flagged` is deliberately not for a rung: `ui.jsx` reserves that solid fill for
- * "the single fact the whole section exists to surface", and a site being at
- * `structural_frame` is the ordinary case. The solid fill belongs to the one
- * finding this panel has, which is a site standing past its estimate.
- */
-export function stageTone(stage) {
-  if (!stage) return "none";
-  if (stage === "complete") return "clear";
-  if (stage === "renovation" || stage === "indeterminate") return "none";
-  return "near";
-}
+// Re-exported from `lib/stages.js`, where they read the ladder in force rather
+// than literal stage names -- stages can be renamed and added on the server now.
+export { stageTone, stageWord };
 
 export function floorName(index) {
   if (index === null || index === undefined) return "Whole building";
@@ -67,7 +52,8 @@ export function Line({ label, children }) {
 /** The badge pair a caller can put in a modal title, so both screens head it alike. */
 export function FloorReadingHeading({ reading, ladderSet }) {
   const retired =
-    Boolean(reading?.headline_stage) && ladderSet && !ladderSet.has(reading.headline_stage);
+    Boolean(reading?.headline_stage) && ladderSet
+    && !ladderSet.has(liveStage(reading.headline_stage));
   return (
     <span className="flex items-center gap-3 min-w-0">
       <Badge word={stageTone(reading?.headline_stage)}>
@@ -227,7 +213,8 @@ export default function FloorReadingView({ reading, ladderSet, baseUrl, photo = 
   // from not knowing.
   const finished = floors.length ? floors.filter((one) => one.work_complete).length : null;
   const retired =
-    Boolean(reading.headline_stage) && ladderSet && !ladderSet.has(reading.headline_stage);
+    Boolean(reading.headline_stage) && ladderSet
+    && !ladderSet.has(liveStage(reading.headline_stage));
   const plural = (n) => (n === 1 ? "floor" : "floors");
 
   return (

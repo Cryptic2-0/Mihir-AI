@@ -35,10 +35,10 @@ from app.core.site_progress import (
     stage_summary,
 )
 from app.core.stage_model import (
-    LEGACY_STAGES,
-    OFF_LADDER_ANSWERS,
-    STAGE_COUNT,
     completion_model,
+    legacy_stages,
+    off_ladder_answers,
+    stage_count,
 )
 from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
 from app.models.schemas import (
@@ -84,6 +84,19 @@ def _visit_db_or_503():
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
+def _renamed() -> Dict[str, str]:
+    """Every former name of a live stage, pointing at what it is called now."""
+    from app.core.stage_ladder import current
+
+    ladder = current()
+    return {
+        alias: stage.name
+        for stage in ladder.rungs + ladder.off
+        for alias in stage.aliases
+        if alias != stage.name
+    }
+
+
 @router.get(
     "/stages",
     response_model=StageMasterResponse,
@@ -118,18 +131,19 @@ async def stages():
         SLOTS,
         STRUCTURAL_SYSTEMS,
         WORKS,
+        slot_for_rung,
     )
 
     model = completion_model()
     return StageMasterResponse(
         stages=[StageMasterRow(**row) for row in model.table()],
-        stage_count=STAGE_COUNT,
-        # The ANSWERABLE half only. `OFF_LADDER` also carries the legacy rungs
-        # now, and a caller building a stage filter off this list would offer
-        # `roof_slab` as a live choice for a question the model no longer
-        # answers -- so the two are served apart.
-        off_ladder=list(OFF_LADDER_ANSWERS),
-        legacy_stages=list(LEGACY_STAGES),
+        stage_count=stage_count(),
+        # The ANSWERABLE half only. Retired and deleted stages are served apart:
+        # a caller building a stage filter off this list would otherwise offer
+        # `roof_slab` as a live choice for a question the model no longer answers.
+        off_ladder=list(off_ladder_answers()),
+        legacy_stages=list(legacy_stages()),
+        renamed=_renamed(),
         completion_configured=model.configured,
         completion_basis=model.basis,
         problems=list(model.problems),
@@ -137,7 +151,15 @@ async def stages():
         quality_weights=dict(QUALITY_WEIGHT),
         drop_reasons=list(DROP_REASONS),
         slots=list(SLOTS),
-        slot_rungs={system: dict(table) for system, table in SLOT_RUNGS.items()},
+        # Off the stage rows, so a stage added at runtime appears here with the
+        # phase it carries or inherits. `SLOT_RUNGS` is only the seed now.
+        slot_rungs={
+            system: {
+                rung: phase for rung in model.rungs
+                if (phase := slot_for_rung(rung, system)) is not None
+            }
+            for system in SLOT_RUNGS
+        },
         structural_systems=list(STRUCTURAL_SYSTEMS),
         slot_works=WORKS,
         footprint_bands=list(FOOTPRINT_BANDS),

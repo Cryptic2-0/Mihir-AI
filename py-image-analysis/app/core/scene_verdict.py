@@ -72,7 +72,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.core.stage_model import is_ladder_stage, stage_index, stage_label
+from app.core.stage_ladder import comparable, live_name
+from app.core.stage_model import is_ladder_stage, stage_label
 
 __all__ = [
     "DERIVED_FIELDS",
@@ -183,6 +184,20 @@ def _stage_of(fields: Optional[Dict[str, Any]]) -> Optional[str]:
         return "not_a_construction_site"
     stage = _text(fields.get("construction_stage"))
     return stage or None
+
+
+def _version_of(fields: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Which stage-definitions version read this side.
+
+    A stored scene row carries `stage_prompt_version`, NULL meaning the built-in
+    ladder. A questionnaire that has not been stored yet has no such key and was
+    read under the version in force now.
+    """
+    if fields and "stage_prompt_version" in fields:
+        return fields.get("stage_prompt_version") or 0
+    from app.core.stage_ladder import current
+
+    return current().version
 
 
 _EQUIPMENT_PHRASES = {
@@ -414,7 +429,11 @@ def derive_progress(
     older, newer, older_date, newer_date = _by_date(
         left, right, left_date, right_date
     )
-    older_stage, newer_stage = _stage_of(older), _stage_of(newer)
+    # The words each reading stored, and what those stages are called now. A stage
+    # renamed since the older photograph was read is the same stage, and must not
+    # make that reading look as though it sits nowhere on the ladder.
+    older_read, newer_read = _stage_of(older), _stage_of(newer)
+    older_stage, newer_stage = live_name(older_read), live_name(newer_read)
 
     if not (is_ladder_stage(older_stage) and is_ladder_stage(newer_stage)):
         if is_ladder_stage(newer_stage) or is_ladder_stage(older_stage):
@@ -444,7 +463,19 @@ def derive_progress(
             f"without two different dates there is no way to say which came first.",
         )
 
-    step = stage_index(newer_stage) - stage_index(older_stage)
+    # Not `stage_index(newer) - stage_index(older)` over today's ladder. A stage
+    # added between the two answers since the older photograph was read is a stage
+    # that photograph was never offered, and subtracting across it produced a
+    # "regressed" that put a false `not_progressing` flag on the verdict.
+    step = comparable(older_read, _version_of(older), newer_read, _version_of(newer))
+    if step is None:
+        return (
+            "indeterminate",
+            f"The site reads as {stage_label(older_stage)} on {older_date} and "
+            f"{stage_label(newer_stage)} on {newer_date}, but the stages between those two "
+            f"were changed after the earlier photograph was read, so their positions cannot "
+            f"be compared.",
+        )
     when = f"between {older_date} and {newer_date}"
     if step > 0:
         return (

@@ -443,6 +443,29 @@ class _NoVisits:
 
 
 @pytest.fixture(autouse=True)
+def seed_stage_ladder(request):
+    """Every test reads the stage ladder that ships, never the one published.
+
+    Stages are rows now, and the ladder in force is read off the configured record
+    database -- which, on a developer machine, is the shared staging one. A stage
+    somebody added there would change what `stage_index` and the schema enum answer
+    in the middle of an unrelated test. The stage-ladder tests pin their own.
+
+    `@pytest.mark.live_ladder` opts out: the end-to-end test drives the real routes
+    against the test database and has to see the ladder they publish.
+    """
+    from app.core import stage_ladder
+
+    if "live_ladder" in request.keywords:
+        stage_ladder.invalidate()
+        yield
+        stage_ladder.invalidate()
+        return
+    with stage_ladder.pin(stage_ladder.seed()):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def no_live_clients(monkeypatch):
     """Stop a service built without fakes from reaching the real APIs.
 

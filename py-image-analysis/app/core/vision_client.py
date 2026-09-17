@@ -565,10 +565,30 @@ _vision_client: Optional[GeminiVisionClient] = None
 
 
 def get_vision_client() -> GeminiVisionClient:
+    """The cached client, rebuilt when the stage definitions in force have moved on.
+
+    `reset_vision_client()` after a publish only reaches the process that handled
+    the publish. Every other process -- a second worker, another replica -- kept
+    reading under the old prompt and, now that stages can be added and renamed,
+    the old enum too, until it restarted. Comparing the client's version with the
+    one in force (re-read at most every few seconds, see `stage_ladder.current`)
+    closes that gap for all of them.
+    """
     global _vision_client
+    if _vision_client is not None and not _vision_client_is_current(_vision_client):
+        _vision_client = None
     if _vision_client is None:
         _vision_client = GeminiVisionClient()
     return _vision_client
+
+
+def _vision_client_is_current(client: GeminiVisionClient) -> bool:
+    try:
+        from app.core.stage_ladder import current
+
+        return int(client.stage_prompt_version or 0) == current().version
+    except Exception:  # noqa: BLE001 -- a staleness check must never fail a read
+        return True
 
 
 def reset_vision_client() -> None:
