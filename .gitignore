@@ -91,3 +91,7 @@ py-image-analysis/docker/
 # Local dumps of the record database. Visit photographs, dealer and user ids --
 # never tracked. See backups/ for what each one is.
 backups/
+
+# Local tool config
+.caveman/
+.claude/
