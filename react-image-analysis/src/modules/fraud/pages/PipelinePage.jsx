@@ -111,7 +111,7 @@ const STATES = {
   },
   described: {
     tone: "checked",
-    note: "gate 1 done, $0.002828 spent. Piling up means the door is not being asked.",
+    note: "gate 1 done. Piling up means the door is not being asked.",
   },
   held: {
     tone: "flagged",

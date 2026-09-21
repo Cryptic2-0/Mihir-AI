@@ -36,7 +36,9 @@ from app.core.stage_prompt import MAX_BODY, _first_value, _as_timestamp, _text, 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "CREATE_DEFINITIONS_SQL",
     "CREATE_TABLE_SQL",
+    "DEFINITIONS_TABLE",
     "DRAFT_COLUMNS",
     "StageDraftStore",
     "TABLE",
@@ -79,6 +81,24 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   PRIMARY KEY (draft_id)
 );
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_updated ON {TABLE} (updated_at);"""
+
+# What a draft proposes, one row per STAGE rather than one blob of prose.
+#
+# The body above is still what a person edits and what a publish reads -- these
+# rows are the same sentences split onto the stage each belongs to, rewritten on
+# every save. That relation is what makes a draft answerable by stage: which
+# drafts touch `plinth`, what a draft would say about stage 5, whether a draft
+# still describes a stage somebody has since deleted. Keyed by `stage_id` and not
+# by name, so renaming a stage does not orphan the drafts that describe it.
+DEFINITIONS_TABLE = "stage_draft_definitions"
+
+CREATE_DEFINITIONS_SQL = f"""CREATE TABLE IF NOT EXISTS {DEFINITIONS_TABLE} (
+  draft_id    INTEGER       NOT NULL,
+  stage_id    INTEGER       NOT NULL,
+  definition  TEXT          NOT NULL DEFAULT '',
+  PRIMARY KEY (draft_id, stage_id)
+);
+CREATE INDEX IF NOT EXISTS {DEFINITIONS_TABLE}_idx_stage ON {DEFINITIONS_TABLE} (stage_id);"""
 
 # `DO NOTHING`, for the reason `stage_prompt` gives at length: the id is
 # `MAX + 1` read in the caller's own snapshot, so two saves landing together
@@ -129,7 +149,66 @@ class StageDraftStore:
         if self._db is None:
             self._db = get_record_db()
         self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
+        self._db.ensure_table(DEFINITIONS_TABLE, CREATE_DEFINITIONS_SQL)
         return self._db
+
+    # --- what a draft says, stage by stage --------------------------------
+
+    def _write_definitions(self, cursor, draft_id: int, body: str) -> None:
+        """Split a body onto the stages it describes. Replaces what was there.
+
+        Rewritten wholesale rather than merged: a save is the whole body, and a
+        definition dropped out of it has stopped being part of this draft.
+        """
+        from app.core.stage_ladder import current, split_body
+
+        _, definitions = split_body(body)
+        ladder = current()
+        cursor.execute(
+            f"DELETE FROM {DEFINITIONS_TABLE} WHERE draft_id = %s", (int(draft_id),)
+        )
+        for name, definition in definitions.items():
+            stage_id = ladder.resolve(name)
+            if stage_id is None:
+                # A name no stage has ever had. The body keeps it -- a draft is
+                # allowed to be wrong -- and `problems` on the row reports it.
+                continue
+            cursor.execute(
+                f"INSERT INTO {DEFINITIONS_TABLE} (draft_id, stage_id, definition) "
+                f"VALUES (%s, %s, %s) ON CONFLICT (draft_id, stage_id) DO UPDATE "
+                f"SET definition = EXCLUDED.definition",
+                (int(draft_id), int(stage_id), definition),
+            )
+
+    def definitions(self, draft_id: int) -> List[Dict[str, Any]]:
+        """What one draft proposes, per stage, under each stage's CURRENT name."""
+        from app.core.stage_ladder import current
+
+        ladder = current()
+        rows = self.db.select(
+            f"SELECT stage_id, definition FROM {DEFINITIONS_TABLE} WHERE draft_id = %s "
+            f"ORDER BY stage_id",
+            (int(draft_id),),
+        )
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            stage_id = int(row["stage_id"])
+            stage = ladder.by_id(stage_id)
+            out.append({
+                "stage_id": stage_id,
+                "name": stage.name if stage is not None else "",
+                "definition": row.get("definition") or "",
+                "deleted": stage is not None and not ladder.is_live(stage_id),
+            })
+        return out
+
+    def drafts_for_stage(self, stage_id: int) -> List[int]:
+        """Which drafts say something about one stage. The relation, read the other way."""
+        rows = self.db.select(
+            f"SELECT draft_id FROM {DEFINITIONS_TABLE} WHERE stage_id = %s ORDER BY draft_id",
+            (int(stage_id),),
+        )
+        return [int(row["draft_id"]) for row in rows]
 
     # --- reading ----------------------------------------------------------
 
@@ -137,7 +216,11 @@ class StageDraftStore:
         row = self.db.select_one(
             f"SELECT * FROM {TABLE} WHERE draft_id = %s", (int(draft_id),)
         )
-        return normalise(row) if row is not None else None
+        if row is None:
+            return None
+        found = normalise(row)
+        found["definitions"] = self.definitions(found["draft_id"])
+        return found
 
     def drafts(self, limit: int = MAX_DRAFTS) -> List[Dict[str, Any]]:
         """Newest work first -- by `updated_at`, not by id.
@@ -150,7 +233,33 @@ class StageDraftStore:
             f"LIMIT %s",
             (int(limit),),
         )
-        return [normalise(row) for row in rows]
+        out = [normalise(row) for row in rows]
+        # One query for the lot rather than one per draft: the list is drawn on
+        # every read of the rules screen.
+        if out:
+            from app.core.stage_ladder import current
+
+            ladder = current()
+            ids = [one["draft_id"] for one in out]
+            marks = ", ".join(["%s"] * len(ids))
+            related = self.db.select(
+                f"SELECT draft_id, stage_id, definition FROM {DEFINITIONS_TABLE} "
+                f"WHERE draft_id IN ({marks}) ORDER BY stage_id",
+                ids,
+            )
+            by_draft: Dict[int, List[Dict[str, Any]]] = {}
+            for row in related:
+                stage_id = int(row["stage_id"])
+                stage = ladder.by_id(stage_id)
+                by_draft.setdefault(int(row["draft_id"]), []).append({
+                    "stage_id": stage_id,
+                    "name": stage.name if stage is not None else "",
+                    "definition": row.get("definition") or "",
+                    "deleted": stage is not None and not ladder.is_live(stage_id),
+                })
+            for one in out:
+                one["definitions"] = by_draft.get(one["draft_id"], [])
+        return out
 
     def count(self) -> int:
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE}", (), 0))
@@ -226,8 +335,12 @@ class StageDraftStore:
                     int(draft_id),
                 ),
             )
+            with self.db.transaction() as cursor:
+                self._write_definitions(cursor, int(draft_id), row["body"])
             logger.info("Updated stage draft %d", int(draft_id))
-            return normalise(row)
+            updated = normalise(row)
+            updated["definitions"] = self.definitions(int(draft_id))
+            return updated
 
         if self.count() >= MAX_DRAFTS:
             raise ValueError(
@@ -248,17 +361,27 @@ class StageDraftStore:
                     f"Could not find a free draft id in {_SAVE_ATTEMPTS} attempts. "
                     f"Nothing was saved."
                 )
+            # Same transaction as the row: a draft whose stages did not land would
+            # be a draft the relation cannot see.
+            self._write_definitions(cursor, row["draft_id"], row["body"])
         logger.info("Saved stage draft %d by %r", row["draft_id"], row["author"] or "unknown")
-        return normalise(row)
+        saved = normalise(row)
+        saved["definitions"] = self.definitions(saved["draft_id"])
+        return saved
 
     def delete(self, draft_id: int) -> bool:
-        removed = self.db.execute(
-            f"DELETE FROM {TABLE} WHERE draft_id = %s", (int(draft_id),)
-        )
+        db = self.db
+        with db.transaction() as cursor:
+            cursor.execute(
+                f"DELETE FROM {DEFINITIONS_TABLE} WHERE draft_id = %s", (int(draft_id),)
+            )
+            cursor.execute(f"DELETE FROM {TABLE} WHERE draft_id = %s", (int(draft_id),))
+            removed = cursor.rowcount
         return bool(removed)
 
     def clear(self) -> int:
         count = self.count()
+        self.db.execute(f"DELETE FROM {DEFINITIONS_TABLE}")
         self.db.execute(f"DELETE FROM {TABLE}")
         return count
 

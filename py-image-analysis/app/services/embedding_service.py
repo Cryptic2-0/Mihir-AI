@@ -510,10 +510,23 @@ class EmbeddingService:
                     if intake.reupload_required:
                         return self._refused(resolved_id, intake, usage)
 
+            # ---- upright: which way round the models should see it ------------
+            #
+            # A new photograph only. One the corpus already holds a vector for was
+            # embedded as it was filed, and reading its missing questionnaire off a
+            # turned copy would leave the two halves of one record looking at two
+            # different pictures. See app/core/upright.py.
+            model_bytes, model_mime, upright_turn = image_bytes, mime_type, None
+            if held is None and bool(getattr(self.settings, "upright_enabled", False)):
+                model_bytes, model_mime, upright_turn, spent = await self._upright(
+                    image_bytes, mime_type, resolved_id
+                )
+                usage = usage + spent
+
             # ---- gate 1: the embed and the questionnaire ----------------------
             embedding, scene, scene_error, burned, embed_error, quality = await self._embed_and_probe(
-                image_bytes,
-                mime_type,
+                model_bytes,
+                model_mime,
                 with_scene=with_scene,
                 # The vector is already here. Re-deriving it would return the
                 # same numbers for the same money.
@@ -545,6 +558,11 @@ class EmbeddingService:
             elif isinstance(held, dict) and held.get("dimensions"):
                 meta["dimensions"] = held["dimensions"]
             meta["ingested_at"] = sql_timestamp()
+            if upright_turn is not None:
+                # Degrees clockwise the filed photograph was turned before the
+                # models saw it. 0 is "checked, already upright"; absent is "never
+                # checked", which the screen treats differently.
+                meta["upright_turn"] = upright_turn
             if scene is not None:
                 # On the image vector too, so /images/{id} and every search hit
                 # carry the scene without a second lookup.
@@ -1497,6 +1515,46 @@ class EmbeddingService:
 
     # --- scene analysis -----------------------------------------------------
 
+    async def upright_copy(self, image_bytes: bytes, mime_type: str) -> Tuple[bytes, str]:
+        """The bytes a QUERY embedding should be taken from.
+
+        For the paths that embed a photograph to search with rather than to store
+        -- the corpus is embedded upright, and a query that is not would miss it.
+        As filed when the check is off or cannot answer.
+        """
+        if not bool(getattr(self.settings, "upright_enabled", False)):
+            return image_bytes, mime_type
+        turned_bytes, turned_mime, _, _ = await self._upright(
+            image_bytes, mime_type, content_id(image_bytes)
+        )
+        return turned_bytes, turned_mime
+
+    async def _upright(
+        self, image_bytes: bytes, mime_type: str, image_id: str
+    ) -> Tuple[bytes, str, Optional[int], Usage]:
+        """The bytes the models should see, the turn applied, and what asking cost.
+
+        Never raises. Any failure -- the call, the answer, the re-encode -- hands
+        back the photograph as filed and no turn, which is exactly what ingest did
+        before this step existed. The cost is returned whatever happened: a call
+        that answered badly was still billed.
+        """
+        from app.core.upright import get_upright_client, turned
+
+        found = await get_upright_client().find(image_bytes)
+        if found.turn is None:
+            logger.warning("Upright check skipped for %s: %s", image_id, found.error)
+            return image_bytes, mime_type, None, found.usage
+        if found.turn == 0:
+            return image_bytes, mime_type, 0, found.usage
+        try:
+            rotated, rotated_mime = turned(image_bytes, found.turn)
+        except Exception as exc:  # noqa: BLE001 -- read it as filed rather than lose it
+            logger.warning("Could not turn %s by %d: %s", image_id, found.turn, exc)
+            return image_bytes, mime_type, None, found.usage
+        logger.info("Turned %s %d degrees clockwise before reading it", image_id, found.turn)
+        return rotated, rotated_mime, found.turn, found.usage
+
     async def _embed_and_probe(self, image_bytes: bytes, mime_type: str, with_scene: Optional[bool] = None, skip_embed: bool = False) -> Tuple[Optional[List[float]], Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[Exception], Optional[QualityCheck]]:
         """Embed the image and read its scene concurrently.
 
@@ -1668,6 +1726,11 @@ class EmbeddingService:
             # every row as the built-in wording. The property is also None when
             # scene analysis is off -- and then there is no scene to write.
             "stage_prompt_version": getattr(self.vision, "stage_prompt_version", None),
+            # How far the photograph was turned before it was read. Here as well as
+            # on the vector because the questionnaire answered about the TURNED copy
+            # -- its `image_orientation` now says upright -- and this is the only
+            # record that the filed photograph is not.
+            "upright_turn": image_meta.get("upright_turn"),
             "answer_temperature": scene.answer_temperature,
             "scene_truncated": scene.truncated,
             "vision_input_tokens": usage.vision_input_tokens,
@@ -1994,6 +2057,9 @@ class EmbeddingService:
         exclude = set(exclude_ids or [])
         # Over-fetch so the exclusions cannot empty out the result set.
         fetch_k = top_k + len(exclude)
+        # The corpus is embedded upright, so the query has to be too: a sideways
+        # query against upright vectors scores as a different photograph.
+        image_bytes, mime_type = await self.upright_copy(image_bytes, mime_type)
         query_embedding = await self.gemini.embed_image(
             image_bytes=image_bytes, mime_type=mime_type, task_type="RETRIEVAL_QUERY"
         )

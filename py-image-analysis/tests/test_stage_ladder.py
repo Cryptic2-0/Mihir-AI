@@ -195,9 +195,14 @@ def test_adding_a_stage_publishes_the_ladder_and_its_definition_together(store):
     at = next(i for i, line in enumerate(lines) if line.startswith("brick_work:"))
     assert lines[at - 1].startswith("slab_cast:")
     assert lines[at + 1].startswith("plaster_finishing:")
-    # And the registry row is written on the same cursor as the version.
-    inserts = [s for s in published["statements"] if "ON CONFLICT" not in s[0]]
-    assert inserts and inserts[-1][1][:2] == [14, "brick_work"]
+    # And the rows are written on the same cursor as the version: the new stage
+    # inserted, then put live at its position, with everything else left alone.
+    inserted = [s for s in published["statements"] if s[0].startswith("INSERT")]
+    assert [14, "brick_work"] in [params[:2] for _, params in inserted]
+    live = [s for s in published["statements"] if s[0].startswith("UPDATE") and "deleted = 0" in s[0]]
+    assert [
+        "brick_work", "[]", "infill brick walls between standing columns", "ladder", 5, 14,
+    ] in [params for _, params in live]
 
 
 def test_renaming_a_stage_rewrites_its_line_and_keeps_the_old_name(store):
@@ -205,9 +210,15 @@ def test_renaming_a_stage_rewrites_its_line_and_keeps_the_old_name(store):
     published = store.published[-1]
     assert "\nslab_poured:" in published["body"]
     assert "\nslab_cast:" not in published["body"]
-    update = [s for s in published["statements"] if s[0].startswith("UPDATE")][-1]
-    assert update[1][0] == "slab_poured"
-    assert json.loads(update[1][1]) == ["slab_cast"]
+    # The row keeps its id and its old name, under the new one.
+    live = [
+        params for sql, params in published["statements"]
+        if sql.startswith("UPDATE") and "deleted = 0" in sql and params[-1] == 5
+    ]
+    assert live and live[-1][0] == "slab_poured"
+    assert json.loads(live[-1][1]) == ["slab_cast"]
+    # Its definition travels with it, untouched.
+    assert live[-1][2].startswith("a slab at this level being formed")
 
 
 def test_a_rename_keeps_old_findings_pointing_at_the_stage():

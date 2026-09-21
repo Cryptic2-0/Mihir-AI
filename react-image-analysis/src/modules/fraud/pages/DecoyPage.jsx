@@ -55,7 +55,7 @@ import {
   getWatcherStatus,
   stopWatcher,
 } from "../api.js";
-import { EMPTY, count, shortDate, shortUrl, usd } from "../lib/format.js";
+import { EMPTY, count, shortDate, shortUrl } from "../lib/format.js";
 
 /** How often to ask what the watcher is doing while it is on the decoy table. */
 const STATUS_EVERY_MS = 2000;
@@ -414,7 +414,6 @@ export default function DecoyPage({
         ),
     ],
     ["compared", "num", "Compared against"],
-    ["cost_usd", "num", "Cost"],
     ["dealer_id", "id", "Dealer", (row) => (
       <DealerName id={row.dealer_id} name={row.dealer_name} />
     )],
@@ -590,7 +589,7 @@ export default function DecoyPage({
 
           <Toggle
             label="Start watching it straight away"
-            note="Off, the row waits and costs nothing."
+            note="Off, the row waits until something picks it up."
             checked={start}
             onChange={setStart}
           />
@@ -606,14 +605,6 @@ export default function DecoyPage({
                 className={`${fieldClass} tabular-nums`}
               />
             </Field>
-          )}
-
-          {/* The one thing being approved, stated before the press. Filing is
-              free; being watched is not. */}
-          {start && (
-            <Notice tone="flag">
-              Spends up to {usd(status?.max_cost_per_upload ?? 1, 2)} for this photo.
-            </Notice>
           )}
 
           <PrimaryButton
@@ -666,11 +657,6 @@ export default function DecoyPage({
               value={count(onDecoy ? stillComing : pending)}
               note={onDecoy ? "the watcher still has these" : "nothing watching them"}
               tone={pending > 0 && !onDecoy ? "muted" : "default"}
-            />
-            <Stat
-              label="Spent"
-              value={usd(status?.spent_usd || 0)}
-              note="this watching session"
             />
           </StatRow>
 

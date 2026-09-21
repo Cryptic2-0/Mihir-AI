@@ -193,6 +193,13 @@ def stage_note() -> str:
     database and this module is imported by things that must load without one.
     """
     try:
+        # The stage rows, rendered: each definition lives on the stage it describes,
+        # so this cannot disagree with the list of stages the enum is built from.
+        from app.core.stage_ladder import live_body
+
+        rendered = live_body()
+        if rendered:
+            return rendered
         from app.core.stage_prompt import get_stage_prompt_store
 
         return get_stage_prompt_store().active_body() or DEFAULT_STAGE_NOTE

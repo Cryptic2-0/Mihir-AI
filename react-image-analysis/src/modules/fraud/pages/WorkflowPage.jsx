@@ -61,11 +61,6 @@ function num(value) {
   return value === null || value === undefined ? "—" : Number(value).toLocaleString();
 }
 
-/** Dollars at the precision this pipeline actually spends in. */
-function money(value) {
-  return value === null || value === undefined ? "—" : `$${Number(value).toFixed(4)}`;
-}
-
 /** A three-state boolean the way this service means it: null is not false. */
 function yesNo(value) {
   if (value === null || value === undefined) return null;
@@ -1034,9 +1029,9 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 onClick={deploy}
                 busy={uploading}
                 disabled={uploading || !live}
-                title="Choose a photograph and put it through the real pipeline. Costs about $0.0034."
+                title="Choose a photograph and put it through the real pipeline."
               >
-                {uploading ? "Filing…" : "Deploy a photo · ~$0.0034"}
+                {uploading ? "Filing…" : "Deploy a photo"}
               </GhostButton>
             )}
             <GhostButton
@@ -1071,9 +1066,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         {(loading || loadError || writeNote || (!loading && facts.reached === 0)) && (
           <div className="px-6 py-3 border-b border-border bg-muted/30 text-xs flex flex-col gap-1">
             {loading && (
-              <span className="text-muted-foreground">
-                Reading the pipeline… nothing is being spent.
-              </span>
+              <span className="text-muted-foreground">Reading the pipeline…</span>
             )}
             {loadError && (
               <span className="text-destructive">
@@ -1344,11 +1337,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 value={num(real?.watcher?.behind)}
                 note="being worked through"
               />
-              <Stat
-                label="Spent"
-                value={money(real?.watcher?.spent_usd)}
-                note="this watching session"
-              />
             </div>
 
             <div className="p-4 rounded-lg border border-border bg-muted/30 flex flex-col gap-3">
@@ -1530,7 +1518,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                   <Badge word="none">decided by {facts.intake.stage}</Badge>
                 )}
                 <Badge word="none">tokens: {num(facts.intake?.total_tokens)}</Badge>
-                <Badge word="none">cost: {money(facts.intake?.cost_usd)}</Badge>
               </div>
 
               {facts.intake?.challenged && (

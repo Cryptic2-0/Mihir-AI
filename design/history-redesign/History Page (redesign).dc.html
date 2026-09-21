@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap">
+<style>
+  body { margin:0; background:#e9edf2; -webkit-font-smoothing:antialiased; }
+  a { color:#ea580c; text-decoration:none; }
+  a:hover { color:#c2410c; text-decoration:underline; }
+  .sthin { scrollbar-width:thin; scrollbar-color:#e5e7eb transparent; }
+  .sthin::-webkit-scrollbar { width:10px; height:10px; }
+  .sthin::-webkit-scrollbar-thumb { background:rgba(107,114,128,0.45); border:3px solid transparent; border-radius:999px; background-clip:content-box; }
+  .tipwrap { position:relative; }
+  .tipwrap .tip { display:none; }
+  .tipwrap:hover .tip, .tipwrap:focus-within .tip { display:block; }
+</style>
+</helmet>
+
+<section style="padding:56px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+  <div style="display:flex; align-items:baseline; gap:16px; margin-bottom:8px;">
+    <h1 style="margin:0; font-size:20px; font-weight:700; color:#0f172a;">History — two directions</h1>
+    <span style="font-size:13px; color:#64748b;">Same components, same tokens. Built for a reviewer building a case on one person.</span>
+  </div>
+  <p style="margin:0 0 32px; font-size:13px; line-height:1.6; color:#64748b; max-width:74ch;">Both drop the five stat tiles and the coverage paragraph, move the “not looked at is not a pass” wording into a tooltip on the coverage meter, and add a month axis. <a href="#1a">1a</a> keeps one scrolling page and groups the visit list by dealer. <a href="#1b">1b</a> splits the screen: dealers on the left, that dealer’s filing on the right. Photograph tiles are placeholders.</p>
+
+  <div style="display:flex; gap:40px; flex-wrap:wrap; align-items:flex-start;">
+
+    <!-- ══════════════════════════ 1a ══════════════════════════ -->
+    <div id="1a" style="width:1400px; flex:0 0 1400px;">
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+        <span style="display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:24px; padding:0 8px; border-radius:6px; background:#111827; color:#fff; font-size:12px; font-weight:700; font-family:'IBM Plex Mono', ui-monospace, monospace;">1a</span>
+        <span style="font-size:14px; font-weight:600; color:#0f172a;">Case file — one page, grouped by dealer</span>
+      </div>
+
+      <div style="display:flex; background:rgba(241,245,249,0.9); border:1px solid #cbd5e1; border-radius:14px; overflow:hidden; box-shadow:0 12px 32px rgba(15,23,42,0.08); color:#1e293b; font-size:14px;">
+        <aside style="width:236px; flex:0 0 236px; background:#fff; border-right:1px solid #e5e7eb; display:flex; flex-direction:column;">
+          <div style="padding:12px 16px; border-bottom:1px solid #e5e7eb; display:flex; align-items:center; gap:8px;">
+            <span style="background:linear-gradient(135deg, #ea580c 0%, #f97316 100%); color:#fff; font-weight:700; padding:6px 12px; border-radius:8px; font-size:14px;">AG</span>
+            <span style="font-weight:700; color:#111827; font-size:14px;">Visit Verification</span>
+          </div>
+          <nav style="flex:1; padding:4px 12px 12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 12px 4px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:0.05em; color:#9ca3af;">
+              <span>Fraud detection</span>
+            </div>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Stage rules</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Pipeline</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Detection</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Stage detection</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Decoy upload</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; background:#fff7ed; color:#ea580c; font-weight:600;">History</span>
+          </nav>
+        </aside>
+
+        <div style="flex:1; min-width:0;">
+          <header style="background:rgba(255,255,255,0.95); border-bottom:1px solid rgba(226,232,240,0.9); padding:12px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px;">
+            <div>
+              <h1 style="margin:0; font-size:18px; font-weight:700; color:#0f172a; letter-spacing:-0.01em;">History</h1>
+              <div style="display:flex; align-items:center; gap:6px; font-size:11px; color:#94a3b8; font-weight:500; margin-top:2px;">
+                <span>Console</span><span style="color:#cbd5e1;">›</span><span>Fraud detection</span><span style="color:#cbd5e1;">›</span><span>History</span>
+              </div>
+            </div>
+            <span style="display:inline-flex; height:28px; align-items:center; gap:8px; border-radius:999px; padding:0 10px; font-size:11px; font-weight:600; background:#ecfdf5; color:#059669;">
+              <span style="height:6px; width:6px; border-radius:999px; background:#10b981;"></span>Fraud API live
+            </span>
+          </header>
+
+          <main style="padding:24px; display:flex; flex-direction:column; gap:20px;">
+
+            <!-- Subject band: identity, coverage meter, the three outcome counts -->
+            <div style="background:#fff; border:1px solid #f3f4f6; border-radius:12px; box-shadow:0 1px 2px rgba(0,0,0,0.05); padding:20px 24px; display:flex; gap:32px; align-items:flex-start; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:16px; min-width:0; flex:1 1 320px;">
+                <span style="flex-shrink:0; width:52px; height:52px; border-radius:999px; background:rgba(234,88,12,0.1); color:#ea580c; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:700;">RY</span>
+                <span style="display:flex; flex-direction:column; gap:4px; min-width:0;">
+                  <span style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <h2 style="margin:0; font-size:20px; font-weight:700; color:#111827; letter-spacing:-0.01em;">Rakesh Kumar Yadav</h2>
+                    <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#ecfdf5; color:#059669;"><span style="width:5px; height:5px; border-radius:999px; background:#10b981;"></span>Active</span>
+                  </span>
+                  <span style="font-size:13px; color:#6b7280;">Field employee · filing since June 2025 · last filed 15 September 2026</span>
+                </span>
+              </div>
+
+              <div style="flex:1 1 300px; min-width:280px; display:flex; flex-direction:column; gap:8px;">
+                <span style="display:flex; align-items:baseline; justify-content:space-between; gap:12px;">
+                  <span style="font-size:13px; color:#374151;">
+                    <strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">18</strong> of
+                    <strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">3,364</strong> filed visits examined here
+                  </span>
+                  <span class="tipwrap" tabindex="0" style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; color:#6b7280; cursor:help;">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.6v.2"/></svg>
+                    under 1%
+                    <span class="tip" style="position:absolute; bottom:calc(100% + 8px); right:0; width:292px; padding:10px 12px; border-radius:12px; border:1px solid #f3f4f6; background:#fff; box-shadow:0 10px 24px rgba(15,23,42,0.14); font-size:11px; font-weight:400; line-height:1.6; color:#374151; z-index:5; text-align:left;">Every count on this page describes those 18 photographs and nothing else. An empty flag column is <strong>not</strong> a clean record — “not looked at” is not a pass.</span>
+                  </span>
+                </span>
+                <span style="height:10px; border-radius:999px; background:#f3f4f6; overflow:hidden; display:block; position:relative;">
+                  <span style="position:absolute; left:0; top:0; bottom:0; width:3px; background:#ea580c; border-radius:999px;"></span>
+                </span>
+                <span style="font-size:11px; color:#9ca3af;">The orange sliver is what this service has read. The rest has never been looked at.</span>
+              </div>
+
+              <div style="display:flex; gap:28px; flex:0 0 auto; padding-left:8px; border-left:1px solid #f3f4f6;">
+                <span style="display:flex; flex-direction:column; gap:2px; padding-left:20px;">
+                  <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:22px; font-weight:700; color:#111827; line-height:1.1;">9</span>
+                  <span style="font-size:11px; color:#6b7280;">Turned away</span>
+                </span>
+                <span style="display:flex; flex-direction:column; gap:2px;">
+                  <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:22px; font-weight:700; color:#111827; line-height:1.1;">4</span>
+                  <span style="font-size:11px; color:#6b7280;">Compared</span>
+                </span>
+                <span style="display:flex; flex-direction:column; gap:2px;">
+                  <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:22px; font-weight:700; color:#9ca3af; line-height:1.1;">0</span>
+                  <span style="font-size:11px; color:#6b7280;">Flagged</span>
+                </span>
+              </div>
+            </div>
+
+            <!-- Month axis -->
+            <div style="background:#fff; border:1px solid #f3f4f6; border-radius:12px; box-shadow:0 1px 2px rgba(0,0,0,0.05); padding:20px 24px 16px;">
+              <div style="display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:18px;">
+                <h3 style="margin:0; font-size:14px; font-weight:600; color:#111827;">Filing month by month</h3>
+                <span style="font-size:12px; color:#6b7280;">Dots mark a month in which a photograph was examined here · <span style="color:#111827; font-weight:600;">two months with no filing at all</span></span>
+              </div>
+              <div style="display:flex; align-items:flex-end; gap:10px; height:120px;">
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:48px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:69px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:54px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:80px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:70px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:17px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end;"><span style="height:2px; width:100%; max-width:46px; background:#e5e7eb;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end;"><span style="height:2px; width:100%; max-width:46px; background:#e5e7eb;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="height:32px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:86px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:92px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:96px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:92px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:82px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:59px; width:100%; max-width:46px; background:#d1d5db; border-radius:4px 4px 0 0;"></span></span>
+                <span style="flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; justify-content:flex-end;"><span style="width:6px; height:6px; border-radius:999px; background:#ea580c;"></span><span style="height:44px; width:100%; max-width:46px; background:#ea580c; border-radius:4px 4px 0 0;"></span></span>
+              </div>
+              <div style="display:flex; gap:10px; margin-top:8px; border-top:1px solid #f3f4f6; padding-top:8px;">
+                <sc-for list="{{ months }}" as="m" hint-placeholder-count="16">
+                  <span style="flex:1; text-align:center; font-size:10px; font-family:'IBM Plex Mono', ui-monospace, monospace; color:#9ca3af; letter-spacing:-0.02em;">{{ m }}</span>
+                </sc-for>
+              </div>
+            </div>
+
+            <!-- Grouped by dealer -->
+            <div style="background:#fff; border:1px solid #f3f4f6; border-radius:12px; box-shadow:0 1px 2px rgba(0,0,0,0.05);">
+              <div style="padding:18px 24px; border-bottom:1px solid #f3f4f6; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
+                <h3 style="margin:0; font-size:14px; font-weight:600; color:#111827;">Where he filed — 41 dealers</h3>
+                <span style="display:flex; align-items:center; gap:8px;">
+                  <input type="search" placeholder="Find a dealer" style="width:200px; height:32px; padding:0 10px; border-radius:8px; border:1px solid #e5e7eb; background:#fff; font-size:12px; font-family:inherit; color:#111827;">
+                  <span style="display:inline-flex; gap:2px; padding:2px; border-radius:8px; background:#f3f4f6;">
+                    <span style="height:28px; padding:0 12px; display:inline-flex; align-items:center; border-radius:6px; font-size:12px; font-weight:600; background:#ea580c; color:#fff;">By dealer</span>
+                    <span style="height:28px; padding:0 12px; display:inline-flex; align-items:center; border-radius:6px; font-size:12px; font-weight:500; color:#6b7280;">By date</span>
+                    <span style="height:28px; padding:0 12px; display:inline-flex; align-items:center; border-radius:6px; font-size:12px; font-weight:500; color:#6b7280;">Photo wall</span>
+                  </span>
+                </span>
+              </div>
+
+              <!-- expanded group -->
+              <div style="border-bottom:1px solid #f3f4f6; background:#f9fafb;">
+                <div style="padding:14px 24px; display:flex; align-items:center; gap:16px;">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#6b7280" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  <span style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
+                    <span style="font-size:14px; font-weight:600; color:#111827;">Shree Balaji Traders</span>
+                    <span style="font-size:12px; color:#6b7280;">Bharatpur IHB site · first visit June 2025 · last 15 September 2026</span>
+                  </span>
+                  <span style="display:flex; align-items:baseline; gap:24px; flex-shrink:0;">
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">612</strong> visits</span>
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">6</strong> examined</span>
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">3</strong> turned away</span>
+                  </span>
+                </div>
+                <div style="padding:0 24px 18px 56px; display:flex; flex-direction:column; gap:8px;">
+                  <sc-for list="{{ balajiVisits }}" as="v" hint-placeholder-count="4">
+                    <div style="background:#fff; border:1px solid #f3f4f6; border-radius:12px; padding:10px 14px; display:flex; align-items:center; gap:16px; cursor:pointer;" style-hover="border-color:rgba(234,88,12,0.5);">
+                      <span style="width:56px; height:42px; border-radius:8px; background:#f3f4f6; border:1px solid #e5e7eb; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:9px; color:#9ca3af; letter-spacing:0.04em;">{{ v.thumb }}</span>
+                      <span style="width:104px; flex-shrink:0; font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">{{ v.date }}</span>
+                      <span style="flex:1; min-width:0; font-size:13px; color:#374151; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ v.why }}</span>
+                      <span style="flex-shrink:0; display:inline-flex; align-items:center; padding:4px 10px; border-radius:999px; font-size:11px; font-weight:600; background:{{ v.badgeBg }}; color:{{ v.badgeFg }};">{{ v.word }}</span>
+                    </div>
+                  </sc-for>
+                  <span style="font-size:12px; color:#6b7280; padding-top:2px;">603 more visits to this dealer have never been looked at. <a href="#1a" style="font-weight:600;">Show them</a> · <a href="#1a" style="font-weight:600;">Send the 12 most recent to the pipeline</a></span>
+                </div>
+              </div>
+
+              <sc-for list="{{ dealers }}" as="d" hint-placeholder-count="5">
+                <div style="padding:14px 24px; border-bottom:1px solid #f3f4f6; display:flex; align-items:center; gap:16px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                  <span style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
+                    <span style="font-size:14px; font-weight:600; color:#111827;">{{ d.name }}</span>
+                    <span style="font-size:12px; color:#6b7280;">{{ d.meta }}</span>
+                  </span>
+                  <span style="display:flex; align-items:baseline; gap:24px; flex-shrink:0;">
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">{{ d.visits }}</strong> visits</span>
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">{{ d.examined }}</strong> examined</span>
+                    <span style="font-size:12px; color:#6b7280;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:15px; color:#111827;">{{ d.refused }}</strong> turned away</span>
+                  </span>
+                </div>
+              </sc-for>
+
+              <div style="padding:16px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px;">
+                <span style="font-size:12px; color:#6b7280;">35 more dealers, 844 visits between them.</span>
+                <span style="display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:8px; border:1px solid #e5e7eb; background:#fff; font-size:12px; font-weight:600; color:#111827; cursor:pointer;" style-hover="background:#f3f4f6;">Show all dealers</span>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════════════════════════ 1b ══════════════════════════ -->
+    <div id="1b" style="width:1400px; flex:0 0 1400px;">
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+        <span style="display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:24px; padding:0 8px; border-radius:6px; background:#111827; color:#fff; font-size:12px; font-weight:700; font-family:'IBM Plex Mono', ui-monospace, monospace;">1b</span>
+        <span style="font-size:14px; font-weight:600; color:#0f172a;">Two panes — dealers on the left, the filing on the right</span>
+      </div>
+
+      <div style="display:flex; background:rgba(241,245,249,0.9); border:1px solid #cbd5e1; border-radius:14px; overflow:hidden; box-shadow:0 12px 32px rgba(15,23,42,0.08); color:#1e293b; font-size:14px;">
+        <aside style="width:236px; flex:0 0 236px; background:#fff; border-right:1px solid #e5e7eb; display:flex; flex-direction:column;">
+          <div style="padding:12px 16px; border-bottom:1px solid #e5e7eb; display:flex; align-items:center; gap:8px;">
+            <span style="background:linear-gradient(135deg, #ea580c 0%, #f97316 100%); color:#fff; font-weight:700; padding:6px 12px; border-radius:8px; font-size:14px;">AG</span>
+            <span style="font-weight:700; color:#111827; font-size:14px;">Visit Verification</span>
+          </div>
+          <nav style="flex:1; padding:4px 12px 12px;">
+            <div style="padding:12px 12px 4px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:0.05em; color:#9ca3af;">Fraud detection</div>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Stage rules</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Pipeline</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Detection</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Stage detection</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; color:#4b5563;">Decoy upload</span>
+            <span style="display:block; padding:8px 12px; border-radius:8px; font-size:14px; background:#fff7ed; color:#ea580c; font-weight:600;">History</span>
+          </nav>
+        </aside>
+
+        <div style="flex:1; min-width:0;">
+          <header style="background:rgba(255,255,255,0.95); border-bottom:1px solid rgba(226,232,240,0.9); padding:12px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px;">
+            <div>
+              <h1 style="margin:0; font-size:18px; font-weight:700; color:#0f172a; letter-spacing:-0.01em;">History</h1>
+              <div style="display:flex; align-items:center; gap:6px; font-size:11px; color:#94a3b8; font-weight:500; margin-top:2px;">
+                <span>Console</span><span style="color:#cbd5e1;">›</span><span>Fraud detection</span><span style="color:#cbd5e1;">›</span><span>History</span>
+              </div>
+            </div>
+            <span style="display:flex; align-items:center; gap:10px;">
+              <span style="display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:8px; border:1px solid #e5e7eb; background:#fff; font-size:12px; font-weight:600; color:#111827; cursor:pointer;" style-hover="background:#f3f4f6;">Export case file</span>
+              <span style="display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:8px; background:#ea580c; color:#fff; font-size:12px; font-weight:600; cursor:pointer;" style-hover="background:#c2410c;">Send 12 to the pipeline</span>
+            </span>
+          </header>
+
+          <!-- Subject strip -->
+          <div style="background:#fff; border-bottom:1px solid #e5e7eb; padding:16px 24px; display:flex; align-items:center; gap:24px; flex-wrap:wrap;">
+            <span style="display:flex; align-items:center; gap:12px;">
+              <span style="width:40px; height:40px; border-radius:999px; background:rgba(234,88,12,0.1); color:#ea580c; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:700;">RY</span>
+              <span style="display:flex; flex-direction:column;">
+                <span style="font-size:16px; font-weight:700; color:#111827;">Rakesh Kumar Yadav</span>
+                <span style="font-size:12px; color:#6b7280;">Field employee · 41 dealers · June 2025 – September 2026</span>
+              </span>
+            </span>
+            <span class="tipwrap" tabindex="0" style="display:flex; align-items:center; gap:10px; padding:8px 14px; border-radius:999px; background:#f9fafb; border:1px solid #f3f4f6; cursor:help;">
+              <span style="width:120px; height:8px; border-radius:999px; background:#e5e7eb; display:block; position:relative; overflow:hidden;">
+                <span style="position:absolute; left:0; top:0; bottom:0; width:3px; background:#ea580c;"></span>
+              </span>
+              <span style="font-size:12px; color:#374151;"><strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; color:#111827;">18</strong> of <strong style="font-family:'IBM Plex Mono', ui-monospace, monospace; color:#111827;">3,364</strong> examined</span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#9ca3af" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.6v.2"/></svg>
+              <span class="tip" style="position:absolute; top:calc(100% + 8px); left:0; width:300px; padding:10px 12px; border-radius:12px; border:1px solid #f3f4f6; background:#fff; box-shadow:0 10px 24px rgba(15,23,42,0.14); font-size:11px; line-height:1.6; color:#374151; z-index:5;">Under 1% of what he filed has been read here. Every count on this screen describes those 18 photographs and nothing else — “not looked at” is not a pass.</span>
+            </span>
+            <span style="display:flex; gap:24px; margin-left:auto;">
+              <span style="display:flex; flex-direction:column;"><span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:18px; font-weight:700; color:#111827; line-height:1.2;">9</span><span style="font-size:11px; color:#6b7280;">Turned away</span></span>
+              <span style="display:flex; flex-direction:column;"><span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:18px; font-weight:700; color:#111827; line-height:1.2;">4</span><span style="font-size:11px; color:#6b7280;">Compared</span></span>
+              <span style="display:flex; flex-direction:column;"><span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:18px; font-weight:700; color:#9ca3af; line-height:1.2;">0</span><span style="font-size:11px; color:#6b7280;">Flagged</span></span>
+            </span>
+          </div>
+
+          <div style="display:flex; align-items:stretch; min-height:660px;">
+            <!-- dealer rail -->
+            <div style="width:320px; flex:0 0 320px; background:#fff; border-right:1px solid #e5e7eb; display:flex; flex-direction:column;">
+              <div style="padding:14px 18px; border-bottom:1px solid #f3f4f6; display:flex; flex-direction:column; gap:10px;">
+                <input type="search" placeholder="Find a dealer" style="width:100%; height:32px; padding:0 10px; border-radius:8px; border:1px solid #e5e7eb; background:#fff; font-size:12px; font-family:inherit; color:#111827; box-sizing:border-box;">
+                <span style="display:flex; align-items:center; justify-content:space-between;">
+                  <span style="font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.04em; color:#6b7280;">41 dealers</span>
+                  <span style="font-size:11px; color:#6b7280;">Most visits first</span>
+                </span>
+              </div>
+
+              <div style="padding:6px 10px; display:flex; flex-direction:column; gap:2px;">
+                <span style="padding:10px 12px; border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; color:#374151; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="font-weight:600;">All dealers</span>
+                  <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">3,364</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; background:#fff7ed; border:1px solid rgba(234,88,12,0.25); display:flex; flex-direction:column; gap:6px; cursor:pointer;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:600; color:#c2410c;">Shree Balaji Traders</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; font-weight:600; color:#c2410c;">612</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:rgba(234,88,12,0.2); display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0 0 0 0; width:100%; background:#ea580c;"></span></span>
+                  <span style="font-size:11px; color:#9a3412;">6 examined · 3 turned away</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:6px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:500; color:#374151;">Nitu Dadri</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">498</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:#f3f4f6; display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0; width:81%; background:#d1d5db;"></span></span>
+                  <span style="font-size:11px; color:#6b7280;">5 examined · 1 turned away</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:6px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:500; color:#374151;">K L Steel Centre</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">441</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:#f3f4f6; display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0; width:72%; background:#d1d5db;"></span></span>
+                  <span style="font-size:11px; color:#6b7280;">4 examined · 2 turned away</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:6px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:500; color:#374151;">Ganpati Hardware</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">388</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:#f3f4f6; display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0; width:63%; background:#d1d5db;"></span></span>
+                  <span style="font-size:11px; color:#6b7280;">2 examined · 2 turned away</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:6px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:500; color:#374151;">Maa Vaishno Builders</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">306</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:#f3f4f6; display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0; width:50%; background:#d1d5db;"></span></span>
+                  <span style="font-size:11px; color:#6b7280;">1 examined · 1 turned away</span>
+                </span>
+
+                <span style="padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:6px; cursor:pointer;" style-hover="background:#f9fafb;">
+                  <span style="display:flex; align-items:baseline; justify-content:space-between; gap:10px;">
+                    <span style="font-size:13px; font-weight:500; color:#374151;">Agrawal Cement Depot</span>
+                    <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12px; color:#6b7280;">275</span>
+                  </span>
+                  <span style="height:4px; border-radius:999px; background:#f3f4f6; display:block; position:relative; overflow:hidden;"><span style="position:absolute; inset:0; width:45%; background:#d1d5db;"></span></span>
+                  <span style="font-size:11px; color:#6b7280;">0 examined</span>
+                </span>
+
+                <span style="padding:12px; font-size:11px; color:#9ca3af;">35 more dealers · 844 visits</span>
+              </div>
+            </div>
+
+            <!-- right pane -->
+            <div style="flex:1; min-width:0; padding:20px 24px; display:flex; flex-direction:column; gap:18px;">
+              <div style="display:flex; align-items:baseline; justify-content:space-between; gap:16px; flex-wrap:wrap;">
+                <span style="display:flex; flex-direction:column; gap:2px;">
+                  <h2 style="margin:0; font-size:18px; font-weight:700; color:#111827; letter-spacing:-0.01em;">Shree Balaji Traders</h2>
+                  <span style="font-size:12px; color:#6b7280;">612 visits · Bharatpur IHB site · June 2025 – September 2026</span>
+                </span>
+                <span style="display:inline-flex; gap:2px; padding:2px; border-radius:8px; background:#f3f4f6;">
+                  <span style="height:28px; padding:0 12px; display:inline-flex; align-items:center; border-radius:6px; font-size:12px; font-weight:600; background:#ea580c; color:#fff;">Photos</span>
+                  <span style="height:28px; padding:0 12px; display:inline-flex; align-items:center; border-radius:6px; font-size:12px; font-weight:500; color:#6b7280;">List</span>
+                </span>
+              </div>
+
+              <!-- compact month axis for this dealer -->
+              <div style="background:#fff; border:1px solid #f3f4f6; border-radius:12px; padding:14px 18px;">
+                <div style="display:flex; align-items:baseline; justify-content:space-between; margin-bottom:12px;">
+                  <span style="font-size:12px; font-weight:600; color:#111827;">Visits to this dealer, month by month</span>
+                  <span style="font-size:11px; color:#6b7280;">Orange marks a month with an examined photograph</span>
+                </div>
+                <div style="display:flex; align-items:flex-end; gap:8px; height:64px;">
+                  <span style="flex:1; height:26px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:41px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:33px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:52px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:44px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:11px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:2px; background:#e5e7eb;"></span>
+                  <span style="flex:1; height:2px; background:#e5e7eb;"></span>
+                  <span style="flex:1; height:19px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:55px; background:#ea580c; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:60px; background:#ea580c; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:64px; background:#ea580c; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:58px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:50px; background:#ea580c; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:36px; background:#d1d5db; border-radius:3px 3px 0 0;"></span>
+                  <span style="flex:1; height:28px; background:#ea580c; border-radius:3px 3px 0 0;"></span>
+                </div>
+                <div style="display:flex; gap:8px; margin-top:6px; border-top:1px solid #f3f4f6; padding-top:6px;">
+                  <sc-for list="{{ months }}" as="m" hint-placeholder-count="16">
+                    <span style="flex:1; text-align:center; font-size:9px; font-family:'IBM Plex Mono', ui-monospace, monospace; color:#9ca3af; letter-spacing:-0.02em;">{{ m }}</span>
+                  </sc-for>
+                </div>
+              </div>
+
+              <!-- photo wall of the examined ones -->
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <span style="display:flex; align-items:baseline; justify-content:space-between;">
+                  <span style="font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:0.04em; color:#6b7280;">The 9 photographs read here</span>
+                  <span style="font-size:11px; color:#6b7280;">Click one to follow it through the pipeline</span>
+                </span>
+                <div style="display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:12px;">
+                  <sc-for list="{{ wall }}" as="w" hint-placeholder-count="9">
+                    <span style="border:1px solid #f3f4f6; border-radius:12px; background:#fff; overflow:hidden; cursor:pointer; display:flex; flex-direction:column;" style-hover="border-color:rgba(234,88,12,0.5);">
+                      <span style="aspect-ratio:4/3; background:#f3f4f6; display:flex; align-items:center; justify-content:center; position:relative;">
+                        <span style="font-size:10px; color:#9ca3af; letter-spacing:0.04em;">{{ w.thumb }}</span>
+                        <span style="position:absolute; top:6px; left:6px; padding:3px 8px; border-radius:999px; font-size:10px; font-weight:600; background:{{ w.badgeBg }}; color:{{ w.badgeFg }};">{{ w.word }}</span>
+                      </span>
+                      <span style="padding:8px 10px; display:flex; flex-direction:column; gap:1px;">
+                        <span style="font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:11px; color:#374151;">{{ w.date }}</span>
+                        <span style="font-size:10px; color:#9ca3af; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ w.note }}</span>
+                      </span>
+                    </span>
+                  </sc-for>
+                </div>
+              </div>
+
+              <div style="background:#fff; border:1px dashed #d1d5db; border-radius:12px; padding:18px 20px; display:flex; align-items:center; gap:20px; flex-wrap:wrap;">
+                <span style="flex:1; min-width:240px; display:flex; flex-direction:column; gap:3px;">
+                  <span style="font-size:14px; font-weight:600; color:#111827;">603 visits to this dealer have never been looked at</span>
+                  <span style="font-size:12px; color:#6b7280;">Nothing is wrong with them — no photograph from them has been read. They are not passes.</span>
+                </span>
+                <span style="display:flex; gap:10px;">
+                  <span style="display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:8px; border:1px solid #e5e7eb; background:#fff; font-size:12px; font-weight:600; color:#111827; cursor:pointer;" style-hover="background:#f3f4f6;">List them</span>
+                  <span style="display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:8px; background:#ea580c; color:#fff; font-size:12px; font-weight:600; cursor:pointer;" style-hover="background:#c2410c;">Send 12 to the pipeline</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:2900,&quot;height&quot;:1700}}">
+const SOLID = { badgeBg: "#111827", badgeFg: "#ffffff" };
+const OUTLINE = { badgeBg: "#f3f4f6", badgeFg: "#374151" };
+
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      months: ["Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"],
+      balajiVisits: [
+        { thumb: "selfie", date: "15 Sep 2026", why: "Floor reading: first floor slab, cast.", word: "Floor reading", ...SOLID },
+        { thumb: "selfie", date: "11 Sep 2026", why: "Indexed in the corpus; no comparison has been run yet.", word: "Looked at", ...OUTLINE },
+        { thumb: "no photo", date: "01 Sep 2026", why: "Asked for again at intake: no construction was visible.", word: "Turned away", ...OUTLINE },
+        { thumb: "selfie", date: "24 Aug 2026", why: "Embedded and queued; the comparison has not run yet.", word: "In the pipeline", ...OUTLINE },
+      ],
+      dealers: [
+        { name: "Nitu Dadri", meta: "Dadri Extension · last 12 September 2026", visits: "498", examined: "5", refused: "1" },
+        { name: "K L Steel Centre", meta: "4 CRM projects · last 04 September 2026", visits: "441", examined: "4", refused: "2" },
+        { name: "Ganpati Hardware", meta: "No IHB project on file · last 09 September 2026", visits: "388", examined: "2", refused: "2" },
+        { name: "Maa Vaishno Builders", meta: "No IHB project on file · last 03 September 2026", visits: "306", examined: "1", refused: "1" },
+        { name: "Agrawal Cement Depot", meta: "Sikandra Road · last 29 August 2026", visits: "275", examined: "0", refused: "0" },
+      ],
+      wall: [
+        { thumb: "selfie", date: "15 Sep 2026", note: "First floor slab, cast", word: "Floor reading", ...SOLID },
+        { thumb: "selfie", date: "11 Sep 2026", note: "Indexed, not compared", word: "Looked at", ...OUTLINE },
+        { thumb: "no photo", date: "01 Sep 2026", note: "No construction visible", word: "Turned away", ...OUTLINE },
+        { thumb: "selfie", date: "24 Aug 2026", note: "Queued for comparison", word: "In the pipeline", ...OUTLINE },
+        { thumb: "selfie", date: "18 Aug 2026", note: "Ground floor, plastered", word: "Floor reading", ...SOLID },
+        { thumb: "selfie", date: "02 Aug 2026", note: "Indexed, not compared", word: "Looked at", ...OUTLINE },
+        { thumb: "no photo", date: "21 Jul 2026", note: "Too dark to read", word: "Turned away", ...OUTLINE },
+        { thumb: "selfie", date: "09 Jul 2026", note: "Compared, no match", word: "Compared", ...OUTLINE },
+        { thumb: "selfie", date: "27 May 2026", note: "Foundation, dug", word: "Floor reading", ...SOLID },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

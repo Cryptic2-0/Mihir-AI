@@ -256,6 +256,7 @@ CREATE TABLE IF NOT EXISTS image_scenes (
   scene_text TEXT NOT NULL DEFAULT '',
   vision_model TEXT NOT NULL DEFAULT '',
   stage_prompt_version BIGINT NULL,
+  upright_turn BIGINT NULL,
   answer_temperature DECIMAL(16,8) NULL,
   scene_truncated SMALLINT NULL,
   vision_input_tokens BIGINT NULL,
@@ -283,6 +284,7 @@ CREATE TABLE IF NOT EXISTS image_scenes (
 -- whole-building `construction_stage` for exactly those rows, recording
 -- `headline_basis = 'construction_stage'` so the two can be told apart.
 ALTER TABLE image_scenes ADD COLUMN IF NOT EXISTS floor_stages TEXT NOT NULL DEFAULT '';
+ALTER TABLE image_scenes ADD COLUMN IF NOT EXISTS upright_turn BIGINT NULL;
 CREATE INDEX IF NOT EXISTS image_scenes_idx_created_at ON image_scenes (created_at);
 CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 
@@ -320,14 +322,16 @@ CREATE INDEX IF NOT EXISTS image_scenes_idx_scene ON image_scenes (scene);
 --     model writes sentences containing commas. Same rule and the same separator
 --     as image_scenes.
 --   * A SHORT LIST of these columns is what puts a row on a reviewer's worklist,
---     and no others do: `pair` (same_photo), `progress` (regressed or
---     no_change) and `quality_left` (unfit). `ppe` was a third and was
---     removed: a helmet is not evidence about whether a record describes
---     the visit it is filed against. The two columns went with it; a live
---     table keeps them, because `_ensure_columns` adds and never drops.
---     `quality_right` is filled and stored and is deliberately NOT among them --
---     the second photograph is evidence about the upload, not a thing being
---     reviewed. `verdict_model.FLAG_RULES` is the one definition of the list; the
+--     and no others do: `pair` (same_photo), `dealer_match` (too_different) and
+--     `progress` (regressed or no_change). `ppe` was one and `quality_left`
+--     another; both rules are gone and so are their columns. A helmet is not
+--     evidence about whether a record describes the visit it is filed against,
+--     and whether a photograph is readable is gate 1's question -- measured at
+--     the front door and stored on `image_intake`, with the model's own sharpness
+--     answer on `image_scenes.image_quality`. A live table may still hold the
+--     dropped columns, because `_ensure_columns` adds and never drops; see
+--     scripts/drop_verdict_quality_columns.py.
+--     `verdict_model.FLAG_RULES` is the one definition of the list; the
 --     filter the Verdict screen sends is generated from it, so read it there
 --     rather than trusting this comment. Every other column here explains a flag
 --     rather than raising one.
@@ -402,9 +406,6 @@ CREATE TABLE IF NOT EXISTS image_comparisons (
   judge_gaps TEXT NOT NULL DEFAULT '',
   judge_images_sent BIGINT NULL,
   judge_neighbours BIGINT NULL,
-  quality_left TEXT NOT NULL DEFAULT '',
-  quality_right TEXT NOT NULL DEFAULT '',
-  quality_note TEXT NOT NULL DEFAULT '',
   same_site TEXT NOT NULL DEFAULT '',
   scene_agreement DECIMAL(16,8) NULL,
   scene_differences TEXT NOT NULL DEFAULT '',
@@ -694,29 +695,45 @@ CREATE INDEX IF NOT EXISTS stage_prompt_versions_idx_active ON stage_prompt_vers
 ALTER TABLE stage_prompt_versions ADD COLUMN IF NOT EXISTS ladder TEXT NULL;
 
 -- --------------------------------------------------------------------------
--- construction_stages -- every construction stage there has ever been
+-- construction_stages -- the construction-stage ladder itself
 --
--- The registry behind stage_prompt_versions.ladder. One row per stage, never
--- deleted: a deleted stage is a version whose ladder leaves it out, and every
--- finding that cites it still resolves here. `aliases` is a JSON array of every
--- name the stage has had, which is how a reading stored under an old name keeps
--- pointing at its stage after a rename -- and why no name is ever given to a
--- second stage (the service offers the next free `_v1`, `_v2` instead).
+-- One row per stage, and THIS IS WHAT THE SERVICE READS: `kind` and `position`
+-- say where a stage sits, `deleted` whether it is still offered to the model.
+-- The table is created and filled with the stages that ship the first time
+-- anything asks for them, so the ladder lives here rather than in the code --
+-- adding, renaming, reordering and deleting one is an UPDATE, not a deploy.
+--
+-- Rows are never deleted. A deleted stage is `deleted = 1`, and every finding
+-- that cites it still resolves to it: `aliases` is a JSON array of every name the
+-- stage has had, which is how a reading stored under an old name keeps pointing
+-- at its stage after a rename -- and why no name is ever given to a second stage
+-- (the service offers the next free `_v1`, `_v2` instead).
+--
+-- `definition` is what the stage LOOKS LIKE in a photograph: the sentence the
+-- model is given for it. It lives on the stage rather than in a block of prose,
+-- so it travels with a rename and cannot describe a stage that is not there.
+-- stage_prompt_versions.body keeps the whole note per published wording.
 --
 -- `role` is what the code hooks on (roof_slab, fallback, ...) so renaming a stage
 -- never switches a behaviour off. `phase_by_system`, `tmt_group` and
 -- `completion_pct` are what the forecasts read; NULL on a new stage means "the
 -- same as the rung below it".
 --
--- Rows 1-13 are the seed and are written by the first stage edit; until then the
--- service reads them from the code. Written by app/core/stage_ladder.py, whose
--- CREATE_TABLE_SQL this copies.
+-- stage_prompt_versions.ladder holds a SNAPSHOT of this list per published
+-- wording. That snapshot is not read on the hot path: it is what a rollback
+-- restores and what says which stages an older reading was actually offered.
+--
+-- Written by app/core/stage_ladder.py, whose CREATE_TABLE_SQL this copies.
 -- --------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS construction_stages (
   stage_id         INTEGER       NOT NULL,
   name             VARCHAR(64)   NOT NULL,
   aliases          TEXT          NOT NULL DEFAULT '',
+  definition       TEXT          NOT NULL DEFAULT '',
+  kind             VARCHAR(16)   NOT NULL DEFAULT 'ladder',
+  position         SMALLINT      NULL,
+  deleted          SMALLINT      NOT NULL DEFAULT 0,
   role             VARCHAR(32)   NULL,
   tmt_group        VARCHAR(32)   NULL,
   phase_by_system  TEXT          NULL,
@@ -725,7 +742,12 @@ CREATE TABLE IF NOT EXISTS construction_stages (
   created_at       TIMESTAMP     NULL,
   PRIMARY KEY (stage_id)
 );
+ALTER TABLE construction_stages ADD COLUMN IF NOT EXISTS definition TEXT NOT NULL DEFAULT '';
+ALTER TABLE construction_stages ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'ladder';
+ALTER TABLE construction_stages ADD COLUMN IF NOT EXISTS position SMALLINT NULL;
+ALTER TABLE construction_stages ADD COLUMN IF NOT EXISTS deleted SMALLINT NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS construction_stages_idx_name ON construction_stages (name);
+CREATE INDEX IF NOT EXISTS construction_stages_idx_live ON construction_stages (deleted, position);
 CREATE INDEX IF NOT EXISTS image_intake_challenges_idx_released ON image_intake_challenges (released);
 
 -- --------------------------------------------------------------------------
@@ -772,6 +794,29 @@ CREATE TABLE IF NOT EXISTS stage_prompt_drafts (
   PRIMARY KEY (draft_id)
 );
 CREATE INDEX IF NOT EXISTS stage_prompt_drafts_idx_updated ON stage_prompt_drafts (updated_at);
+
+-- --------------------------------------------------------------------------
+-- stage_draft_definitions -- what a draft proposes, stage by stage
+--
+-- The relation between a saved draft and construction_stages. The draft's body
+-- is still the prose somebody edits and what a publish reads; these rows are the
+-- same sentences split onto the stage each one is about, rewritten on every save.
+--
+-- Keyed by stage_id, never by name: renaming a stage must not orphan the drafts
+-- that describe it. That is also what lets the question be asked the other way --
+-- which drafts say something about this stage -- and what makes a draft that
+-- describes a stage somebody has since deleted visible as such.
+--
+-- Written by app/core/stage_draft.py, whose CREATE_DEFINITIONS_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS stage_draft_definitions (
+  draft_id    INTEGER       NOT NULL,
+  stage_id    INTEGER       NOT NULL,
+  definition  TEXT          NOT NULL DEFAULT '',
+  PRIMARY KEY (draft_id, stage_id)
+);
+CREATE INDEX IF NOT EXISTS stage_draft_definitions_idx_stage ON stage_draft_definitions (stage_id);
 
 -- --------------------------------------------------------------------------
 -- image_ingest_queue -- the second half of an ingest, after the caller has gone

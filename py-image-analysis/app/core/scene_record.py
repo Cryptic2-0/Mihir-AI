@@ -88,6 +88,11 @@ SCENE_COLUMNS = [
     # otherwise unattributable: the readings look fine, the schema accepted them,
     # and nothing on the row says which prose produced them.
     "stage_prompt_version",
+    # Degrees clockwise the filed photograph was turned before it was read -- see
+    # app/core/upright.py. Provenance like the line above: the questionnaire
+    # answered about the turned copy, so its `image_orientation` says upright, and
+    # this is the only record that the file itself is not. NULL is never checked.
+    "upright_turn",
     # Which rung of the temperature ladder produced the row, and whether it is
     # a partial one. A row obtained the unusual way should be visible in the
     # export, not inferable only from the logs.
@@ -127,6 +132,8 @@ INT_COLUMNS = (
     # "the built-in wording", which a `TEXT NOT NULL DEFAULT ''` column could not
     # tell apart from a version nobody recorded.
     "stage_prompt_version",
+    # NULL is "never checked", which 0 -- checked, already upright -- is not.
+    "upright_turn",
     "vision_input_tokens",
     "vision_output_tokens",
     "vision_thought_tokens",

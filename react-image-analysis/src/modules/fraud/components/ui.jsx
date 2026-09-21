@@ -433,6 +433,119 @@ export function MultiSelect({
 }
 
 /**
+ * ONE of a named list, as the same button `MultiSelect` draws.
+ *
+ * For a filter the server takes a single value for — the Verdict screen's flag
+ * reason — where tickboxes would promise a union the query cannot run. Same
+ * shape and same tint as its neighbour so a toolbar of the two reads as one row
+ * of filters: outlined when nothing is chosen, primary-tinted when something is,
+ * and the closed button names the choice rather than the field.
+ *
+ * Choosing the one already on turns it off, and `empty` is always the first row,
+ * because a filter you can enter and not leave is a trap.
+ *
+ * @param options  `[{ value, label, note, hint }]` — `note` is drawn dim and mono
+ *   on the right, for a count; `hint` is a second line under the label.
+ * @param value    The chosen value, or `""` for none.
+ */
+export function ChoiceMenu({ options, value = "", onChange, empty = "All", className = "" }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (event) => {
+      if (boxRef.current && !boxRef.current.contains(event.target)) setOpen(false);
+    };
+    const key = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
+  const chosen = options.find((one) => one.value === value) || null;
+
+  function pick(next) {
+    onChange(next === value ? "" : next);
+    setOpen(false);
+  }
+
+  const row = (key, on, label, note, hint, onClick) => (
+    <button
+      key={key}
+      type="button"
+      role="option"
+      aria-selected={on}
+      onClick={onClick}
+      className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-sm text-xs text-left
+        cursor-pointer transition-colors hover:bg-muted ${
+          on ? "bg-primary/10 text-foreground font-medium" : "text-muted-foreground"
+        }`}
+    >
+      <span
+        className={`mt-0.5 w-3.5 h-3.5 shrink-0 grid place-items-center rounded-full border ${
+          on ? "border-primary" : "border-input"
+        }`}
+      >
+        {on && <span className="w-1.5 h-1.5 rounded-full bg-primary" />}
+      </span>
+      <span className="flex-1 min-w-0 flex flex-col">
+        <span className="truncate">{label}</span>
+        {hint && <span className="text-[11px] font-normal text-muted-foreground">{hint}</span>}
+      </span>
+      {note !== undefined && note !== null && (
+        <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{note}</span>
+      )}
+    </button>
+  );
+
+  return (
+    <div ref={boxRef} className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((was) => !was)}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        className={`${BTN_BASE} ${BTN_SIZES.md} max-w-56 ${
+          chosen
+            ? "bg-primary/10 text-primary border-primary/40"
+            : "bg-card text-foreground border-border hover:bg-muted"
+        }`}
+      >
+        <span className="truncate">{chosen ? chosen.label : empty}</span>
+        <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0" fill="none"
+             stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          className="absolute z-30 mt-1 min-w-64 max-w-80 max-h-80 overflow-y-auto scroll-thin
+            bg-card border border-border rounded-md shadow-lg p-1"
+        >
+          {row("__all", !chosen, empty, undefined, undefined, () => pick(""))}
+          {options.length === 0 ? (
+            <p className="m-0 px-2.5 py-2 text-[11px] text-muted-foreground">Nothing to choose.</p>
+          ) : (
+            options.map((one) =>
+              row(one.value, one.value === value, one.label, one.note, one.hint,
+                () => pick(one.value)),
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * A button that opens a panel of anything under it — the template for tucking
  * context away behind one control. `MultiSelect` is the same button for a list
  * of choices; this one takes any children.
@@ -517,10 +630,10 @@ export function Dropdown({
  * `value` is drawn as given, not run through `count()` — some of these are a
  * percentage, not a count, and this component does not know which.
  */
-export function SummaryLine({ label, value, note, danger }) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 px-2.5 py-2">
-      <span className="flex flex-col min-w-0">
+export function SummaryLine({ label, value, note, danger, onClick, active }) {
+  const body = (
+    <>
+      <span className="flex flex-col min-w-0 text-left">
         <span className={`text-xs font-medium ${danger ? "text-destructive" : "text-foreground"}`}>
           {label}
         </span>
@@ -533,7 +646,24 @@ export function SummaryLine({ label, value, note, danger }) {
       >
         {value}
       </span>
-    </div>
+    </>
+  );
+  const shape = "w-full flex items-baseline justify-between gap-3 px-2.5 py-2";
+  // A line that filters is a button, so it is reachable by keyboard and says so
+  // on hover. `active` tints the one in force, because a panel that closes behind
+  // you is no place to learn which row you pressed.
+  if (!onClick) return <div className={shape}>{body}</div>;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`${shape} rounded-md border-none cursor-pointer transition-colors ${focusRing} ${
+        active ? "bg-primary/10" : "bg-transparent hover:bg-muted"
+      }`}
+    >
+      {body}
+    </button>
   );
 }
 
@@ -1032,6 +1162,80 @@ export function Badge({ word, children }) {
     <span className={badgeClass(word, children === undefined)}>
       {children ?? String(word).replace(/_/g, " ")}
     </span>
+  );
+}
+
+/**
+ * A hint on hover, in this app's own card rather than the browser's black box.
+ *
+ * `title` is what this replaces, and it was wrong in two ways where it was used:
+ * the box is the platform's, so it looks like nothing else on the screen, and a
+ * long sentence in one comes out re-wrapped however the browser feels.
+ *
+ * **Fixed, not absolute, and that is the whole reason this is a component.** The
+ * things worth explaining sit in table cells, and `DataTable` gives every cell
+ * `overflow-hidden` inside a scrolling body -- an absolutely positioned panel is
+ * clipped by both. A fixed one is positioned off the trigger's own rectangle and
+ * escapes them, at the cost of having to close itself when the page scrolls out
+ * from under it.
+ *
+ * Opens on focus as well as hover, so it is reachable without a mouse.
+ */
+export function Tip({ children, text, width = 260 }) {
+  const [at, setAt] = useState(null);
+  const ref = useRef(null);
+
+  const show = () => {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box) return;
+    // Kept on screen: a mark in the first column would otherwise hang a
+    // centred panel off the left edge.
+    const half = width / 2;
+    const middle = box.left + box.width / 2;
+    setAt({
+      top: box.top,
+      left: Math.min(Math.max(middle, half + 8), window.innerWidth - half - 8),
+    });
+  };
+  const hide = () => setAt(null);
+
+  useEffect(() => {
+    if (!at) return undefined;
+    // The panel is pinned to the viewport and the trigger is not, so anything
+    // that moves the page underneath it makes it point at the wrong row.
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [at]);
+
+  return (
+    <>
+      <span
+        ref={ref}
+        tabIndex={0}
+        onMouseEnter={show}
+        onMouseLeave={hide}
+        onFocus={show}
+        onBlur={hide}
+        className={`inline-flex rounded-full ${focusRing}`}
+      >
+        {children}
+      </span>
+      {at && (
+        <span
+          role="tooltip"
+          style={{ top: at.top, left: at.left, width }}
+          className="fixed z-50 -translate-x-1/2 -translate-y-full -mt-2 px-3 py-2 rounded-lg
+            border border-divider bg-card text-card-foreground text-[11px] leading-relaxed
+            shadow-lg pointer-events-none"
+        >
+          {text}
+        </span>
+      )}
+    </>
   );
 }
 

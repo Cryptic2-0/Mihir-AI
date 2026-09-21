@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.core.comparison import _cosine, _day, _days_between
+from app.core.decoy_db import photo_dh_id
 from app.core.geo import haversine_m
 
 logger = logging.getLogger(__name__)
@@ -692,10 +693,17 @@ def _attach_visits(
         )
         return
     missing = [one.source_url for one in candidates if one.visit_date is None]
-    details: Dict[str, Any] = {}
+    # A photograph filed into the decoy table as a file has a `decoy://` link and
+    # no row in `dealerhistory`. Its visit row is the decoy's own, and without it
+    # the candidate has no account -- which `_of_kind` then drops. That is how a
+    # rotated copy of an earlier decoy, the top match in the corpus, never reached
+    # the verdict.
+    decoys = [link for link in missing if photo_dh_id(link) is not None]
+    missing = [link for link in missing if photo_dh_id(link) is None]
+    details: Dict[str, Any] = _decoy_details(decoys, gaps)
     if missing:
         try:
-            details = visit_db.details_for_urls(missing) or {}
+            details.update(visit_db.details_for_urls(missing) or {})
         except Exception as exc:
             logger.warning("Could not read the candidates' visit rows: %s", exc)
             gaps.append("some candidates' visit rows could not be read")
@@ -715,6 +723,26 @@ def _attach_visits(
                 candidate.distance_m = round(
                     haversine_m(float(latitude), float(longitude), fix[0], fix[1]), 1
                 )
+
+
+def _decoy_details(links: Sequence[str], gaps: List[str]) -> Dict[str, Any]:
+    """The decoy table's visit row behind each `decoy://` link. Never raises."""
+    if not links:
+        return {}
+    try:
+        from app.core.decoy_db import get_decoy_store, to_visit
+
+        store = get_decoy_store()
+        found: Dict[str, Any] = {}
+        for link in links:
+            row = store.get(photo_dh_id(link))
+            if row is not None:
+                found[link] = to_visit(row)
+        return found
+    except Exception as exc:
+        logger.warning("Could not read the decoy candidates' rows: %s", exc)
+        gaps.append("some decoy candidates' rows could not be read, so their account is unknown")
+        return {}
 
 
 def _attach_scenes(

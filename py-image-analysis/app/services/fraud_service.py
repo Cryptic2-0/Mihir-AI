@@ -117,8 +117,11 @@ class FraudDetectionService:
         settings = self.settings
         top_k = top_k or settings.fraud_top_k
 
+        # Upright, like every vector it is searched against. `query_sha` below is
+        # still taken off the bytes as filed: that is the photograph's identity.
+        query_bytes, query_mime = await self.embeddings.upright_copy(image_bytes, mime_type)
         embedding = await self.embeddings.gemini.embed_image(
-            image_bytes=image_bytes, mime_type=mime_type, task_type="RETRIEVAL_QUERY"
+            image_bytes=query_bytes, mime_type=query_mime, task_type="RETRIEVAL_QUERY"
         )
         # The same bytes already in the corpus under some other id would score
         # 1.0 against themselves. That is a real duplicate, so it is kept -- but

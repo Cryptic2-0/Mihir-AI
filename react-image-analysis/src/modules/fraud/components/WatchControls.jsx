@@ -40,7 +40,7 @@ import {
   fieldClass,
 } from "./ui.jsx";
 import { getWatcherStatus, startWatcher, stopWatcher } from "../api.js";
-import { count, metres, usd } from "../lib/format.js";
+import { count, metres } from "../lib/format.js";
 
 /** How often to ask what it is doing. Cheap: process state, no database. */
 const STATUS_EVERY_MS = 2000;
@@ -212,7 +212,7 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
         </GhostButton>
         <span className="text-[11px] text-muted-foreground">
           {running
-            ? `${status?.doing || "watching"} · ${count(status?.flagged)} flagged · ${usd(status?.spent_usd)} spent`
+            ? `${status?.doing || "watching"} · ${count(status?.flagged)} flagged`
             : `${metres(willRun.radius_m)} circle, up to ${count(compared)} photographs a verdict`}
         </span>
       </div>

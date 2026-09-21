@@ -167,7 +167,6 @@ export const GROUPS = [
       ["scene_status", "enum", "Scene status"],
       ["vision_model", "id", "Vision model"],
       ["total_tokens", "num", "Tokens"],
-      ["cost_usd", "num", "Cost"],
     ],
   ],
 ];
@@ -306,7 +305,6 @@ export const URL_COLUMNS = [
   ["vector_indexed", "bool", "Vector"],
   ["dimensions", "num", "Dimensions"],
   ["total_tokens", "num", "Tokens"],
-  ["cost_usd", "num", "Cost"],
   ["message", "text", "Message"],
 ];
 
@@ -361,7 +359,6 @@ export const FRAUD_COLUMNS = [
   ["query_image_id", "id", "Query image"],
   ["candidate_image_id", "id", "Closest image"],
   ["match_id", "id", "Match"],
-  ["cost_usd", "num", "Cost"],
 ];
 
 /** The history table: one row per check, folded from MATCH_COLUMNS. */
@@ -377,5 +374,4 @@ export const HISTORY_COLUMNS = [
   ["verdict", "badge", "Verdict"],
   ["ranked_by", "id", "Ranked by"],
   ["total_tokens", "num", "Tokens"],
-  ["cost_usd", "num", "Cost"],
 ];

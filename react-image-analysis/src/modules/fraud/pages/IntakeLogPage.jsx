@@ -58,7 +58,7 @@ import {
   intakePhotoUrl,
   withdrawIntakeChallenge,
 } from "../api.js";
-import { EMPTY, count, humanize, shortDate, usd } from "../lib/format.js";
+import { EMPTY, count, humanize, shortDate } from "../lib/format.js";
 
 const PAGE = 25;
 
@@ -98,12 +98,6 @@ const QUEUE_NOTE = {
   done: "Embedded and probed -- the photograph is in the corpus.",
   error: "The ingest was tried and failed. The row is kept so somebody can see why.",
 };
-
-// What releasing one photograph costs, measured: $0.002828 for the embed and the
-// fifty-eight-field probe, against the $0.000776 the front door spent refusing it.
-// Quoted on the form rather than in a docstring because that is where somebody
-// reads a number before pressing a button.
-const INGEST_COST_USD = 0.002828;
 
 // What a refusal is scanned for, and nothing else. The model's name, its
 // confidence, what the call cost and what the free local look measured are all
@@ -424,7 +418,6 @@ function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading, onNavig
             {check.dh_id && <Chip label="visit">{check.dh_id}</Chip>}
             {check.intake_model && <Chip label="model">{check.intake_model}</Chip>}
             {check.total_tokens ? <Chip label="tokens">{count(check.total_tokens)}</Chip> : null}
-            <Chip label="cost">{usd(check.cost_usd || 0, 6)}</Chip>
             {check.truncated && <Badge word="near">answer was cut off</Badge>}
           </div>
 

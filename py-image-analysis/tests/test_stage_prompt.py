@@ -65,6 +65,11 @@ class FakeCursor:
             for row in hit:
                 row["active"] = 0
             self.rowcount = len(hit)
+        elif "stage_draft_definitions" in sql:
+            # The relation a draft save writes beside its row: one statement per
+            # stage it describes. This file asserts on the order of a publish's own
+            # statements, so these are logged and otherwise ignored.
+            self.rowcount = 1
         elif "SET active = 1" in sql:
             row = self.rows.get(int(params[0]))
             if row is not None:

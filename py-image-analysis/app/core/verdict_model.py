@@ -210,25 +210,17 @@ AREA_READINGS = (
 
 
 FIELDS: List[Dict[str, Any]] = [
-    # --- 1. quality, before anything is concluded from the pictures -----------
+    # **`quality_left`, `quality_right` and `quality_note` were the first three
+    # fields here and are gone from this layer entirely** -- not merely unflagged.
+    # Whether a photograph is fit to be read is gate 1's question: the front door
+    # measures it, refuses what it cannot read, and stores the numbers on
+    # `image_intake` (`quality_status`, `quality_reason`, `quality_blur`,
+    # `quality_brightness`), with the model's own sharpness answer on
+    # `image_scenes.image_quality`. Deriving it a third time onto every comparison
+    # gave a pair of columns nothing read and a flag whose work had already been
+    # done one layer up.
     #
-    # The local gate has already run and its numbers are in the dossier. This is
-    # the model's own read of the same question, and the two are kept apart on
-    # purpose: the gate measures blur and exposure, and "sharp but pointed at a
-    # wall" is a photograph the gate passes and this should not.
-    # `indeterminate` is last in both, and the position is load bearing:
-    # `_as_enum` falls back to the final member of a non-nullable enum, so an
-    # answer that omitted this field would otherwise read as a positive finding
-    # of `unfit` -- a photograph condemned by a missing key.
-    enum("quality_left", ["fit", "marginal", "unfit", "indeterminate"], null=False,
-         note="whether the FIRST photograph is fit to be analysed at all. unfit means "
-              "there is nothing in it to read -- not that it is an unwelcome subject"),
-    enum("quality_right", ["fit", "marginal", "unfit", "indeterminate"], null=False,
-         note="the same for the SECOND photograph"),
-    text("quality_note", max_len=240,
-         note="what is wrong with either photograph, in one sentence. Null when both are fit"),
-
-    # --- 2. are these even the same site -------------------------------------
+    # --- 1. are these even the same site --------------------------------------
     #
     # Asked before the stage, because a stage consolidated across two different
     # buildings is not a reading of anything. `site_progress.consolidate` gets
@@ -585,25 +577,14 @@ FLAG_RULES = (
     # still records what is worn on every photograph, and `safety_compliance`
     # below is derived from THAT. Anything that wants to act on site safety has
     # the reading and can be built on it without going through this table.
-    {
-        "key": "blurry",
-        "label": "Too blurred to read",
-        # **The upload's quality only.** It used to read `quality_right` as well,
-        # on the argument that a pair is two photographs and either being
-        # unreadable is the same finding about the record. It is not: the second
-        # photograph is a REFERENCE -- very often months old, filed by another
-        # field user against another visit -- and it is here as evidence about
-        # this upload, not as a thing being reviewed. Flagging on it put the
-        # wrong visit on somebody's worklist for a defect in a picture nobody was
-        # asking about. `quality_right` is still derived and still stored; it is
-        # simply not grounds for work.
-        "columns": ("quality_left",),
-        # `unfit` only. `marginal` is the borderline case by construction, and
-        # this table has no borderline tier -- a flag is work for somebody.
-        "values": ("unfit",),
-        "detail": "quality_note",
-        "reason": "there is nothing in the photograph to read",
-    },
+    # **`blurry` was a rule here and is gone.** An unreadable upload is refused at
+    # the front door -- `app/core/intake_model.py` sends it back before it is ever
+    # embedded, compared or judged -- so raising it again on the verdict screen put
+    # work on somebody's queue for a defect the first layer had already acted on,
+    # and about a photograph nobody could review anyway.
+    #
+    # `quality_left`, `quality_right` and `quality_note` went with it: the reading
+    # lives on `image_intake` and `image_scenes.image_quality`, one layer up.
 )
 
 FLAG_KEYS = tuple(rule["key"] for rule in FLAG_RULES)

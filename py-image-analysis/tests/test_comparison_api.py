@@ -575,9 +575,6 @@ def test_approving_something_that_was_never_saved_is_a_404(client):
 
 
 JUDGED = {
-    "quality_left": "fit",
-    "quality_right": "marginal",
-    "quality_note": "the second is slightly soft",
     "same_site": "same_site",
     "pair": "same_place",
     "pair_reason": "the same frontage from two angles, three days apart",
@@ -633,10 +630,10 @@ def test_a_judged_verdict_carries_the_whole_scope(client, judging):
     judgement = body["judgement"]
 
     assert judgement["answered"] is True
-    # 1. quality, before anything is concluded.
-    assert judgement["quality_left"] == "fit"
-    assert judgement["quality_right"] == "marginal"
-    # 2. whether the site moved on. The RUNG is not here -- it is answered on
+    # Whether a photograph can be read is NOT here: that is gate 1's question,
+    # measured at the front door and stored on `image_intake`.
+    assert not [key for key in judgement if key.startswith("quality")]
+    # 1. whether the site moved on. The RUNG is not here -- it is answered on
     #    the Stage detection screen, off every photograph of the site.
     assert "progress" in judgement
     assert "stage" not in judgement
@@ -845,7 +842,6 @@ TRIGGERS = [
                        "dealer_match_note": "the closest of 4 is 52% alike by image"}),
     ("not_progressing", {"progress": "no_change", "progress_note": "the same bare frame"}),
     ("not_progressing", {"progress": "regressed", "progress_note": "earlier than March"}),
-    ("blurry", {"quality_left": "unfit", "quality_note": "nothing in it to read"}),
 ]
 
 # `ppe` and `ppe_note` were fields of the verdict and are gone -- not merely
@@ -854,13 +850,14 @@ TRIGGERS = [
 # `safety_compliance` carries what survives, derived one layer down from the
 # questionnaire's own `ppe_observed`.
 
-# And the one that deliberately does NOT flag. `quality_right` is the REFERENCE
-# photograph -- often months old, filed by another field user against another
-# visit -- and it is here as evidence about the upload, not as a thing being
-# reviewed. Flagging on it put the wrong visit on somebody's worklist.
-NOT_TRIGGERS = [
-    ("blurry", {"quality_right": "unfit", "quality_note": "nothing in it to read"}),
-]
+# There is no list of "recorded but not grounds for work" any more. It held the
+# quality columns, and those have gone from this layer altogether: gate 1 measures
+# whether a photograph can be read, refuses what it cannot, and stores the numbers
+# on `image_intake`.
+#
+# The rule they guarded still holds and is still tested -- a reference is evidence
+# about the upload and never a thing being reviewed, which
+# `tests/test_scene_verdict.py` checks directly against `derive`.
 
 
 def _judged(judging, **overrides):
@@ -900,10 +897,11 @@ def test_the_reasons_are_worst_first(client, judging):
         dealer_match_note="the closest of 4 is 52% alike by image",
         progress="regressed",
         progress_note="earlier than March",
-        quality_left="unfit",
     )
+    # Three, and there is no fourth to raise: `blurry` and `ppe` were rules here
+    # and both are gone, along with the columns they read.
     assert [flag["key"] for flag in save(client)["flags"]] == [
-        "too_similar", "too_different", "not_progressing", "blurry",
+        "too_similar", "too_different", "not_progressing",
     ]
 
 
@@ -929,40 +927,6 @@ def test_a_row_layer_three_never_judged_raises_nothing(client):
     assert body["flagged"] is False
 
 
-@pytest.mark.parametrize("key, answer", NOT_TRIGGERS, ids=[k for k, _ in NOT_TRIGGERS])
-def test_a_defect_in_the_reference_photograph_flags_nothing(client, judging, key, answer):
-    """The verdict is about the upload. The reference is evidence about it.
-
-    A reference is very often months old, filed by another field user, against a
-    different visit -- so an unreadable one says nothing about whether *this*
-    visit is sound, and a flag raised on it is work created for the wrong row.
-    It is still derived and still stored; it is simply not grounds for work.
-    """
-    _judged(judging, **answer)
-    body = save(client)
-
-    assert body["flags"] == []
-    assert body["flagged"] is False
-    # Still recorded, so a reviewer opening the row can see it.
-    assert body["judgement"]["quality_right"] == "unfit"
-
-
-def test_the_blurry_reason_says_which_photograph(client, judging):
-    """Which photograph is the first thing a reviewer needs -- it is the one they
-    have to go and look at. Only ever the first now, since only the upload can
-    raise this flag, and the field stays because a stored row may predate that."""
-    _judged(judging, quality_left="unfit", quality_right="fit")
-    assert [flag["which"] for flag in save(client)["flags"]] == ["first"]
-
-
-def test_marginal_quality_is_not_a_flag(client, judging):
-    """`marginal` is the borderline case by construction and this table has no
-    borderline tier: a flag is work for somebody, and `unfit` is the answer that
-    means there is nothing in the photograph to read."""
-    _judged(judging, quality_left="marginal", quality_right="marginal")
-    assert save(client)["flags"] == []
-
-
 def test_the_flagged_filter_picks_exactly_the_rows_the_rules_do(client, judging):
     """**The load-bearing test of this section.** One definition, two
     implementations, and the whole design rests on them agreeing about every row.
@@ -971,7 +935,7 @@ def test_the_flagged_filter_picks_exactly_the_rows_the_rules_do(client, judging)
 
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
-    _judged(judging, quality_left="unfit")
+    _judged(judging, progress="regressed", progress_note="earlier than March")
     save(client, left=LEFT, right=THIRD)
     _judged(judging)  # raises nothing
     save(client, left=RIGHT, right=THIRD)
@@ -1018,7 +982,7 @@ def test_the_counters_carry_every_reason_including_the_zeroes(client, judging):
     assert all(one["label"] for one in body["flag_mix"])
     counted = {one["key"]: one["rows"] for one in body["flag_mix"]}
     assert counted["too_similar"] == 1
-    assert counted["blurry"] == 0
+    assert counted["not_progressing"] == 0
 
 
 def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judging):
@@ -1026,21 +990,21 @@ def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judgin
     would report one per reason, which is a screen telling a reviewer there is
     more to do than there is.
 
-    The row raises three of the rules and the PPE reading besides -- which is no
-    longer a rule, so it must not add to either figure.
+    The row raises two of the rules, and carries an unreadable upload and a PPE
+    reading besides -- neither of which is a rule any more, so neither may add to
+    either figure.
     """
     _judged(
         judging,
         pair="same_photo", pair_reason="one picture twice",
         progress="no_change", progress_note="the same bare frame",
-        quality_left="unfit",
     )
     save(client)
 
     body = client.get("/api/v1/compare").json()
     raised = {one["key"]: one["rows"] for one in body["flag_mix"]}
-    assert raised == {"too_similar": 1, "too_different": 0, "not_progressing": 1, "blurry": 1}
-    assert sum(raised.values()) == 3
+    assert raised == {"too_similar": 1, "too_different": 0, "not_progressing": 1}
+    assert sum(raised.values()) == 2
     assert body["flagged_total"] == 1
 
 
@@ -1071,7 +1035,7 @@ def test_the_counters_do_not_move_with_the_filter(client, judging):
 # browser did.
 
 
-@pytest.mark.parametrize("key", ["too_similar", "too_different", "not_progressing", "blurry"])
+@pytest.mark.parametrize("key", ["too_similar", "too_different", "not_progressing"])
 def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, judging, key):
     """The load-bearing test again, per rule: `_flag_predicate(key)` in SQL has to
     pick the rows `flags_for` raises that key on, and no others."""
@@ -1079,7 +1043,7 @@ def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, jud
 
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
-    _judged(judging, quality_left="unfit", dealer_match="too_different",
+    _judged(judging, dealer_match="too_different",
             dealer_match_note="the closest of 4 is 52% alike by image")
     save(client, left=LEFT, right=THIRD)
     _judged(judging, progress="no_change", progress_note="the same bare frame")
@@ -1107,16 +1071,16 @@ def test_a_row_raising_several_reasons_is_found_under_each_of_them(client, judgi
     _judged(
         judging,
         pair="same_photo", pair_reason="one picture twice",
-        quality_left="unfit",
+        progress="no_change", progress_note="the same bare frame",
     )
     saved = save(client)
 
-    for key in ("too_similar", "blurry"):
+    for key in ("too_similar", "not_progressing"):
         found = client.get(f"/api/v1/compare?flag={key}").json()
         assert [row["comparison_id"] for row in found["verdicts"]] == [
             saved["comparison_id"]
         ]
-    assert client.get("/api/v1/compare?flag=not_progressing").json()["total"] == 0
+    assert client.get("/api/v1/compare?flag=too_different").json()["total"] == 0
 
 
 def test_a_reason_nobody_defines_is_rejected_rather_than_ignored(client):
@@ -1175,9 +1139,9 @@ def test_the_counters_do_not_move_with_the_reason_filter(client, judging):
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
     # A row raising a DIFFERENT reason, so narrowing to one still leaves another
-    # for the tiles to report. It used to be a PPE row, which stopped being work
-    # when that rule was removed.
-    _judged(judging, quality_left="unfit", quality_note="nothing in it to read")
+    # for the tiles to report. It has been a PPE row and then an unreadable one;
+    # both stopped being work when their rules were removed.
+    _judged(judging, progress="no_change", progress_note="the same bare frame")
     save(client, left=LEFT, right=THIRD)
 
     plain = client.get("/api/v1/compare").json()

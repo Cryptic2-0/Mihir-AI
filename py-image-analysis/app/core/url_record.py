@@ -276,6 +276,32 @@ class UrlRecordStore:
         self.db.execute(_INSERT_SQL, [row[column] for column in URL_COLUMNS])
         return row
 
+    def relink(self, url: str, image_id: str) -> bool:
+        """Point a refused link at the image it became once a challenge let it in.
+
+        The intake door writes the link `refused` with a blank `image_id`, but the
+        vector and the scene were already stored under that id before the door
+        answered. A release puts the photograph through without re-ingesting it,
+        so without this the link stays blank and every lookup by link --
+        the area search, `candidates.gather`, the workflow by link -- cannot find
+        a photograph the corpus actually holds.
+
+        Only a blank row is touched, and only when the vector is really there: a
+        link that already resolves somewhere is not this method's to move, and
+        pointing one at an id with no vector would make it look indexed when it
+        is not. True when the row changed.
+        """
+        url = _text(url, MAX_URL_LENGTH)
+        if not url or not image_id:
+            return False
+        changed = self.db.execute(
+            f"UPDATE {TABLE} SET image_id = %s, status = 'success', vector_indexed = 1 "
+            f"WHERE url_sha256 = %s AND image_id = '' "
+            f"AND EXISTS (SELECT 1 FROM image_vectors WHERE doc_id = %s)",
+            (image_id, url_key(url), image_id),
+        )
+        return bool(changed)
+
     def delete(self, url: str) -> bool:
         deleted = self.db.execute(
             f"DELETE FROM {TABLE} WHERE url_sha256 = %s", (url_key(url),)

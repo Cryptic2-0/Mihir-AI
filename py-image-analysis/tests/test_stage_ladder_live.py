@@ -16,7 +16,8 @@ from app.core import stage_ladder
 
 pytestmark = pytest.mark.live_ladder
 
-TABLES = ("construction_stages", "stage_prompt_versions", "stage_prompt_drafts")
+TABLES = ("construction_stages", "stage_prompt_versions", "stage_prompt_drafts",
+          "stage_draft_definitions")
 
 
 @pytest.fixture
@@ -55,6 +56,7 @@ def _ddl(table):
         "construction_stages": stage_ladder.CREATE_TABLE_SQL,
         "stage_prompt_versions": stage_prompt.CREATE_TABLE_SQL,
         "stage_prompt_drafts": stage_draft.CREATE_TABLE_SQL,
+        "stage_draft_definitions": stage_draft.CREATE_DEFINITIONS_SQL,
     }[table]
 
 
@@ -243,6 +245,212 @@ def test_publishing_a_wording_after_a_stage_edit_keeps_the_stage(client, stages_
     version = stages_db.select_one("SELECT * FROM stage_prompt_versions WHERE active = 1")
     carried = [entry["name"] for entry in json.loads(version["ladder"])["ladder"]]
     assert carried[-1] == "brickwork"
+
+
+def test_the_definitions_live_on_the_rows(client, stages_db):
+    """What each stage means is a column, not a blob parsed out of a version."""
+    client.get("/api/v1/rules/stages")  # a plain read seeds the table
+
+    rows = {
+        row["name"]: row["definition"]
+        for row in stages_db.select("SELECT name, definition FROM construction_stages")
+    }
+    assert rows["plinth"].startswith("the base course at or just above ground level")
+    assert rows["indeterminate"].startswith("work is visible and you genuinely cannot tell")
+    # And the note the model is given is rendered from exactly those rows.
+    from app.core.image_fields import stage_note
+
+    note = stage_note()
+    for name, definition in rows.items():
+        if definition:
+            assert f"{name}: {definition}" in note
+
+
+def test_seeding_an_install_keeps_the_wording_it_already_published(client, stages_db):
+    """The rows take their definitions from what is LIVE, not from what ships.
+
+    An install that has published a wording is reading its photographs under it.
+    Filling the table from the code instead would swap that wording out from under
+    them, silently, on the first read after a deploy.
+    """
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
+
+    published = DEFAULT_STAGE_NOTE.replace(
+        "plinth: the base course",
+        "plinth: OUR OWN WORDING for the base course",
+    )
+    # A version in the table, and no stage rows yet: a deployment upgrading into this.
+    assert client.post(
+        "/api/v1/rules/stages", json={"body": published, "author": "before"}
+    ).status_code == 200
+    stages_db.execute("DELETE FROM construction_stages")
+    stage_ladder.invalidate()
+
+    rows = client.get("/api/v1/rules/stages").json()["stage_rows"]
+    plinth = next(row for row in rows if row["name"] == "plinth")
+    assert plinth["definition"].startswith("OUR OWN WORDING")
+
+    from app.core.image_fields import stage_note
+
+    assert "OUR OWN WORDING" in stage_note()
+
+
+def test_rewriting_one_definition_changes_only_its_row(client, stages_db):
+    rows = client.get("/api/v1/rules/stages").json()["stage_rows"]
+    plinth = next(row for row in rows if row["name"] == "plinth")
+
+    answer = client.put(
+        f"/api/v1/rules/stages/ladder/{plinth['stage_id']}/definition",
+        json={"definition": "the levelled base course, with nothing rising off it yet"},
+    )
+    assert answer.status_code == 200, answer.text
+
+    stored = stages_db.select_one(
+        "SELECT definition FROM construction_stages WHERE stage_id = %s", (plinth["stage_id"],)
+    )
+    assert stored["definition"] == "the levelled base course, with nothing rising off it yet"
+    # Its neighbours are untouched, and the model is told the new sentence.
+    other = stages_db.select_one(
+        "SELECT definition FROM construction_stages WHERE name = 'slab_cast'"
+    )
+    assert other["definition"].startswith("a slab at this level being formed")
+
+    from app.core.image_fields import build_prompt
+
+    assert "the levelled base course, with nothing rising off it yet" in build_prompt()
+
+
+def test_a_renamed_stage_keeps_its_definition(client, stages_db):
+    rows = client.get("/api/v1/rules/stages").json()["stage_rows"]
+    slab = next(row for row in rows if row["name"] == "slab_cast")
+    before = stages_db.select_one(
+        "SELECT definition FROM construction_stages WHERE stage_id = %s", (slab["stage_id"],)
+    )["definition"]
+
+    assert client.patch(
+        f"/api/v1/rules/stages/ladder/{slab['stage_id']}", json={"name": "slab_poured"}
+    ).status_code == 200
+
+    after = stages_db.select_one(
+        "SELECT name, definition FROM construction_stages WHERE stage_id = %s",
+        (slab["stage_id"],),
+    )
+    assert after["name"] == "slab_poured"
+    assert after["definition"] == before
+
+
+# --- a saved draft is shared, and it is related to the stages ---------------------------
+
+
+def test_a_saved_draft_is_in_the_database_and_related_to_the_stages(client, stages_db):
+    """A draft is a row everyone hitting this API can see, not browser state --
+    and it is related to `construction_stages` by id rather than by loose prose."""
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
+
+    body = DEFAULT_STAGE_NOTE.replace(
+        "plinth: the base course", "plinth: A DRAFT SENTENCE about the base course"
+    )
+    saved = client.post(
+        "/api/v1/rules/stages/drafts",
+        json={"body": body, "author": "soumya", "summary": "trying a plinth wording"},
+    )
+    assert saved.status_code == 200, saved.text
+    draft_id = saved.json()["draft_id"]
+
+    # The draft row itself, readable by anybody: this is a different process from
+    # the one that saved it, reading the same table.
+    row = stages_db.select_one(
+        "SELECT * FROM stage_prompt_drafts WHERE draft_id = %s", (draft_id,)
+    )
+    assert row["author"] == "soumya" and "A DRAFT SENTENCE" in row["body"]
+
+    # And the relation: one row per stage the draft describes, keyed by stage_id.
+    related = {
+        int(r["stage_id"]): r["definition"]
+        for r in stages_db.select(
+            "SELECT stage_id, definition FROM stage_draft_definitions WHERE draft_id = %s",
+            (draft_id,),
+        )
+    }
+    assert related[3].startswith("A DRAFT SENTENCE")  # 3 is plinth
+    assert len(related) == 9  # every live stage the body defines
+
+    # Served with the draft, under each stage's current name.
+    listed = client.get("/api/v1/rules/stages").json()["drafts"]
+    mine = next(one for one in listed if one["draft_id"] == draft_id)
+    plinth = next(d for d in mine["definitions"] if d["stage_id"] == 3)
+    assert plinth["name"] == "plinth"
+    assert plinth["definition"].startswith("A DRAFT SENTENCE")
+    assert plinth["deleted"] is False
+
+    # Read the other way: which drafts say something about one stage.
+    from app.core.stage_draft import get_stage_draft_store
+
+    assert get_stage_draft_store().drafts_for_stage(3) == [draft_id]
+
+
+def test_a_draft_survives_a_rename_of_the_stage_it_describes(client, stages_db):
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
+    from app.core.stage_draft import get_stage_draft_store
+
+    saved = client.post(
+        "/api/v1/rules/stages/drafts", json={"body": DEFAULT_STAGE_NOTE, "author": "soumya"},
+    )
+    draft_id = saved.json()["draft_id"]
+
+    rows = client.get("/api/v1/rules/stages").json()["stage_rows"]
+    slab = next(row for row in rows if row["name"] == "slab_cast")
+    assert client.patch(
+        f"/api/v1/rules/stages/ladder/{slab['stage_id']}", json={"name": "slab_poured"}
+    ).status_code == 200
+
+    # The relation is by id, so the draft still describes that stage -- under the
+    # name it now has.
+    entry = next(
+        d for d in get_stage_draft_store().get(draft_id)["definitions"]
+        if d["stage_id"] == slab["stage_id"]
+    )
+    assert entry["name"] == "slab_poured"
+    assert entry["deleted"] is False
+    assert get_stage_draft_store().drafts_for_stage(slab["stage_id"]) == [draft_id]
+
+
+def test_a_draft_that_describes_a_deleted_stage_says_so(client, stages_db):
+    from app.core.stage_draft import get_stage_draft_store
+
+    added = client.post(
+        "/api/v1/rules/stages/ladder",
+        json={"name": "brickwork", "definition": "unplastered brick walls"},
+    ).json()
+    stage_id = next(r["stage_id"] for r in added["stage_rows"] if r["name"] == "brickwork")
+    saved = client.post(
+        "/api/v1/rules/stages/drafts", json={"body": added["live_body"], "author": "soumya"},
+    )
+    draft_id = saved.json()["draft_id"]
+
+    assert client.delete(f"/api/v1/rules/stages/ladder/{stage_id}").status_code == 200
+
+    entry = next(
+        d for d in get_stage_draft_store().get(draft_id)["definitions"]
+        if d["stage_id"] == stage_id
+    )
+    assert entry["deleted"] is True
+
+
+def test_deleting_a_draft_takes_its_stage_rows_with_it(client, stages_db):
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
+
+    draft_id = client.post(
+        "/api/v1/rules/stages/drafts", json={"body": DEFAULT_STAGE_NOTE, "author": "soumya"},
+    ).json()["draft_id"]
+    assert stages_db.scalar(
+        "SELECT COUNT(*) FROM stage_draft_definitions WHERE draft_id = %s", (draft_id,), 0
+    ) == 9
+
+    assert client.delete(f"/api/v1/rules/stages/drafts/{draft_id}").status_code == 200
+    assert stages_db.scalar(
+        "SELECT COUNT(*) FROM stage_draft_definitions WHERE draft_id = %s", (draft_id,), 0
+    ) == 0
 
 
 # --- what the whole thing is for ---------------------------------------------------------

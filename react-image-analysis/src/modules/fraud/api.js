@@ -1107,6 +1107,14 @@ export function renameStage(base, stageId, name, author = "admin") {
   );
 }
 
+/** Rewrite what one stage means. The sentence lives on the stage's own row. */
+export function defineStage(base, stageId, definition, author = "admin") {
+  return send(
+    v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}/definition`),
+    json("PUT", { definition, author }),
+  );
+}
+
 /** Take a stage off the ladder. Nothing is erased; its findings stay. */
 export function deleteStage(base, stageId, author = "admin") {
   return send(
@@ -1259,6 +1267,26 @@ export function getHistory(base, kind, id, params, signal) {
   const path = kind === "dealer" ? "dealers" : "users";
   return send(
     v1(base, `/history/${path}/${encodeURIComponent(id)}${query(params || {})}`),
+    { method: "GET", signal },
+  );
+}
+
+/**
+ * The two aggregates one page of visits cannot answer.
+ *
+ * `counterparts` is the OTHER axis -- the dealers a field employee files
+ * against, or the people who file against a dealer -- with the visit count and
+ * what this service found there. `months` is every month between the first
+ * filing and the last, including the empty ones, because a gap in somebody's
+ * filing is a fact and a strip that closed up over it would hide it.
+ *
+ * Both describe the subject's WHOLE filing, so neither can be derived from the
+ * fifty rows `getHistory` returns.
+ */
+export function getHistoryBreakdown(base, kind, id, params, signal) {
+  const path = kind === "dealer" ? "dealers" : "users";
+  return send(
+    v1(base, `/history/${path}/${encodeURIComponent(id)}/breakdown${query(params || {})}`),
     { method: "GET", signal },
   );
 }

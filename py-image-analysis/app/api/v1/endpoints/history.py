@@ -24,9 +24,12 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.core.history import coverage_for
+from app.core.history import coverage_for, outcomes_for_urls
 from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
+    BreakdownMonth,
+    BreakdownResponse,
+    BreakdownRow,
     CoverageModel,
     DealerOption,
     FieldUserModel,
@@ -95,10 +98,27 @@ async def field_user_history(
                     "last two restrict by the photographs our own tables hold for this "
                     "subject -- the one filter here that reads the second database.",
     ),
+    counterpart: Optional[str] = Query(
+        None,
+        description="Narrow to ONE counterpart, exactly: a dealer number on a field "
+                    "employee's history, an employee id on a dealer's. This is what the "
+                    "rail sends -- unlike `q`, which matches a dealer number as a PREFIX "
+                    "and would also return 45012 for 4501.",
+    ),
+    outcome: str = Query(
+        "all",
+        description="`all`, or one of our own findings: `refused` (turned away at the "
+                    "front door) or `flagged` (a comparison came back fraud or suspected). "
+                    "**Either one implies `examined=only`** -- a finding is something this "
+                    "service looked at -- so it overrides `examined` rather than combining "
+                    "with it.",
+    ),
 ):
     """One field employee: who they are, what we examined, and their visits."""
     db = get_visit_db()
-    narrow = await _in_threadpool(_filters, q, photo, examined, post_user=str(emp_id))
+    narrow = await _in_threadpool(
+        _filters, q, photo, examined, outcome, counterpart, post_user=str(emp_id)
+    )
     try:
         who = await _in_threadpool(db.field_user, emp_id)
         if who is None:
@@ -133,6 +153,8 @@ async def field_user_history(
         q=q or None,
         photo=photo,
         examined=examined,
+        outcome=outcome,
+        counterpart=counterpart or None,
     )
 
 
@@ -253,10 +275,27 @@ async def dealer_history(
     examined: str = Query(
         "all", description="`all`, `only` what we looked at, or `never` looked at"
     ),
+    counterpart: Optional[str] = Query(
+        None,
+        description="Narrow to ONE counterpart, exactly: a dealer number on a field "
+                    "employee's history, an employee id on a dealer's. This is what the "
+                    "rail sends -- unlike `q`, which matches a dealer number as a PREFIX "
+                    "and would also return 45012 for 4501.",
+    ),
+    outcome: str = Query(
+        "all",
+        description="`all`, or one of our own findings: `refused` (turned away at the "
+                    "front door) or `flagged` (a comparison came back fraud or suspected). "
+                    "**Either one implies `examined=only`** -- a finding is something this "
+                    "service looked at -- so it overrides `examined` rather than combining "
+                    "with it.",
+    ),
 ):
     """One dealer: the visits filed against them, and what we examined."""
     db = get_visit_db()
-    narrow = await _in_threadpool(_filters, q, photo, examined, dealer_id=dealer_id)
+    narrow = await _in_threadpool(
+        _filters, q, photo, examined, outcome, counterpart, dealer_id=dealer_id
+    )
     try:
         names = await _in_threadpool(db.dealer_names, [dealer_id])
         total = await _in_threadpool(
@@ -272,7 +311,10 @@ async def dealer_history(
     # Only when the dealer is genuinely unknown -- a filter that matched nothing
     # is an empty list, not a missing dealer, and 404 on it would throw somebody
     # off the screen for typing a village name with no visits in it.
-    unfiltered = not any([q, photo is not None, examined != "all", date_from, date_to])
+    unfiltered = not any(
+        [q, counterpart, photo is not None, examined != "all", outcome != "all",
+         date_from, date_to]
+    )
     if not total and not visits and unfiltered:
         raise HTTPException(
             status_code=404, detail=f"No visit is filed against dealer {dealer_id}."
@@ -306,13 +348,270 @@ async def dealer_history(
         q=q or None,
         photo=photo,
         examined=examined,
+        outcome=outcome,
+        counterpart=counterpart or None,
     )
+
+
+@router.get("/users/{emp_id}/breakdown", response_model=BreakdownResponse, tags=[TAG])
+async def field_user_breakdown(
+    emp_id: int,
+    limit: int = Query(12, ge=1, le=200, description="How many counterparts to list."),
+    counterpart: Optional[str] = Query(
+        None,
+        description="Narrow the MONTH STRIP to one counterpart -- the dealer, or the field "
+                    "employee, whose row is selected on the rail. **The rail itself is not "
+                    "narrowed**: a list that shrank to the one row that was clicked could "
+                    "not be clicked out of again.",
+    ),
+    sort: str = Query(
+        "visits",
+        description="`visits` (default), `flagged` or `examined`. **Not cosmetic**: a rail "
+                    "of 1,034 dealers cut to twelve by visit count can hold every finding "
+                    "off screen, so the two other orders are how a reviewer reaches them.",
+    ),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, raised to `DB_MIN_DATE`"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
+):
+    """Which dealers one field employee files against, and when.
+
+    The rail and the month strip. Both describe the person's WHOLE filing, which
+    is why neither can be worked out in the browser from the page of visits on
+    screen -- fifty rows out of 3,364 would draw a rail of whoever happened to be
+    filed against most recently.
+    """
+    return await _breakdown(
+        "user", emp_id=emp_id, listed=limit, order=sort, counterpart=counterpart,
+        date_from=date_from, date_to=date_to,
+    )
+
+
+@router.get("/dealers/{dealer_id}/breakdown", response_model=BreakdownResponse, tags=[TAG])
+async def dealer_breakdown(
+    dealer_id: str,
+    limit: int = Query(12, ge=1, le=200, description="How many counterparts to list."),
+    counterpart: Optional[str] = Query(
+        None,
+        description="Narrow the MONTH STRIP to one counterpart -- the dealer, or the field "
+                    "employee, whose row is selected on the rail. **The rail itself is not "
+                    "narrowed**: a list that shrank to the one row that was clicked could "
+                    "not be clicked out of again.",
+    ),
+    sort: str = Query(
+        "visits",
+        description="`visits` (default), `flagged` or `examined`. **Not cosmetic**: a rail "
+                    "of 1,034 dealers cut to twelve by visit count can hold every finding "
+                    "off screen, so the two other orders are how a reviewer reaches them.",
+    ),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, raised to `DB_MIN_DATE`"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
+):
+    """Which field employees file against one dealer, and when.
+
+    The same two aggregates along the other axis. A dealer whose visits are all
+    filed by one person, or by nine, is the first thing worth knowing about an
+    account somebody has opened a history on.
+    """
+    return await _breakdown(
+        "dealer", dealer_id=dealer_id, listed=limit, order=sort, counterpart=counterpart,
+        date_from=date_from, date_to=date_to,
+    )
+
+
+# --- the breakdown ------------------------------------------------------------
+
+
+# How many counterparts are ranked before the list is cut to `limit`. Every one
+# of them is a GROUP BY row already in hand, so the tail costs nothing to count
+# -- and "35 more dealers, 844 visits" is the line that stops the rail reading
+# as the whole of somebody's filing.
+RANKED = 2000
+
+
+async def _breakdown(
+    kind: str,
+    *,
+    emp_id: Optional[int] = None,
+    dealer_id: Optional[str] = None,
+    listed: int = 12,
+    order: str = "visits",
+    counterpart: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> BreakdownResponse:
+    """Both aggregates, for either subject. One shape, because the screen is one.
+
+    Four reads, none of them a scan of the visit table: two `GROUP BY`s under
+    the indexed subject column, one name lookup, and -- only when we hold
+    anything for this subject at all -- one bounded placement read that maps our
+    own findings back onto the dealer and the month the CRM says they belong to.
+
+    **The findings are attributed through the CRM, never through
+    `image_intake.dealer_id`.** That column is whatever the caller passed, and
+    558 of 1,008 rows carrying both a dealer and a `dh_id` name a different
+    dealer than the photograph's own visit. Grouping by it would put one
+    account's refusals on another account's row -- see `history.coverage_for`.
+    """
+    from app.core.record_db import record_db_enabled
+
+    db = get_visit_db()
+    subject = {"emp_id": emp_id} if emp_id is not None else {"dealer_id": dealer_id}
+    try:
+        ranked = await _in_threadpool(
+            db.visits_by_counterpart,
+            date_from=date_from, date_to=date_to, limit=RANKED, **subject,
+        )
+        monthly = await _in_threadpool(
+            db.visits_by_month, counterpart=counterpart or None,
+            date_from=date_from, date_to=date_to, **subject,
+        )
+    except VisitDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    # What we did with this subject's photographs, placed on the dealer and the
+    # month the CRM says each one belongs to. **Before the rail is cut**, because
+    # `sort=flagged` has to rank on it -- a cut taken first would order twelve
+    # rows that were chosen by a different measure.
+    known = record_db_enabled()
+    by_counterpart: dict = {}
+    by_month: dict = {}
+    if known:
+        links = await _in_threadpool(
+            _our_urls,
+            post_user=str(emp_id) if emp_id is not None else None,
+            dealer_id=dealer_id,
+        )
+        kinds = await _in_threadpool(outcomes_for_urls, links)
+        placed: dict = {}
+        if kinds:
+            try:
+                placed = await _in_threadpool(
+                    db.placement_of_urls, list(kinds),
+                    date_from=date_from, date_to=date_to, **subject,
+                )
+            except VisitDatabaseError as exc:
+                logger.warning("Could not place a breakdown's findings: %s", exc)
+        one = str(counterpart or "").strip()
+        for link, word in kinds.items():
+            who, month = placed.get(link, (None, None))
+            # The rail counts every finding; the strip counts only the selected
+            # counterpart's, so the two halves of one placement read answer the
+            # two different questions on screen. One read either way.
+            buckets = [(by_counterpart, who)]
+            if not one or str(who) == one:
+                buckets.append((by_month, month))
+            for bucket, key in buckets:
+                if not key:
+                    continue
+                tally = bucket.setdefault(key, {"examined": 0, "refused": 0, "flagged": 0})
+                tally["examined"] += 1
+                if word in ("refused", "flagged"):
+                    tally[word] += 1
+
+    ordered = ranked
+    if order in ("flagged", "examined"):
+        # Stable within a tie on the finding count, so the rail stays in visit
+        # order underneath and does not reshuffle between two equal rows.
+        ordered = sorted(
+            ranked,
+            key=lambda pair: by_counterpart.get(pair[0], {}).get(order, 0),
+            reverse=True,
+        )
+    cut = max(1, int(listed))
+    shown, rest = ordered[:cut], ordered[cut:]
+    ids = [one for one, _ in shown]
+    names: dict = {}
+    if ids:
+        try:
+            names = await _in_threadpool(
+                db.dealer_names if kind == "user" else db.user_names, ids
+            )
+        except VisitDatabaseError as exc:
+            # A rail without names is still a rail. The counts are the point.
+            logger.warning("Could not name a breakdown's counterparts: %s", exc)
+
+    counterparts = []
+    for one, filed in shown:
+        tally = by_counterpart.get(one, {})
+        counterparts.append(
+            BreakdownRow(
+                id=one,
+                label=str(names.get(one) or names.get(str(one)) or ""),
+                visits=filed,
+                examined=int(tally.get("examined", 0)),
+                refused=int(tally.get("refused", 0)),
+                flagged=int(tally.get("flagged", 0)),
+            )
+        )
+
+    return BreakdownResponse(
+        kind=kind,
+        subject_id=str(emp_id if emp_id is not None else dealer_id or ""),
+        counterparts=counterparts,
+        counterpart_total=len(ranked),
+        rest_visits=sum(filed for _, filed in rest),
+        months=_months(monthly, by_month),
+        visits=sum(filed for _, filed in ranked),
+        sort=order if order in ("visits", "flagged", "examined") else "visits",
+        counterpart=counterpart or None,
+        date_from=date_from,
+        date_to=date_to,
+        known=known,
+        message="" if ranked else "No visits are filed in this window.",
+    )
+
+
+def _months(monthly: list, findings: dict) -> list:
+    """The month strip, with the empty months put back.
+
+    `visits_by_month` returns only the months that hold a visit, because that is
+    what the SQL saw. A strip drawn straight off it would close the gaps up and
+    show steady filing across a break -- and a two-month gap in somebody's filing
+    is one of the few things this screen can show that a page of visits cannot.
+    So the run from the first month to the last is filled in, and a month with no
+    filing is a zero rather than a missing bar.
+    """
+    if not monthly:
+        return []
+
+    def step(stamp: str) -> tuple:
+        year, month = stamp.split("-")
+        return int(year), int(month)
+
+    year, month = step(monthly[0][0])
+    last = step(monthly[-1][0])
+    filed = dict(monthly)
+    out = []
+    # Bounded by construction: the window can only ever be a few years of months,
+    # and `DB_MIN_DATE` is the floor under the earlier end of it.
+    while (year, month) <= last:
+        stamp = f"{year:04d}-{month:02d}"
+        tally = findings.get(stamp, {})
+        out.append(
+            BreakdownMonth(
+                month=stamp,
+                visits=int(filed.get(stamp, 0)),
+                examined=int(tally.get("examined", 0)),
+                refused=int(tally.get("refused", 0)),
+                flagged=int(tally.get("flagged", 0)),
+            )
+        )
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return out
 
 
 # --- the filters --------------------------------------------------------------
 
 
+# How bad each comparison verdict is, for picking one answer out of the
+# several rows a photograph has. `fraud` and `suspected` are the two that mean
+# "somebody should look" -- the same pair `history._FLAGGED` counts.
+_WORSE = {"": 0, "clean": 1, "unclear": 2, "suspected": 3, "fraud": 4}
+
 EXAMINED = ("all", "only", "never")
+# Our own findings, not CRM fields. Either one is a photograph we examined, so
+# both imply `examined=only` -- see `_filters`.
+OUTCOMES = ("all", "refused", "flagged")
 
 
 def _our_urls(*, post_user: Optional[str] = None, dealer_id: Optional[str] = None) -> list:
@@ -367,6 +666,8 @@ def _filters(
     q: Optional[str],
     photo: Optional[bool],
     examined: str,
+    outcome: str = "all",
+    counterpart: Optional[str] = None,
     *,
     post_user: Optional[str] = None,
     dealer_id: Optional[str] = None,
@@ -381,7 +682,20 @@ def _filters(
     want = str(examined or "all").strip().lower()
     if want not in EXAMINED:
         want = "all"
+    finding = str(outcome or "all").strip().lower()
+    if finding not in OUTCOMES:
+        finding = "all"
     terms: dict = {"text": q or None, "has_photo": photo}
+
+    # The rail's own filter, and the one place an id is matched EXACTLY. `q`
+    # below matches a dealer number as a prefix, which is right for somebody
+    # typing and wrong for a row that has already been chosen.
+    one = str(counterpart or "").strip()
+    if one:
+        if post_user:
+            terms["dealer_ids"] = [one]
+        else:
+            terms["post_users"] = [one]
 
     # A name is resolved to dealer numbers rather than matched in the visit
     # table, because the column that looked like the place for it -- `location`
@@ -402,14 +716,32 @@ def _filters(
                 dealer_id=dealer_id or None,
             )
             names = db.dealer_names(visited) if visited else {}
-            terms["dealer_ids"] = [
+            matched = [
                 number for number, name in names.items() if needle in str(name or "").lower()
             ]
+            # INTERSECTED with the rail's choice, never replacing it: a name
+            # typed while one dealer is selected means "within this one", and
+            # overwriting would silently widen the list back to every dealer
+            # whose name matches.
+            chosen = terms.get("dealer_ids")
+            terms["dealer_ids"] = (
+                [one for one in matched if one in set(chosen)] if chosen else matched
+            )
         except (VisitDatabaseError, ValueError) as exc:
             logger.warning("Could not resolve %r to dealer numbers: %s", text, exc)
             terms["dealer_ids"] = []
 
-    if want != "all":
+    if finding != "all":
+        # A finding is by definition a photograph this service looked at, so
+        # this narrows to the subset our tables call `refused` or `flagged`
+        # rather than combining with `examined` -- which would let
+        # `outcome=flagged&examined=never` ask for visits that are both a
+        # finding and unexamined, whose only honest answer is none.
+        links = _our_urls(post_user=post_user, dealer_id=dealer_id)
+        kinds = outcomes_for_urls(links)
+        terms["urls"] = [link for link in links if kinds.get(link) == finding]
+        terms["without_urls"] = False
+    elif want != "all":
         terms["urls"] = _our_urls(post_user=post_user, dealer_id=dealer_id)
         terms["without_urls"] = want == "never"
     return terms
@@ -506,28 +838,46 @@ def _ours(urls) -> dict:
     found: dict = {}
     try:
         db = get_record_db()
+        # **Several rows per photograph, in both tables, and the row the driver
+        # happens to return last must not be the one that decides.**
+        # `image_intake` writes one row per CHECK, so a retaken photograph is
+        # checked again; `image_comparisons` writes one row per PAIR, so one
+        # upload weighed against eighteen candidates is eighteen rows.
+        #
+        # Assigning per row made the answer depend on row order: a photograph
+        # flagged against one candidate and clean against the next read back as
+        # clean or as flagged depending on which pair came last. So the latest
+        # check supplies the identifiers, a refusal ANYWHERE is a refusal, and
+        # the WORST comparison wins -- which is what `history.outcomes_for_urls`
+        # and `coverage_for` already count, so the three now agree.
         for row in db.select(
             f"SELECT source_url, verdict, reupload_required, intake_id, image_id "
-            f"FROM image_intake WHERE source_url IN ({placeholders})",
+            f"FROM image_intake WHERE source_url IN ({placeholders}) "
+            f"ORDER BY checked_at NULLS FIRST",
             tuple(wanted),
         ):
-            found[row["source_url"]] = {
-                "verdict": row.get("verdict") or None,
-                "reupload_required": (
-                    None if row.get("reupload_required") is None
-                    else bool(row["reupload_required"])
-                ),
-                "intake_id": row.get("intake_id") or None,
-                "image_id": row.get("image_id") or None,
-            }
+            at = found.setdefault(row["source_url"], {})
+            at["verdict"] = row.get("verdict") or at.get("verdict") or None
+            at["intake_id"] = row.get("intake_id") or at.get("intake_id") or None
+            at["image_id"] = row.get("image_id") or at.get("image_id") or None
+            refused = (
+                None if row.get("reupload_required") is None
+                else bool(row["reupload_required"])
+            )
+            if at.get("reupload_required") is not True:
+                at["reupload_required"] = refused if refused is not None                     else at.get("reupload_required")
         for row in db.select(
             f"SELECT left_url, fraud, comparison_id FROM image_comparisons "
             f"WHERE left_url IN ({placeholders})",
             tuple(wanted),
         ):
             at = found.setdefault(row["left_url"], {})
-            at["fraud"] = row.get("fraud") or None
-            at["comparison_id"] = row.get("comparison_id") or None
+            word = str(row.get("fraud") or "").strip().lower()
+            if _WORSE.get(word, 0) >= _WORSE.get(
+                str(at.get("fraud") or "").strip().lower(), 0
+            ):
+                at["fraud"] = row.get("fraud") or at.get("fraud") or None
+                at["comparison_id"] = row.get("comparison_id") or at.get("comparison_id")
         # Last, so its `image_id` wins: the pipeline row is the one the Workflow
         # screen is keyed by, and an intake row written before that table existed
         # may carry a different id for the same photograph.

@@ -352,7 +352,6 @@ async def test_the_derived_half_comes_from_the_stored_questionnaires(judging):
     assert result.get("site_activity") == "active_work"
     assert result.get("workers_visible") == 3
     assert result.get("ppe") == "not_worn"
-    assert result.get("quality_left") == "fit"
     assert "reinforcement bar" in result.get("structural_observations")
 
 

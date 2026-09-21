@@ -28,7 +28,7 @@ from app.core.record_db import RecordDatabaseError, get_record_db, record_db_ena
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Coverage", "coverage_for"]
+__all__ = ["Coverage", "coverage_for", "outcomes_for_urls"]
 
 # What counts as a finding, as SQL. The verdict column holds the judge's own
 # word; `fraud` and `suspected` are the two that mean "somebody should look",
@@ -198,3 +198,72 @@ def coverage_for(
         verdicts=int(verdicts.get("verdicts") or 0),
         flagged=int(verdicts.get("flagged") or 0),
     )
+
+
+def outcomes_for_urls(urls) -> Dict[str, str]:
+    """What this service did with each of these photographs, in one word each.
+
+    `url -> "flagged" | "refused" | "examined"`. Links nothing here has seen are
+    ABSENT from the result rather than mapped to a word: "not examined" is the
+    commonest thing true of a photograph on any real history, and it is the
+    caller's denominator, not a finding to be listed alongside two findings.
+
+    The precedence is the screen's, not the pipeline's: a photograph that was
+    both turned away and later flagged counts once, as flagged. Two tables are
+    read and each is one bounded `IN (...)` over a list the caller has already
+    established is small -- a few hundred links for the busiest subject.
+
+    Separate from `coverage_for`, which counts the same two tables and returns
+    totals. This one keeps the links, because the rail and the month strip have
+    to attribute each finding to a dealer and to a month, and a total cannot be
+    divided up after the fact.
+    """
+    listed = [str(one) for one in (urls or []) if str(one or "").strip()]
+    if not listed or not record_db_enabled():
+        return {}
+    marks = ", ".join(["%s"] * len(listed))
+    placeholders = ", ".join(["%s"] * len(_FLAGGED))
+    out: Dict[str, str] = {}
+    try:
+        db = get_record_db()
+        for row in db.select(
+            f"SELECT DISTINCT source_url FROM image_intake "
+            f"WHERE source_url IN ({marks})",
+            tuple(listed),
+        ):
+            link = row.get("source_url")
+            if link:
+                out[str(link)] = "examined"
+        for row in db.select(
+            f"SELECT DISTINCT left_url FROM image_comparisons "
+            f"WHERE left_url IN ({marks})",
+            tuple(listed),
+        ):
+            link = row.get("left_url")
+            if link:
+                out[str(link)] = "examined"
+        # After the two "we saw it" reads and before the flag, so the order of
+        # the three words on a photograph is decided here once rather than by
+        # which query happened to run last.
+        for row in db.select(
+            f"SELECT DISTINCT source_url FROM image_intake "
+            f"WHERE reupload_required = 1 AND source_url IN ({marks})",
+            tuple(listed),
+        ):
+            link = row.get("source_url")
+            if link:
+                out[str(link)] = "refused"
+        for row in db.select(
+            f"SELECT DISTINCT left_url FROM image_comparisons "
+            f"WHERE LOWER(TRIM(fraud)) IN ({placeholders}) AND left_url IN ({marks})",
+            (*_FLAGGED, *listed),
+        ):
+            link = row.get("left_url")
+            if link:
+                out[str(link)] = "flagged"
+    except RecordDatabaseError as exc:
+        # The rail is a decoration on a history that is still readable without
+        # it. Losing our own counters must not take the page down.
+        logger.warning("Could not read the outcomes for a breakdown: %s", exc)
+        return out
+    return out

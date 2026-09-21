@@ -73,6 +73,10 @@ os.environ["JUDGE_ENABLED"] = "false"
 # and a developer who has enabled the gate to use the app must not have the test
 # suite start spending because of it.
 os.environ["INTAKE_GATE_INGEST"] = "false"
+# The upright check is one more live `generateContent` per ingest, for the same
+# reasons as the two above. Off for the suite; tests/test_upright.py pins it down
+# against a fake transport.
+os.environ["UPRIGHT_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402

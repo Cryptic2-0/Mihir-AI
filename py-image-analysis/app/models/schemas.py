@@ -2076,9 +2076,6 @@ class ComparisonJudgement(BaseModel):
     )
 
     # --- 1. quality, assessed before anything is concluded -------------------
-    quality_left: Optional[str] = Field(default=None, description="fit, marginal, unfit or indeterminate")
-    quality_right: Optional[str] = None
-    quality_note: Optional[str] = None
 
     # --- 2. the pair ---------------------------------------------------------
     same_site: Optional[str] = Field(
@@ -2298,7 +2295,7 @@ class VerdictFlag(BaseModel):
 
     key: str = Field(
         default="",
-        description="too_similar, too_different, not_progressing or blurry. Stable; safe to "
+        description="too_similar, too_different or not_progressing. Stable; safe to "
                     "switch on. too_similar is not raised between two photographs of one dealer "
                     "unless they are the identical file. PPE "
                     "was removed: a missing helmet is a safety observation, not a fraud, and "
@@ -2404,6 +2401,27 @@ class ComparisonVerdict(BaseModel):
     # --- the two photographs -------------------------------------------------
     left_url: str = ""
     right_url: str = ""
+    left_orientation: Optional[str] = Field(
+        default=None,
+        description="`image_orientation` off the left photograph's scene reading -- "
+                    "`rotated_90ccw`, `upside_down` and so on. The CRM saves many photographs "
+                    "sideways with no EXIF tag, so this is the only record of which way is up; "
+                    "the screen turns the photograph by it. Null when it was never read.",
+    )
+    right_orientation: Optional[str] = Field(
+        default=None, description="The same, for the right photograph."
+    )
+    left_turn: Optional[int] = Field(
+        default=None,
+        description="Degrees clockwise to draw the left photograph upright: 0, 90, 180 or "
+                    "270. Measured at ingest (`image_scenes.upright_turn`) for photographs "
+                    "read since that check existed, and guessed from `left_orientation` for "
+                    "older ones -- a guess that gets the direction of a quarter turn wrong "
+                    "often enough that the screen offers a turn button. Null when unknown.",
+    )
+    right_turn: Optional[int] = Field(
+        default=None, description="The same, for the right photograph."
+    )
 
     # --- what the visit table says, which is what makes the result legible ----
     dealer_id: Optional[str] = None
@@ -3192,6 +3210,13 @@ class StageRuleDraft(BaseModel):
     cost_usd: Optional[float] = Field(
         default=None, description="What generating it cost, null for a hand-written draft."
     )
+    definitions: List["StageDraftDefinition"] = Field(
+        default_factory=list,
+        description="What this draft proposes, one entry per stage rather than one block of "
+                    "prose. Related to `construction_stages` by id, so a stage renamed since "
+                    "the draft was saved still matches -- and a draft that describes a stage "
+                    "somebody has since deleted says so.",
+    )
     problems: List[str] = Field(
         default_factory=list,
         description="What would stop it being published, computed on read. **Reported, not "
@@ -3201,6 +3226,19 @@ class StageRuleDraft(BaseModel):
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
+
+
+class StageDraftDefinition(BaseModel):
+    """One stage's proposed wording inside a draft."""
+
+    stage_id: int = Field(description="The stage this sentence is about.")
+    name: str = Field(description="That stage's name NOW, which a rename may have changed.")
+    definition: str = Field(description="What the draft would say about it.")
+    deleted: bool = Field(
+        default=False,
+        description="True when the stage is no longer live. The draft still describes it, "
+                    "which is worth seeing before publishing that draft.",
+    )
 
 class StageRulesResponse(BaseModel):
     """What each rung means, where that came from, and what it used to mean."""
@@ -3272,6 +3310,12 @@ class StageRow(BaseModel):
     stage_id: int = Field(description="Stable for good. Never reused, never renumbered.")
     name: str = Field(description="The word the model answers with, under the ladder in force.")
     label: str = Field(description="The name for a person to read.")
+    definition: str = Field(
+        default="",
+        description="What this stage looks like in a photograph -- the sentence the model is "
+                    "given for it. Empty means the model is asked for the value and never told "
+                    "what it means.",
+    )
     kind: Optional[str] = Field(
         default=None,
         description="`ladder` for a position in the sequence of works, `off_ladder` for a real "
@@ -3294,6 +3338,7 @@ class StageRow(BaseModel):
 
 
 StageRulesResponse.model_rebuild()
+StageRuleDraft.model_rebuild()
 
 
 class StageRulesDraftResponse(BaseModel):
@@ -4701,4 +4746,92 @@ class HistoryResponse(BaseModel):
     q: Optional[str] = None
     photo: Optional[bool] = None
     examined: str = "all"
+    outcome: str = Field(
+        default="all",
+        description="`all`, `refused` or `flagged` -- our own finding, not a CRM field. "
+                    "Either finding implies `examined=only`.",
+    )
+    counterpart: Optional[str] = Field(
+        default=None,
+        description="The one counterpart the list was narrowed to, exactly: a dealer "
+                    "number on a field employee's history, an employee id on a dealer's.",
+    )
+    message: str = ""
+
+
+class BreakdownRow(BaseModel):
+    """One counterpart on the rail: who, how much, and what we found there.
+
+    The OTHER axis of whichever subject was asked for -- a dealer when the
+    subject is a field employee, a field employee when it is a dealer -- so one
+    shape serves both and the screen draws one list either way.
+    """
+
+    id: str = Field(description="The dealer number, or the `post_user` employee id.")
+    label: str = Field(
+        default="",
+        description="The name, when the CRM has one. Empty rather than the id repeated: "
+                    "the screen decides how to render a counterpart it cannot name.",
+    )
+    visits: int = Field(default=0, description="Visits filed against this counterpart.")
+    examined: int = Field(
+        default=0,
+        description="Photographs of those visits this service has looked at. **The "
+                    "denominator of the next two**, and usually a small fraction of "
+                    "`visits` -- see `CoverageModel`.",
+    )
+    refused: int = Field(default=0, description="Turned away at the front door.")
+    flagged: int = Field(default=0, description="A comparison came back fraud or suspected.")
+
+
+class BreakdownMonth(BaseModel):
+    """One calendar month of the subject's filing.
+
+    Months the subject did not work are present with `visits: 0` rather than
+    absent: a gap in the strip is a fact about the person, and a strip that
+    closed up over it would show steady filing where there was none.
+    """
+
+    month: str = Field(description="`YYYY-MM`.")
+    visits: int = 0
+    examined: int = 0
+    refused: int = 0
+    flagged: int = 0
+
+
+class BreakdownResponse(BaseModel):
+    """The two aggregates one page of visits cannot answer.
+
+    The rail and the month strip both describe a subject's WHOLE filing, so
+    neither can be computed in the browser from the fifty rows on screen. Both
+    are read under the same indexed subject column the history itself uses, so
+    this is a second cheap query and not a second scan.
+
+    `known` is false when there is no record database: the three outcome counts
+    on every row are then unavailable rather than zero, which is the same
+    distinction `CoverageModel.known` draws and for the same reason.
+    """
+
+    kind: str = Field(description="`user` or `dealer` -- the SUBJECT, not the rail.")
+    subject_id: str = ""
+    counterparts: List[BreakdownRow] = Field(default_factory=list)
+    counterpart_total: int = Field(
+        default=0, description="How many counterparts there are, including those not listed."
+    )
+    rest_visits: int = Field(
+        default=0, description="Visits filed against the counterparts NOT listed."
+    )
+    months: List[BreakdownMonth] = Field(default_factory=list)
+    visits: int = Field(default=0, description="Visits in the window, all counterparts.")
+    sort: str = Field(
+        default="visits", description="Which order `counterparts` came back in."
+    )
+    counterpart: Optional[str] = Field(
+        default=None,
+        description="The one counterpart `months` describes. `counterparts` is never "
+                    "narrowed by it -- see the route.",
+    )
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    known: bool = True
     message: str = ""

@@ -34,7 +34,6 @@ from app.core.scene_verdict import (
     derive_area_agreement,
     derive_dealer_match,
     derive_progress,
-    derive_quality,
 )
 from app.core.verdict_model import flags_for
 
@@ -61,43 +60,22 @@ def scene(**overrides):
     return row
 
 
-# --- quality ---------------------------------------------------------------------
+# --- quality is not on this layer at all -------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "row,expected",
-    [
-        ({"image_quality": "sharp", "image_usable": True}, "fit"),
-        ({"image_quality": "slightly_soft", "image_usable": True}, "fit"),
-        ({"image_quality": "blurry", "image_usable": True}, "marginal"),
-        ({"image_quality": "very_blurry", "image_usable": True}, "unfit"),
-        ({}, "indeterminate"),
-        (None, "indeterminate"),
-    ],
-)
-def test_quality_maps_off_the_stored_reading(row, expected):
-    assert derive_quality(row) == expected
+def test_an_unreadable_photograph_is_not_this_layer_s_business():
+    """`quality_left`, `quality_right` and `quality_note` were derived here and are
+    gone with the `blurry` flag they fed.
 
+    Whether a photograph can be read is gate 1's question: the front door measures
+    it, refuses what it cannot read, and stores the numbers on `image_intake`; the
+    model's own sharpness answer is on `image_scenes.image_quality`. A third copy
+    per comparison was work nobody read.
+    """
+    out = derive(scene(image_usable=False, image_quality="very_blurry"), scene())
 
-def test_unusable_beats_sharp():
-    """A tack-sharp photograph of the inside of a pocket is unfit, not marginal.
-    `image_usable` is false "only when there is genuinely nothing to judge",
-    which is exactly what `unfit` means here."""
-    assert derive_quality({"image_quality": "sharp", "image_usable": False}) == "unfit"
-
-
-def test_an_unfit_photograph_raises_the_blurry_flag():
-    """One of the four reasons a row reaches a worklist, and it now comes from
-    the stored questionnaire for nothing."""
-    out = derive(scene(image_usable=False), scene())
-
-    assert out["quality_left"] == "unfit"
-    assert "blurry" in [flag["key"] for flag in flags_for(out)]
-
-
-def test_both_fit_leaves_the_note_null():
-    """A sentence about nothing would read as a complaint about the pictures."""
-    assert derive(scene(), scene())["quality_note"] is None
+    assert not [key for key in out if key.startswith("quality")]
+    assert flags_for(out) == []
 
 
 # --- has it moved on ---------------------------------------------------------------
@@ -397,7 +375,7 @@ def test_the_worst_possible_reference_changes_nothing_but_progress():
     beside = derive(upload, hostile, left_date="2025-08-01", right_date="2025-06-01")
 
     for name in (
-        "quality_left", "quality_note", "structural_observations",
+        "structural_observations",
         "safety_compliance", "safety_observations",
         "site_activity", "workers_visible", "activity_note",
     ):
@@ -410,13 +388,12 @@ def test_the_worst_possible_reference_changes_nothing_but_progress():
     assert beside["progress"] == "regressed"
 
 
-def test_an_unfit_reference_is_recorded_but_raises_nothing():
-    """Still derived and still stored, so a reviewer opening the row can see it.
-    Simply not grounds for work: `FLAG_RULES` reads `quality_left` alone."""
+def test_an_unfit_reference_raises_nothing():
+    """It never was grounds for work -- a reference is evidence about the upload,
+    not a thing being reviewed -- and now it is not even recorded here."""
     out = derive(scene(), scene(image_usable=False, image_quality="very_blurry"))
 
-    assert out["quality_right"] == "unfit"
-    assert out["quality_note"] is None, "the note is about the upload"
+    assert not [key for key in out if key.startswith("quality")]
     assert flags_for(out) == []
 
 

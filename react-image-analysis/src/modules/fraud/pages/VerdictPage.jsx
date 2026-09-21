@@ -23,6 +23,7 @@ import PairView from "../components/PairView.jsx";
 import {
   ApprovalButtons,
   Badge,
+  ChoiceMenu,
   DealerSearch,
   Dropdown,
   GhostButton,
@@ -669,32 +670,13 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   return (
     <div className="flex flex-col gap-6">
-      {/* One button per reason, with how many rows raise it. No heading: the
-          words on the buttons say what they are, and the row sits directly under
-          the counters it breaks down. Pressing the one already on turns it off —
-          a control you can enter and not leave is a trap. */}
-      {flagMix.length > 0 && (
-        <Section bodyLayout="flex flex-wrap gap-2">
-          {flagMix.map((one) => (
-            <GhostButton
-              key={one.key}
-              size="sm"
-              active={reason === one.key}
-              onClick={() => narrow({ reason: reason === one.key ? "" : one.key })}
-            >
-              {one.label} · {count(one.rows)}
-            </GhostButton>
-          ))}
-        </Section>
-      )}
-
       <Section
         title="What has been checked"
         aside={
           // Read across every saved row, narrowed only by the dealer, so it does
-          // not move while paging or filtering. Counters, not controls: the four
-          // reasons are the buttons above and "needs a look" is the segmented
-          // control in the band below.
+          // not move while paging or filtering. Counters, not controls: the
+          // reasons are the "All reasons" menu in the band below, and "needs a
+          // look" is the segmented control beside it.
           <Dropdown
             label="Summary"
             tone={flaggedTotal > 0 ? "danger" : "default"}
@@ -724,15 +706,27 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         }
         bodyless
       >
-        {/* One band of controls, not three labelled boxes. The reason filter is
-            the tiles above — a dropdown listing the same four counts was the
-            same control twice, and the one with fewer words wins. */}
+        {/* One band of controls, not three labelled boxes. The reason sits
+            beside the state filter as the same kind of button, with each
+            reason's count in its menu -- one control, not a second copy of it
+            inside the summary. */}
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
           <Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} />
           <DealerSearch
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
+          />
+          <ChoiceMenu
+            options={flagMix.map((one) => ({
+              value: one.key,
+              label: one.label,
+              note: count(one.rows),
+              hint: one.reason,
+            }))}
+            value={reason}
+            onChange={(next) => narrow({ reason: next })}
+            empty="All reasons"
           />
           <MultiSelect
             options={stateOptions}

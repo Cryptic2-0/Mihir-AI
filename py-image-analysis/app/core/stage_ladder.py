@@ -17,16 +17,19 @@ the two one row, so a publish changes both and a rollback restores both.
 
 **Two tables, two jobs.**
 
-  * `construction_stages` is the REGISTRY: one row per stage that has ever
-    existed, never deleted. It holds what does not change with the wording --
-    the id, the role the code hooks on, the phase and steel group the forecasts
-    read -- plus every name the stage has ever had. That last part is what keeps
-    an old finding pointing at its stage: `image_scenes.construction_stage` holds
-    the name the model answered with at the time, and a stage renamed since still
-    resolves from that name to its id.
-  * `stage_prompt_versions.ladder` is WHICH of those stages are live, in order,
-    under which names, for that version. Deleting a stage is publishing a version
-    without it. The row stays, and so does every reading that cites it.
+  * `construction_stages` is the ladder itself: one row per stage, with its id, its
+    name, where it sits (`kind`, `position`), whether it is still offered
+    (`deleted`), every name it has ever had, and the role the code hooks on. **This
+    is what the service reads.** The table is created and filled with the stages
+    that ship the first time anything asks for them, so the ladder lives in the
+    database from the first boot rather than in this file.
+  * `stage_prompt_versions.ladder` is a SNAPSHOT of that list as each wording was
+    published. It is not what a read uses -- it is what a rollback restores, and
+    what tells `comparable()` which stages a photograph read under an older version
+    was actually offered.
+
+Rows are never deleted. Deleting a stage sets `deleted`, and every finding that
+cites it still resolves to it.
 
 **Names are never reused.** A name any stage has ever carried -- live, retired or
 renamed away from -- cannot be given to a different stage, because an old reading
@@ -37,11 +40,11 @@ answered with the next free `_v1`, `_v2`.
 is asked, `indeterminate` is what an unreadable floor falls back to. Hard-coding
 those words is what made a rename unsafe; a role survives one.
 
-**The seed is the code, and it is also the fallback.** No record database, no
-published version, or a version published before this module existed -- all of
-them read the ladder below, which is exactly the seven rungs and two off-ladder
-answers the service has always had. So nothing changes for any photograph until
-somebody changes a stage.
+**The seed is a bootstrap and a fallback, not the source of truth.** The constants
+below are what the table is filled with on first read, and what the service falls
+back to when there is no record database or it cannot be reached. They are exactly
+the seven rungs and two off-ladder answers the service has always had, so nothing
+changes for any photograph until somebody changes a stage.
 """
 from __future__ import annotations
 
@@ -70,6 +73,7 @@ __all__ = [
     "add_stage",
     "comparable",
     "current",
+    "define_stage",
     "delete_stage",
     "for_version",
     "invalidate",
@@ -116,11 +120,14 @@ TTL_SECONDS = 5.0
 # `stage_prompt_versions.version` is: it is cited by readings and shown to people,
 # so it must be the next number and not whatever a sequence hands out after a
 # rolled-back insert. `aliases` is a JSON array of every name this stage has had.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
+CREATE_TABLE_SQL = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
   stage_id         INTEGER       NOT NULL,
   name             VARCHAR(64)   NOT NULL,
   aliases          TEXT          NOT NULL DEFAULT '',
+  definition       TEXT          NOT NULL DEFAULT '',
+  kind             VARCHAR(16)   NOT NULL DEFAULT 'ladder',
+  position         SMALLINT      NULL,
+  deleted          SMALLINT      NOT NULL DEFAULT 0,
   role             VARCHAR(32)   NULL,
   tmt_group        VARCHAR(32)   NULL,
   phase_by_system  TEXT          NULL,
@@ -129,11 +136,16 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   created_at       TIMESTAMP     NULL,
   PRIMARY KEY (stage_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_idx_name ON {TABLE} (name);"""
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS definition TEXT NOT NULL DEFAULT '';
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'ladder';
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS position SMALLINT NULL;
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS deleted SMALLINT NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_idx_name ON {TABLE} (name);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_live ON {TABLE} (deleted, position);"""
 
 REGISTRY_COLUMNS = [
-    "stage_id", "name", "aliases", "role", "tmt_group", "phase_by_system",
-    "completion_pct", "created_by", "created_at",
+    "stage_id", "name", "aliases", "definition", "kind", "position", "deleted", "role",
+    "tmt_group", "phase_by_system", "completion_pct", "created_by", "created_at",
 ]
 
 
@@ -147,6 +159,10 @@ class Stage:
 
     stage_id: int
     name: str
+    # What this stage LOOKS LIKE in a photograph -- the sentence the model is given
+    # for it. It lives on the stage rather than in a block of prose somewhere else,
+    # because it is the stage's own meaning and has to travel with a rename.
+    definition: str = ""
     role: Optional[str] = None
     tmt_group: Optional[str] = None
     # `{structural_system: slot}` -- see `scope_model`. Empty means "whatever the
@@ -163,9 +179,9 @@ class Stage:
         aliases = tuple(dict.fromkeys([*self.aliases, self.name]))
         aliases = tuple(alias for alias in aliases if alias != name)
         return Stage(
-            stage_id=self.stage_id, name=name, role=self.role, tmt_group=self.tmt_group,
-            phase_by_system=dict(self.phase_by_system), completion_pct=self.completion_pct,
-            aliases=aliases,
+            stage_id=self.stage_id, name=name, definition=self.definition, role=self.role,
+            tmt_group=self.tmt_group, phase_by_system=dict(self.phase_by_system),
+            completion_pct=self.completion_pct, aliases=aliases,
         )
 
 
@@ -200,21 +216,45 @@ SEED_ROLES: Dict[str, str] = {
 }
 
 
+def split_body(body: str) -> Tuple[str, Dict[str, str]]:
+    """One block of `name: definition` lines, split into the preamble and the stages.
+
+    The preamble is the opening guidance -- how to judge, where two rungs could both
+    apply -- which belongs to no stage and stays on the version. Everything shaped
+    like `word: prose` is a stage's own definition and belongs on its row.
+    """
+    preamble: List[str] = []
+    found: Dict[str, str] = {}
+    for line in str(body or "").splitlines():
+        head, sep, rest = line.partition(":")
+        name = head.strip().lower()
+        if sep and NAME_PATTERN.match(name):
+            found[name] = rest.strip()
+        elif line.strip():
+            preamble.append(line.strip())
+    return " ".join(preamble), found
+
+
 def _seed_stages() -> Tuple[List[Stage], List[Stage], List[Stage]]:
     """The ladder, the off-ladder answers and the retired stages that ship.
 
     Built from the constants they replace rather than copied from them, so the
     parity test is a comparison and not a tautology: if one of those modules
-    moves, this moves with it and the test says so.
+    moves, this moves with it and the test says so. The definitions come from
+    `DEFAULT_STAGE_NOTE`, split a stage at a time.
     """
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
     from app.core.scope_model import SLOT_RUNGS
     from app.core.stage_model import LADDER, LEGACY_STAGES, OFF_LADDER_ANSWERS
     from app.core.tmt import _GROUPS
+
+    _, definitions = split_body(DEFAULT_STAGE_NOTE)
 
     def build(name: str) -> Stage:
         return Stage(
             stage_id=SEED_IDS[name],
             name=name,
+            definition=definitions.get(name, ""),
             role=SEED_ROLES.get(name),
             tmt_group=_GROUPS.get(name),
             phase_by_system={
@@ -384,6 +424,23 @@ class Ladder:
 
     # --- serialising -------------------------------------------------------------
 
+    def body(self, preamble: str = "") -> str:
+        """The stage note the model is given, rendered from the rows.
+
+        `preamble` is the opening guidance, which belongs to no stage. Every live
+        stage follows it as `name: definition`, in ladder order -- so what the model
+        reads and what the table holds cannot drift apart.
+        """
+        lines = [preamble.strip()] if preamble.strip() else []
+        for stage in self.rungs + self.off:
+            lines.append(f"{stage.name}: {stage.definition}".rstrip())
+        return "\n".join(lines)
+
+    def defined(self) -> List[Stage]:
+        """Live stages with nothing said about them. The model is asked for these
+        values and never told what they look like."""
+        return [stage for stage in self.rungs + self.off if not stage.definition.strip()]
+
     def to_json(self) -> str:
         """What `stage_prompt_versions.ladder` holds: ids and names, nothing else."""
         return json.dumps(
@@ -415,6 +472,7 @@ def _row(stage: Stage, kind: Optional[str], position: Optional[int], deleted: bo
         "stage_id": stage.stage_id,
         "name": stage.name,
         "label": stage.name.replace("_", " "),
+        "definition": stage.definition,
         "kind": kind,
         "position": position,
         "role": stage.role,
@@ -431,8 +489,9 @@ def _merge(known: Optional[Stage], live: Stage) -> Stage:
         return known
     aliases = tuple(dict.fromkeys([*known.aliases, known.name]))
     return Stage(
-        stage_id=known.stage_id, name=live.name, role=known.role, tmt_group=known.tmt_group,
-        phase_by_system=dict(known.phase_by_system), completion_pct=known.completion_pct,
+        stage_id=known.stage_id, name=live.name, definition=known.definition, role=known.role,
+        tmt_group=known.tmt_group, phase_by_system=dict(known.phase_by_system),
+        completion_pct=known.completion_pct,
         aliases=tuple(alias for alias in aliases if alias != live.name),
     )
 
@@ -473,6 +532,7 @@ def _registry_row(row: Mapping[str, Any]) -> Stage:
     return Stage(
         stage_id=int(row["stage_id"]),
         name=str(row.get("name") or "").strip().lower(),
+        definition=str(row.get("definition") or ""),
         role=(row.get("role") or None),
         tmt_group=(row.get("tmt_group") or None),
         phase_by_system={
@@ -483,14 +543,84 @@ def _registry_row(row: Mapping[str, Any]) -> Stage:
     )
 
 
-def _read_registry() -> Dict[int, Stage]:
-    """The seed's stages, overlaid by whatever the database holds."""
-    registry = dict(seed().registry)
+def _rows(db) -> List[Mapping[str, Any]]:
+    """Every stage row, rungs in ladder order. Seeds the table when it is empty."""
+    db.ensure_table(TABLE, CREATE_TABLE_SQL)
+    order = f"SELECT * FROM {TABLE} ORDER BY COALESCE(position, 32767), stage_id"
+    found = db.select(order)
+    if not found:
+        _seed_table(db)
+        found = db.select(order)
+    return found
+
+
+def _seed_table(db) -> None:
+    """Write the stages that ship into the table, once, on first read.
+
+    **This is what puts the ladder in the database rather than in the code.** The
+    constants it reads are a bootstrap and a fallback for a database that cannot be
+    reached; from here on the rows are the ladder, and changing one is an UPDATE
+    rather than a deploy. `ON CONFLICT DO NOTHING`, so two processes starting
+    together seed it once between them.
+    """
+    ladder = seed()
+    written = 0
+    with db.transaction() as cursor:
+        for index, stage in enumerate(ladder.rungs):
+            cursor.execute(_UPSERT_STAGE_SQL, _registry_params(
+                stage, "seed", kind=KIND_LADDER, position=index, deleted=False))
+            written += cursor.rowcount or 0
+        for index, stage in enumerate(ladder.off):
+            cursor.execute(_UPSERT_STAGE_SQL, _registry_params(
+                stage, "seed", kind=KIND_OFF_LADDER, position=index, deleted=False))
+            written += cursor.rowcount or 0
+        # The retired spellings, so a reading stored under one still resolves to a
+        # stage. In no live list, which is exactly what a deleted stage is.
+        for stage in ladder.retired():
+            cursor.execute(_UPSERT_STAGE_SQL, _registry_params(
+                stage, "seed", kind=KIND_LADDER, position=None, deleted=True))
+            written += cursor.rowcount or 0
+    if not written:
+        return
+    logger.info("Seeded %d construction stages into %s", written, TABLE)
+    # An install with a published wording keeps it: those definitions are what its
+    # photographs are being read under, and seeding must not quietly replace them
+    # with the ones that ship.
+    try:
+        from app.core.stage_prompt import get_stage_prompt_store
+
+        published = get_stage_prompt_store().active_body()
+    except Exception as exc:  # noqa: BLE001 -- the seed stands if this cannot be read
+        logger.warning("Seeded the stages, but could not read the published wording: %s", exc)
+        return
+    if published:
+        _apply_body_with(db, published, "seed")
+
+
+def _from_rows(rows: Sequence[Mapping[str, Any]], version: int) -> Ladder:
+    """The ladder the rows describe: the live ones in order, every one ever in the
+    registry behind them."""
+    registry: Dict[int, Stage] = {}
+    rungs: List[Stage] = []
+    off: List[Stage] = []
+    for row in rows:
+        stage = _registry_row(row)
+        registry[stage.stage_id] = stage
+        if int(row.get("deleted") or 0):
+            continue
+        if str(row.get("kind") or KIND_LADDER) == KIND_OFF_LADDER:
+            off.append(stage)
+        else:
+            rungs.append(stage)
+    return Ladder(version, rungs, off, registry, custom=True)
+
+
+def _registry() -> Dict[int, Stage]:
+    """Every stage the table holds, for resolving a name a version snapshot cites."""
     from app.core.record_db import get_record_db
 
-    db = get_record_db()
-    db.ensure_table(TABLE, CREATE_TABLE_SQL)
-    for row in db.select(f"SELECT * FROM {TABLE} ORDER BY stage_id"):
+    registry = dict(seed().registry)
+    for row in _rows(get_record_db()):
         stage = _registry_row(row)
         registry[stage.stage_id] = stage
     return registry
@@ -506,7 +636,7 @@ def _from_version_row(row: Optional[Mapping[str, Any]]) -> Ladder:
         # Published before stages were editable, or never changed since: the seed.
         return seed(version)
     data = json.loads(raw) if isinstance(raw, str) else dict(raw)
-    registry = _read_registry()
+    registry = _registry()
 
     def build(entries: Iterable[Mapping[str, Any]]) -> List[Stage]:
         out: List[Stage] = []
@@ -552,14 +682,20 @@ def current() -> Ladder:
 
 
 def _load_active(last: Optional[Ladder]) -> Ladder:
+    """The ladder the stage rows describe, under the version in force.
+
+    The rows are the ladder; the version number rides along because every reading
+    records it, and `comparable()` needs it to tell what a photograph was offered.
+    """
     try:
-        from app.core.record_db import record_db_enabled
+        from app.core.record_db import get_record_db, record_db_enabled
 
         if not record_db_enabled():
             return seed()
         from app.core.stage_prompt import get_stage_prompt_store
 
-        return _from_version_row(get_stage_prompt_store().active())
+        version = get_stage_prompt_store().active_version() or 0
+        return _from_rows(_rows(get_record_db()), version)
     except Exception as exc:  # noqa: BLE001 -- the ladder must never fail a read
         logger.warning("Could not read the stage ladder in force: %s", exc)
         return last or seed()
@@ -833,9 +969,13 @@ def _publish(
     *,
     author: str,
     summary: str,
-    registry_writes: Sequence[Tuple[str, Sequence[Any]]] = (),
 ) -> Dict[str, Any]:
-    """Validate the body against the new ladder, then write registry and version together."""
+    """Validate the body against the new ladder, then write the rows and the version.
+
+    Both or neither: the stage rows are the ladder in force, and the version is the
+    record of what it was when this wording went live. A publish that wrote one and
+    not the other would leave the two disagreeing.
+    """
     from app.core.stage_prompt import get_stage_prompt_store, validate
 
     problems = validate(body, ladder)
@@ -843,13 +983,7 @@ def _publish(
         raise LadderEditError(" ".join(problems))
 
     def before_activate(cursor) -> None:
-        # The seed's stages go in first, idempotently, so the registry always has
-        # a row for every id a published ladder cites -- including the nine that
-        # existed before anybody edited anything.
-        for stage in seed().registry.values():
-            cursor.execute(_UPSERT_SEED_SQL, _registry_params(stage, "seed"))
-        for sql, params in registry_writes:
-            cursor.execute(sql, params)
+        _sync_rows(cursor, ladder, author)
 
     published = get_stage_prompt_store().publish(
         body, author, summary, ladder=ladder.to_json(), before_activate=before_activate,
@@ -862,14 +996,30 @@ _INSERT_STAGE_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(REGISTRY_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(REGISTRY_COLUMNS))})"
 )
-_UPSERT_SEED_SQL = _INSERT_STAGE_SQL + " ON CONFLICT (stage_id) DO NOTHING"
+_UPSERT_STAGE_SQL = _INSERT_STAGE_SQL + " ON CONFLICT (stage_id) DO NOTHING"
+
+_LIVE_SQL = (
+    f"UPDATE {TABLE} SET name = %s, aliases = %s, definition = %s, kind = %s, "
+    f"position = %s, deleted = 0 WHERE stage_id = %s"
+)
 
 
-def _registry_params(stage: Stage, author: str) -> List[Any]:
+def _registry_params(
+    stage: Stage,
+    author: str,
+    *,
+    kind: str = KIND_LADDER,
+    position: Optional[int] = None,
+    deleted: bool = False,
+) -> List[Any]:
     return [
         stage.stage_id,
         stage.name,
         json.dumps(list(stage.aliases)),
+        stage.definition,
+        kind,
+        position,
+        1 if deleted else 0,
         stage.role,
         stage.tmt_group,
         json.dumps(stage.phase_by_system) if stage.phase_by_system else None,
@@ -877,6 +1027,136 @@ def _registry_params(stage: Stage, author: str) -> List[Any]:
         str(author or "")[:64],
         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     ]
+
+
+def _sync_rows(cursor, ladder: Ladder, author: str = "") -> None:
+    """Make the table say exactly what this ladder says.
+
+    One routine for every edit and for a rollback, because they are the same
+    statement: these stages are live, in this order, under these names, and
+    everything else the table holds is not. Rows are never removed -- a stage that
+    drops out of the live lists is marked `deleted`, and the findings that cite it
+    still resolve to it.
+    """
+    # Anything the ladder knows and the table does not, first, so the UPDATE below
+    # has a row to hit. Inserted as not-live; the UPDATE decides what is live.
+    for stage in ladder.registry.values():
+        cursor.execute(
+            _UPSERT_STAGE_SQL,
+            _registry_params(stage, author, kind=KIND_LADDER, position=None, deleted=True),
+        )
+    live: List[Tuple[Stage, str, int]] = [
+        *((stage, KIND_LADDER, index) for index, stage in enumerate(ladder.rungs)),
+        *((stage, KIND_OFF_LADDER, index) for index, stage in enumerate(ladder.off)),
+    ]
+    for stage, kind, index in live:
+        cursor.execute(
+            _LIVE_SQL,
+            [stage.name, json.dumps(list(stage.aliases)), stage.definition,
+             kind, index, stage.stage_id],
+        )
+    ids = [stage.stage_id for stage, _, _ in live]
+    if ids:
+        marks = ", ".join(["%s"] * len(ids))
+        cursor.execute(
+            f"UPDATE {TABLE} SET deleted = 1, position = NULL WHERE stage_id NOT IN ({marks})",
+            ids,
+        )
+
+
+def live_body() -> Optional[str]:
+    """The stage note in force, rendered from the rows. None when there is no table.
+
+    **The rows are the definitions.** The published version still holds the whole
+    body, because that is what a rollback restores and what a reading cites -- but
+    what the next photograph is read under is built here, from the stage each
+    sentence belongs to.
+    """
+    try:
+        return current().body(_preamble())
+    except Exception as exc:  # noqa: BLE001 -- the definitions must never fail a read
+        logger.warning("Could not render the stage definitions: %s", exc)
+        return None
+
+
+def _preamble() -> str:
+    """The opening guidance, which belongs to no stage.
+
+    Taken from the published version when there is one, and from the wording that
+    ships otherwise. It is the one part of the note that is not a stage's own.
+    """
+    from app.core.image_fields import DEFAULT_STAGE_NOTE
+    from app.core.stage_prompt import get_stage_prompt_store
+
+    body = ""
+    try:
+        body = get_stage_prompt_store().active_body() or ""
+    except Exception:  # noqa: BLE001 -- fall back to the wording in the code
+        body = ""
+    preamble, _ = split_body(body or DEFAULT_STAGE_NOTE)
+    return preamble
+
+
+def apply_body(body: str, author: str = "") -> None:
+    """Write a body's definitions onto the stages they belong to.
+
+    A publish of the whole note -- the Gemini draft, a hand edit, a rollback -- is
+    still a block of `name: definition` lines. This is where those sentences land
+    on their rows, so the table stays the thing the next read renders from.
+    """
+    from app.core.record_db import get_record_db
+
+    _, definitions = split_body(body)
+    if not definitions:
+        return
+    db = get_record_db()
+    db.ensure_table(TABLE, CREATE_TABLE_SQL)
+    _apply_body_with(db, body, author)
+    invalidate()
+
+
+def _apply_body_with(db, body: str, author: str = "") -> None:
+    """`apply_body` against a database handle the caller already has."""
+    _, definitions = split_body(body)
+    if not definitions:
+        return
+    rows = db.select(f"SELECT stage_id, name, aliases FROM {TABLE}")
+    by_name: Dict[str, int] = {}
+    for row in rows:
+        stage = _registry_row(row)
+        for name in (stage.name, *stage.aliases):
+            by_name.setdefault(name, stage.stage_id)
+    with db.transaction() as cursor:
+        for name, definition in definitions.items():
+            stage_id = by_name.get(name)
+            if stage_id is None:
+                continue
+            cursor.execute(
+                f"UPDATE {TABLE} SET definition = %s WHERE stage_id = %s",
+                [definition, stage_id],
+            )
+
+
+def restore_version(version: Optional[int]) -> None:
+    """Put the stage rows back to what a version was published with. The rollback.
+
+    Activating an older wording has to bring back the stages that wording defines,
+    or the definitions and the live list disagree -- which is the one thing the
+    whole design is arranged to prevent. A version published before stages were
+    editable carries no list, and the stages that shipped are what it meant.
+    """
+    from app.core.record_db import get_record_db
+    from app.core.stage_prompt import get_stage_prompt_store
+
+    row = get_stage_prompt_store().get(int(version or 0)) if version else None
+    wanted = _from_version_row(row) if row else seed()
+    db = get_record_db()
+    db.ensure_table(TABLE, CREATE_TABLE_SQL)
+    with db.transaction() as cursor:
+        _sync_rows(cursor, wanted, "rollback")
+    invalidate()
+    # The wording that version was published with, back onto the stages it names.
+    apply_body((row or {}).get("body") or "", "rollback")
 
 
 def _fresh() -> Ladder:
@@ -918,7 +1198,9 @@ def add_stage(
         raise LadderEditError(f"`{kind}` is not a kind of stage.")
 
     stage_id = max(ladder.registry) + 1 if ladder.registry else 1
-    stage = Stage(stage_id=stage_id, name=clean)
+    # The definition goes on the row, which is where every read gets it from; the
+    # body written below is the same sentence, kept for the version's history.
+    stage = Stage(stage_id=stage_id, name=clean, definition=text)
     rungs, off = list(ladder.rungs), list(ladder.off)
     body = _live_body()
     line = f"{clean}: {text}"
@@ -934,10 +1216,7 @@ def add_stage(
         body = _body_insert(body, line, after=None, before=fallback.name if fallback else None)
 
     updated = ladder.with_lists(rungs, off)
-    published = _publish(
-        updated, body, author=author, summary=f"Added stage {clean}",
-        registry_writes=[(_INSERT_STAGE_SQL, _registry_params(stage, author))],
-    )
+    published = _publish(updated, body, author=author, summary=f"Added stage {clean}")
     return {"version": published, "stage": _row(stage, kind, updated.index(clean), False),
             "warnings": _warnings_for(clean, updated, stage_id)}
 
@@ -964,13 +1243,49 @@ def rename_stage(stage_id: int, name: str, *, author: str = "") -> Dict[str, Any
     updated = ladder.with_lists(rungs, off)
     published = _publish(
         updated, body, author=author, summary=f"Renamed stage {target.name} to {clean}",
-        registry_writes=[(
-            f"UPDATE {TABLE} SET name = %s, aliases = %s WHERE stage_id = %s",
-            [clean, json.dumps(list(renamed.aliases)), target.stage_id],
-        )],
     )
     return {"version": published, "stage": _row(renamed, None, updated.index(clean), False),
             "warnings": _warnings_for(clean, updated, target.stage_id)}
+
+
+def define_stage(stage_id: int, definition: str, *, author: str = "") -> Dict[str, Any]:
+    """Rewrite what one stage means, on its own row.
+
+    The other door to the same thing is publishing the whole note, which lands
+    every sentence on its stage at once. This is the one-stage version: it is what
+    a screen offers beside each stage, and it is the only way to fill in a stage
+    that was published with its definition left blank.
+    """
+    ladder = _fresh()
+    target = ladder.by_id(stage_id)
+    if target is None or not ladder.is_live(stage_id):
+        raise LadderEditError(f"There is no live stage with id {stage_id} to define.")
+    text = _one_line(definition)
+    if not text:
+        raise LadderEditError(
+            f"`{target.name}` needs a definition. A stage the model is offered and never "
+            f"told the meaning of is one its readings will not use."
+        )
+    if text == target.definition:
+        raise LadderEditError(f"That is already what `{target.name}` says.")
+
+    defined = Stage(
+        stage_id=target.stage_id, name=target.name, definition=text, role=target.role,
+        tmt_group=target.tmt_group, phase_by_system=dict(target.phase_by_system),
+        completion_pct=target.completion_pct, aliases=target.aliases,
+    )
+    rungs = [defined if s.stage_id == target.stage_id else s for s in ladder.rungs]
+    off = [defined if s.stage_id == target.stage_id else s for s in ladder.off]
+    updated = ladder.with_lists(rungs, off)
+    published = _publish(
+        updated, updated.body(_preamble()), author=author,
+        summary=f"Redefined stage {target.name}",
+    )
+    return {
+        "version": published,
+        "stage": _row(defined, None, updated.index(defined.name), False),
+        "warnings": [],
+    }
 
 
 def delete_stage(stage_id: int, *, author: str = "") -> Dict[str, Any]:

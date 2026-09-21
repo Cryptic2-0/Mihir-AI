@@ -26,6 +26,7 @@ import {
   Segmented,
   Spinner,
   SummaryLine,
+  Tip,
 } from "../components/ui.jsx";
 import FloorReadingView, { FloorReadingHeading } from "../components/FloorReadingView.jsx";
 import { getFloorReadings, getStageLadder, runStageDetection } from "../api.js";
@@ -502,17 +503,31 @@ export default function StageDetectionPage({
     : filtered
       ? "No readings match the current filters."
       : "Nothing read yet. Press Run stage detection — it reads what has already "
-        + "been through the verdict stage and costs nothing.";
+        + "been through the verdict stage.";
 
   const render = useMemo(
     () => ({
       stage: (r) => (
         <span className="inline-flex items-center gap-1.5">
           <Badge word={stageTone(r.headline_stage)}>{stageWord(r.headline_stage)}</Badge>
+          {/* A mark, not a sentence: it repeats on every affected row, and two
+              words beside every badge read as part of the stage rather than as a
+              note about it. The tooltip carries what it means. */}
           {r.headline_stage && !ladder.set.has(liveStage(r.headline_stage)) && (
-            <span className="text-[11px] text-destructive" title="Not on the current ladder">
-              retired rung
-            </span>
+            <Tip
+              text={
+                "Retired rung. This stage is not on the current ladder, so the reading "
+                + "matches no stage filter and sorts nowhere."
+              }
+            >
+              <span
+                className="grid place-items-center w-4 h-4 rounded-full bg-destructive/10
+                  text-destructive text-[10px] font-bold leading-none"
+                aria-label="Retired rung"
+              >
+                !
+              </span>
+            </Tip>
           )}
         </span>
       ),
@@ -587,26 +602,55 @@ export default function StageDetectionPage({
       <Section
         title="Stage readings"
         aside={
-          // Counters over the page, which is what the route can answer for.
-          // `total` is the only one narrowed server-side; the rest describe
-          // these rows. Tinted when a site exceeds its estimate, so the one
-          // count that is a finding is not hidden behind a closed button.
-          <Dropdown
-            label="Summary"
-            tone={stats.beyond > 0 ? "danger" : "default"}
-            panelClass="w-64"
-          >
-            <SummaryLine label="Readings" value={count(stats.total)} note="verdict-passed photos" />
-            <SummaryLine label="In progress" value={count(stats.inProgress)} note="work outstanding" />
-            <SummaryLine label="Complete" value={count(stats.completed)} note="every floor finished" />
-            <SummaryLine
-              label="Exceeds estimate"
-              value={count(stats.beyond)}
-              note="observed over CRM"
-              danger={stats.beyond > 0}
-            />
-            <SummaryLine label="HO approved" value={count(stats.hoApproved)} note="cleared by head office" />
-          </Dropdown>
+          <span className="flex items-center gap-2">
+            {/* Readings on a rung the ladder no longer has. A fact about the data
+                rather than something to act on now, so it is a chip beside the
+                summary rather than a banner over the table it describes -- it was
+                the widest thing on the screen for a count that is usually small. */}
+            {stats.retired > 0 && (
+              <Tip
+                width={280}
+                text={
+                  `${stats.retired} of these readings sit on a rung the ladder no longer has, `
+                  + `so they match no filter and sort nowhere. They were read under an earlier `
+                  + `ladder; re-running stage detection once their stages are rewritten puts `
+                  + `them back on it.`
+                }
+              >
+                <span
+                  className="inline-flex items-center gap-1.5 px-2 h-7 rounded-full border
+                    border-divider bg-subtle text-[11px] text-muted-foreground whitespace-nowrap"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-destructive/70" />
+                  {count(stats.retired)} retired
+                </span>
+              </Tip>
+            )}
+            {/* Counters over the page, which is what the route can answer for.
+                `total` is the only one narrowed server-side; the rest describe
+                these rows. Tinted when a site exceeds its estimate, so the one
+                count that is a finding is not hidden behind a closed button. */}
+            <Dropdown
+              label="Summary"
+              tone={stats.beyond > 0 ? "danger" : "default"}
+              panelClass="w-64"
+            >
+              <SummaryLine label="Readings" value={count(stats.total)} note="verdict-passed photos" />
+              <SummaryLine label="In progress" value={count(stats.inProgress)} note="work outstanding" />
+              <SummaryLine label="Complete" value={count(stats.completed)} note="every floor finished" />
+              <SummaryLine
+                label="Exceeds estimate"
+                value={count(stats.beyond)}
+                note="observed over CRM"
+                danger={stats.beyond > 0}
+              />
+              <SummaryLine
+                label="HO approved"
+                value={count(stats.hoApproved)}
+                note="cleared by head office"
+              />
+            </Dropdown>
+          </span>
         }
         bodyless
       >
@@ -635,7 +679,7 @@ export default function StageDetectionPage({
             onClick={runDetection}
             busy={running}
             disabled={running || !live}
-            title="Reads what has already been through the verdict stage. No model call, no cost."
+            title="Reads what has already been through the verdict stage. No model call."
           >
             {running ? "Reading…" : "Run stage detection"}
           </GhostButton>
@@ -673,17 +717,6 @@ export default function StageDetectionPage({
             </Notice>
           </div>
         )}
-        {stats.retired > 0 && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">
-              {count(stats.retired)} of these readings sit on a rung that is no longer on the
-              ladder, so they match no filter and sort nowhere. They were read before the
-              ladder was renamed; <code>scripts/rename_construction_stages.py</code> rewrites
-              the stored stages, and re-running this afterwards puts them back on it.
-            </Notice>
-          </div>
-        )}
-
         {/* Dimmed, not blanked, while the next page is out — the rows on screen
             are the page just left, and greying them says so without the table
             collapsing and jumping the pager out from under the cursor. */}

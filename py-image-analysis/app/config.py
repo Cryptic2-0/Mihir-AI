@@ -472,6 +472,21 @@ class Settings(BaseSettings):
     # is for, and it is why this switch and that one are not independent in
     # practice even though they are two settings.
     ingest_probe_before_gate: bool = True
+    # Stand a new photograph upright before it is embedded and read. About a fifth
+    # of the CRM's photographs are saved on their side with no EXIF tag, and the
+    # embedding is not rotation-invariant: one photograph against itself turned
+    # 90 degrees measured 0.935, turned 180 measured 0.914 -- both under the 0.95
+    # "same" bar, so a reused photo sent sideways was never a duplicate.
+    #
+    # Asked as a CHOICE, not a direction: the photograph four ways round in one
+    # 2x2 grid, "which is upright". Measured on 24 verified-upright photos at four
+    # known turns: 94/96 right. Asking for the direction directly measured 56/86
+    # both as the existing enum and as "which edge is up" -- the model knows
+    # upright when it sees it and cannot name a turn. One image tile, $0.000123.
+    # See app/core/upright.py. Only the bytes sent to the models are turned;
+    # `image_id`, the door and the kept original all see the photograph as filed.
+    upright_enabled: bool = True
+    gemini_upright_model: str = "gemini-2.5-flash"
     # Whether the intake verdict is DERIVED from the fifty-eight-field
     # questionnaire the probe has now already answered, instead of bought as a
     # second model call of its own. With the reorder above on, those answers are

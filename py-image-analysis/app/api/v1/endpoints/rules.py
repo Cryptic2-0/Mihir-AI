@@ -8,6 +8,7 @@
     POST /api/v1/rules/stages/{v}/activate   roll back to an earlier version
     POST   /api/v1/rules/stages/ladder              add a stage, with its definition
     PATCH  /api/v1/rules/stages/ladder/{id}         rename a stage
+    PUT    /api/v1/rules/stages/ladder/{id}/definition   rewrite what one stage means
     DELETE /api/v1/rules/stages/ladder/{id}         delete a stage (its findings stay)
     POST   /api/v1/rules/stages/ladder/{id}/move    move a rung
 
@@ -311,6 +312,9 @@ async def publish_stage_rules(
         published = await run_in_threadpool(
             store.publish, body, str(author or ""), str(summary or "")
         )
+        # Each sentence onto the stage it defines. The version keeps the whole body
+        # for the history; the rows are what the next photograph is read under.
+        await run_in_threadpool(stage_ladder.apply_body, body, str(author or ""))
         _refresh_vision_client()
         if from_draft:
             # After the version exists, never before: a delete that ran first
@@ -343,6 +347,10 @@ async def activate_stage_rules(version: int):
         found = await run_in_threadpool(store.activate, version)
         if found is None:
             raise HTTPException(status_code=404, detail=f"No version {version}.")
+        # The stage rows go back with the wording. A rollback that restored the
+        # definitions and left the live stages where they were would leave the two
+        # describing different ladders.
+        await run_in_threadpool(stage_ladder.restore_version, version)
         _refresh_vision_client()
         answer = await run_in_threadpool(_state, store)
     except RecordDatabaseError as exc:
@@ -439,6 +447,24 @@ async def rename_stage(
     return await _edit(
         lambda: stage_ladder.rename_stage(stage_id, name, author=str(author or "")),
         f"Renamed to `{clean}`.",
+    )
+
+
+@router.put("/stages/ladder/{stage_id}/definition", response_model=StageRulesResponse,
+            tags=[TAG])
+async def define_stage(
+    stage_id: int,
+    definition: str = Body(..., embed=True, description="What the stage looks like. One line."),
+    author: Optional[str] = Body(None, embed=True, description="Who is rewriting it"),
+):
+    """Rewrite one stage's definition, on its own row.
+
+    The whole-note publish does every stage at once; this does one, and is how a
+    stage published with a blank definition gets filled in.
+    """
+    return await _edit(
+        lambda: stage_ladder.define_stage(stage_id, definition, author=str(author or "")),
+        "Definition rewritten.",
     )
 
 

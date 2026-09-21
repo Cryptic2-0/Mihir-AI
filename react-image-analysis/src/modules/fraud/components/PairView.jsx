@@ -15,10 +15,23 @@
  * nothing about the finding: the whole claim is that these two are alike, and a
  * reader has to be able to disagree with it by eye.
  */
+import { useEffect, useState } from "react";
+
 import { ImageFrame } from "./ui.jsx";
 import { DealerName, UserName } from "./Subject.jsx";
 import { photoSrc } from "../api.js";
 import { days, dayOnly, metres } from "../lib/format.js";
+
+/**
+ * How far to turn a photograph, clockwise, to stand it upright.
+ *
+ * The CRM saves about a fifth of its photographs on their side with no EXIF tag,
+ * so no browser can know which way is up; the scene reading's `image_orientation`
+ * is the only record. `rotated_90ccw` means the picture was turned
+ * counter-clockwise, so it is turned back clockwise. `tilted` is not a quarter
+ * turn and is left alone.
+ */
+const UPRIGHT = { rotated_90ccw: 90, upside_down: 180, rotated_90cw: 270 };
 
 /**
  * One `label: value` line, drawn only when there is a value.
@@ -45,10 +58,32 @@ export function Line({ label, children }) {
  * both halves whatever the shot: two photographs drawn at two different sizes
  * cannot be compared by eye, and comparing them is the whole point.
  */
-export function Shot({ url, place, day, user, baseUrl }) {
+export function Shot({ url, place, day, user, baseUrl, orientation, turn }) {
+  // The server's turn -- measured at ingest for new photographs, guessed from the
+  // orientation label for older ones -- plus whatever the reviewer added. The
+  // guess gets the direction of a quarter turn wrong often enough that the button
+  // is the correction, not a nicety. Reset when the photograph changes.
+  const [extra, setExtra] = useState(0);
+  useEffect(() => setExtra(0), [url]);
+  const rotation = (turn ?? UPRIGHT[orientation] ?? 0) + extra;
   return (
     <figure className="flex flex-col gap-1.5 min-w-0 m-0">
-      <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
+      <span className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
+        {url ? (
+          <button
+            type="button"
+            onClick={() => setExtra((turned) => turned + 90)}
+            title="Turn a quarter clockwise"
+            aria-label={`Turn the ${place.toLowerCase()} photograph a quarter clockwise`}
+            className="h-6 w-6 grid place-items-center rounded-md text-muted-foreground
+              hover:bg-muted hover:text-foreground focus-visible:outline-none
+              focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          >
+            ↻
+          </button>
+        ) : null}
+      </span>
       <ImageFrame
         // Resolved, not passed straight through: a decoy filed as a file stands
         // in its own link as `decoy://900000014`, which no browser can load.
@@ -56,6 +91,7 @@ export function Shot({ url, place, day, user, baseUrl }) {
         alt={`Visit photograph, ${day || "undated"}`}
         ratio="4/3"
         maxHeight="320px"
+        rotation={rotation}
       />
       <span className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
         <span className="font-mono">{dayOnly(day) || "undated"}</span>
@@ -91,6 +127,8 @@ export default function PairView({ row, baseUrl }) {
           day={row.left_visit_date}
           user={row.left_post_user}
           baseUrl={baseUrl}
+          orientation={row.left_orientation}
+          turn={row.left_turn}
         />
         <Shot
           url={row.right_url}
@@ -98,6 +136,8 @@ export default function PairView({ row, baseUrl }) {
           day={row.right_visit_date}
           user={row.right_post_user}
           baseUrl={baseUrl}
+          orientation={row.right_orientation}
+          turn={row.right_turn}
         />
       </div>
 

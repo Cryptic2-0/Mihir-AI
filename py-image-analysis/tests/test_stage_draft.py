@@ -65,6 +65,12 @@ class DraftDb(FakeDb):
 
     def select(self, sql, params=()):
         self.statements.append(sql)
+        # The draft-to-stage relation is its own table, and this fake keeps only
+        # the draft rows. Answering the relation with draft rows handed
+        # `definitions()` the wrong shape; empty is the honest answer here, and
+        # `tests/test_stage_ladder_live.py` covers the relation against a real one.
+        if "stage_draft_definitions" in sql:
+            return []
         return [dict(row) for row in self.rows.values()]
 
     def scalar(self, sql, params=(), default=None):

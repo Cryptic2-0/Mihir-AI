@@ -1126,6 +1126,165 @@ class VisitDatabase:
             **narrow,
         )
 
+    # --- the breakdown behind the rail and the month strip --------------------
+    #
+    # Three reads, all bounded by the SAME indexed subject column the history
+    # itself is keyed on, so none of them is a scan of 3.3M rows. They answer
+    # the two questions the page asks that one page of visits cannot: which
+    # counterparts this subject deals with and how much, and when the filing
+    # happened. Both are aggregates over the subject's WHOLE filing, which is
+    # why they cannot be computed in the browser from the fifty rows on screen.
+
+    def visits_by_counterpart(
+        self,
+        *,
+        emp_id: Optional[int] = None,
+        dealer_id: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        limit: int = 500,
+    ) -> List[Tuple[str, int]]:
+        """Visits per counterpart, largest first. `(counterpart_id, visits)`.
+
+        The other axis of whichever subject was asked for: for a field employee
+        the DEALERS they filed against, and for a dealer the PEOPLE who filed.
+        One `GROUP BY` under an indexed equality, so the work is proportional to
+        the subject's own filing rather than to the table.
+
+        Not `dealers_visited`, which answers "which ones" for a name search and
+        deliberately carries no counts. This one is the rail.
+        """
+        subject, params, other = self._axes(emp_id, dealer_id)
+        window, window_params = self._history_window(date_from, date_to)
+        rows = self._select(
+            f"SELECT `{other}`, COUNT(*) AS filed FROM `{self.table}` "
+            f"WHERE {' AND '.join([subject] + window)} "
+            f"GROUP BY `{other}` ORDER BY filed DESC LIMIT %s",
+            tuple(params + window_params + [max(1, int(limit))]),
+        )
+        out: List[Tuple[str, int]] = []
+        for row in rows:
+            key = _to_text(row[0])
+            if key:
+                out.append((key, int(row[1] or 0)))
+        return out
+
+    def visits_by_month(
+        self,
+        *,
+        emp_id: Optional[int] = None,
+        dealer_id: Optional[str] = None,
+        counterpart: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> List[Tuple[str, int]]:
+        """Visits per calendar month, oldest first. `("YYYY-MM", visits)`.
+
+        `YEAR()` and `MONTH()` rather than `DATE_FORMAT`: the format string would
+        carry a literal `%`, which the driver reads as a placeholder marker in a
+        parameterised statement, and the doubling that fixes it is the kind of
+        detail that survives one edit and not the next.
+
+        Months with no filing at all are NOT returned -- a month the subject did
+        not work is absent, not zero -- and the caller fills the gaps, because
+        only the caller knows which range the strip is meant to span.
+        """
+        subject, params, other = self._axes(emp_id, dealer_id)
+        clauses, params = [subject], list(params)
+        # One counterpart's months rather than the subject's. The rail beside the
+        # strip is NOT narrowed the same way -- a rail that shrank to the one row
+        # that was clicked could not be clicked out of again.
+        chosen = str(counterpart or "").strip()
+        if chosen:
+            clauses.append(f"`{other}` = %s")
+            params.append(_to_int(chosen) if other == self.user_column else chosen)
+        window, window_params = self._history_window(date_from, date_to)
+        column = f"`{self.order_column}`"
+        rows = self._select(
+            f"SELECT YEAR({column}) AS y, MONTH({column}) AS m, COUNT(*) AS filed "
+            f"FROM `{self.table}` WHERE {' AND '.join(clauses + window)} "
+            f"GROUP BY y, m ORDER BY y, m",
+            tuple(params + window_params),
+        )
+        out: List[Tuple[str, int]] = []
+        for row in rows:
+            year, month = _to_int(row[0]), _to_int(row[1])
+            if year and month:
+                out.append((f"{year:04d}-{month:02d}", int(row[2] or 0)))
+        return out
+
+    def placement_of_urls(
+        self,
+        urls: Iterable[str],
+        *,
+        emp_id: Optional[int] = None,
+        dealer_id: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
+        """Where each of these photographs was filed: `url -> (counterpart, month)`.
+
+        **This is the only honest way to attribute one of our findings to a
+        dealer.** `image_intake.dealer_id` is whatever the caller passed, and of
+        1,008 rows carrying both a dealer and a `dh_id`, 558 name a different
+        dealer than the photograph's own visit -- see `history.coverage_for`.
+        Grouping our own refusals by that column would put another account's
+        findings on this rail.
+
+        `selfieimage_s3` carries no index, so this is a scan -- but it is a scan
+        of the SUBJECT's rows, bounded by the indexed equality in front of it,
+        which is a few thousand rows rather than 3.3 million. The same bargain
+        `_narrow(urls=...)` already makes for "only what we examined".
+        """
+        wanted = [str(one) for one in urls if one]
+        if not wanted:
+            return {}
+        subject, params, other = self._axes(emp_id, dealer_id)
+        # The SAME window the counts beside these findings were taken under. A
+        # placement read under a wider one would attribute a finding to a dealer
+        # whose visit total on the rail does not include it.
+        window, window_params = self._history_window(date_from, date_to)
+        marks = ", ".join(["%s"] * len(wanted))
+        column = f"`{self.order_column}`"
+        rows = self._select(
+            f"SELECT `{self.url_column}`, `{other}`, YEAR({column}), MONTH({column}) "
+            f"FROM `{self.table}` "
+            f"WHERE {' AND '.join([subject] + window)} "
+            f"AND `{self.url_column}` IN ({marks})",
+            tuple(params + window_params + wanted),
+        )
+        out: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+        for row in rows:
+            link = _to_text(row[0])
+            if not link:
+                continue
+            year, month = _to_int(row[2]), _to_int(row[3])
+            out[link] = (
+                _to_text(row[1]),
+                f"{year:04d}-{month:02d}" if year and month else None,
+            )
+        return out
+
+    def _axes(
+        self, emp_id: Optional[int], dealer_id: Optional[str]
+    ) -> Tuple[str, List[Any], str]:
+        """The subject clause, its parameters, and the column of the OTHER axis.
+
+        One place, because the three reads above would otherwise each decide for
+        themselves which column is the subject and which is the counterpart --
+        and a read that got that backwards would answer confidently with the
+        wrong axis rather than fail.
+        """
+        if emp_id is not None:
+            wanted = _to_int(emp_id)
+            if wanted is None:
+                raise VisitDatabaseError("Supply a numeric field-employee id")
+            return f"`{self.user_column}` = %s", [wanted], self.dealer_column
+        number = str(dealer_id or "").strip()
+        if not number:
+            raise VisitDatabaseError("Supply a field-employee id or a dealer number")
+        return f"`{self.dealer_column}` = %s", [number], self.user_column
+
     def user_names(self, emp_ids: Iterable[Any]) -> Dict[str, str]:
         """Names for a page's worth of `post_user` ids. One indexed lookup.
 
@@ -1446,6 +1605,7 @@ class VisitDatabase:
         self,
         text: Optional[str] = None,
         dealer_ids: Optional[Iterable[str]] = None,
+        post_users: Optional[Iterable[Any]] = None,
         has_photo: Optional[bool] = None,
         urls: Optional[Iterable[str]] = None,
         without_urls: bool = False,
@@ -1496,6 +1656,19 @@ class VisitDatabase:
                 marks = ", ".join(["%s"] * len(listed))
                 clauses.append(f"`{self.dealer_column}` IN ({marks})")
                 params.extend(listed)
+
+        if post_users is not None:
+            # The mirror of `dealer_ids`, for a dealer's history narrowed to one
+            # of the people who file against it. Exact, never a prefix: an
+            # employee id is a whole number and "33" must not also mean 331.
+            people = [_to_int(one) for one in post_users]
+            people = [one for one in people if one is not None]
+            if not people:
+                clauses.append("1 = 0")
+            else:
+                marks = ", ".join(["%s"] * len(people))
+                clauses.append(f"`{self.user_column}` IN ({marks})")
+                params.extend(people)
 
         if has_photo is True:
             clauses.append(f"`{self.url_column}` IS NOT NULL")

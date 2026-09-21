@@ -420,7 +420,14 @@ async def test_request_payload_matches_the_shape_verified_against_the_live_model
     parts = seen["body"]["contents"][0]["parts"]
     assert base64.b64decode(parts[0]["inlineData"]["data"]) == b"raw-png-bytes"
     assert parts[0]["inlineData"]["mimeType"] == "image/png"
-    assert parts[1]["text"] == PROMPT
+    # `build_prompt()`, not the module-level PROMPT: the client builds its prompt
+    # when it is constructed, because the stage definitions are editable at runtime
+    # and a publish has to reach the next photograph rather than the next deploy.
+    # PROMPT is a snapshot taken at import, and asserting on it only held while
+    # nothing could change underneath it.
+    from app.core.image_fields import build_prompt
+
+    assert parts[1]["text"] == build_prompt()
 
     config = seen["body"]["generationConfig"]
     # Gemini 2.5 takes thinkingBudget; 3.x answers it with "400 Request contains

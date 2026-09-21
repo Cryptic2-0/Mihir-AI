@@ -87,3 +87,7 @@ costs.md
 # still ships inside the image.
 py-image-analysis/docker-compose.yml
 py-image-analysis/docker/
+
+# Local dumps of the record database. Visit photographs, dealer and user ids --
+# never tracked. See backups/ for what each one is.
+backups/

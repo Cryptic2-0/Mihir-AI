@@ -10,7 +10,6 @@ for once:
     site_activity          work_activity
     workers_visible        people_count
     ppe                    ppe_observed
-    quality_left / _right  image_quality, image_usable
     structural_observations steel_form, materials_present
     progress               construction_stage, on both sides, plus the two dates
 
@@ -42,8 +41,10 @@ the site by definition, and the pair verdict the model reaches. A reference is
 very often months old, filed by another field user, against a different visit, and
 folding its blur or its bare heads into this row would put the wrong visit on
 somebody's worklist -- a flag raised by a photograph nobody is being asked about.
-`quality_right` is filled and stored because the column exists, but `FLAG_RULES`
-reads only `quality_left`, and that asymmetry is the whole point.
+Whether a photograph is fit to read was the sharpest case of that and is no
+longer on this row at all: gate 1 measures it at the front door and stores it on
+`image_intake`, so deriving it again per pair only produced a flag for work
+already done.
 
 **Two rules hold everywhere, and they are the reason these fields were worded
 the way they were.** A field the scene row does not carry derives
@@ -82,7 +83,6 @@ __all__ = [
     "derive",
     "derive_area_agreement",
     "derive_dealer_match",
-    "derive_quality",
     "derive_progress",
     "mismatch_bar",
     "same_ground",
@@ -94,9 +94,6 @@ __all__ = [
 # assert the two halves add up to the whole questionnaire and a field added to
 # one and forgotten in the other is a failed import rather than a silent null.
 DERIVED_FIELDS: Tuple[str, ...] = (
-    "quality_left",
-    "quality_right",
-    "quality_note",
     "same_site",
     "scene_agreement",
     "scene_differences",
@@ -127,46 +124,12 @@ DERIVED_FIELDS: Tuple[str, ...] = (
 # which asks exactly it, and which was answered while the model was looking at
 # the picture rather than at a description of it.
 
-_QUALITY_BY_SHARPNESS = {
-    "sharp": "fit",
-    "slightly_soft": "fit",
-    "blurry": "marginal",
-    "very_blurry": "unfit",
-}
-
-
-def derive_quality(fields: Optional[Dict[str, Any]]) -> str:
-    """Whether one photograph is fit to be analysed at all.
-
-    `image_usable` false wins over any sharpness reading: the questionnaire's own
-    note is that it is false "only when there is genuinely nothing to judge",
-    which is precisely what `unfit` means here. A tack-sharp photograph of the
-    inside of a pocket is unfit and not marginal.
-    """
-    if not fields:
-        return "indeterminate"
-    if fields.get("image_usable") is False:
-        return "unfit"
-    return _QUALITY_BY_SHARPNESS.get(_text(fields.get("image_quality")), "indeterminate")
-
-
-def _quality_note(reading: str, fields: Optional[Dict[str, Any]]) -> Optional[str]:
-    """What is wrong with **the upload**. Null when it is fit.
-
-    Only the upload, even though `quality_right` is filled beside it. A sentence
-    complaining about the reference would read, on the Verdict screen, as a
-    complaint about the visit being reviewed.
-    """
-    if reading == "fit":
-        return None
-    if reading == "indeterminate":
-        return "this photograph has no stored reading to judge it by"
-    if fields and fields.get("image_usable") is False:
-        return "this photograph was read as having nothing in it to judge"
-    detail = _text(fields.get("image_quality")) if fields else ""
-    if detail:
-        return f"this photograph was read as {detail.replace('_', ' ')}"
-    return f"this photograph is {reading}"
+# **Whether a photograph is fit to read is not derived here any more.** It was
+# `quality_left`, `quality_right` and `quality_note`, and all three are gone with
+# the `blurry` flag they fed: gate 1 measures it at the front door, refuses what
+# it cannot read, and stores the numbers on `image_intake`; the model's own
+# sharpness answer is on `image_scenes.image_quality`. A third copy on every
+# comparison was work nobody read.
 
 
 # --- which rung each side reads --------------------------------------------------
@@ -1138,8 +1101,6 @@ def derive(
     evidence about it.** Every observation below reads `upload_fields`; the
     reference reaches exactly two answers -- `progress`, which needs an earlier
     picture of the site to mean anything, and `area_agreement`, which is a
-    contradiction between the two by definition. `quality_right` is filled and
-    stored because the column exists, and `FLAG_RULES` does not read it.
 
     `pair` and `reason` are the model's answers, folded in so `same_site` and
     `summary` restate the decision rather than inventing a second one. Both are
@@ -1163,8 +1124,7 @@ def derive(
     upload = upload_fields or None
     reference = reference_fields or None
 
-    quality_left = derive_quality(upload)
-    quality_right = derive_quality(reference)
+
 
     progress, progress_note = derive_progress(
         upload, reference, left_date, right_date, distance_m=distance_m, radius_m=radius_m
@@ -1181,9 +1141,6 @@ def derive(
     scene = questionnaire_agreement(upload, reference)
 
     derived: Dict[str, Any] = {
-        "quality_left": quality_left,
-        "quality_right": quality_right,
-        "quality_note": _quality_note(quality_left, upload),
         "same_site": _SAME_SITE.get(_text(pair), "indeterminate"),
         "scene_agreement": None if scene.agreement is None else round(scene.agreement, 4),
         "scene_differences": scene.differing_fields,

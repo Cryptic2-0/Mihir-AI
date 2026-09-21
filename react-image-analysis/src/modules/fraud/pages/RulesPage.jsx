@@ -3,8 +3,8 @@
  *
  * One of the fifty-nine questions the vision model is asked carries almost all
  * of the judgement: `construction_stage`, whose definitions say what each rung
- * LOOKS LIKE. Two thousand characters decide whether a pile of earth reads as
- * excavation or as plinth. Until now that wording needed a code change.
+ * LOOKS LIKE. Two thousand characters decide whether a column stub reads as
+ * foundation or as structure. Until now that wording needed a code change.
  *
  * The loop is: write what should change, generate, read what changed, publish.
  *
@@ -40,6 +40,7 @@ import {
 import {
   activateStageRules,
   addStage,
+  defineStage,
   deleteStage,
   deleteStageDraft,
   draftStageRules,
@@ -49,7 +50,7 @@ import {
   renameStage,
   saveStageDraft,
 } from "../api.js";
-import { count, shortDate, usd } from "../lib/format.js";
+import { count, shortDate } from "../lib/format.js";
 import WatchControls from "../components/WatchControls.jsx";
 
 /**
@@ -95,7 +96,7 @@ function RungName({ rung, step }) {
   const said = name.replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
   return (
     <span
-      className="shrink-0 sm:w-52 px-3 py-2.5 rounded-lg border border-divider bg-subtle
+      className="shrink-0 sm:w-52 px-3.5 py-3 rounded-lg border border-divider bg-subtle
         flex items-center gap-2.5"
     >
       {step != null && (
@@ -122,9 +123,30 @@ function Definition({ children, tone = "plain" }) {
     now: "border-primary/40 bg-primary/5 text-foreground",
   }[tone];
   return (
-    <span className={`px-3 py-2 rounded-lg border text-xs leading-relaxed ${skin}`}>
+    <span className={`px-3.5 py-2.5 rounded-lg border text-xs leading-relaxed ${skin}`}>
       {children}
     </span>
+  );
+}
+
+/** A trash bin, for the one button here that throws work away. */
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="w-3.5 h-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4.5h11" />
+      <path d="M6.5 4.5V3a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v1.5" />
+      <path d="M4 4.5l.6 8a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8" />
+      <path d="M6.75 7v4M9.25 7v4" />
+    </svg>
   );
 }
 
@@ -160,7 +182,7 @@ function Changes() {
  */
 function RungCard({ rung, definition, step }) {
   return (
-    <div className="flex flex-col sm:flex-row items-stretch gap-2 sm:gap-3">
+    <div className="flex flex-col sm:flex-row items-stretch gap-2.5 sm:gap-4">
       <RungName rung={rung} step={step} />
       <span className="flex-1 min-w-0 flex flex-col">
         <Definition>
@@ -271,9 +293,8 @@ function RungList({ body, stages, ladder, offLadder }) {
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           The ladder — earliest first · {count(ladder.length)} rungs
         </span>
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           {ladder.map((rung, index) => (
-            
             <RungCard
               key={rung}
               rung={rung}
@@ -292,7 +313,7 @@ function RungList({ body, stages, ladder, offLadder }) {
               that already stands is not a point on the sequence for building
               one, and "indeterminate" is the model saying it cannot tell --
               neither is comparable with the rungs above. */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-3">
             {offLadder.map((rung) => (
               <RungCard key={rung} rung={rung} definition={parsed.rungs[rung]} step={null} />
             ))}
@@ -327,13 +348,10 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   const off = rows.filter((row) => row.kind === "off_ladder");
   const gone = rows.filter((row) => row.deleted);
-  const definitions = useMemo(
-    () => parse(data?.live_body, data?.stages || []).rungs,
-    [data],
-  );
-
   const [busy, setBusy] = useState("");
   const [renaming, setRenaming] = useState(null);
+  // Each stage's own sentence, edited on its own row.
+  const [defining, setDefining] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [conflict, setConflict] = useState(null);
   const [draft, setDraft] = useState({ name: "", definition: "", position: "", kind: "ladder" });
@@ -357,6 +375,12 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
     }
   }
 
+  async function define(row, definition) {
+    if (await run(`define-${row.stage_id}`, () => defineStage(baseUrl, row.stage_id, definition))) {
+      setDefining(null);
+    }
+  }
+
   async function rename(row, name) {
     const retry = (proposed) => rename(row, proposed);
     if (await run(`rename-${row.stage_id}`, () => renameStage(baseUrl, row.stage_id, name), retry)) {
@@ -375,10 +399,11 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
     if (done) setDraft({ name: "", definition: "", position: "", kind: draft.kind });
   }
 
+  // Both ends only. A stage can be moved anywhere afterwards with the arrows, and
+  // a row per rung made the list as long as the ladder for a choice nobody made.
   const positions = [
     { value: "", label: "At the end" },
     { value: "0", label: "First" },
-    ...rungs.map((row, index) => ({ value: String(index + 1), label: `After ${row.label}` })),
   ];
 
   // Render functions, not components: a component defined in here is a new type
@@ -450,7 +475,7 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
   function renderRow(row, index, total, movable) {
     const editing = renaming?.id === row.stage_id;
     return (
-      <div key={row.stage_id} className="flex flex-col sm:flex-row items-stretch gap-2 sm:gap-3">
+      <div key={row.stage_id} className="flex flex-col sm:flex-row items-stretch gap-2.5 sm:gap-4">
         {editing ? (
           <span className="shrink-0 sm:w-52 flex flex-col gap-1.5">
             <input
@@ -477,12 +502,48 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
         ) : (
           <RungName rung={row.name} step={movable ? index + 1 : null} />
         )}
-        <span className="flex-1 min-w-0 flex flex-col">
-          <Definition>
-            {definitions[row.name] || (
-              <em className="text-muted-foreground">Not defined in the wording in force.</em>
-            )}
-          </Definition>
+        <span className="flex-1 min-w-0 flex flex-col gap-1.5">
+          {defining?.id === row.stage_id ? (
+            <>
+              <textarea
+                className={areaClass}
+                rows={2}
+                autoFocus
+                value={defining.value}
+                onChange={(event) => setDefining({ ...defining, value: event.target.value })}
+              />
+              <span className="flex gap-1.5">
+                <GhostButton
+                  size="sm"
+                  disabled={Boolean(busy) || !defining.value.trim()}
+                  onClick={() => define(row, defining.value)}
+                >
+                  Save definition
+                </GhostButton>
+                <GhostButton size="sm" onClick={() => setDefining(null)}>Cancel</GhostButton>
+              </span>
+            </>
+          ) : (
+            // `flex` and full width, not a bare button: `Definition` is an inline
+            // span, and inside an inline-block button a two-line definition breaks
+            // into fragments that each draw their own border -- the box tears across
+            // the lines. As a flex item it is blockified and the border wraps it all.
+            <button
+              type="button"
+              className="flex w-full min-w-0 flex-col text-left cursor-text"
+              title="Click to rewrite what this stage looks like"
+              onClick={() => setDefining({ id: row.stage_id, value: row.definition || "" })}
+            >
+              <Definition>
+                {row.definition || (
+                  <em className="text-muted-foreground">
+                    Nothing said about this stage yet — the model is asked for it and never
+                    told what it looks like. Click to write it.
+                  </em>
+                )}
+              </Definition>
+            </button>
+          )}
         </span>
         <span className="shrink-0 flex items-center">
           {actions(row, index, total, movable)}
@@ -514,7 +575,9 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           The ladder — earliest first · {count(rungs.length)} rungs
         </span>
-        {rungs.map((row, index) => renderRow(row, index, rungs.length, true))}
+        <div className="flex flex-col gap-3">
+          {rungs.map((row, index) => renderRow(row, index, rungs.length, true))}
+        </div>
       </div>
 
       {off.length > 0 && (
@@ -522,7 +585,9 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
           <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
             Off the ladder — real answers, no position
           </span>
-          {off.map((row, index) => renderRow(row, index, off.length, false))}
+          <div className="flex flex-col gap-3">
+            {off.map((row, index) => renderRow(row, index, off.length, false))}
+          </div>
         </div>
       )}
 
@@ -873,7 +938,7 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
     }
   }
 
-  /** Clear the workspace. Called after a publish, and by "start again". */
+  /** Empty the workspace. Called after a publish, and by `discardDraft`. */
   function clearEditor() {
     setDraft(null);
     setCandidate("");
@@ -959,9 +1024,24 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
       setOpenDraft(null);
       if (draftId === id) setDraftId(null);
       setSaid(answer.message || `Draft ${id} deleted.`);
+      return true;
     } catch (exc) {
       setError(exc.message);
+      return false;
     }
+  }
+
+  /**
+   * Throw the candidate away, and the saved draft with it.
+   *
+   * This used to be "Start again", which only emptied the editor -- a draft
+   * already saved stayed in the list, so the button both did less than it looked
+   * like and left a row nobody meant to keep. The workspace is only cleared once
+   * the delete has actually gone through.
+   */
+  async function discardDraft() {
+    if (draftId && !(await removeDraft(draftId))) return;
+    clearEditor();
   }
 
   async function activate(version) {
@@ -1097,7 +1177,7 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
             onChange={(event) => setRules(event.target.value)}
             placeholder={
               "A slab still standing on its props has not finished being cast.\n"
-              + "Column stubs coming out of footings are still foundation, not frame.\n"
+              + "Column stubs coming out of footings are still foundation, not slab_cast.\n"
               + "Boundary walls on their own do not mean work has started."
             }
           />
@@ -1137,12 +1217,21 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
                   <Badge word="flagged">not publishable yet</Badge>
                 )}
                 {draft?.model && <Chip label="model">{draft.model}</Chip>}
-                {draft?.cost_usd != null && (
-                  <Chip label="cost">{usd(draft.cost_usd, 6)}</Chip>
-                )}
                 {draft?.seconds != null && <Chip label="took">{draft.seconds}s</Chip>}
-                <GhostButton size="sm" onClick={clearEditor}>
-                  Start again
+                <GhostButton
+                  size="sm"
+                  onClick={discardDraft}
+                  disabled={saving || publishing}
+                  title={
+                    draftId
+                      ? `Delete draft ${draftId} and empty the editor`
+                      : "Throw this candidate away"
+                  }
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <TrashIcon />
+                    {draftId ? "Delete draft" : "Discard"}
+                  </span>
                 </GhostButton>
               </div>
 

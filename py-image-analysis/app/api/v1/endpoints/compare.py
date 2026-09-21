@@ -260,10 +260,66 @@ def _projects_for(rows: list) -> dict:
         return {}
 
 
+# The old way of guessing the turn, for photographs read before `upright_turn`
+# existed. `image_orientation` names a direction, and a direction is what the model
+# gets wrong -- it said `rotated_90ccw` for 16 of 21 photographs turned clockwise --
+# so this is a first guess the screen's turn button corrects, not an answer.
+_GUESSED_TURN = {"rotated_90ccw": 90, "upside_down": 180, "rotated_90cw": 270}
+
+
+def _turn(found: Dict[str, Any]) -> Optional[int]:
+    """Degrees clockwise to draw the filed photograph upright, or None."""
+    measured = found.get("upright_turn")
+    if measured is not None:
+        try:
+            return int(measured) % 360
+        except (TypeError, ValueError):
+            pass
+    return _GUESSED_TURN.get(str(found.get("image_orientation") or ""))
+
+
+def _orientations(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Which way round every photograph on these rows is, in one query.
+
+    Read so the screen can turn a sideways photograph upright: about a fifth of
+    the CRM's photographs are saved on their side with no EXIF tag, and the scene
+    row is the only place that says so -- `upright_turn` where the photograph was
+    stood upright at ingest, `image_orientation` before that. Never raises -- a
+    label must not fail a list.
+    """
+    ids = sorted({
+        str(row.get(side) or "").strip()
+        for row in rows
+        for side in ("left_image_id", "right_image_id")
+    } - {""})
+    if not ids:
+        return {}
+    try:
+        from app.core.scene_record import get_scene_record_store
+
+        placeholders = ", ".join(["%s"] * len(ids))
+        found = get_scene_record_store().db.select(
+            f"SELECT image_id, image_orientation, upright_turn FROM image_scenes "
+            f"WHERE image_id IN ({placeholders})",
+            ids,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a label must not fail a list
+        logger.debug("Could not read the photographs' orientation: %s", exc)
+        return {}
+    return {
+        str(one["image_id"]): {
+            "orientation": str(one.get("image_orientation") or "") or None,
+            "turn": _turn(one),
+        }
+        for one in found
+    }
+
+
 def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
               dealer_name: Optional[str] = None,
               dealer_place: Optional[str] = None,
-              project=None) -> ComparisonVerdict:
+              project=None,
+              orientations: Optional[Dict[str, Dict[str, Any]]] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
@@ -284,6 +340,11 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
     judgement = _judgement_from_row(row)
     flags = _flags(judgement)
     approval = approval or {}
+    if orientations is None:
+        # A single row: its own two lookups. A page passes one read for the lot.
+        orientations = _orientations([row])
+    left = orientations.get(str(row.get("left_image_id") or "")) or {}
+    right = orientations.get(str(row.get("right_image_id") or "")) or {}
     return ComparisonVerdict(
         comparison_id=row.get("comparison_id") or "",
         compared_at=row.get("compared_at"),
@@ -312,6 +373,10 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         message=row.get("message") or "",
         left_url=row.get("left_url") or "",
         right_url=row.get("right_url") or "",
+        left_orientation=left.get("orientation"),
+        right_orientation=right.get("orientation"),
+        left_turn=left.get("turn"),
+        right_turn=right.get("turn"),
         dealer_id=row.get("dealer_id") or None,
         dealer_name=dealer_name or None,
         dealer_place=dealer_place or None,
@@ -498,16 +563,16 @@ async def list_verdicts(
         None,
         description="The worklist filter, and the Verdict screen's default. True is only "
                     "the rows raising any reason at all -- the same photograph filed "
-                    "twice, a site that has not moved on, protective equipment not worn, a "
-                    "photograph with nothing in it to read. False is only the rows raising "
+                    "twice, a photograph unlike the dealer's others, a site that has not "
+                    "moved on. False is only the rows raising "
                     "none; omit it for everything. Applied in SQL over the whole table, "
                     "because a page of twenty with three flagged rows in it is not a page "
                     "of three flagged rows.",
     ),
     flag: Optional[str] = Query(
         None,
-        description="One reason only, by key: `too_similar`, `too_different`, "
-                    "`not_progressing` or `blurry` "
+        description="One reason only, by key: `too_similar`, `too_different` or "
+                    "`not_progressing` "
                     "-- the same keys `flag_mix` counts under, generated from "
                     "`verdict_model.FLAG_RULES`. Narrowed in SQL for the reason `flagged` "
                     "is: filtering the reasons down to one in the browser pages over the "
@@ -644,6 +709,7 @@ async def list_verdicts(
         # is a reference, very often another visit at another account, and
         # its site is not this row's subject.
         projects = await run_in_threadpool(_projects_for, rows)
+        orientations = await run_in_threadpool(_orientations, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -652,7 +718,8 @@ async def list_verdicts(
             _from_row(row, approval=approvals.get(row["comparison_id"]),
                       dealer_name=names.get(row.get("dealer_id") or ""),
                       dealer_place=places.get(row.get("dealer_id") or ""),
-                      project=projects.get(row.get("left_url") or ""))
+                      project=projects.get(row.get("left_url") or ""),
+                      orientations=orientations)
             for row in rows
         ],
         total=total,

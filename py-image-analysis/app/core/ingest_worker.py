@@ -971,6 +971,8 @@ class IngestQueueWorker:
                 self._mark(image_id, STATE_IN_REVIEW, item, found, last_error="")
             else:
                 self._mark(image_id, STATE_CLEARED, item, found, last_error="")
+            if released:
+                self._relink(link, image_id)
 
             await self._finish(store, image_id, STATE_DONE, _short(note))
             self.done += 1
@@ -997,6 +999,23 @@ class IngestQueueWorker:
             self.current = None
 
     # --- the two rows a check writes beside the queue's own ------------------
+
+    def _relink(self, link: str, image_id: str) -> None:
+        """Give a released photograph's link its image. Never fatal.
+
+        The door logged the link `refused` with no image, and a release does not
+        re-ingest, so this is the only moment the link can be pointed at what was
+        stored. Without it the vector and scene exist but nothing looking up by
+        link will ever find them. A kept original with no link has nothing to fix.
+        """
+        if not link:
+            return
+        try:
+            from app.core.url_record import get_url_record_store
+
+            get_url_record_store().relink(link, image_id)
+        except Exception as exc:  # noqa: BLE001 -- the check already ran
+            logger.warning("Could not relink %s to %s: %s", link, image_id, exc)
 
     def _open_review(
         self,
