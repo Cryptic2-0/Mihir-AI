@@ -943,6 +943,58 @@ class AutoWatcher:
                 # upload, not the findings.
                 logger.warning("Could not record auto-watcher run %s: %s", visit.dh_id, exc)
 
+    def _open_review(self, image_id: str, comparison: str, visit: VisitDetail) -> None:
+        """Put a flagged upload in front of head office. Never fatal.
+
+        The same row `ingest_worker._open_review` opens for a photograph that came
+        through the ingest queue, so head office sees one queue and not two. Both
+        go through `ReviewStore.open`, which widens the reason on a row already
+        waiting and refuses to reopen one already decided -- which is what makes
+        this safe to call every time gate 3 re-runs over the same upload.
+
+        Swallowed like every other record write on this path: the verdicts are
+        already saved, and a queue row that could not be written must not fail an
+        upload that has already been paid for.
+        """
+        settings = self.settings
+        if not image_id:
+            logger.warning(
+                "Upload %s was flagged but carries no image id, so no review was opened",
+                visit.dh_id,
+            )
+            return
+        if not bool(getattr(settings, "review_queue_enabled", True)):
+            logger.info("REVIEW_QUEUE_ENABLED is off, so no review row for %s", image_id)
+            return
+        if not record_db_enabled(settings):
+            return
+        try:
+            from app.core.review_record import REASON_FRAUD, get_review_store
+
+            get_review_store().open({
+                "image_id": image_id,
+                "reason": REASON_FRAUD,
+                "comparison_id": comparison,
+                "intake_id": "",
+            })
+        except Exception as exc:  # noqa: BLE001 -- the verdicts are already saved
+            logger.warning("Could not open a head office review for %s: %s", image_id, exc)
+            return
+        try:
+            from app.core.pipeline_record import STATE_IN_REVIEW, get_pipeline_store
+
+            get_pipeline_store().mark(
+                image_id,
+                STATE_IN_REVIEW,
+                source_url=visit.source_url or "",
+                dh_id=visit.dh_id,
+                dealer_id=visit.dealer_id or "",
+                post_user=visit.post_user or "",
+                visit_date=visit.visit_date or "",
+            )
+        except Exception as exc:  # noqa: BLE001 -- the review row is what matters
+            logger.warning("Could not move %s to in_review: %s", image_id, exc)
+
     def _say(
         self,
         visit: VisitDetail,
@@ -1257,6 +1309,26 @@ class AutoWatcher:
         record["stage"] = stage
         record["cost_usd"] = round(budget.spent, 8)
         record["status"] = "stopped" if stopped else "done"
+        if flagged:
+            # A flagged upload goes in front of a person, exactly as one released
+            # past the door does. Gate 3 on the ingest queue has always opened
+            # this row; the watcher never did, so every pair it flagged was drawn
+            # on the Verdict screen and reached nobody's queue.
+            #
+            # The pair the model named, where it named one: `ids` is in candidate
+            # order, so the named link's own id is the row the reviewer should
+            # open. Blank rather than a pair the finding was not about --
+            # `image_reviews` is keyed on the photograph for that reason.
+            named_id = ""
+            if named is not None:
+                named_id = comparison_id(link, named)
+            await loop.run_in_executor(
+                None,
+                self._open_review,
+                report.reference_image_id or "",
+                named_id,
+                visit,
+            )
         record["message"] = _message(
             self._radius, report, found, compared, judgement, flagged, stopped
         ) + _kind_note(record)

@@ -2513,6 +2513,57 @@ class ComparisonVerdict(BaseModel):
         default=None, description="When the tick or cross was last recorded"
     )
 
+    # --- the head office queue, which is a different decision entirely --------
+    #
+    # `image_reviews` is keyed on `image_id`, not on a pair, because a photograph
+    # can reach head office with no comparison behind it at all -- a refusal
+    # somebody objected to is the case. It is NOT `approved` above: that is one
+    # reviewer's opinion of one pair and nothing reads it back; this is the gate
+    # that decides whether a photograph goes on to a stage reading.
+    #
+    # These are siblings of `flags` rather than a `VerdictFlag`, and that is
+    # forced: a flag is derived from this row's own judgement columns, and
+    # `flags` is empty whenever layer three did not answer -- which is exactly
+    # when a challenged photograph still needs a person.
+    challenged: bool = Field(
+        default=False,
+        description="Somebody at the site objected to this photograph being turned away, "
+                    "and it was released into the pipeline on their word.",
+    )
+    challenger: Optional[str] = Field(
+        default=None, description="Who objected. A name, not an authenticated identity."
+    )
+    challenge_reason: Optional[str] = Field(
+        default=None, description="Why they say the refusal was wrong, in their own words"
+    )
+    review_reason: List[str] = Field(
+        default_factory=list,
+        description="Why this photograph is in front of head office: `challenge`, `fraud`, "
+                    "or both. A row can carry both grounds.",
+    )
+    review_state: Optional[str] = Field(
+        default=None,
+        description="`awaiting` while nobody has ruled, `approved` once head office let it "
+                    "through, `upheld` once they did not. Null means it never reached the "
+                    "queue, which is the ordinary case.",
+    )
+    needs_approval: bool = Field(
+        default=False,
+        description="Whether a person still has to rule on this photograph. True is work: "
+                    "the row stays on the worklist however clean the verdict is.",
+    )
+    review_image_id: Optional[str] = Field(
+        default=None,
+        description="The photograph the review is about, and the key `POST /review/{image_id}` "
+                    "takes. The one image id this response carries -- it is here because a "
+                    "screen has to be able to act on the row.",
+    )
+    review_decided_by: Optional[str] = Field(default=None, description="Who ruled")
+    review_decided_at: Optional[str] = Field(default=None, description="When they ruled")
+    review_note: Optional[str] = Field(
+        default=None, description="The sentence they had to write to rule at all"
+    )
+
 
 class ComparisonVerdictsResponse(BaseModel):
     """A page of saved verdicts, newest first."""
@@ -2541,6 +2592,13 @@ class ComparisonVerdictsResponse(BaseModel):
         description="Rows raising **at least one** reason. Deliberately not the sum of "
                     "`flag_mix`: one row can raise three, and the sum would report more "
                     "work than exists.",
+    )
+    awaiting_total: int = Field(
+        default=0,
+        description="Rows whose photograph is waiting on a person in the head office queue "
+                    "-- a refusal somebody objected to, or a pair that was flagged. Counted "
+                    "beside `flagged_total` rather than inside it: a challenged photograph "
+                    "can raise no reason of its own and still be work.",
     )
     state_mix: List[Dict[str, Any]] = Field(
         default_factory=list,
@@ -2587,6 +2645,17 @@ class ComparisonVerdictsResponse(BaseModel):
         description="The one reason this page was narrowed to, by key — the same keys "
                     "`flag_mix` counts under. Null is every reason, which is not the same "
                     "as `flagged` being null: that is every row.",
+    )
+    awaiting: Optional[bool] = Field(
+        default=None,
+        description="The head office filter this page was read with: true is only the rows "
+                    "whose photograph is still waiting on a person.",
+    )
+    needs_person: Optional[bool] = Field(
+        default=None,
+        description="The Verdict screen's default filter, echoed back: rows raising a reason "
+                    "OR waiting on a person. Wider than `flagged`, because a challenged "
+                    "photograph with a clean verdict is still work.",
     )
     saving: bool = Field(
         default=True,

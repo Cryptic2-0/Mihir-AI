@@ -944,3 +944,95 @@ def test_the_total_follows_the_four_rather_than_clipping_them():
         },
     )
     assert lowered.candidate_max == 8
+
+
+# --- gate 4: a flagged upload goes in front of a person -------------------------
+#
+# The ingest queue has always opened this row for a photograph released past the
+# door. The watcher never did, so every pair IT flagged was drawn on the Verdict
+# screen and reached nobody's queue -- a finding with no ending.
+
+
+class FakeReviews:
+    def __init__(self):
+        self.opened = []
+
+    def open(self, record):
+        self.opened.append(record)
+        return dict(record)
+
+
+class FakePipeline:
+    def __init__(self):
+        self.marks = []
+
+    def mark(self, image_id, state, **fields):
+        self.marks.append((image_id, state, fields))
+        return {}
+
+
+def _queue(monkeypatch):
+    """The review store and the cursor, faked where `_open_review` imports them."""
+    import app.core.pipeline_record as pipeline_module
+    import app.core.review_record as review_module
+
+    reviews, pipeline = FakeReviews(), FakePipeline()
+    monkeypatch.setattr(review_module, "get_review_store", lambda: reviews)
+    monkeypatch.setattr(pipeline_module, "get_pipeline_store", lambda: pipeline)
+    return reviews, pipeline
+
+
+async def test_a_flagged_upload_is_put_in_front_of_head_office(watcher, monkeypatch):
+    """The row head office reads, and the cursor that holds the photograph there."""
+    import app.core.auto_watch as module
+
+    async def flagged_judge(found, **kwargs):
+        return FakeJudgement(fraud="fraud")
+
+    monkeypatch.setattr(module, "judge_upload", flagged_judge)
+    reviews, pipeline = _queue(monkeypatch)
+    watch, _seen = watcher
+
+    await watch._handle(upload(105))
+
+    assert len(reviews.opened) == 1
+    opened = reviews.opened[0]
+    assert opened["reason"] == "fraud"
+    # Keyed on the photograph, like every other row in that table.
+    assert opened["image_id"] == "img-new.jpg"
+    assert opened["intake_id"] == ""
+    assert pipeline.marks and pipeline.marks[0][1] == "in_review"
+
+
+async def test_an_unflagged_upload_opens_no_review(watcher, monkeypatch):
+    """The queue is for findings. A clean upload reaching it would bury the real ones."""
+    reviews, pipeline = _queue(monkeypatch)
+    watch, _seen = watcher
+
+    await watch._handle(upload(105))
+
+    assert reviews.opened == []
+    assert pipeline.marks == []
+
+
+async def test_a_queue_that_will_not_open_does_not_fail_the_upload(watcher, monkeypatch):
+    """The verdicts are already saved and already paid for."""
+    import app.core.auto_watch as module
+    import app.core.review_record as review_module
+
+    async def flagged_judge(found, **kwargs):
+        return FakeJudgement(fraud="fraud")
+
+    class Broken:
+        def open(self, record):
+            raise RuntimeError("no database")
+
+    monkeypatch.setattr(module, "judge_upload", flagged_judge)
+    monkeypatch.setattr(review_module, "get_review_store", lambda: Broken())
+    watch, seen = watcher
+
+    await watch._handle(upload(105))
+
+    row = seen["recorded"][0]
+    assert row["status"] == "done"
+    assert row["flagged"] == 1

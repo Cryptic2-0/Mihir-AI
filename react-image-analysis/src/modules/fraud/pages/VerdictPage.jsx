@@ -24,6 +24,7 @@ import {
   ApprovalButtons,
   Badge,
   ChoiceMenu,
+  Chip,
   DealerSearch,
   Dropdown,
   GhostButton,
@@ -32,21 +33,38 @@ import {
   Notice,
   PageState,
   Pager,
+  PrimaryButton,
   Section,
   Segmented,
   Spinner,
   SummaryLine,
+  areaClass,
 } from "../components/ui.jsx";
-import { clearApproval, deleteVerdict, getVerdicts, setApproval } from "../api.js";
+import {
+  clearApproval,
+  decideReview,
+  deleteVerdict,
+  getVerdicts,
+  setApproval,
+} from "../api.js";
 import { EMPTY, count, dayOnly, shortDate } from "../lib/format.js";
 
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
 
+// "Needs a look" is wider than the flags: a photograph somebody objected their
+// way past the door is work until head office rules on it, however clean the
+// judge found its pair. The server decides that with one predicate -- see
+// `needs_person` in app/api/v1/endpoints/compare.py -- rather than this screen
+// asking twice and stitching two pages together.
 const SHOW = [
   { value: "flagged", label: "Needs a look" },
+  { value: "challenged", label: "Awaiting approval" },
   { value: "all", label: "Everything" },
 ];
+
+/** What head office made of the photograph, in the words the badge prints. */
+const REVIEW_WORD = { awaiting: "Awaiting approval", approved: "Approved", upheld: "Flag upheld" };
 
 const APPROVAL_WORD = { true: "Approved", false: "Disapproved" };
 
@@ -157,7 +175,11 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
               {/* One badge, not all of them: a tile is 230px and the rest are in
                   the overlay a click away. */}
               <span className="absolute top-1.5 left-1.5">
-                {flags.length ? (
+                {row.needs_approval ? (
+                  <Badge word="challenged">
+                    Challenged{flags.length ? ` +${flags.length}` : ""}
+                  </Badge>
+                ) : flags.length ? (
                   <Badge word="flagged">
                     {flags[0].label}
                     {flags.length > 1 ? ` +${flags.length - 1}` : ""}
@@ -189,8 +211,91 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
 }
 
 /** The open row: the reasons in full, the two photographs, the facts behind them. */
+/**
+ * The head office ruling on the PHOTOGRAPH, which is not the tick on the pair.
+ *
+ * The tick beside the title is one reviewer's opinion of one comparison and
+ * nothing downstream reads it. This is the gate: until somebody rules, a
+ * photograph that was argued past the intake door is held out of a stage reading,
+ * and the row stays on the worklist. It is keyed on the photograph rather than on
+ * the pair because a challenged photograph can reach head office with no pair
+ * behind it at all -- see app/core/review_record.py.
+ *
+ * **The note is required and the server refuses a blank one with a 400.** A
+ * ruling with no sentence against it is the one thing the queue exists to
+ * prevent, so the buttons stay down until there is one rather than letting the
+ * press fail.
+ */
+function ReviewDecision({ row, busy, onDecide }) {
+  const [note, setNote] = useState("");
+  const waiting = row.review_state === "awaiting";
+  const grounds = (row.review_reason || []).join(", ");
+  return (
+    <div className="flex flex-col gap-2.5 p-4 rounded-lg border border-divider bg-subtle">
+      <span className="flex items-center gap-2 flex-wrap">
+        <Badge word={waiting ? "challenged" : row.review_state}>
+          {REVIEW_WORD[row.review_state] || row.review_state}
+        </Badge>
+        {grounds && <Chip label="why">{grounds}</Chip>}
+        {row.challenger && <Chip label="objected">{row.challenger}</Chip>}
+      </span>
+
+      {row.challenge_reason && (
+        <p className="m-0 text-sm text-foreground/85 leading-relaxed">
+          “{row.challenge_reason}”
+        </p>
+      )}
+
+      {waiting ? (
+        <>
+          <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
+            This photograph was turned away at intake and somebody at the site objected, so
+            it came through on their word. It is held out of a stage reading until head
+            office rules. Write what you decided and why — the ruling is not accepted
+            without it.
+          </p>
+          <textarea
+            className={areaClass}
+            rows={2}
+            value={note}
+            placeholder="Why this goes through, or why the refusal stands"
+            onChange={(event) => setNote(event.target.value)}
+          />
+          <span className="flex items-center gap-2 flex-wrap">
+            <PrimaryButton
+              busy={busy}
+              disabled={busy || !note.trim()}
+              onClick={() => onDecide(row, true, note.trim())}
+            >
+              Let it through
+            </PrimaryButton>
+            <GhostButton
+              disabled={busy || !note.trim()}
+              onClick={() => onDecide(row, false, note.trim())}
+            >
+              Uphold the refusal
+            </GhostButton>
+            {!note.trim() && (
+              <span className="text-[11px] text-muted-foreground">
+                A sentence is required before either button.
+              </span>
+            )}
+          </span>
+        </>
+      ) : (
+        <span className="text-[11px] text-muted-foreground">
+          {row.review_note ? `“${row.review_note}” — ` : ""}
+          {row.review_decided_by || "somebody"}
+          {row.review_decided_at ? `, ${shortDate(row.review_decided_at)}` : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, onClearApproval,
-                  approving, onPrev, onNext, loading, baseUrl, onNavigate }) {
+                  approving, onDecideReview, deciding, onPrev, onNext, loading, baseUrl,
+                  onNavigate }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
   // would throw somebody out of the row they were reading.
@@ -216,6 +321,16 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
       maxWidth="900px"
       title={
         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+          {/* What head office made of the photograph, where it reached them at
+              all. Beside the flags rather than instead of them: the two are
+              different questions about the same row. */}
+          {row.review_state && (
+            <Badge
+              word={row.review_state === "awaiting" ? "challenged" : row.review_state}
+            >
+              {REVIEW_WORD[row.review_state] || row.review_state}
+            </Badge>
+          )}
           {flags.length ? (
             flags.map((flag) => (
               <Badge key={flag.key} word="flagged">
@@ -270,6 +385,17 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         </div>
       }
     >
+      {/* The head office ruling, first because it is the thing to DO with this
+          row -- everything below it is evidence to do it on. Drawn only where the
+          photograph reached the queue at all. */}
+      {row.review_state && (
+        <ReviewDecision
+          row={row}
+          busy={deciding === row.review_image_id}
+          onDecide={onDecideReview}
+        />
+      )}
+
       {/* The label only where it disambiguates: with one flag the badge in the
           title already named it. `flag.reason` is never drawn — it is a constant
           per rule, so it says nothing about this row the label has not said. */}
@@ -343,7 +469,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   });
   const [data, setData] = useState({
     rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
-    flaggedTotal: 0, checkedTotal: 0, saving: true,
+    flaggedTotal: 0, awaitingTotal: 0, checkedTotal: 0, saving: true,
     // Which page `rows` actually holds. Not the same as `filters.offset`, which
     // changes the moment somebody pages: the two differ for as long as a fetch
     // is out, and that gap tells a pending page turn whether its rows landed.
@@ -358,6 +484,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const [removing, setRemoving] = useState("");
   // Which row is mid tick-or-cross, by id. One at a time, like `removing`.
   const [approving, setApproving] = useState("");
+  // One ruling at a time, held by the photograph's id -- the key the review is on.
+  const [deciding, setDeciding] = useState("");
   // By id, not the row object: a remove re-reads the page and an object would go stale.
   const [openId, setOpenId] = useState("");
   // The same id, written synchronously. `openId` is only visible to the next
@@ -393,7 +521,11 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     setFilters((current) => {
       const next = { ...current, ...patch, offset: patch.offset ?? 0 };
       if (next.reason) next.show = "flagged";
-      if (next.show === "all") next.reason = "";
+      // A reason is a property of the pair and `challenged` is a property of the
+      // photograph, so the two together are a real question -- but not one this
+      // screen offers, and a control that silently kept both would show a list
+      // neither button describes.
+      if (next.show !== "flagged") next.reason = "";
       return next;
     });
 
@@ -407,8 +539,11 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         {
           limit: PAGE,
           offset,
-          // Omitted rather than false for `all`: false asks for the rows raising no reason.
-          flagged: show === "flagged" ? true : undefined,
+          // `needs_person`, not `flagged`: the default worklist is every row
+          // raising a reason OR waiting on a person. Omitted rather than false
+          // for `all` -- false asks for the rows that are neither.
+          needs_person: show === "flagged" ? true : undefined,
+          awaiting: show === "challenged" ? true : undefined,
           flag: reason || undefined,
           dealer_id: dealerId.trim() || undefined,
           // Repeated once per state by `query()`. Undefined rather than an empty
@@ -426,6 +561,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             stateMix: body.state_mix || [],
             recentDealers: body.recent_dealers || [],
             flaggedTotal: body.flagged_total || 0,
+            awaitingTotal: body.awaiting_total || 0,
             checkedTotal: body.checked_total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
@@ -462,6 +598,52 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       setError(exc.message);
     } finally {
       setRemoving("");
+    }
+  }
+
+  /**
+   * Head office rules on the photograph. The gate, not the tick beside it.
+   *
+   * Keyed on `review_image_id` because `image_reviews` is: one photograph can sit
+   * behind several pairs, and ruling on it rules on all of them. So the answer is
+   * patched onto EVERY row carrying that photograph rather than onto the one that
+   * was open, which is what stops the list contradicting itself a scroll away.
+   *
+   * The row is left in place rather than re-read. It leaves the worklist on the
+   * next load, which is the honest moment: it is still the row somebody just
+   * ruled on, and having it vanish under the press reads as a mistake.
+   */
+  async function rule(row, approved, note) {
+    const imageId = row.review_image_id;
+    if (!imageId || deciding) return;
+    setDeciding(imageId);
+    setError("");
+    try {
+      const answer = await decideReview(baseUrl, imageId, {
+        approved,
+        reviewer: "head office",
+        note,
+      });
+      setData((current) => ({
+        ...current,
+        rows: current.rows.map((one) =>
+          one.review_image_id === imageId
+            ? {
+                ...one,
+                review_state: approved ? "approved" : "upheld",
+                needs_approval: false,
+                review_note: answer?.note ?? note,
+                review_decided_by: answer?.reviewer ?? "head office",
+                review_decided_at: answer?.decided_at ?? null,
+              }
+            : one,
+        ),
+      }));
+      onChanged?.();
+    } catch (exc) {
+      setError(exc.message);
+    } finally {
+      setDeciding("");
     }
   }
 
@@ -510,7 +692,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     }
   }
 
-  const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, checkedTotal, saving,
+  const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
+          checkedTotal, saving,
           loadedOffset } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
   // stepper needs the neighbours. Recomputed from `rows`, so an approval or a
@@ -585,11 +768,20 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       // Drawn here rather than by the table's `badge` kind: a row can carry several.
       flags: (row) => {
         const flags = row.flag_list || [];
-        if (!flags.length) return <Badge word="clear">Nothing flagged</Badge>;
-        const shown = flags.slice(0, BADGES_IN_A_CELL);
+        // The objection comes first and is drawn whatever the flags say: a
+        // challenged photograph with a clean pair carries no other mark, and
+        // "Nothing flagged" on its own would read as settled.
+        const challenge = row.needs_approval ? (
+          <Badge word="challenged">Challenged</Badge>
+        ) : null;
+        if (!flags.length) {
+          return challenge || <Badge word="clear">Nothing flagged</Badge>;
+        }
+        const shown = flags.slice(0, BADGES_IN_A_CELL - (challenge ? 1 : 0));
         const rest = flags.length - shown.length;
         return (
           <span className="inline-flex items-center gap-1.5">
+            {challenge}
             {shown.map((flag) => (
               <Badge key={flag.key} word="flagged">
                 {flag.label}
@@ -645,7 +837,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     ? `No rows raising “${chosen.label}”. Reset the reason to see the rest.`
     : show === "flagged"
       ? "Nothing needs a look. Switch to Everything for the full list."
-      : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
+      : show === "challenged"
+        ? "Nothing is waiting on a ruling. A photograph appears here when somebody at the "
+          + "site objects to it being turned away, or when a pair is flagged."
+        : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
 
   // Before the first answer: the card, not the screen. Every tile here starts at
   // zero, and "0 flagged" is a finding — it must not be shown until it is one.
@@ -692,6 +887,14 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               label="Nothing flagged"
               value={count(Math.max(checkedTotal - flaggedTotal, 0))}
               note="no reason raised"
+            />
+            <SummaryLine
+              label="Awaiting approval"
+              value={count(awaitingTotal)}
+              note="waiting on a person"
+              danger={awaitingTotal > 0}
+              active={show === "challenged"}
+              onClick={() => narrow({ show: show === "challenged" ? "flagged" : "challenged" })}
             />
             <SummaryLine label="Checked" value={count(checkedTotal)} note="pairs saved" />
             <SummaryLine
@@ -843,6 +1046,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         onApprove={(row) => decide(row, true)}
         onDisapprove={(row) => decide(row, false)}
         onClearApproval={clearDecision}
+        onDecideReview={rule}
+        deciding={deciding}
         approving={approving}
         loading={Boolean(stepTo)}
         // Disabled while a page turn is in flight: a second press would queue a

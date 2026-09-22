@@ -124,6 +124,26 @@ def wired(monkeypatch, record_db):
     record_db.execute(f"DELETE FROM {APPROVAL_TABLE}")
     approval_record._approval_records = ApprovalRecordStore(record_db)
 
+    # The head office queue, bound the same way and for the same reason. It is a
+    # different decision from the tick above -- keyed on the photograph, not the
+    # pair -- and the Verdict response joins it, so a test asserting on that join
+    # has to write into the same database the endpoint reads.
+    from app.core import intake_challenge, review_record
+    from app.core.intake_challenge import CREATE_TABLE_SQL as CHALLENGE_DDL
+    from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
+    from app.core.intake_challenge import IntakeChallengeStore
+    from app.core.review_record import CREATE_TABLE_SQL as REVIEW_DDL
+    from app.core.review_record import TABLE as REVIEW_TABLE
+    from app.core.review_record import ReviewStore
+
+    record_db.ensure_table(REVIEW_TABLE, REVIEW_DDL)
+    record_db.execute(f"DELETE FROM {REVIEW_TABLE}")
+    review_record._reviews = ReviewStore(record_db)
+    IntakeChallengeStore._ensure_columns(record_db)
+    record_db.ensure_table(CHALLENGE_TABLE, CHALLENGE_DDL)
+    record_db.execute(f"DELETE FROM {CHALLENGE_TABLE}")
+    intake_challenge._intake_challenges = IntakeChallengeStore(record_db)
+
     monkeypatch.setattr(
         "app.core.url_record.get_url_record_store",
         lambda: FakeUrlStore({LEFT: "img-left", RIGHT: "img-right", THIRD: "img-third"}),
@@ -146,6 +166,10 @@ def wired(monkeypatch, record_db):
     comparison_record.reset_comparison_record_store()
     record_db.execute(f"DELETE FROM {APPROVAL_TABLE}")
     approval_record.reset_approval_record_store()
+    record_db.execute(f"DELETE FROM {REVIEW_TABLE}")
+    review_record.reset_review_store()
+    record_db.execute(f"DELETE FROM {CHALLENGE_TABLE}")
+    intake_challenge.reset_intake_challenge_store()
 
 
 def save(client, left=LEFT, right=RIGHT, **fields):
@@ -1192,3 +1216,128 @@ def test_the_progress_reading_survives_the_round_trip(client, judging):
     for body in (saved, fetched):
         assert body["judgement"]["progress"] == "regressed"
         assert body["judgement"]["progress_note"].startswith("the March photograph")
+
+
+# --- the head office queue, joined onto the pair --------------------------------
+#
+# A photograph turned away at intake and argued back in by the field executive is
+# work until somebody rules on it, and the Verdict screen is where that ruling is
+# made. The join is the interesting part: `image_reviews` is keyed on the
+# PHOTOGRAPH and this table on the pair, and the column that would link them --
+# `left_image_id` -- is blank on every row the watcher writes.
+
+
+def _open_review(reason="challenge", image_id="img-left", intake_id="intake-1"):
+    from app.core.review_record import get_review_store
+
+    return get_review_store().open({
+        "image_id": image_id,
+        "reason": reason,
+        "comparison_id": "",
+        "intake_id": intake_id,
+    })
+
+
+def _object_to(intake_id="intake-1", who="ravi", why="the building is right there"):
+    from app.core.intake_challenge import get_intake_challenge_store
+
+    store = get_intake_challenge_store()
+    store.put({"intake_id": intake_id, "challenged": True, "challenger": who, "reason": why})
+    return store.release(intake_id)
+
+
+def test_a_challenged_photograph_is_awaiting_approval_on_its_pair(client):
+    """The objection, and the fact that somebody still has to rule, reach the row."""
+    _object_to()
+    _open_review()
+    saved = save(client)
+
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    for body in (listed, fetched):
+        assert body["challenged"] is True
+        assert body["needs_approval"] is True
+        assert body["review_state"] == "awaiting"
+        assert body["review_reason"] == ["challenge"]
+        assert body["challenger"] == "ravi"
+        assert body["challenge_reason"] == "the building is right there"
+        # The key the ruling is made against. Without it the screen has a row it
+        # cannot act on.
+        assert body["review_image_id"] == "img-left"
+
+
+def test_a_pair_whose_photograph_never_reached_the_queue_says_so(client):
+    """Null and false, not a missing key: "nobody ruled" is a real answer."""
+    save(client)
+    row = client.get("/api/v1/compare").json()["verdicts"][0]
+    assert row["challenged"] is False
+    assert row["needs_approval"] is False
+    assert row["review_state"] is None
+    assert row["review_image_id"] is None
+
+
+def test_the_worklist_holds_a_challenged_row_that_raises_no_reason(client):
+    """The point of the whole change.
+
+    A photograph argued past the door whose pair came back clean raises no flag at
+    all, so `flagged` cannot see it -- and before this it sat in the archive with
+    "Nothing flagged" on it and nobody ever ruled. `needs_person` is the filter
+    the screen opens on.
+    """
+    _open_review()
+    saved = save(client)
+    assert saved["flags"] == []
+
+    default = client.get("/api/v1/compare", params={"needs_person": True}).json()
+    assert [row["comparison_id"] for row in default["verdicts"]] == [saved["comparison_id"]]
+    assert default["awaiting_total"] == 1
+    # And it is NOT counted as a flagged row: the two counters answer different
+    # questions and adding one into the other would overstate the flags.
+    assert default["flagged_total"] == 0
+    assert client.get("/api/v1/compare", params={"flagged": True}).json()["total"] == 0
+    assert client.get("/api/v1/compare", params={"awaiting": True}).json()["total"] == 1
+    assert client.get("/api/v1/compare", params={"awaiting": False}).json()["total"] == 0
+
+
+def test_a_ruling_takes_the_row_off_the_worklist(client):
+    """Approved or upheld, it stops being work. The objection itself stays."""
+    from app.core.review_record import get_review_store
+
+    _object_to()
+    _open_review()
+    saved = save(client)
+    get_review_store().decide(
+        "img-left", approved=True, reviewer="head office", note="the site is visible"
+    )
+
+    row = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert row["review_state"] == "approved"
+    assert row["needs_approval"] is False
+    assert row["review_decided_by"] == "head office"
+    assert row["review_note"] == "the site is visible"
+    # The objection outlives the ruling -- it is why the photograph is here.
+    assert row["challenged"] is True
+    assert client.get("/api/v1/compare", params={"needs_person": True}).json()["total"] == 0
+    assert client.get("/api/v1/compare", params={"awaiting": True}).json()["total"] == 0
+
+
+def test_the_join_finds_the_photograph_by_link_when_the_id_column_is_blank(wired, client):
+    """The case that would otherwise be invisible.
+
+    Every row the auto watcher writes carries a blank `left_image_id` -- 180 of
+    570 on the live corpus when this was written. The fallback goes through
+    `image_urls`, which is keyed by the same hash this table already stores beside
+    the link, so a blanked column is not a lost review.
+    """
+    from app.core.comparison_record import TABLE
+
+    _open_review(reason="fraud")
+    saved = save(client)
+    wired.execute(f"UPDATE {TABLE} SET left_image_id = '' WHERE comparison_id = %s",
+                  (saved["comparison_id"],))
+
+    row = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert row["needs_approval"] is True
+    assert row["review_reason"] == ["fraud"]
+    assert row["review_image_id"] == "img-left"
+    assert client.get("/api/v1/compare", params={"awaiting": True}).json()["total"] == 1

@@ -1147,6 +1147,17 @@ const BADGE_TONES = {
   // and it must not be mistaken for `clear`, which asserts that something WAS
   // looked at and did not match.
   none: NEUTRAL,
+  // Somebody at the site objected to a refusal and the photograph came through on
+  // their word, so a person still has to rule on it. SOLID, like `flagged`: this
+  // is work the screen exists to surface, and a challenged photograph whose pair
+  // came back clean carries no other mark at all — muted, it would read as
+  // settled and nobody would ever open it.
+  challenged: SOLID,
+  // What head office made of it. `approved` is the ordinary ending and takes the
+  // outline the other ordinary outcomes take; `upheld` — the flag stands — is a
+  // real fault and is the one of the pair that earns the destructive tone.
+  approved: OUTLINE,
+  upheld: FAULT,
 };
 
 /** `word` decides the tone; the second argument decides the case. A stored verdict is

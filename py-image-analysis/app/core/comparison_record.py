@@ -312,6 +312,28 @@ def _flag_predicate(key: Optional[str] = None) -> tuple:
     return f"({' OR '.join(parts)})", params
 
 
+# True when the LEFT photograph of a pair is still waiting on a person.
+#
+# **Two join keys, and both are needed.** `image_reviews` is keyed on `image_id`,
+# but `left_image_id` is blank on every row the watcher writes -- 180 of 570
+# measured on this corpus -- so half the work would be invisible if this matched
+# on that column alone. The second arm goes through `image_urls`, which is keyed
+# on `url_sha256`, the same hash this table already stores beside the link. Both
+# arms are indexed lookups.
+#
+# No parameters, so it is a constant rather than a builder: there is nothing in
+# it a caller chooses. `decision IS NULL` is the open queue -- see
+# `app/core/review_record.py`, where NULL means nobody has ruled and 0 means the
+# flag was upheld.
+_AWAITING_SQL = (
+    "EXISTS (SELECT 1 FROM image_reviews r WHERE r.decision IS NULL AND ("
+    f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
+    "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
+    f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
+    "))"
+)
+
+
 def comparison_id(left_url: str, right_url: str) -> str:
     """The stable key for one pair, whichever way round it was pressed.
 
@@ -600,6 +622,8 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
+        awaiting: Optional[bool] = None,
+        needs_person: Optional[bool] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -654,6 +678,19 @@ class ComparisonRecordStore:
             predicate, values = _flag_predicate(str(flag).strip())
             clauses.append(predicate)
             params += values
+        if awaiting is not None:
+            clauses.append(_AWAITING_SQL if awaiting else f"NOT ({_AWAITING_SQL})")
+        if needs_person is not None:
+            # The Verdict screen's default, and wider than `flagged` on purpose: a
+            # photograph somebody objected their way past the door is work until a
+            # person rules on it, however clean the judge found the pair. Read as
+            # one predicate rather than two filters ORed in the browser, for the
+            # reason `flagged` is in SQL at all -- a page of twenty with three
+            # pieces of work in it is not a page of three.
+            predicate, values = _flag_predicate()
+            both = f"(({predicate}) OR {_AWAITING_SQL})"
+            clauses.append(both if needs_person else f"NOT {both}")
+            params += values
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -667,8 +704,12 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
+        awaiting: Optional[bool] = None,
+        needs_person: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
-        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, flagged, flag)
+        where, params = self._where(
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
+        )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
@@ -686,8 +727,12 @@ class ComparisonRecordStore:
         fraud: Optional[str] = None,
         flagged: Optional[bool] = None,
         flag: Optional[str] = None,
+        awaiting: Optional[bool] = None,
+        needs_person: Optional[bool] = None,
     ) -> int:
-        where, params = self._where(verdict, dealer_id, dealer_ids, fraud, flagged, flag)
+        where, params = self._where(
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
+        )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
     def verdict_mix(self) -> List[Dict[str, Any]]:

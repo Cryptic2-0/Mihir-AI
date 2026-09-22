@@ -315,11 +315,100 @@ def _orientations(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     }
 
 
+def _photo_ids(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    """The LEFT photograph's `image_id` for each row, keyed by comparison.
+
+    `left_image_id` is the column, and on the watcher's path it is blank -- 180 of
+    570 rows on this corpus -- so the link is the fallback: `image_urls` is keyed
+    by the link and carries the id the corpus actually holds. One batched lookup
+    for the rows that need it, never one per row.
+    """
+    found = {
+        str(row.get("comparison_id") or ""): str(row.get("left_image_id") or "").strip()
+        for row in rows
+    }
+    missing = {
+        key: str(row.get("left_url") or "").strip()
+        for key, row in zip(found, rows)
+        if not found[key] and str(row.get("left_url") or "").strip()
+    }
+    if not missing:
+        return {key: value for key, value in found.items() if value}
+    try:
+        from app.core.url_record import get_url_record_store
+
+        by_link = get_url_record_store().image_ids_for_urls(list(set(missing.values())))
+    except Exception as exc:  # noqa: BLE001 -- a label must not fail a list
+        logger.debug("Could not resolve the links to image ids: %s", exc)
+        by_link = {}
+    for key, link in missing.items():
+        found[key] = str(by_link.get(link) or "")
+    return {key: value for key, value in found.items() if value}
+
+
+def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """What the head office queue says about each row's photograph, in one read.
+
+    Keyed by `comparison_id` on the way out so `_from_row` needs no second
+    resolution. Two batched lookups at most: the reviews by `image_id`, and the
+    objections behind whichever of them came from a challenge.
+
+    Never raises. The queue is context beside a verdict, and a screen that cannot
+    read it should still draw the verdict rather than fail.
+    """
+    if not rows:
+        return {}
+    ids = _photo_ids(rows)
+    if not ids:
+        return {}
+    try:
+        from app.core.review_record import get_review_store
+
+        reviews = get_review_store().for_ids(set(ids.values()))
+    except Exception as exc:  # noqa: BLE001 -- the queue must not fail a list
+        logger.debug("Could not read the head office queue for this page: %s", exc)
+        return {}
+    if not reviews:
+        return {}
+
+    # The objector's own sentence, for the reviews that have one. `intake_id` is
+    # on the review row precisely so this join does not have to guess.
+    intake_ids = {
+        str(one.get("intake_id") or "").strip()
+        for one in reviews.values()
+        if str(one.get("intake_id") or "").strip()
+    }
+    objections: Dict[str, Dict[str, Any]] = {}
+    if intake_ids:
+        try:
+            from app.core.intake_challenge import get_intake_challenge_store
+
+            objections = get_intake_challenge_store().for_ids(intake_ids)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not read the objections behind this page: %s", exc)
+
+    answer: Dict[str, Dict[str, Any]] = {}
+    for comparison, image_id in ids.items():
+        review = reviews.get(image_id)
+        if review is None:
+            continue
+        objection = objections.get(str(review.get("intake_id") or "").strip()) or {}
+        answer[comparison] = {**review, "image_id": image_id, "objection": objection}
+    return answer
+
+
+# `decision` as the screen says it. NULL is the open queue and is the only one of
+# the three that is work -- see `app/core/review_record.py`.
+_REVIEW_STATE = {None: "awaiting", True: "approved", False: "upheld"}
+
+
 def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
               dealer_name: Optional[str] = None,
               dealer_place: Optional[str] = None,
               project=None,
-              orientations: Optional[Dict[str, Dict[str, Any]]] = None) -> ComparisonVerdict:
+              orientations: Optional[Dict[str, Dict[str, Any]]] = None,
+              review: Optional[Dict[str, Any]] = None,
+              reviews: Optional[Dict[str, Dict[str, Any]]] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
@@ -345,6 +434,13 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         orientations = _orientations([row])
     left = orientations.get(str(row.get("left_image_id") or "")) or {}
     right = orientations.get(str(row.get("right_image_id") or "")) or {}
+    if review is None:
+        # A page hands the whole read in; a single row does its own.
+        found = reviews if reviews is not None else _reviews([row])
+        review = found.get(str(row.get("comparison_id") or "")) or {}
+    objection = review.get("objection") or {}
+    decision = review.get("decision") if review else None
+    state = _REVIEW_STATE.get(decision) if review else None
     return ComparisonVerdict(
         comparison_id=row.get("comparison_id") or "",
         compared_at=row.get("compared_at"),
@@ -401,6 +497,21 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         approved=approval.get("approved"),
         approved_by=approval.get("reviewer"),
         approved_at=approval.get("decided_at"),
+        # The head office queue. `challenged` is the objection itself, which
+        # outlives the ruling; `needs_approval` is true only while nobody has
+        # ruled. A row whose photograph never reached the queue answers null and
+        # false to all of it, which is not the same as "nothing was wrong".
+        challenged=bool(objection.get("challenged"))
+        or "challenge" in list(review.get("reason") or []),
+        challenger=objection.get("challenger") or None,
+        challenge_reason=objection.get("reason") or None,
+        review_reason=list(review.get("reason") or []),
+        review_state=state,
+        needs_approval=state == "awaiting",
+        review_image_id=review.get("image_id") or None,
+        review_decided_by=review.get("reviewer") or None,
+        review_decided_at=review.get("decided_at"),
+        review_note=review.get("note") or None,
     )
 
 
@@ -579,6 +690,20 @@ async def list_verdicts(
                     "difference and skips work. A row raising several matches under each "
                     "of them.",
     ),
+    awaiting: Optional[bool] = Query(
+        None,
+        description="True is only the rows whose photograph is still waiting on a person in "
+                    "the head office queue -- a refusal somebody objected to, or a pair that "
+                    "was flagged. False is only the rows that are not. This is about the "
+                    "PHOTOGRAPH, not the pair: it is decided at `POST /review/{image_id}`.",
+    ),
+    needs_person: Optional[bool] = Query(
+        None,
+        description="The Verdict screen's default: rows raising a reason OR waiting on a "
+                    "person. Wider than `flagged` on purpose -- a photograph argued back in "
+                    "past the door is work until somebody rules on it, however clean the "
+                    "judge found its pair.",
+    ),
 ):
     """Every saved verdict, newest first.
 
@@ -671,10 +796,11 @@ async def list_verdicts(
                 ids = in_states
 
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, number, ids, fraud, flagged, flag
+            store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
+            awaiting, needs_person,
         )
         total = await run_in_threadpool(
-            store.count, verdict, number, ids, fraud, flagged, flag
+            store.count, verdict, number, ids, fraud, flagged, flag, awaiting, needs_person
         )
         mix = await run_in_threadpool(store.verdict_mix)
         fraud_mix = await run_in_threadpool(store.fraud_mix)
@@ -688,6 +814,12 @@ async def list_verdicts(
         # the filter would only ever tell a reviewer what they already selected.
         flagged_total = await run_in_threadpool(
             store.count, None, number, ids, None, True
+        )
+        # Counted the same way, and separately: a challenged photograph can raise
+        # no reason of its own, so adding it into `flagged_total` would report
+        # work under a heading that does not describe it.
+        awaiting_total = await run_in_threadpool(
+            store.count, None, number, ids, None, None, None, True
         )
         # The denominator for that, narrowed by the dealer and by nothing else so
         # the two agree. `mix` counts the whole table, so it cannot be the whole
@@ -710,6 +842,9 @@ async def list_verdicts(
         # its site is not this row's subject.
         projects = await run_in_threadpool(_projects_for, rows)
         orientations = await run_in_threadpool(_orientations, rows)
+        # What the head office queue says about each row's photograph. One read
+        # for the page, beside the approvals -- see `_reviews`.
+        reviews = await run_in_threadpool(_reviews, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -719,7 +854,8 @@ async def list_verdicts(
                       dealer_name=names.get(row.get("dealer_id") or ""),
                       dealer_place=places.get(row.get("dealer_id") or ""),
                       project=projects.get(row.get("left_url") or ""),
-                      orientations=orientations)
+                      orientations=orientations,
+                      review=reviews.get(row["comparison_id"]) or {})
             for row in rows
         ],
         total=total,
@@ -729,6 +865,7 @@ async def list_verdicts(
         state_mix=state_mix,
         recent_dealers=recent_dealers,
         flagged_total=flagged_total,
+        awaiting_total=awaiting_total,
         checked_total=checked_total,
         limit=limit,
         offset=offset,
@@ -737,6 +874,8 @@ async def list_verdicts(
         fraud=fraud,
         flagged=flagged,
         flag=flag,
+        awaiting=awaiting,
+        needs_person=needs_person,
         state=state or None,
         saving=True,
     )
