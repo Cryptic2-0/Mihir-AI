@@ -4,13 +4,16 @@ fastapiDeriveJobParams()
 
 // ─── Per-service configuration (the only lines to change for a new service) ──
 ENV_SERVICE_NAME = 'py-image-analysis'
-ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/uzi_image_analysis.git'
+ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
 ECR_REPO_NAME    = 'uzi-py-image-analysis'
 
-// The FastAPI service is not at the repo root: this repo also carries
-// react-image-analysis/, whose console deploys from buildyn-crm.git, not from here.
+// The FastAPI service is not at the repo root: this monorepo also carries the
+// react-image-analysis/ console, which is a separate deployable with its own job
+// (react-image-analysis/Jenkinsfile — S3 + CloudFront, no image and no ECS).
 // PROJECT_DIR moves the docker build context and the Dockerfile path only —
 // the ECS deploy still runs at the workspace root.
+//
+// Point this Jenkins job's script path at py-image-analysis/Jenkinsfile.
 PROJECT_DIR      = 'py-image-analysis'
 
 fastapiJenkinsBuildPipelineGraviton(ENV_SERVICE_NAME, ENV_GIT_URL, ECR_REPO_NAME, PROJECT_DIR)

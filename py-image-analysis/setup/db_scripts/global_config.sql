@@ -23,7 +23,7 @@
 -- ============================================================================
 
 SET @group_id   = 6;
-SET @group_name = 'Py-Image-Analysis';
+SET @group_name = 'Py Image Analysis';
 
 INSERT INTO global_config_group (id, name, created_at, updated_at)
 VALUES (@group_id, @group_name, NOW(), NOW())
