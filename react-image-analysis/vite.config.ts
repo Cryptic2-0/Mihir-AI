@@ -8,6 +8,13 @@ import tailwindcss from '@tailwindcss/vite';
 
 // @ts-ignore
 export default defineConfig({
+  // Served at https://console-crm.stage.buildyn.com/image-analysis — the bundle
+  // shares the console's S3 bucket and CloudFront distribution under that
+  // prefix, so every asset URL has to carry it. Must stay in step with `path` in
+  // the react-image-analysis entry of the pipeline library's
+  // frontend_deploy_config.json, and with the CloudFront behaviour for it.
+  // Same base in dev, so local matches deployed: http://localhost:5173/image-analysis/
+  base: '/image-analysis/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
