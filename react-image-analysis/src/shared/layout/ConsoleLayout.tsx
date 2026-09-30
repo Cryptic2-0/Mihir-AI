@@ -8,6 +8,7 @@ import { titleCase } from '@/lib/fields';
 import ThemePalette from '@/shared/layout/ThemePalette';
 import ConsoleTopHeader from './ConsoleTopHeader';
 import OrgHierarchyModal from '@/modules/org/components/OrgHierarchyModal';
+import WatcherLight from '@/modules/fraud/components/WatcherLight.jsx';
 import {
   HiBars3,
   HiOutlineArrowRightOnRectangle,
@@ -24,7 +25,11 @@ import {
 type NavItem = { label: string; to: string; exact?: boolean; match?: () => boolean };
 type NavSection = { key: string; label: string; icon: ReactNode; items: NavItem[] };
 
-const HOME = '/fraud/rules';
+// The DB mark leaves this app for the Buildyn CRM panel's own dashboard. A plain
+// anchor, not a router Link: the panel is a different SPA at the domain root, and
+// a Link would resolve inside this app's /image-analysis basename. Same origin on
+// stage and prod, so '/' is the panel; VITE_CRM_CONSOLE_URL overrides it (local dev).
+const CRM_HOME = import.meta.env.VITE_CRM_CONSOLE_URL || '/';
 
 export default function ConsoleLayout() {
   return (
@@ -88,12 +93,12 @@ function ConsoleLayoutInner() {
       <div className="min-h-screen flex flex-col md:flex-row bg-slate-100/90 text-slate-800 antialiased">
         {/* Mobile top bar */}
         <div className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-gray-200 sticky top-0 z-30 shadow-xs">
-          <Link to={HOME} className="flex items-center space-x-2">
+          <a href={CRM_HOME} title="Buildyn console" className="flex items-center space-x-2">
             <div className="text-white font-bold px-2.5 py-1 rounded-lg text-xs" style={{ background: theme.gradient }}>
               DB
             </div>
             <span className="font-bold text-gray-900 text-sm">Console</span>
-          </Link>
+          </a>
           <button
             type="button"
             onClick={() => setMobileMenuOpen((open) => !open)}
@@ -125,11 +130,11 @@ function ConsoleLayoutInner() {
           onMouseEnter={() => setSidebarExpanded(true)}
           className="hidden md:flex fixed top-0 left-0 bottom-0 z-40 w-14 bg-white border-r border-gray-200 flex-col items-center py-3 gap-1"
         >
-          <Link to={HOME} className="mb-2">
+          <a href={CRM_HOME} title="Buildyn console" className="mb-2">
             <div className="text-white font-bold px-2 py-1 rounded-lg text-xs" style={{ background: theme.gradient }}>
               DB
             </div>
-          </Link>
+          </a>
           {sections.map((section) => (
             <button
               key={section.key}
@@ -142,6 +147,8 @@ function ConsoleLayoutInner() {
               {section.icon}
             </button>
           ))}
+          {/* Auto watch: blinks while the watcher runs, and a press flips it. */}
+          <WatcherLight variant="rail" />
           <div className="mt-auto flex flex-col items-center gap-1">
             <button
               type="button"
@@ -172,12 +179,12 @@ function ConsoleLayoutInner() {
           }`}
         >
           <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
-            <Link to={HOME} className="flex items-center space-x-2">
+            <a href={CRM_HOME} title="Buildyn console" className="flex items-center space-x-2">
               <div className="text-white font-bold px-3 py-1.5 rounded-lg text-sm" style={{ background: theme.gradient }}>
                 DB
               </div>
               <span className="font-bold text-gray-900">Console</span>
-            </Link>
+            </a>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -201,6 +208,7 @@ function ConsoleLayoutInner() {
                     <span className="flex items-center gap-2">{section.icon} {section.label}</span>
                     {isCollapsed ? <HiOutlineChevronRight className="w-4 h-4" /> : <HiOutlineChevronDown className="w-4 h-4" />}
                   </button>
+                  {!isCollapsed && section.key === 'fraud' && <WatcherLight variant="menu" />}
                   {!isCollapsed &&
                     section.items.map((item) => (
                       <Link

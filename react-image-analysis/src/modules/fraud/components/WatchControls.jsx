@@ -41,6 +41,12 @@ import {
 } from "./ui.jsx";
 import { getWatcherStatus, startWatcher, stopWatcher } from "../api.js";
 import { count, metres } from "../lib/format.js";
+import {
+  announceWatcher,
+  keepWatcherRules,
+  keptWatcherRules,
+  onWatcherAnnounced,
+} from "../lib/watcher.js";
 
 /** How often to ask what it is doing. Cheap: process state, no database. */
 const STATUS_EVERY_MS = 2000;
@@ -62,9 +68,6 @@ const RULES = [
   ["candidate_nearest_match", "Looks alike", "Nearest by vector, wherever it was filed."],
 ];
 
-/** Where the last numbers typed are kept, so the dialog opens on them again. */
-const KEPT = "fraud.watcher.rules";
-
 /** What the server says it would run under, for a dialog opened before any edit. */
 function fromStatus(status) {
   return {
@@ -76,24 +79,6 @@ function fromStatus(status) {
   };
 }
 
-function kept() {
-  try {
-    const held = window.localStorage.getItem(KEPT);
-    return held ? JSON.parse(held) : null;
-  } catch {
-    // A browser that refuses storage is not a reason to refuse the buttons.
-    return null;
-  }
-}
-
-function keep(rules) {
-  try {
-    window.localStorage.setItem(KEPT, JSON.stringify(rules));
-  } catch {
-    /* as above */
-  }
-}
-
 export default function WatchControls({ baseUrl, live, onChanged }) {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -102,7 +87,7 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
   // Null until the first status arrives or the dialog is opened: the defaults
   // belong to the server, and inventing them here would show one set of numbers
   // and start under another.
-  const [rules, setRules] = useState(kept);
+  const [rules, setRules] = useState(keptWatcherRules);
   const [draft, setDraft] = useState(null);
 
   const running = Boolean(status?.running);
@@ -131,6 +116,9 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
     return () => controller.abort();
   }, [loadStatus]);
 
+  // The sidebar light is the other switch; a press there lands here at once.
+  useEffect(() => onWatcherAnnounced(setStatus), []);
+
   // Ticks only while it runs. Stopped, this is one fixed answer and polling for
   // it is asking a server the same question forever.
   const statusRef = useRef(loadStatus);
@@ -148,7 +136,9 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
     try {
       // Sent whole, so the session runs under exactly what the dialog showed.
       // Nothing kept means nothing sent, and the deployment's own numbers stand.
-      setStatus(await startWatcher(baseUrl, rules || {}));
+      const next = await startWatcher(baseUrl, rules || {});
+      setStatus(next);
+      announceWatcher(next);
     } catch (exc) {
       setError(exc.message);
     } finally {
@@ -161,7 +151,9 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
     setBusy(true);
     setError("");
     try {
-      setStatus(await stopWatcher(baseUrl));
+      const next = await stopWatcher(baseUrl);
+      setStatus(next);
+      announceWatcher(next);
       // Verdicts were written while it ran, so every other screen is stale.
       onChanged?.();
     } catch (exc) {
@@ -185,7 +177,7 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
       }),
     );
     setRules(clean);
-    keep(clean);
+    keepWatcherRules(clean);
     setOpen(false);
   }
 
