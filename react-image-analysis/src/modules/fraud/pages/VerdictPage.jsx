@@ -137,7 +137,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
             type="button"
             onClick={() => onOpen(row.comparison_id)}
             title={row.why || row.flags || ""}
-            className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+            className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
               overflow-hidden text-left cursor-pointer transition-colors
               hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
               focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -167,7 +167,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
                 )}
               </span>
               {row.similarity_pct != null && (
-                <span className="absolute top-1.5 right-1.5 inline-flex items-center h-4.5 px-1.5 rounded-sm bg-foreground/75 text-[10px] font-mono text-background">
+                <span className="absolute top-1.5 right-1.5 inline-flex items-center h-4.5 px-1.5 rounded-lg bg-foreground/75 text-[10px] font-mono text-background">
                   {row.similarity_pct}%
                 </span>
               )}

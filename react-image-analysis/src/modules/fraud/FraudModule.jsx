@@ -64,13 +64,13 @@ function workflowSubject(location) {
 
 function StatusPill({ live, offline, label }) {
   const tone = offline
-    ? "bg-destructive/10 text-destructive"
+    ? "border-rose-200 bg-rose-50 text-rose-700"
     : live
-      ? "bg-emerald-50 text-emerald-600"
-      : "bg-muted text-muted-foreground";
+      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+      : "border-slate-200 bg-slate-100 text-slate-500";
   const dot = offline ? "bg-destructive" : live ? "bg-emerald-500" : "bg-muted-foreground";
   return (
-    <span className={"inline-flex h-7 items-center gap-2 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap " + tone}>
+    <span className={"inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold whitespace-nowrap " + tone}>
       <span className={"h-1.5 w-1.5 rounded-full " + dot} />
       {live ? "Fraud API live" : "Fraud API " + label}
     </span>
@@ -197,23 +197,21 @@ export default function FraudModule() {
 
   return (
     <SubjectProvider baseUrl={DEFAULT_BASE} onNavigate={navigate}>
-      <div className="flex min-w-0 flex-col gap-7">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <p className="max-w-4xl text-sm leading-6 text-slate-500">{blurb}</p>
-          <div className="flex shrink-0 items-center gap-2">
-            <StatusPill live={live} offline={offline} label={connectionLabel} />
-          </div>
-        </div>
-
-        {/* Only Detection's own two halves. Pipeline, Detection and Stage
-            detection are siblings in the console's nav and were drawn a second
-            time here as a row of tabs -- one list of the same three places, in
-            two styles, in two corners of the screen. */}
-        {inDetection && (
-          <div>
+      <div className="flex min-w-0 flex-col gap-5">
+        {/* The panel's page toolbar: one white strip with the screen's name, its
+            one line, and the controls that belong to the whole screen. */}
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="m-0 text-sm font-bold text-slate-800 whitespace-nowrap">{title}</h1>
+          <p className="m-0 min-w-0 flex-1 basis-64 text-xs text-slate-400 font-medium">{blurb}</p>
+          {/* Only Detection's own two halves. Pipeline, Detection and Stage
+              detection are siblings in the console's nav and were drawn a second
+              time here as a row of tabs -- one list of the same three places, in
+              two styles, in two corners of the screen. */}
+          {inDetection && (
             <Segmented options={DETECTION_VIEWS} value={screen} onChange={navigate} />
-          </div>
-        )}
+          )}
+          <StatusPill live={live} offline={offline} label={connectionLabel} />
+        </div>
 
         {offline ? (
           <PageState

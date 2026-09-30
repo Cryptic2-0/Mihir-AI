@@ -96,7 +96,7 @@ function RungName({ rung, step }) {
   const said = name.replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
   return (
     <span
-      className="shrink-0 sm:w-52 px-3.5 py-3 rounded-lg border border-divider bg-subtle
+      className="shrink-0 sm:w-52 px-3.5 py-3 rounded-2xl border border-divider bg-subtle
         flex items-center gap-2.5"
     >
       {step != null && (
@@ -123,7 +123,7 @@ function Definition({ children, tone = "plain" }) {
     now: "border-primary/40 bg-primary/5 text-foreground",
   }[tone];
   return (
-    <span className={`px-3.5 py-2.5 rounded-lg border text-xs leading-relaxed ${skin}`}>
+    <span className={`px-3.5 py-2.5 rounded-2xl border text-xs leading-relaxed ${skin}`}>
       {children}
     </span>
   );
@@ -593,7 +593,7 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
 
       {/* Adding. The definition is required: a stage the model is offered and
           never told the meaning of is a stage its readings will not use. */}
-      <div className="flex flex-col gap-3 p-4 rounded-lg border border-divider bg-subtle">
+      <div className="flex flex-col gap-3 p-4 rounded-2xl border border-divider bg-subtle">
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           Add a stage
         </span>
@@ -816,7 +816,7 @@ function DraftModal({ row, liveBody, onClose, onEdit, onPublish, onDelete, ...re
           {row.notes && (
             // What the person was TRYING to change, in their own words. Kept
             // because without it the body is all there is and the intent is gone.
-            <div className="p-3 rounded-lg border border-divider bg-subtle flex flex-col gap-1">
+            <div className="p-3 rounded-2xl border border-divider bg-subtle flex flex-col gap-1">
               <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                 What was asked for
               </span>

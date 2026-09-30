@@ -15,16 +15,17 @@
  * because ThemeContext writes `--primary` itself.
  *
  * ─── The shapes ──────────────────────────────────────────────────────────────
- * These are the Buildyn CRM admin panel's, so a reviewer moving between Dealers and
- * Match is looking at one product rather than two. Three rules carry most of it:
+ * These are the Buildyn CRM admin panel's (buildyn-crm v1.0.0), so a reviewer moving
+ * between Dealers and Match is looking at one product rather than two. The neutrals
+ * are Tailwind's slate scale, and three rules carry most of it:
  *
- *   a card       white, 12px, lifted by a shadow off the grey page — not by a border
- *   a control    8px, 32px tall; the one action a panel exists for is 40px
+ *   a card       white, 16px (`rounded-2xl`), a slate-200/80 edge and `shadow-xs`
+ *   a control    12px (`rounded-xl`), 32px tall, semibold 12px type; the one
+ *                action a panel exists for is 40px
  *   a rule       `border-divider` inside a card, `border-border` around a control
  *
- * The panel is roomier than these screens used to be — 24px inside a card, 20px
- * between its rows — and the room is the point: the tables are dense enough that
- * the chrome around them has to not be.
+ * Labels are the panel's 10px bold uppercase, and a table heads its columns the
+ * same way over a slate-50 band.
  */
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
 
@@ -35,7 +36,7 @@ import { EMPTY } from "../lib/format.js";
 // `area` the multi-line one; both are mono because everything typed into this app is
 // a URL, an id or a JSON object.
 const focusRing =
-  "outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40";
+  "outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30";
 
 // Split from the width on purpose. Tailwind resolves two utilities for the same
 // property by their order in the stylesheet, not by their order in the attribute, so
@@ -44,20 +45,20 @@ const focusRing =
 // `bg-card`, not `bg-background`: the page ground is grey now, and a field drawn in
 // it would be a grey box inside a white card.
 const FIELD_BASE =
-  `h-8 px-2.5 rounded-md border border-input bg-card text-foreground ` +
+  `h-8 px-3 rounded-xl border border-input bg-card text-foreground ` +
   `font-mono text-xs disabled:opacity-50 ${focusRing}`;
 
 export const fieldClass = `w-full ${FIELD_BASE}`;
 
 export const areaClass =
-  `w-full px-2.5 py-2 rounded-md border border-input bg-card text-foreground ` +
+  `w-full px-3 py-2 rounded-xl border border-input bg-card text-foreground ` +
   `font-mono text-[11px] leading-relaxed resize-y ${focusRing}`;
 
 /** Section label — the design's one label style. */
 export function Eyebrow({ children, className = "" }) {
   return (
     <p
-      className={`m-0 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground ${className}`}
+      className={`m-0 text-[10px] font-bold uppercase tracking-wider text-muted-foreground ${className}`}
     >
       {children}
     </p>
@@ -102,7 +103,7 @@ export function Toggle({ label, note, checked, onChange, disabled }) {
  *  track, and the selected one lifted out of it by fill rather than by colour. */
 export function Segmented({ options, value, onChange, className = "" }) {
   return (
-    <div className={`inline-flex gap-0.5 p-0.5 rounded-md bg-muted ${className}`}>
+    <div className={`inline-flex gap-0.5 p-0.5 rounded-xl bg-muted border border-border ${className}`}>
       {options.map((option) => {
         const on = option.value === value;
         return (
@@ -114,10 +115,10 @@ export function Segmented({ options, value, onChange, className = "" }) {
             // it is a selected state, which is what `primary` is for here, and
             // on a row of grey controls it is the one thing that should be
             // findable without reading.
-            className={`flex-1 h-7 px-3 inline-flex items-center justify-center rounded-sm text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`flex-1 h-7 px-3 inline-flex items-center justify-center rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
               on
-                ? "bg-primary text-primary-foreground shadow-xs font-semibold"
-                : "text-muted-foreground hover:text-foreground"
+                ? "bg-card text-primary shadow-2xs font-semibold"
+                : "text-muted-foreground font-semibold hover:text-foreground"
             }`}
           >
             {option.label}
@@ -148,7 +149,7 @@ export function Select({ value, onChange, options, disabled, className = "" }) {
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className={`w-full h-8 pl-2.5 pr-7 rounded-md border border-input bg-card text-foreground text-xs appearance-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
+        className={`w-full h-8 pl-3 pr-7 rounded-xl border border-input bg-card text-foreground text-xs appearance-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -181,7 +182,7 @@ export function SearchInput({ value, onChange, placeholder, className = "w-44" }
       value={value}
       onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder}
-      className={`h-8 px-2.5 rounded-md border border-input bg-card text-foreground text-xs ${focusRing} ${className}`}
+      className={`h-8 px-3 rounded-xl border border-input bg-card text-foreground text-xs ${focusRing} ${className}`}
     />
   );
 }
@@ -265,18 +266,18 @@ export function Spinner({ className = "w-3.5 h-3.5" }) {
 }
 
 const BTN_KINDS = {
-  primary: "bg-primary text-primary-foreground hover:bg-primary/90 border-transparent font-semibold",
-  secondary: "bg-card text-foreground border-border hover:bg-muted",
-  destructive: "bg-destructive text-white hover:bg-destructive/90 border-transparent font-semibold",
+  primary: "bg-primary text-primary-foreground border-transparent shadow-2xs hover:shadow",
+  secondary: "bg-card text-secondary-foreground border-border shadow-sm hover:bg-subtle",
+  destructive: "bg-destructive text-white border-transparent shadow-2xs hover:bg-destructive/90",
 };
 
 // Height, padding and type size come from `BTN_SIZES` rather than from the base, for
 // the same reason the field does: an appended `h-5` is not guaranteed to beat an `h-8`
 // already in the base, so the size is chosen rather than overridden.
 const BTN_BASE =
-  "inline-flex items-center justify-center gap-1.5 rounded-md border " +
-  "font-medium whitespace-nowrap transition-colors outline-none cursor-pointer " +
-  "focus-visible:ring-[3px] focus-visible:ring-ring/40 " +
+  "inline-flex items-center justify-center gap-1.5 rounded-xl border " +
+  "font-semibold whitespace-nowrap transition-all outline-none cursor-pointer " +
+  "focus-visible:ring-2 focus-visible:ring-ring/30 " +
   "disabled:opacity-50 disabled:cursor-not-allowed";
 
 // `lg` is 40px because that is the height the panel gives the one action a card
@@ -358,7 +359,7 @@ export function MultiSelect({
         className={`${BTN_BASE} ${BTN_SIZES.md} max-w-56 ${
           chosen.length
             ? "bg-primary/10 text-primary border-primary/40"
-            : "bg-card text-foreground border-border hover:bg-muted"
+            : "bg-card text-secondary-foreground border-border shadow-sm hover:bg-subtle"
         }`}
       >
         <span className="truncate">{label}</span>
@@ -373,7 +374,7 @@ export function MultiSelect({
           role="listbox"
           aria-multiselectable="true"
           className="absolute z-30 mt-1 min-w-56 max-h-72 overflow-y-auto scroll-thin
-            bg-card border border-border rounded-md shadow-lg p-1"
+            bg-card border border-border rounded-xl shadow-xl p-1"
         >
           {options.length === 0 ? (
             <p className="m-0 px-2.5 py-2 text-[11px] text-muted-foreground">Nothing to choose.</p>
@@ -388,7 +389,7 @@ export function MultiSelect({
                     role="option"
                     aria-selected={on}
                     onClick={() => toggle(one.value)}
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-sm text-xs
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs
                       text-left cursor-pointer transition-colors hover:bg-muted ${
                         on ? "text-foreground font-medium" : "text-muted-foreground"
                       }`}
@@ -482,7 +483,7 @@ export function ChoiceMenu({ options, value = "", onChange, empty = "All", class
       role="option"
       aria-selected={on}
       onClick={onClick}
-      className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-sm text-xs text-left
+      className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-lg text-xs text-left
         cursor-pointer transition-colors hover:bg-muted ${
           on ? "bg-primary/10 text-foreground font-medium" : "text-muted-foreground"
         }`}
@@ -514,7 +515,7 @@ export function ChoiceMenu({ options, value = "", onChange, empty = "All", class
         className={`${BTN_BASE} ${BTN_SIZES.md} max-w-56 ${
           chosen
             ? "bg-primary/10 text-primary border-primary/40"
-            : "bg-card text-foreground border-border hover:bg-muted"
+            : "bg-card text-secondary-foreground border-border shadow-sm hover:bg-subtle"
         }`}
       >
         <span className="truncate">{chosen ? chosen.label : empty}</span>
@@ -528,7 +529,7 @@ export function ChoiceMenu({ options, value = "", onChange, empty = "All", class
         <div
           role="listbox"
           className="absolute z-30 mt-1 min-w-64 max-w-80 max-h-80 overflow-y-auto scroll-thin
-            bg-card border border-border rounded-md shadow-lg p-1"
+            bg-card border border-border rounded-xl shadow-xl p-1"
         >
           {row("__all", !chosen, empty, undefined, undefined, () => pick(""))}
           {options.length === 0 ? (
@@ -590,7 +591,7 @@ export function Dropdown({
       ? "bg-card text-destructive border-destructive/40 hover:bg-destructive/5"
       : open
         ? "bg-primary/10 text-primary border-primary/40"
-        : "bg-card text-foreground border-border hover:bg-muted";
+        : "bg-card text-secondary-foreground border-border shadow-sm hover:bg-subtle";
 
   return (
     <div ref={boxRef} className={`relative ${className}`}>
@@ -611,7 +612,7 @@ export function Dropdown({
       {open && (
         <div
           className={`absolute z-30 mt-1 ${align === "left" ? "left-0" : "right-0"} ${panelClass}
-            max-h-96 overflow-y-auto scroll-thin bg-card border border-border rounded-md shadow-lg
+            max-h-96 overflow-y-auto scroll-thin bg-card border border-border rounded-xl shadow-xl
             p-1 divide-y divide-divider`}
         >
           {children}
@@ -658,7 +659,7 @@ export function SummaryLine({ label, value, note, danger, onClick, active }) {
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`${shape} rounded-md border-none cursor-pointer transition-colors ${focusRing} ${
+      className={`${shape} rounded-xl border-none cursor-pointer transition-colors ${focusRing} ${
         active ? "bg-primary/10" : "bg-transparent hover:bg-muted"
       }`}
     >
@@ -760,7 +761,7 @@ export function DealerSearch({
         <div
           role="listbox"
           className="absolute z-30 mt-1 w-72 max-h-72 overflow-y-auto scroll-thin
-            bg-card border border-border rounded-md shadow-lg p-1"
+            bg-card border border-border rounded-xl shadow-xl p-1"
         >
           {!typed && (
             <p className="m-0 px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
@@ -780,7 +781,7 @@ export function DealerSearch({
                 choose(one);
               }}
               onMouseEnter={() => setActive(index)}
-              className={`w-full flex items-baseline gap-2 px-2 py-1.5 rounded-sm text-left
+              className={`w-full flex items-baseline gap-2 px-2 py-1.5 rounded-lg text-left
                 cursor-pointer transition-colors ${index === active ? "bg-muted" : ""}`}
             >
               {/* The NAME is what a suggestion offers. The number is still what
@@ -865,7 +866,7 @@ export function GhostButton({
       className={`${BTN_BASE} ${BTN_SIZES[size]} ${
         active
           ? "bg-primary/10 text-primary border-primary/40"
-          : "bg-card text-foreground border-border hover:bg-muted"
+          : "bg-card text-secondary-foreground border-border shadow-sm hover:bg-subtle"
       } ${className}`}
     >
       {children}
@@ -893,23 +894,21 @@ export function Section({
 }) {
   return (
     <section
-      // The shadow is what lifts it off the grey page; the border is a hairline in
-      // the divider grey, which on the light ground is the ground's own colour and so
-      // reads as nothing. It is there for dark mode, where no shadow can be seen and
-      // the edge has to be drawn.
-      className={`bg-card text-card-foreground border border-divider rounded-lg shadow-sm min-w-0 ${className}`}
+      // The panel's card: white, 16px, a slate-200 edge at 80% and the lightest shadow.
+      // Both the edge and the lift, the way every Buildyn screen draws one.
+      className={`bg-card text-card-foreground border border-border/80 rounded-2xl shadow-xs min-w-0 ${className}`}
     >
       {(title || aside) && (
-        <div className="flex items-center justify-between gap-3 flex-wrap px-6 py-[18px] border-b border-divider">
+        <div className="flex items-center justify-between gap-3 flex-wrap px-5 py-3.5 border-b border-divider">
           {typeof title === "string" ? (
-            <h2 className="m-0 text-sm font-semibold text-foreground/85">{title}</h2>
+            <h2 className="m-0 text-sm font-bold text-foreground">{title}</h2>
           ) : (
             title
           )}
           {aside}
         </div>
       )}
-      {bodyless ? children : <div className={`p-6 ${bodyLayout}`}>{children}</div>}
+      {bodyless ? children : <div className={`p-5 ${bodyLayout}`}>{children}</div>}
     </section>
   );
 }
@@ -1043,7 +1042,7 @@ export function Modal({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose?.();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/45 p-4 sm:p-8 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 sm:p-8 backdrop-blur-sm"
     >
       {steps && (
         <>
@@ -1052,12 +1051,12 @@ export function Modal({
         </>
       )}
       <div
-        className="w-full bg-card text-card-foreground border border-divider rounded-lg shadow-lg my-auto min-w-0"
+        className="w-full bg-card text-card-foreground rounded-2xl shadow-2xl my-auto min-w-0 animate-in"
         style={{ maxWidth }}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 flex-wrap px-6 py-[18px] bg-card border-b border-divider rounded-t-lg">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 flex-wrap px-6 py-4 bg-card border-b border-divider rounded-t-2xl">
           {typeof title === "string" ? (
-            <h2 className="m-0 text-sm font-semibold text-foreground/85">{title}</h2>
+            <h2 className="m-0 text-base font-bold text-foreground">{title}</h2>
           ) : (
             title
           )}
@@ -1068,7 +1067,7 @@ export function Modal({
               onClick={onClose}
               aria-label="Close"
               title="Close (Esc)"
-              className="w-7 h-7 grid place-items-center rounded-md p-0 border-none bg-transparent cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+              className="w-8 h-8 grid place-items-center rounded-xl p-0 border-none bg-transparent cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -1085,7 +1084,7 @@ export function Modal({
             </button>
           </div>
         </div>
-        <div className="p-6 flex flex-col gap-5 min-w-0">{children}</div>
+        <div className="px-6 py-5 flex flex-col gap-5 min-w-0">{children}</div>
       </div>
     </div>
   );
@@ -1093,7 +1092,7 @@ export function Modal({
 
 // ─── Badges and chips ────────────────────────────────────────────────────────
 const CHIP =
-  "inline-flex items-center gap-1 px-2 py-[3px] rounded-sm text-[10px] font-medium tracking-[0.04em]";
+  "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide";
 
 /**
  * A stored verdict, as a badge.
@@ -1102,10 +1101,10 @@ const CHIP =
  * a filled pill finds it faster than a green one did. `no_match` is outlined because
  * it is the ordinary outcome. Only a genuine fault still takes a colour.
  */
-const SOLID = "bg-foreground text-card";
+const SOLID = "border border-foreground bg-foreground text-card";
 const OUTLINE = "border border-border bg-card text-muted-foreground";
-const NEUTRAL = "bg-muted text-muted-foreground";
-const FAULT = "border border-destructive/30 bg-destructive/10 text-destructive";
+const NEUTRAL = "border border-border bg-muted text-secondary-foreground";
+const FAULT = "border border-destructive/20 bg-destructive/5 text-destructive";
 
 const BADGE_TONES = {
   error: FAULT,
@@ -1228,7 +1227,7 @@ export function Tip({ children, text, width = 260 }) {
         <span
           role="tooltip"
           style={{ top: at.top, left: at.left, width }}
-          className="fixed z-50 -translate-x-1/2 -translate-y-full -mt-2 px-3 py-2 rounded-lg
+          className="fixed z-50 -translate-x-1/2 -translate-y-full -mt-2 px-3 py-2 rounded-2xl
             border border-divider bg-card text-card-foreground text-[11px] leading-relaxed
             shadow-lg pointer-events-none"
         >
@@ -1260,7 +1259,7 @@ export function Chip({ label, children }) {
 // screen -- it takes the same card and the same type scale, one step down, so a
 // page can carry both without them competing to be read first.
 const STAT_SIZES = { sm: "text-base", md: "text-xl", lg: "text-[28px]" };
-const STAT_PADDING = { sm: "px-4 py-3 gap-0.5", md: "px-6 py-5 gap-1", lg: "px-6 py-5 gap-1" };
+const STAT_PADDING = { sm: "px-4 py-3 gap-0.5", md: "p-5 gap-1", lg: "p-5 gap-1" };
 
 export function Stat({ label, value, note, tone = "default", size = "md", onClick, active }) {
   const danger = tone === "danger";
@@ -1278,15 +1277,15 @@ export function Stat({ label, value, note, tone = "default", size = "md", onClic
       // A tile is a card, so it is drawn like one — the same white, radius and lift as
       // every other. What used to set it apart was a border; on a grey page it is the
       // shadow that does.
-      className={`bg-card border rounded-lg shadow-sm min-w-0 flex flex-col text-left ${
+      className={`bg-card border rounded-xl shadow min-w-0 flex flex-col text-left ${
         STAT_PADDING[size] || STAT_PADDING.md
       } ${
         active
           ? "border-primary ring-1 ring-primary/30"
           : danger
             ? "border-destructive/30"
-            : "border-divider"
-      } ${onClick ? `cursor-pointer transition-colors hover:border-primary/50 ${focusRing}` : ""}`}
+            : "border-transparent"
+      } ${onClick ? `cursor-pointer transition hover:shadow-md hover:border-primary/50 ${focusRing}` : ""}`}
     >
       <Eyebrow className={danger ? "text-destructive" : ""}>{label}</Eyebrow>
       <span
@@ -1388,8 +1387,8 @@ export function Pager({ total, limit, offset, onOffset, className = "" }) {
 
   const go = (next) => onOffset((Math.min(pages, Math.max(1, next)) - 1) * per);
   const arrow =
-    "w-7 h-7 grid place-items-center rounded-md border border-border bg-card text-muted-foreground " +
-    "enabled:cursor-pointer enabled:hover:bg-muted enabled:hover:text-foreground " +
+    "w-7 h-7 grid place-items-center rounded-lg border border-border bg-card text-muted-foreground shadow-sm " +
+    "enabled:cursor-pointer enabled:hover:bg-subtle enabled:hover:text-foreground " +
     "disabled:opacity-40 disabled:cursor-default transition-colors";
 
   return (
@@ -1419,11 +1418,11 @@ export function Pager({ total, limit, offset, onOffset, className = "" }) {
             type="button"
             onClick={() => go(number)}
             aria-current={number === page ? "page" : undefined}
-            className={`min-w-7 h-7 px-1.5 rounded-md border text-[11px] font-mono tabular-nums
+            className={`min-w-7 h-7 px-1.5 rounded-lg border text-[11px] font-mono tabular-nums shadow-sm
               cursor-pointer transition-colors ${
                 number === page
                   ? "bg-primary text-primary-foreground border-transparent font-semibold"
-                  : "bg-card text-muted-foreground border-border hover:bg-muted hover:text-foreground"
+                  : "bg-card text-muted-foreground border-border hover:bg-subtle hover:text-foreground"
               }`}
           >
             {number}
@@ -1504,7 +1503,7 @@ export function PageState({ kind = "empty", title, detail, action, onRetry, chil
     <div className="flex-1 grid place-items-center py-16 px-5">
       <div
         className={`w-full max-w-md flex flex-col items-center gap-4 text-center
-          bg-card border rounded-lg shadow-sm px-8 py-10 ${
+          bg-card border rounded-2xl shadow-sm px-8 py-10 ${
             fault ? "border-destructive/30" : "border-divider"
           }`}
       >
@@ -1627,14 +1626,14 @@ export function ActivityBar({ value = null, left, right, quiet = false }) {
 export function Notice({ tone = "bad", children }) {
   if (!children) return null;
   const tones = {
-    ok: "border-divider bg-muted text-muted-foreground",
-    warn: "border-divider bg-muted text-foreground",
-    flag: "border-primary/30 bg-primary/8 text-primary",
-    bad: "border-destructive/30 bg-destructive/5 text-destructive",
+    ok: "border-border bg-subtle text-muted-foreground",
+    warn: "border-border bg-subtle text-foreground",
+    flag: "border-primary/20 bg-primary/5 text-primary",
+    bad: "border-destructive/15 bg-destructive/5 text-destructive font-semibold",
   };
   return (
     <div
-      className={`border rounded-lg px-4 py-3 text-xs leading-relaxed ${tones[tone] || tones.bad}`}
+      className={`border rounded-xl px-4 py-3 text-xs leading-relaxed ${tones[tone] || tones.bad}`}
     >
       {children}
     </div>
@@ -1673,7 +1672,7 @@ export function ImageFrame({
   tag,
   ratio = "3/4",
   maxHeight = "300px",
-  className = "rounded-lg",
+  className = "rounded-2xl",
   rotation = 0,
 }) {
   const frameRef = useRef(null);
@@ -1735,7 +1734,7 @@ export function ImageFrame({
         </svg>
       )}
       {tag && (
-        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-sm bg-black/55 text-white text-[10px] font-medium tracking-wide">
+        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-lg bg-black/55 text-white text-[10px] font-medium tracking-wide">
           {tag}
         </span>
       )}
@@ -1757,7 +1756,7 @@ export function ImageFrame({
  * candidate — the query's own photograph, unranked and unclickable — and it has to
  * be the same 152px box or the row does not line up.
  */
-export const RAIL_TILE = "shrink-0 w-[152px] min-w-0 flex flex-col gap-1.5 p-2 rounded-lg border";
+export const RAIL_TILE = "shrink-0 w-[152px] min-w-0 flex flex-col gap-1.5 p-2 rounded-2xl border";
 
 export function CandidateTile({ src, tag, tagFilled, score, id, note, on, onClick, title }) {
   const value = Number(score);
@@ -1773,12 +1772,12 @@ export function CandidateTile({ src, tag, tagFilled, score, id, note, on, onClic
       }`}
     >
       <div className="relative">
-        <ImageFrame src={src} alt="" className="rounded-sm" maxHeight="none" />
+        <ImageFrame src={src} alt="" className="rounded-lg" maxHeight="none" />
         {/* Filled for the tile the finding is about — which is not always rank 1:
             the rail is in display order, and the scene evidence can put a weaker
             photograph in front. A fill finds it without a second colour. */}
         <span
-          className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9.5px] font-semibold tracking-wide ${
+          className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-lg text-[9.5px] font-semibold tracking-wide ${
             tagFilled ? "bg-primary text-primary-foreground" : "bg-black/55 text-white"
           }`}
         >
@@ -1828,7 +1827,7 @@ const ROTATE_LEFT_PATH = "M3.51 15a9 9 0 1 0 2.13-9.36L1 10";
 const ROTATE_RIGHT_PATH = "M20.49 15a9 9 0 1 1-2.12-9.36L23 10";
 
 const ICON_BTN =
-  "inline-flex items-center justify-center rounded-sm border-none bg-transparent " +
+  "inline-flex items-center justify-center rounded-lg border-none bg-transparent " +
   "text-muted-foreground enabled:cursor-pointer enabled:hover:bg-card " +
   "enabled:hover:text-foreground disabled:cursor-default";
 
@@ -2007,7 +2006,7 @@ export function RotateControl({ value = 0, onChange, disabled }) {
       // Wraps rather than overflows. Its parts have a hard floor of about 240px — two
       // quarter-turn buttons, a track, a typeable readout and a reset — and a panel
       // narrower than that used to push the control out of its own card.
-      className={`flex flex-wrap items-center gap-2 min-h-8 px-2 py-1 rounded-md border border-border bg-subtle ${
+      className={`flex flex-wrap items-center gap-2 min-h-8 px-2 py-1 rounded-xl border border-border bg-subtle ${
         disabled ? "opacity-50" : ""
       }`}
     >
@@ -2053,7 +2052,7 @@ export function RotateControl({ value = 0, onChange, disabled }) {
         }}
         title="Whole rotation"
         aria-label="Rotation in degrees"
-        className={`w-[52px] shrink-0 h-[22px] px-1 rounded-sm border border-transparent bg-transparent
+        className={`w-[52px] shrink-0 h-[22px] px-1 rounded-lg border border-transparent bg-transparent
           text-right font-mono tabular-nums text-[11px]
           enabled:hover:border-border enabled:hover:bg-card
           focus:border-border focus:bg-card outline-none

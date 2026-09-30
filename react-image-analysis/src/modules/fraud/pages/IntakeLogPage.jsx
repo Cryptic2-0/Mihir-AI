@@ -154,7 +154,7 @@ function Thumb({ check, baseUrl, height = 32 }) {
       alt=""
       loading="lazy"
       style={{ height: `${height}px` }}
-      className="w-auto max-w-20 rounded-sm border border-border bg-subtle object-cover"
+      className="w-auto max-w-20 rounded-lg border border-border bg-subtle object-cover"
     />
   );
 }
@@ -191,7 +191,7 @@ function PhotoGrid({ checks, baseUrl, onOpen, emptyMessage }) {
             type="button"
             onClick={() => onOpen(check.intake_id)}
             title={check.primary_reason || check.verdict || ""}
-            className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+            className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
               overflow-hidden text-left cursor-pointer transition-colors
               hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
               focus-visible:ring-[3px] focus-visible:ring-ring/40"

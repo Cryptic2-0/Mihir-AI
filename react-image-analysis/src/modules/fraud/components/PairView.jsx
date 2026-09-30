@@ -76,7 +76,7 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn }) {
             onClick={() => setExtra((turned) => turned + 90)}
             title="Turn a quarter clockwise"
             aria-label={`Turn the ${place.toLowerCase()} photograph a quarter clockwise`}
-            className="h-6 w-6 grid place-items-center rounded-md text-muted-foreground
+            className="h-6 w-6 grid place-items-center rounded-xl text-muted-foreground
               hover:bg-muted hover:text-foreground focus-visible:outline-none
               focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >

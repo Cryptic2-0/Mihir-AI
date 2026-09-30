@@ -84,7 +84,7 @@ function Reading({ label, value }) {
 /** One of the four counters over the watcher. */
 function Stat({ label, value, note }) {
   return (
-    <div className="p-3 rounded-lg border border-border bg-card">
+    <div className="p-3 rounded-2xl border border-border bg-card">
       <p className="text-[10px] font-bold text-muted-foreground uppercase m-0">{label}</p>
       <span className="text-xl font-bold font-mono">{value}</span>
       <p className="text-[11px] text-muted-foreground m-0">{note}</p>
@@ -143,7 +143,7 @@ function Station({ n, step, title, chip, left, top, onClick, children }) {
       onClick={onClick}
       className="absolute flex flex-col items-center gap-2.5 p-0 bg-transparent border-0
         cursor-pointer outline-none group z-20 focus-visible:ring-[3px]
-        focus-visible:ring-ring/40 rounded-lg"
+        focus-visible:ring-ring/40 rounded-2xl"
       style={{ left, top, transform: "translate(-50%, -66px)", width: "220px" }}
     >
       <div
@@ -996,7 +996,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   return (
     <div className="flex flex-col gap-6">
       {/* Section Container */}
-      <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+      <div className="rounded-2xl border border-border/80 bg-card shadow-xs overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 flex-wrap px-6 py-4 border-b border-border bg-card">
           <div className="flex items-center gap-3">
@@ -1054,7 +1054,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             animation over no data would otherwise look identical to one over a
             clean run. */}
         {!loading && real?.mismatched?.length > 0 && (
-          <div className="mx-6 mt-4 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+          <div className="mx-6 mt-4 p-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
             <span className="font-semibold">Left out: {real.mismatched.join(", ")}.</span>{" "}
             {real.mismatched.length === 1 ? "It belongs" : "They belong"} to a different
             photograph from the one this screen is following, so {real.mismatched.length === 1
@@ -1086,7 +1086,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
 
         {/* Canvas Area */}
         <div className="p-6 md:p-8 flex flex-col items-center">
-          <div className="relative w-full max-w-[1180px] aspect-[1180/1080] rounded-xl bg-subtle/40 border border-border overflow-hidden">
+          <div className="relative w-full max-w-[1180px] aspect-[1180/1080] rounded-2xl bg-subtle/40 border border-border overflow-hidden">
             {/* SVG S-curve Path */}
             <svg viewBox="0 0 1180 1080" className="absolute inset-0 w-full h-full overflow-visible pointer-events-none" aria-hidden="true">
               <path
@@ -1118,7 +1118,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 opacity: showToken ? 1 : 0,
               }}
             >
-              <div className="relative w-20 p-1.5 pb-3 rounded-lg bg-card border border-border shadow-xl transform -rotate-6">
+              <div className="relative w-20 p-1.5 pb-3 rounded-2xl bg-card border border-border shadow-xl transform -rotate-6">
                 <div className="h-12 rounded bg-muted grid place-items-center overflow-hidden">
                   <svg viewBox="0 0 24 24" className="w-6 h-6 text-muted-foreground" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="4.5" width="18" height="15" rx="2" />
@@ -1254,7 +1254,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 fixed width so it does not overflow the box on a narrow screen. */}
             {isReviewing && gateInfo && held >= 0 && (
               <div
-                className="absolute z-30 w-[min(20rem,42vw)] p-4 rounded-xl border
+                className="absolute z-30 w-[min(20rem,42vw)] p-4 rounded-2xl border
                   border-amber-500/40 bg-card shadow-lg flex flex-col gap-3
                   animate-in fade-in slide-in-from-top-2"
                 style={{
@@ -1277,14 +1277,14 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                   <button
                     type="button"
                     onClick={handleApprove}
-                    className="flex-1 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                    className="flex-1 h-8 rounded-2xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     {gateInfo.yes}
                   </button>
                   <button
                     type="button"
                     onClick={handleReject}
-                    className="flex-1 h-8 rounded-lg border border-border bg-card text-muted-foreground text-xs font-medium hover:bg-muted transition-colors cursor-pointer"
+                    className="flex-1 h-8 rounded-2xl border border-border bg-card text-muted-foreground text-xs font-medium hover:bg-muted transition-colors cursor-pointer"
                   >
                     {gateInfo.no}
                   </button>
@@ -1313,7 +1313,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 plainly rather than hidden: the numbers are still the truth about
                 the watcher, they are simply not about this screen. */}
             {real?.watcher && !real?.watchingDecoy && (
-              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+              <div className="p-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
                 <span className="font-semibold">The watcher is on the live table.</span>{" "}
                 The counters below are its, and they count the CRM&apos;s uploads rather than
                 the decoys filed here. Nothing on this screen&apos;s four steps comes from
@@ -1339,7 +1339,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
               />
             </div>
 
-            <div className="p-4 rounded-lg border border-border bg-muted/30 flex flex-col gap-3">
+            <div className="p-4 rounded-2xl border border-border bg-muted/30 flex flex-col gap-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-semibold text-sm">
                   {real?.watcher?.message ||
@@ -1446,7 +1446,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="flex flex-col gap-2">
-              <div className="w-full aspect-4/3 rounded-lg border border-border bg-muted grid place-items-center text-muted-foreground overflow-hidden">
+              <div className="w-full aspect-4/3 rounded-2xl border border-border bg-muted grid place-items-center text-muted-foreground overflow-hidden">
                 {facts.intake?.has_photo ? (
                   <img
                     src={intakePhotoUrl(baseUrl, facts.intake.intake_id)}
@@ -1521,7 +1521,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
               </div>
 
               {facts.intake?.challenged && (
-                <div className="p-3 rounded-lg border border-border bg-muted/40 text-xs">
+                <div className="p-3 rounded-2xl border border-border bg-muted/40 text-xs">
                   <span className="font-semibold">
                     {facts.intake.challenger || "Somebody"} says this refusal is wrong.
                   </span>
@@ -1620,7 +1620,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 />
 
                 {(facts.verdict.judgement?.judge_gaps || []).length > 0 && (
-                  <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+                  <div className="p-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
                     <span className="font-semibold">Incomplete evidence.</span>{" "}
                     {facts.verdict.judgement.judge_gaps.join("; ")} A gap weakens the finding;
                     it is never itself a reason to suspect anything.
@@ -1673,7 +1673,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 return (
                   <div
                     key={rung.stage}
-                    className={`shrink-0 p-2.5 rounded-lg border flex flex-col gap-1 min-w-28 ${
+                    className={`shrink-0 p-2.5 rounded-2xl border flex flex-col gap-1 min-w-28 ${
                       reached
                         ? "border-primary bg-primary/10 font-semibold text-primary"
                         : "border-border bg-subtle text-muted-foreground"
@@ -1706,7 +1706,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 readings come from the stage database and do. Saying which is
                 missing beats an empty panel that looks like "no work yet". */}
             {real?.stageReaderMissing && (
-              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
+              <div className="p-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
                 <span className="font-semibold">No stored readings.</span> The ladder above is
                 the real one, but the stage database could not be read, so nothing is marked
                 as reached. The rungs are still what this service can report.

@@ -125,7 +125,7 @@ function SubjectBar({ subject, coverage, kind, counterparts, children }) {
   ].filter(Boolean);
 
   return (
-    <div className="bg-card border border-divider rounded-lg shadow-sm px-5 py-4
+    <div className="bg-card border border-divider rounded-2xl shadow-sm px-5 py-4
       flex items-center gap-5 flex-wrap">
       <span className="flex items-center gap-3 min-w-0">
         <span
@@ -243,7 +243,7 @@ function CoverageLine({ coverage, kind }) {
   }
 
   return (
-    <div className="px-4 py-2.5 rounded-lg border border-divider bg-subtle
+    <div className="px-4 py-2.5 rounded-2xl border border-divider bg-subtle
       text-xs text-foreground/85 leading-relaxed">
       {body}
     </div>
@@ -259,7 +259,7 @@ function Thumb({ row, height = 32 }) {
       alt=""
       loading="lazy"
       style={{ height: `${height}px` }}
-      className="w-auto max-w-20 rounded-sm border border-border bg-subtle object-cover"
+      className="w-auto max-w-20 rounded-lg border border-border bg-subtle object-cover"
     />
   );
 }
@@ -290,7 +290,7 @@ function VisitGrid({ rows, onOpen, emptyMessage, named }) {
           key={row.dh_id || `${row.visit_date}-${row.dealer_id}`}
           type="button"
           onClick={() => onOpen(row)}
-          className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+          className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
             overflow-hidden text-left cursor-pointer transition-colors
             hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
             focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -557,7 +557,7 @@ function CounterpartRail({
 
   return (
     <div className="w-full lg:w-[19rem] lg:shrink-0 bg-card border border-divider
-      rounded-lg shadow-sm flex flex-col min-w-0 max-h-[70vh]">
+      rounded-2xl shadow-sm flex flex-col min-w-0 max-h-[70vh]">
       <div className="px-4 py-3.5 border-b border-divider flex flex-col gap-2.5">
         <SearchInput
           value={filter}
@@ -633,7 +633,7 @@ function RailRow({ active, onClick, label, value, share, note }) {
       type="button"
       onClick={onClick}
       aria-current={active || undefined}
-      className={`w-full text-left px-3 py-2.5 rounded-lg border flex flex-col gap-1.5
+      className={`w-full text-left px-3 py-2.5 rounded-2xl border flex flex-col gap-1.5
         cursor-pointer transition-colors focus-visible:outline-none
         focus-visible:ring-[3px] focus-visible:ring-ring/40 ${
         active
@@ -726,7 +726,7 @@ function MonthStrip({ months, known, chosen, onChoose, whose }) {
   const every = months.length > 18 ? 3 : 1;
 
   return (
-    <div className="bg-card border border-divider rounded-lg shadow-sm px-5 pt-4 pb-3">
+    <div className="bg-card border border-border/80 rounded-2xl shadow-xs px-5 pt-4 pb-3">
       <div className="flex items-baseline justify-between gap-4 flex-wrap mb-3">
         <span className="text-[13px] font-semibold text-foreground truncate">
           {whose ? `Visits to ${whose}, month by month` : "Visits month by month"}
@@ -1326,7 +1326,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
 
       {/* The switcher's results, under the bar rather than over the page. */}
       {subject && options.length > 0 && (
-        <div className="bg-card border border-divider rounded-lg shadow-sm
+        <div className="bg-card border border-divider rounded-2xl shadow-sm
           flex flex-col divide-y divide-divider">
           {options.map((one) => (
             <button

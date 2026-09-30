@@ -494,7 +494,7 @@ export default function DecoyPage({
                   if (chosen) setUrl("");
                 }}
                 className="block w-full text-[11px] text-muted-foreground
-                  file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-border
+                  file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border file:border-border
                   file:text-[11px] file:font-medium file:bg-card file:text-foreground
                   hover:file:bg-muted file:cursor-pointer cursor-pointer"
               />
