@@ -17,8 +17,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DEFAULT_BASE, getWatcherStatus, startWatcher, stopWatcher } from "../api.js";
-import { count, metres } from "../lib/format.js";
-import { announceWatcher, keptWatcherRules, onWatcherAnnounced } from "../lib/watcher.js";
+import { count, metres, usd } from "../lib/format.js";
+import {
+  announceWatcher,
+  keptWatcherRules,
+  onWatcherAnnounced,
+  sessionLimit,
+} from "../lib/watcher.js";
 
 // Status is process state — no database, no model call — so it is polled even
 // while stopped: the light has to notice a session started from another tab.
@@ -116,13 +121,19 @@ export default function WatcherLight({ variant = "rail", baseUrl = DEFAULT_BASE 
     }
   }
 
-  const rules = keptWatcherRules() || status || {};
+  const kept = keptWatcherRules();
+  const rules = kept || status || {};
   const compared = BUCKETS.reduce((sum, key) => sum + (Number(rules[key]) || 0), 0);
+  const limit = running ? sessionLimit(null, status) : sessionLimit(kept, status);
   const title = !reachable
     ? "Auto watch: the fraud API is not answering"
     : running
-      ? `Auto watch is on — ${status?.doing || "watching"} · ${count(status?.flagged)} flagged. Click to stop.`
-      : `Auto watch is off. Click to start: ${metres(rules.radius_m ?? 300)} circle, up to ${count(compared)} photographs a verdict.`;
+      ? `Auto watch is on — ${status?.doing || "watching"} · ${count(status?.flagged)} flagged · ` +
+        `${usd(status?.spent_usd, 2)} of ${usd(limit, 2)} spent. Click to stop.`
+      : `Auto watch is off. Click to start: ${metres(rules.radius_m ?? 300)} circle, up to ` +
+        `${count(compared)} photographs a verdict, stops at ${usd(limit, 2)}.` +
+        (status?.error ? `
+Last session: ${status.error}` : "");
   const fullTitle = error ? `${title}\n${error}` : title;
 
   if (variant === "menu") {

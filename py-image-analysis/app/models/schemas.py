@@ -2719,6 +2719,13 @@ class WatcherStatus(BaseModel):
     max_cost_per_upload: float = Field(
         default=1.0, description="The ceiling on one upload's whole pipeline. 0 means no ceiling."
     )
+    max_session_usd: float = Field(
+        default=5.0,
+        description="The ceiling on this whole session, start to stop: running, what it was "
+                    "started with; stopped, what the next start uses if it sends none. Each "
+                    "upload's ceiling is narrowed to what is left of it, and the watcher stops "
+                    "itself once nothing is left -- `error` then says so.",
+    )
 
     # --- what this session is set against -------------------------------------
     #

@@ -9,6 +9,20 @@
  * interval would be the light saying the opposite of the button beside it.
  */
 
+/**
+ * The most one watching session may spend, start to stop, in dollars. The server
+ * enforces it — each upload runs under what is left, and the watcher stops itself
+ * once nothing is — and refuses anything past the maximum.
+ */
+export const SESSION_USD_DEFAULT = 5;
+export const SESSION_USD_MAX = 999;
+
+/** The limit the next start would run under: the saved rule, else the server's. */
+export function sessionLimit(rules, status) {
+  const value = Number(rules?.max_session_usd ?? status?.max_session_usd ?? SESSION_USD_DEFAULT);
+  return Number.isFinite(value) && value > 0 ? value : SESSION_USD_DEFAULT;
+}
+
 /** Where the last numbers typed are kept, so the dialog opens on them again. */
 const KEPT = "fraud.watcher.rules";
 

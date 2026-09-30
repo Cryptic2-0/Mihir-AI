@@ -944,3 +944,83 @@ def test_the_total_follows_the_four_rather_than_clipping_them():
         },
     )
     assert lowered.candidate_max == 8
+
+
+# --- the session spending limit ---------------------------------------------------
+
+
+async def test_a_session_at_its_limit_stops_before_the_next_upload(watcher, monkeypatch):
+    """Before the upload, not during it, and the watermark stays put -- so the
+    upload it could not afford is the first one the next session picks up. The
+    drainer goes with it: a limit that left the queue spending is half a stop."""
+    watch, seen = watcher
+    watch.max_session_usd = 0.10
+    watch.state.spent_usd = 0.10
+    drained = []
+
+    async def fake_stop_drainer():
+        drained.append(True)
+
+    monkeypatch.setattr(watch, "_stop_drainer", fake_stop_drainer)
+    db = FakeVisitDb([upload(101), upload(102)])
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert seen["recorded"] == [], "nothing was started once the money was gone"
+    assert watch.state.watermark == 100
+    assert watch.state.running is False
+    assert "$0.10 session limit" in watch.state.error
+    assert drained == [True]
+
+
+async def test_the_limit_is_checked_before_every_upload_of_a_poll(watcher, monkeypatch):
+    """One poll can return fifty uploads. The limit has to be read before each of
+    them, not once per poll, or a busy table spends a whole batch past it."""
+    watch, _ = watcher
+    watch.max_session_usd = 0.10
+    handled = []
+
+    async def fake_handle(visit):
+        handled.append(visit.dh_id)
+        watch.state.spent_usd += 0.04
+
+    monkeypatch.setattr(watch, "_handle", fake_handle)
+    monkeypatch.setattr(watch, "_stop_drainer", lambda: asyncio.sleep(0))
+    db = FakeVisitDb([upload(101), upload(102), upload(103), upload(104)])
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    # 0.00 → 0.04 → 0.08 → 0.12: the fourth finds nothing left.
+    assert handled == [101, 102, 103]
+    assert watch.state.watermark == 103
+    assert "session limit" in watch.state.error
+
+
+async def test_each_upload_runs_under_what_is_left_of_the_session(watcher, monkeypatch):
+    """The per-upload ceiling is $1, but with $0.003 left of the session the
+    verdict that would cost $0.05 is refused before the call -- so the session
+    limit holds with the same arithmetic the per-upload one does."""
+    import app.core.auto_watch as module
+
+    monkeypatch.setattr(module, "worst_case_cost", lambda s=None, candidates=1: 0.05)
+    watch, seen = watcher
+    watch.max_session_usd = 0.003
+
+    await watch._handle(upload(120))
+
+    assert seen["judged"] == 0
+    assert seen["recorded"][0]["status"] == "stopped"
+
+
+def test_the_status_says_the_session_limit(client):
+    body = client.get("/api/v1/auto/status").json()
+    assert body["max_session_usd"] == 5.0
+
+
+def test_a_session_limit_past_999_is_refused(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "db_host", "visit-db.local")
+    response = client.post("/api/v1/auto/start", data={"max_session_usd": "1000"})
+    assert response.status_code == 400
+    assert "at most $999" in response.json()["detail"]

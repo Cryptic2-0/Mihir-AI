@@ -1241,6 +1241,14 @@ class Settings(BaseSettings):
     # ceiling, which is not the default: a busy dealer's circle can hold hundreds
     # of photographs, and nobody is watching this run to press stop.
     auto_watcher_max_cost_per_upload: float = 1.0
+    # A ceiling in dollars on one whole watching SESSION, start to stop. The
+    # per-upload ceiling above bounds one upload; nothing bounded how many
+    # uploads a session left running overnight would pay for. Each upload's
+    # ceiling is narrowed to what is left of this, so the session cannot pass it,
+    # and the loop stops itself -- drainer included -- once nothing is left.
+    # A start may send its own, up to AUTO_WATCHER_MAX_SESSION_USD_LIMIT.
+    auto_watcher_max_session_usd: float = 5.0
+    auto_watcher_max_session_usd_limit: float = 999.0
     # How wide a ranking the circle keeps to choose candidates from. It is NOT a
     # cap on judgements any more: one upload is one `generateContent` however
     # many photographs it is set against, and what bounds the prompt is

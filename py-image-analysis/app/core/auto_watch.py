@@ -372,6 +372,13 @@ class AutoWatcher:
         # cancelling it partway -- an upload cancelled between its embeds and its
         # judgements has spent money and recorded nothing.
         self._stopping = False
+        # The most this session may spend, start to stop. Set by `start`; None
+        # before any session. See `_session_left`.
+        self.max_session_usd: Optional[float] = None
+        # Set when the loop stopped itself on that limit, so it can turn the
+        # drainer off on the way out -- a person pressing Stop does that through
+        # `stop`, and a limit that left the drainer spending would be half a stop.
+        self._capped = False
 
     # --- control -------------------------------------------------------------
 
@@ -438,6 +445,7 @@ class AutoWatcher:
         source: str = "live",
         start_at: Optional[int] = None,
         candidates: Optional[Dict[str, int]] = None,
+        max_session_usd: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Begin watching. Idempotent -- starting a running watcher changes nothing.
 
@@ -482,6 +490,16 @@ class AutoWatcher:
             self._radius = float(radius_m)
         else:
             self._radius = float(self.settings.auto_watcher_radius_m)
+        # Fixed for the session like the radius. Never 0 here: `Budget` reads a
+        # ceiling of 0 as "no ceiling", so a session limit of 0 would be the one
+        # value that removes every limit -- the route refuses it, and a
+        # deployment setting of 0 falls back to the default rather than to that.
+        wanted_cap = (
+            max_session_usd if max_session_usd is not None
+            else self.settings.auto_watcher_max_session_usd
+        )
+        self.max_session_usd = float(wanted_cap) if wanted_cap and wanted_cap > 0 else 5.0
+        self._capped = False
 
         name = (source or "live").strip().lower()
         if name not in ("live", "decoy"):
@@ -523,9 +541,9 @@ class AutoWatcher:
         self._task = asyncio.create_task(self._loop())
         logger.info(
             "Auto watcher started on the %s table from dh_id %d (%d behind), "
-            "%.0f m circles, every %.1fs",
+            "%.0f m circles, every %.1fs, stopping at $%.2f",
             name, watermark, self.state.behind, self._radius,
-            float(self.settings.auto_watcher_poll_interval_s),
+            float(self.settings.auto_watcher_poll_interval_s), self.max_session_usd,
         )
         await self._start_drainer()
         return self.state.snapshot()
@@ -704,6 +722,12 @@ class AutoWatcher:
                     if self._stopping:
                         break
                     if visit.dh_id in keep:
+                        # Before the upload, never during it: one stopped halfway
+                        # has paid for embeds and recorded nothing. The watermark
+                        # is NOT advanced past it, so the next session picks it up.
+                        if self._session_left() <= 0:
+                            self._stop_at_limit()
+                            break
                         await self._handle(visit)
                     # After the upload is accounted for, never before. A crash
                     # between the two re-processes one upload, which is a
@@ -712,10 +736,14 @@ class AutoWatcher:
                     if visit.dh_id is not None:
                         self.state.watermark = visit.dh_id
 
+                if self._stopping:
+                    break
                 if not rows:
                     self.state.doing = "idle"
                     self._idle()
                 await asyncio.sleep(interval)
+            if self._capped:
+                await self._stop_drainer()
         except asyncio.CancelledError:
             logger.info("Auto watcher cancelled")
             raise
@@ -728,6 +756,30 @@ class AutoWatcher:
             self.state.doing = ""
             self._idle()
             self.state.current_dh_id = None
+
+    def _session_left(self) -> float:
+        """What is left of this session's limit, in dollars. Never negative."""
+        if self.max_session_usd is None:
+            return float("inf")
+        return max(0.0, float(self.max_session_usd) - float(self.state.spent_usd))
+
+    def _stop_at_limit(self) -> None:
+        """End the session on its spending limit, and say so on the status.
+
+        On `error`, which is documented as "why it stopped, when it stopped
+        itself" -- so the screen that shows a person-pressed Stop as a plain stop
+        shows this one as the reason, rather than as a watcher that went quiet.
+        """
+        self._capped = True
+        self._stopping = True
+        self.state.error = (
+            f"Stopped at the ${self.max_session_usd:,.2f} session limit "
+            f"(${self.state.spent_usd:,.4f} spent). Start again to carry on from the next upload."
+        )
+        logger.info(
+            "Auto watcher stopped at its $%.2f session limit, $%.4f spent",
+            self.max_session_usd, self.state.spent_usd,
+        )
 
     # Whether the upload in flight was filed to run whatever account it is on.
     # Held on the instance rather than threaded through six call sites: one
@@ -1005,6 +1057,13 @@ class AutoWatcher:
         loop = asyncio.get_running_loop()
         settings = self.settings
         ceiling = float(settings.auto_watcher_max_cost_per_upload)
+        # Narrowed to what is left of the session, so the session limit holds
+        # with the same pre-call arithmetic the per-upload one does. `_loop`
+        # only starts an upload with something left, so this is never 0 -- which
+        # `Budget` would read as no ceiling at all.
+        left = self._session_left()
+        if left != float("inf"):
+            ceiling = left if ceiling <= 0 else min(ceiling, left)
         budget = Budget(
             ceiling, settings, with_scene=bool(settings.scene_analysis_enabled)
         )

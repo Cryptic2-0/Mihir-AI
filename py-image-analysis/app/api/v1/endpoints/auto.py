@@ -188,6 +188,10 @@ def current_status(message: str = "") -> WatcherStatus:
         max_neighbours=int(settings.auto_watcher_max_neighbours),
         max_embeds=int(settings.auto_watcher_max_embeds),
         max_cost_per_upload=float(settings.auto_watcher_max_cost_per_upload),
+        max_session_usd=float(
+            watcher.max_session_usd if watcher.running and watcher.max_session_usd is not None
+            else settings.auto_watcher_max_session_usd
+        ),
         account_type_id=watcher._account_kind(),
         account_type_title=_kind_title(settings),
         judging=bool(settings.auto_watcher_judge) and judge_enabled(settings),
@@ -373,6 +377,15 @@ async def start_watching(
                     "that catches a reuse no geofence can see. Defaults to "
                     "CANDIDATE_NEAREST_MATCH (5).",
     ),
+    max_session_usd: Optional[float] = Form(
+        default=None,
+        gt=0,
+        description="The most this session may spend, in dollars, start to stop. Defaults to "
+                    "AUTO_WATCHER_MAX_SESSION_USD (5). Capped at "
+                    "AUTO_WATCHER_MAX_SESSION_USD_LIMIT (999). Each upload runs under whatever "
+                    "is left of it, so the session cannot pass it; once nothing is left the "
+                    "watcher stops itself, ingest drainer included, before the next upload.",
+    ),
     from_start: bool = Form(
         default=False,
         description="Walk the whole table from the beginning instead of watching from now on. "
@@ -418,6 +431,12 @@ async def start_watching(
         return current_status("Already watching; nothing changed.")
 
     settings = get_settings()
+    limit = float(settings.auto_watcher_max_session_usd_limit)
+    if max_session_usd is not None and max_session_usd > limit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_session_usd is at most ${limit:,.0f}; got ${max_session_usd:,.2f}.",
+        )
     # Both sources need it. `decoy` only replaces the *poll*: the circle, the
     # candidates and the visit row behind each of them still come from
     # `dealerhistory`, so a watcher started on the decoy with no DB_HOST would
@@ -442,6 +461,7 @@ async def start_watching(
             radius_m=radius_m,
             backlog=backlog,
             source=wanted,
+            max_session_usd=max_session_usd,
             # Omitted fields are absent rather than zero, so a start that sends
             # none of them runs on the deployment's own numbers.
             candidates={
@@ -463,7 +483,8 @@ async def start_watching(
     table = "the decoy table" if wanted == "decoy" else "the visit table"
     return current_status(
         f"Watching {table} from {where}. Each new upload is compared against everything the "
-        f"corpus holds within {get_watcher()._radius:.0f} m of it."
+        f"corpus holds within {get_watcher()._radius:.0f} m of it, and it stops itself at "
+        f"${get_watcher().max_session_usd:,.2f} spent."
     )
 
 

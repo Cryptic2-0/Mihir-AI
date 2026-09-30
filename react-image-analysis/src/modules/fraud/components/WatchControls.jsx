@@ -40,12 +40,14 @@ import {
   fieldClass,
 } from "./ui.jsx";
 import { getWatcherStatus, startWatcher, stopWatcher } from "../api.js";
-import { count, metres } from "../lib/format.js";
+import { count, metres, usd } from "../lib/format.js";
 import {
+  SESSION_USD_MAX,
   announceWatcher,
   keepWatcherRules,
   keptWatcherRules,
   onWatcherAnnounced,
+  sessionLimit,
 } from "../lib/watcher.js";
 
 /** How often to ask what it is doing. Cheap: process state, no database. */
@@ -66,7 +68,18 @@ const RULES = [
   ["candidate_nearest_date", "Nearest in time", "Filed closest to the same day."],
   ["candidate_nearest_place", "Nearest in place", "The closest photographs in the circle."],
   ["candidate_nearest_match", "Looks alike", "Nearest by vector, wherever it was filed."],
+  [
+    "max_session_usd",
+    "Session spend limit ($)",
+    `The watcher stops itself once this session has spent it. Up to $${SESSION_USD_MAX}.`,
+  ],
 ];
+
+/** The four buckets alone — what one verdict is set against. */
+const BUCKETS = RULES.filter(([key]) => key.startsWith("candidate_"));
+
+/** The one rule in dollars: cents allowed, bounded above by the server's maximum. */
+const SPEND = "max_session_usd";
 
 /** What the server says it would run under, for a dialog opened before any edit. */
 function fromStatus(status) {
@@ -76,6 +89,7 @@ function fromStatus(status) {
     candidate_nearest_date: Number(status?.candidate_nearest_date ?? 10),
     candidate_nearest_place: Number(status?.candidate_nearest_place ?? 10),
     candidate_nearest_match: Number(status?.candidate_nearest_match ?? 5),
+    max_session_usd: sessionLimit(null, status),
   };
 }
 
@@ -171,6 +185,12 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
   function save() {
     const clean = Object.fromEntries(
       RULES.map(([key]) => {
+        if (key === SPEND) {
+          // Cents, and never 0: the server reads no limit as the default, but a
+          // 0 typed here means "stop at once", which is not a session at all.
+          const dollars = Math.round((Number(draft?.[key]) || 0) * 100) / 100;
+          return [key, Math.min(SESSION_USD_MAX, Math.max(0.01, dollars || 0.01))];
+        }
         const floor = key === "radius_m" ? 1 : 0;
         const value = Math.max(floor, Math.round(Number(draft?.[key]) || 0));
         return [key, value];
@@ -183,7 +203,9 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
 
   // What one verdict is set against, under the rules a press would start with.
   const willRun = rules || fromStatus(status);
-  const compared = RULES.slice(1).reduce((sum, [key]) => sum + (Number(willRun[key]) || 0), 0);
+  const compared = BUCKETS.reduce((sum, [key]) => sum + (Number(willRun[key]) || 0), 0);
+  // Running, the limit it was started with; stopped, what the next press would use.
+  const limit = running ? sessionLimit(null, status) : sessionLimit(rules, status);
 
   return (
     <div className="flex flex-col items-start gap-2">
@@ -204,12 +226,17 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
         </GhostButton>
         <span className="text-[11px] text-muted-foreground">
           {running
-            ? `${status?.doing || "watching"} · ${count(status?.flagged)} flagged`
-            : `${metres(willRun.radius_m)} circle, up to ${count(compared)} photographs a verdict`}
+            ? `${status?.doing || "watching"} · ${count(status?.flagged)} flagged · ` +
+              `${usd(status?.spent_usd, 2)} of ${usd(limit, 2)} spent`
+            : `${metres(willRun.radius_m)} circle, up to ${count(compared)} photographs a verdict, ` +
+              `stops at ${usd(limit, 2)}`}
         </span>
       </div>
 
       {error && <Notice tone="bad">{error}</Notice>}
+      {/* Why it stopped, when it stopped itself — the session limit, or a loop
+          that died. A person's own Stop leaves this empty. */}
+      {!running && status?.error && <Notice tone="warn">{status.error}</Notice>}
       {status && !status.saving && (
         <Notice tone="warn">
           No record database is configured, so nothing it finds is kept.
@@ -233,9 +260,9 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
               <input
                 className={fieldClass}
                 type="number"
-                min={key === "radius_m" ? 1 : 0}
-                max={key === "radius_m" ? 25000 : 50}
-                step={1}
+                min={key === SPEND ? 0.01 : key === "radius_m" ? 1 : 0}
+                max={key === SPEND ? SESSION_USD_MAX : key === "radius_m" ? 25000 : 50}
+                step={key === SPEND ? 0.5 : 1}
                 value={draft?.[key] ?? ""}
                 onChange={(event) =>
                   setDraft((held) => ({ ...held, [key]: event.target.value }))
@@ -249,7 +276,7 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
           <Stat
             label="Photographs a verdict"
             value={count(
-              RULES.slice(1).reduce((sum, [key]) => sum + (Number(draft?.[key]) || 0), 0),
+              BUCKETS.reduce((sum, [key]) => sum + (Number(draft?.[key]) || 0), 0),
             )}
             note="the four buckets together, and what the model reads in one prompt"
           />
