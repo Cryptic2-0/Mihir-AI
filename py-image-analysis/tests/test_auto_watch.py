@@ -640,6 +640,76 @@ async def test_a_failed_poll_leaves_the_watermark_alone(watcher, monkeypatch):
     assert [row["dh_id"] for row in seen["recorded"]] == [101]
 
 
+async def test_a_failed_freshness_read_is_remembered_like_a_successful_one(watcher, monkeypatch):
+    """The visit database is unreachable and the watcher is stopped.
+
+    `refresh_source` is what every poll of the status runs, and the rail light
+    polls from every open tab. A failure used to be the one outcome the cache
+    forgot, so each poll retried the connect and held an executor thread for
+    the whole DB_CONNECT_TIMEOUT -- a stopped watcher turning a dead MySQL into
+    a dead service. One attempt per `max_age_s`, whatever the attempt returned.
+    """
+    import app.core.auto_watch as module
+    from app.core.visit_db import VisitDatabaseError
+
+    watch, _ = watcher
+
+    class DeadVisitDb(FakeVisitDb):
+        def __init__(self):
+            super().__init__([])
+            self.asked = 0
+
+        def newest_upload(self):
+            self.asked += 1
+            raise VisitDatabaseError("connect timed out")
+
+    db = DeadVisitDb()
+    monkeypatch.setattr(module, "get_visit_db", lambda: db)
+
+    for _ in range(3):
+        await watch.refresh_source(max_age_s=30.0)
+
+    assert db.asked == 1
+    assert watch.state.source_newest_at is None  # swallowed, as before
+
+    # The outage is remembered, not permanent: past the age it is asked again.
+    await watch.refresh_source(max_age_s=0.0)
+    assert db.asked == 2
+
+
+async def test_a_batch_is_followed_at_once_and_only_an_empty_poll_waits(watcher, monkeypatch):
+    """Twelve uploads, read ten at a time, with a five-second interval.
+
+    The interval is for a table with nothing new. It used to be slept after
+    every poll, so a burst was paced by the clock rather than by the pipeline:
+    ten uploads, five seconds, ten more. Here the second page follows the first
+    without a wait, and the clock starts only on the poll that found nothing.
+    """
+    import app.core.auto_watch as module
+
+    watch, _ = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_batch": 10, "auto_watcher_poll_interval_s": 5.0}
+    )
+    db = FakeVisitDb([upload(101 + i) for i in range(12)])
+    monkeypatch.setattr(module, "get_visit_db", lambda: db)
+    watch.state.watermark = 100
+    watch.state.running = True
+
+    task = asyncio.create_task(watch._loop())
+    # A fraction of ONE interval: had either page been followed by the wait,
+    # the watermark could not have got past 110.
+    await asyncio.sleep(0.3)
+
+    assert db.polls == 3  # ten, two, and the empty one that started the clock
+    assert watch.state.watermark == 112
+    assert watch.state.doing == "idle"
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 async def test_an_upload_that_raises_is_recorded_as_failed(watcher, monkeypatch):
     """Never lost. A row saying `failed` is the only thing that distinguishes an
     upload the watcher choked on from one it never saw."""

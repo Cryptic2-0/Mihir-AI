@@ -48,6 +48,14 @@ if not (
 ):
     os.environ["RECORD_DB_HOST"] = NO_RECORD_DB
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
+# No config-manager, ever, under pytest. `get_settings()` fetches from it first,
+# and app/core/config_manager.py reads an UNSET APP_ENV as stage -- so on a
+# machine that can reach the private network, a bare `pytest` would pull stage's
+# credentials into os.environ before a single test ran, and `_test_settings`
+# below would then take stage's RECORD_DB_HOST for the record tests' server.
+# This is the client's own escape hatch and it is NOT `setdefault`: the suite
+# reads its settings from this file and `.env`, and nowhere else.
+os.environ["CONFIG_FROM_ENV"] = "true"
 # Every image in this suite comes out of `make_image` below: a 64x64 rectangle
 # of one flat colour. That is precisely what the local quality gate exists to
 # refuse -- no edge detail at all, and under its size floor -- so left on it

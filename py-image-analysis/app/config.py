@@ -1223,14 +1223,18 @@ class Settings(BaseSettings):
     # bounds which photographs the watcher runs a *full, separately saved*
     # judgement against.
     auto_watcher_radius_m: float = 300.0
-    # Seconds between polls. `new_since` is an indexed scan, so this can be short
-    # without loading the CRM's database -- see `scripts/watch_new_uploads.py`,
-    # which polls the same way from outside the process at the same default.
+    # Seconds to wait after a poll that found NOTHING. A poll that found something
+    # is followed by the next one at once -- a burst is drained at the speed of
+    # the pipeline, not of this clock -- so this only decides how soon a quiet
+    # table is noticed to have woken up. `new_since` is an indexed scan, so it
+    # can be short without loading the CRM's database -- see
+    # `scripts/watch_new_uploads.py`, which polls the same way from outside the
+    # process at the same default.
     auto_watcher_poll_interval_s: float = 5.0
     # The most new rows one poll will read. A ceiling on one tick's work, not on
-    # detection -- a burst larger than this is simply finished over the next few
-    # polls rather than in one.
-    auto_watcher_batch: int = 50
+    # detection: a burst larger than this is read ten at a time, each batch
+    # followed straight away by the next, until a poll comes back empty.
+    auto_watcher_batch: int = 10
     # Every photograph the watcher touches is embedded and judged one at a time,
     # never in lanes -- this service runs one image at a time everywhere, and the
     # watcher is not the exception.

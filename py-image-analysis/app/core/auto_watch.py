@@ -423,8 +423,17 @@ class AutoWatcher:
         if self.running:
             return
         now = time.monotonic()
-        if self.state.source_newest_at and now - self._source_checked_at < max_age_s:
+        if now - self._source_checked_at < max_age_s:
             return
+        # Stamped BEFORE the read, and whether or not it succeeds. It used to be
+        # stamped only on success, which made a failure the one outcome this cache
+        # never remembered: with the visit database unreachable, every poll of the
+        # status -- the rail light alone asks from every open tab -- retried the
+        # connect and held an executor thread for the whole DB_CONNECT_TIMEOUT.
+        # That is how a stopped watcher turned a dead MySQL into a dead service.
+        # Stamping first also means two polls that overlap one slow connect do
+        # not start a second.
+        self._source_checked_at = now
         try:
             db = self._visits()
             newest_id, newest_at = await asyncio.get_running_loop().run_in_executor(
@@ -432,7 +441,6 @@ class AutoWatcher:
             )
             self.state.source_dh_id = newest_id
             self.state.source_newest_at = newest_at
-            self._source_checked_at = now
         except Exception as exc:
             logger.debug("Could not read where the visit table has got to: %s", exc)
 
@@ -738,9 +746,15 @@ class AutoWatcher:
 
                 if self._stopping:
                     break
-                if not rows:
-                    self.state.doing = "idle"
-                    self._idle()
+                if rows:
+                    # A batch came back, so there may be another behind it: go
+                    # straight round. The wait below is for a table with nothing
+                    # new, not a pause between the pages of a burst -- paced by
+                    # this clock, fifty uploads would take four minutes to even
+                    # be read, before any of them was embedded.
+                    continue
+                self.state.doing = "idle"
+                self._idle()
                 await asyncio.sleep(interval)
             if self._capped:
                 await self._stop_drainer()
