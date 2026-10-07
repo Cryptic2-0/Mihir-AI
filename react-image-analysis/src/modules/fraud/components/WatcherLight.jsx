@@ -25,10 +25,20 @@ import {
   sessionLimit,
 } from "../lib/watcher.js";
 
-// Status is process state — no database, no model call — so it is polled even
-// while stopped: the light has to notice a session started from another tab.
+// Polled only while a session is running, and only while this tab is in front.
+//
+// It used to poll every 15s while STOPPED too, on the grounds that status is
+// process state and therefore free. It is not: stopped, `GET /auto/status` calls
+// `refresh_source()`, which reads the CRM's MySQL for when a photograph was last
+// filed. This light sits in the rail of every screen, so that was one visit-database
+// read per open tab, forever, whether or not anybody was watching anything — and
+// when that database is slow to answer, each one occupies a worker for its whole
+// connect timeout.
+//
+// A session started in another tab is still noticed: `onWatcherAnnounced` carries
+// a press in this tab, and the visibility effect below re-reads when the tab comes
+// back to the front, which is when the light is actually looked at.
 const RUNNING_EVERY_MS = 3000;
-const STOPPED_EVERY_MS = 15000;
 
 const BUCKETS = [
   "candidate_same_dealer",
@@ -87,12 +97,22 @@ export default function WatcherLight({ variant = "rail", baseUrl = DEFAULT_BASE 
   const loadRef = useRef(load);
   loadRef.current = load;
   useEffect(() => {
-    const timer = window.setInterval(
-      () => loadRef.current(),
-      running ? RUNNING_EVERY_MS : STOPPED_EVERY_MS,
-    );
+    if (!running) return undefined;
+    const timer = window.setInterval(() => {
+      // A tab in the background is a tab nobody is reading the light on.
+      if (document.visibilityState !== "hidden") loadRef.current();
+    }, RUNNING_EVERY_MS);
     return () => window.clearInterval(timer);
   }, [running]);
+
+  // Catches a session started or stopped elsewhere, at the one moment it matters.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") loadRef.current();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
 
   // The Stage rules buttons are the other switch; a press there lands here at once.
   useEffect(

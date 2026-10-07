@@ -139,7 +139,11 @@ export default function WatchControls({ baseUrl, live, onChanged }) {
   statusRef.current = loadStatus;
   useEffect(() => {
     if (!running || !live) return undefined;
-    const timer = window.setInterval(() => statusRef.current(), STATUS_EVERY_MS);
+    const timer = window.setInterval(() => {
+      // Nor while this tab is in the background, where the figures it refreshes
+      // are not on anybody's screen.
+      if (document.visibilityState !== "hidden") statusRef.current();
+    }, STATUS_EVERY_MS);
     return () => window.clearInterval(timer);
   }, [running, live]);
 
