@@ -153,6 +153,40 @@ def test_get_single_floor_reading(client, monkeypatch):
     assert resp_404.status_code == 404
 
 
+def test_the_crm_lookups_for_a_page_of_readings_run_off_the_event_loop(client, monkeypatch):
+    """Both decorations open a connection to the CRM's MySQL. Made on the event
+    loop, an unreachable CRM stopped every other request -- /v1/health included --
+    for as long as the connect took. A worker thread has no running loop."""
+    import asyncio
+
+    seen = []
+
+    def lookup(rows):
+        try:
+            asyncio.get_running_loop()
+            seen.append("event loop")
+        except RuntimeError:
+            seen.append("worker thread")
+        return rows
+
+    mock_store = MagicMock()
+    mock_store.count.return_value = 1
+    mock_store.list.return_value = [{"image_id": "img-001", "floor_stages": []}]
+    mock_store.get.return_value = {"image_id": "img-001", "floor_stages": []}
+
+    module = "app.api.v1.endpoints.stage_detection"
+    monkeypatch.setattr(f"{module}.stage_db_enabled", lambda: True)
+    monkeypatch.setattr(f"{module}.get_floor_reading_store", lambda: mock_store)
+    monkeypatch.setattr(f"{module}.reconcile_stage_readings", lambda: {})
+    monkeypatch.setattr(f"{module}._with_declared_stage", lookup)
+    monkeypatch.setattr(f"{module}._with_tmt", lookup)
+
+    assert client.get("/api/v1/progress/floor-readings").status_code == 200
+    assert client.get("/api/v1/progress/floor-readings/img-001").status_code == 200
+
+    assert seen == ["worker thread"] * 4
+
+
 def test_get_dealer_floors_live_and_cached(client, monkeypatch):
     # Cached case
     mock_store = MagicMock()

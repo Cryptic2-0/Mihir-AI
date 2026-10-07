@@ -43,6 +43,8 @@ app/core/ingest_queue.py for what the drainer takes off the queue.
 """
 import inspect
 import logging
+import threading
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Form, HTTPException, Query, status
@@ -216,9 +218,31 @@ def _with_queue(sentence: str) -> str:
 # join on somebody else's production MySQL thirty times a minute for a label.
 _KIND_TITLES: Optional[Dict[int, str]] = None
 
+# When the read below was last STARTED, and how long before it may start again.
+# A failure is remembered exactly as a success is -- see `_kind_title`.
+_KIND_TITLES_ASKED_AT: Optional[float] = None
+KIND_TITLES_RETRY_S = 60.0
+
+
+def _read_kind_titles() -> None:
+    """Fill `_KIND_TITLES` off the visit database. Runs on a thread of its own.
+
+    Never raises: the thread has nobody to raise to. A warning rather than the
+    debug line this used to be, because it now happens once a minute at most and
+    it is the only trace a deployment leaves of a visit database it cannot reach.
+    """
+    global _KIND_TITLES
+    try:
+        _KIND_TITLES = {
+            kind.account_type_id: kind.account_title
+            for kind in get_visit_db().dealer_types()
+        }
+    except Exception as exc:  # noqa: BLE001 -- a label must not fail a status
+        logger.warning("Could not read the account kinds: %s", exc)
+
 
 def _kind_title(settings) -> Optional[str]:
-    """The configured account kind in words, or None if it cannot be read.
+    """The configured account kind in words, or None if it is not known yet.
 
     None rather than the id repeated as a string: a screen that cannot say
     "IHB OWNER" should say nothing rather than invent a name, and it already has
@@ -226,20 +250,36 @@ def _kind_title(settings) -> Optional[str]:
 
     Read off `dealer_types()`, which is itself narrowed to the configured kind --
     so the one row it returns is the one being asked about.
+
+    **Never read here.** `current_status` is built inside `async def` routes, so
+    whatever this function waits for the event loop waits for too -- and this
+    used to open a connection to the visit database. With that database
+    unreachable the connect held the loop for the whole DB_CONNECT_TIMEOUT,
+    twenty seconds in which nothing was answered, `/v1/health` included; a
+    failure was not remembered, so the next poll did it again; and the rail
+    light polls every three seconds from every open tab. Measured on a container
+    that could not reach the CRM: one `GET /auto/status` silenced `/v1/health`
+    for twenty seconds, and one open console tab failed three health checks in a
+    row -- which on ECS is a task being replaced, every six minutes, for a label.
+
+    So the read goes to a thread and this answers from what is already known.
+    The first status after a boot carries no title and the next one, two or
+    three seconds later, does. Stamped BEFORE the thread starts and whether or
+    not it succeeds, for the reason `AutoWatcher.refresh_source` is: one
+    attempt per KIND_TITLES_RETRY_S, whatever the attempt returned.
     """
-    global _KIND_TITLES
+    global _KIND_TITLES_ASKED_AT
     wanted = get_watcher()._account_kind()
     if wanted <= 0:
         return None
     if _KIND_TITLES is None:
-        try:
-            _KIND_TITLES = {
-                kind.account_type_id: kind.account_title
-                for kind in get_visit_db().dealer_types()
-            }
-        except Exception as exc:
-            logger.debug("Could not read the account kinds: %s", exc)
-            return None
+        now = time.monotonic()
+        if _KIND_TITLES_ASKED_AT is None or now - _KIND_TITLES_ASKED_AT >= KIND_TITLES_RETRY_S:
+            _KIND_TITLES_ASKED_AT = now
+            threading.Thread(
+                target=_read_kind_titles, name="account-kinds", daemon=True
+            ).start()
+        return None
     return _KIND_TITLES.get(wanted)
 
 

@@ -58,12 +58,13 @@ async def run_stage_detection(
             since=since,
             store=store,
         )
+        readings = await run_in_threadpool(_with_crm, list(report.readings))
         return FloorReadingRunResponse(
             candidates=report.candidates,
             read=report.read,
             written=report.written,
             dropped=dict(report.dropped),
-            readings=[FloorReadingModel(**row) for row in _with_tmt(_with_declared_stage(list(report.readings)))],
+            readings=[FloorReadingModel(**row) for row in readings],
             message=report.message,
         )
     except Exception as exc:
@@ -132,6 +133,23 @@ def _with_declared_stage(rows: list) -> list:
         if estimate:
             row["floor_estimate_raw_label"] = estimate["stage"]
     return rows
+
+
+def _with_crm(rows: list) -> list:
+    """Both CRM decorations for a page of readings. Call it through the threadpool.
+
+    One function so a route has one thing to hand over. Each half opens a
+    connection to the CRM's MySQL, and called straight from an `async def` route
+    that connection is made on the event loop -- so while it waits, nothing else
+    is answered, `/v1/health` included. Measured on a container that could not
+    reach the CRM: one `GET /progress/floor-readings` silenced `/v1/health` for
+    forty seconds, two DB_CONNECT_TIMEOUTs back to back.
+
+    Neither half raises, so this does not either. An unreachable CRM still costs
+    the request those forty seconds; it no longer costs every other request them.
+    """
+    return _with_tmt(_with_declared_stage(rows))
+
 
 def _with_tmt(rows: list) -> list:
     """Attach the outstanding TMT requirement to each reading.
@@ -274,9 +292,10 @@ async def list_floor_readings(
         # it. Missing when the reconcile itself failed -- None says "not known",
         # which is not the same as zero.
         unread = settled.get("missing")
+        items = await run_in_threadpool(_with_crm, items)
         return FloorReadingListResponse(
             total=total,
-            items=[FloorReadingModel(**row) for row in _with_tmt(_with_declared_stage(items))],
+            items=[FloorReadingModel(**row) for row in items],
             limit=limit,
             offset=offset,
             passed_gate=settled.get("passed"),
@@ -318,7 +337,8 @@ async def get_floor_reading(image_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No floor reading found for image {image_id}",
             )
-        return FloorReadingModel(**_with_tmt(_with_declared_stage([reading]))[0])
+        decorated = await run_in_threadpool(_with_crm, [reading])
+        return FloorReadingModel(**decorated[0])
     except HTTPException:
         raise
     except StageDatabaseError as exc:

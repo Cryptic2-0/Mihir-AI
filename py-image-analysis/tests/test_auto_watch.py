@@ -746,6 +746,93 @@ def test_the_status_is_free_and_says_the_price(client):
     assert body["judging"] is False
 
 
+def _account_kinds_thread():
+    import threading
+
+    return [one for one in threading.enumerate() if one.name == "account-kinds"]
+
+
+def test_the_account_kind_label_never_waits_for_the_visit_database(monkeypatch):
+    """The visit database is unreachable and a screen is polling the status.
+
+    `_kind_title` is built into every `current_status`, inside `async def`
+    routes, and it used to open the connection itself: with a dead MySQL each
+    poll held the event loop for the whole DB_CONNECT_TIMEOUT, and `/v1/health`
+    went unanswered with it -- three of those in a row and the load balancer
+    replaces the task. The read is on a thread of its own now. Three polls land
+    while the connect is still hanging: all three are answered, without the
+    label, and only the first of them started a connect.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    import app.api.v1.endpoints.auto as module
+    from app.core.visit_db import VisitDatabaseError
+
+    entered = threading.Event()
+    release = threading.Event()
+    asked = []
+
+    class DeadVisitDb:
+        def dealer_types(self):
+            asked.append(threading.current_thread().name)
+            entered.set()
+            release.wait(5)
+            raise VisitDatabaseError("connect timed out")
+
+    monkeypatch.setattr(module, "get_visit_db", lambda: DeadVisitDb())
+    monkeypatch.setattr(module, "get_watcher", lambda: SimpleNamespace(_account_kind=lambda: 10))
+    monkeypatch.setattr(module, "_KIND_TITLES", None)
+    monkeypatch.setattr(module, "_KIND_TITLES_ASKED_AT", None)
+
+    try:
+        titles = [module._kind_title(None) for _ in range(3)]
+        assert entered.wait(5)
+        # Answered while the connect was still hanging, and not from this thread.
+        assert titles == [None, None, None]
+        assert asked == ["account-kinds"]
+    finally:
+        release.set()
+    for one in _account_kinds_thread():
+        one.join(5)
+
+    # The outage is remembered, not permanent: past the wait it is asked again.
+    monkeypatch.setattr(module, "KIND_TITLES_RETRY_S", 0.0)
+    assert module._kind_title(None) is None
+    for one in _account_kinds_thread():
+        one.join(5)
+    assert len(asked) == 2
+
+
+def test_the_account_kind_label_is_on_the_poll_after_the_read(monkeypatch):
+    """A reachable visit database: the first status goes out without the label
+    rather than wait for it, and the next one -- two or three seconds later on a
+    screen -- carries it. Read once; nothing is asked again after that."""
+    from types import SimpleNamespace
+
+    import app.api.v1.endpoints.auto as module
+
+    asked = []
+
+    class VisitDb:
+        def dealer_types(self):
+            asked.append(1)
+            return [SimpleNamespace(account_type_id=10, account_title="IHB OWNER")]
+
+    monkeypatch.setattr(module, "get_visit_db", lambda: VisitDb())
+    monkeypatch.setattr(module, "get_watcher", lambda: SimpleNamespace(_account_kind=lambda: 10))
+    monkeypatch.setattr(module, "_KIND_TITLES", None)
+    monkeypatch.setattr(module, "_KIND_TITLES_ASKED_AT", None)
+
+    assert module._kind_title(None) is None
+    for one in _account_kinds_thread():
+        one.join(5)
+
+    assert module._kind_title(None) == "IHB OWNER"
+    assert module._kind_title(None) == "IHB OWNER"
+    assert len(asked) == 1
+
+
 def test_stopping_a_watcher_that_never_started_is_not_an_error(client):
     body = client.post("/api/v1/auto/stop").json()
     assert body["running"] is False
