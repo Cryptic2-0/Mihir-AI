@@ -21,6 +21,7 @@
  * most recently and call it the top of the list.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -836,6 +837,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const [term, setTerm] = useState("");
   const [options, setOptions] = useState([]);
   const [searching, setSearching] = useState(false);
+  // `ours` searches who this service has seen -- instant, from its own copy of
+  // the CRM. `crm` is the whole CRM, asked for by the button under the results,
+  // and slow as it always was. Typing again goes back to `ours`.
+  const [scope, setScope] = useState("ours");
+  useEffect(() => setScope("ours"), [term, kind]);
   const [chosen, setChosen] = useState(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -894,7 +900,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     timer.current = setTimeout(() => {
       setSearching(true);
       const ask = kind === "user" ? findFieldUsers : findDealersForHistory;
-      ask(baseUrl, text, 25, controller.signal)
+      ask(baseUrl, text, 25, controller.signal, scope)
         .then((body) => {
           setOptions(body.users || []);
           setError("");
@@ -910,7 +916,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
       clearTimeout(timer.current);
       controller.abort();
     };
-  }, [baseUrl, live, term, kind]);
+  }, [baseUrl, live, term, kind, scope]);
 
   /** The id the API takes: a dealer's number is in `code`, an employee's is `emp_id`. */
   const idOf = useCallback(
@@ -976,16 +982,8 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     [baseUrl, live, kind, chosen, idOf, offset, narrow],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced, because the search box fires this on every keystroke and each
-    // one is a query against somebody else's production database.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   // The rail and the month strip. **Not on `narrow`**: they describe the whole
   // history, so a click that narrows the list must not also redraw the thing
@@ -1271,7 +1269,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
                       {one.label}
                     </span>
                     <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-                      {one.visits ? `${count(one.visits)} visits` : "no visits in window"}
+                      {scope === "crm"
+                  ? one.visits ? `${count(one.visits)} visits` : "no visits in window"
+                  : null}
                     </span>
                   </button>
                 ))}
@@ -1280,7 +1280,17 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
 
             {term.trim().length >= 2 && !searching && options.length === 0 && (
               <span className="text-[11px] text-muted-foreground">
-                Nothing matches “{term.trim()}”.
+                {scope === "crm"
+                  ? `Nothing in the CRM matches “${term.trim()}”.`
+                  : `Nobody this service has seen matches “${term.trim()}”.`}
+              </span>
+            )}
+
+            {term.trim().length >= 2 && !searching && scope === "ours" && (
+              <span>
+                <GhostButton size="sm" onClick={() => setScope("crm")}>
+                  Search the whole CRM
+                </GhostButton>
               </span>
             )}
           </div>
@@ -1338,7 +1348,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
             >
               <span className="text-xs font-semibold text-foreground truncate">{one.label}</span>
               <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-                {one.visits ? `${count(one.visits)} visits` : "no visits in window"}
+                {scope === "crm"
+                  ? one.visits ? `${count(one.visits)} visits` : "no visits in window"
+                  : null}
               </span>
             </button>
           ))}

@@ -28,6 +28,7 @@
  * `QueueBadge`, which draw nothing at all where the row says nothing.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -543,15 +544,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
     [baseUrl, live, offset, verdict, reason, dealerId, stateKey],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced: the dealer box fires this on every keystroke.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   const byVerdict = Object.fromEntries(verdictMix.map((one) => [one.verdict, one.checks]));
   const refused = byVerdict.reupload || 0;

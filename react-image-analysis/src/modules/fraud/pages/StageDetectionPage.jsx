@@ -9,6 +9,7 @@
  * breakdown of work progress.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, SubjectLabel } from "../components/Subject.jsx";
@@ -389,15 +390,8 @@ export default function StageDetectionPage({
     [baseUrl, live, offset, dealerId, stageKey],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced: the dealer box fires this on every keystroke.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   async function runDetection() {
     if (running) return;

@@ -93,7 +93,6 @@ export default function FraudModule() {
 
   const [connection, setConnection] = useState("checking");
   const [databases, setDatabases] = useState(null);
-  const [probed, setProbed] = useState(false);
   const [reprobe, setReprobe] = useState(0);
   const [revision, setRevision] = useState(0);
   const previousLocation = useRef(location);
@@ -101,34 +100,26 @@ export default function FraudModule() {
 
   const changed = useCallback(() => setRevision((value) => value + 1), []);
 
+  // Both checks at once, and nothing waits on them: the screen below renders
+  // straight away and fetches its own data. They only decide whether to swap it
+  // for the "nothing is answering" or "database unreachable" card. This used to
+  // wait 250 ms, then ask /stats, then /health, and show the screen only after
+  // both -- three steps in a row before a page could even start loading.
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      setConnection("checking");
-      setProbed(false);
-      getStats(DEFAULT_BASE, controller.signal)
-        .then(() => {
-          setConnection("live");
-          return getHealth(DEFAULT_BASE, { deep: true }, controller.signal)
-            .then((health) => setDatabases(health?.databases || null))
-            .catch((error) => {
-              if (error?.name !== "AbortError" && !controller.signal.aborted) setDatabases(null);
-            })
-            .finally(() => {
-              if (!controller.signal.aborted) setProbed(true);
-            });
-        })
-        .catch((error) => {
-          if (error?.name === "AbortError" || controller.signal.aborted) return;
-          setConnection("offline");
-          setDatabases(null);
-          setProbed(true);
-        });
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
+    const aborted = (error) => error?.name === "AbortError" || controller.signal.aborted;
+    setConnection("checking");
+    getStats(DEFAULT_BASE, controller.signal)
+      .then(() => setConnection("live"))
+      .catch((error) => {
+        if (!aborted(error)) setConnection("offline");
+      });
+    getHealth(DEFAULT_BASE, { deep: true }, controller.signal)
+      .then((result) => setDatabases(result?.databases || null))
+      .catch((error) => {
+        if (!aborted(error)) setDatabases(null);
+      });
+    return () => controller.abort();
   }, [reprobe]);
 
   useEffect(() => {
@@ -174,7 +165,9 @@ export default function FraudModule() {
   const subject = useMemo(() => workflowSubject(location), [location]);
   const shared = {
     baseUrl: DEFAULT_BASE,
-    live: connection === "live",
+    // Optimistic on purpose: a page starts fetching while the check is still
+    // out, rather than after it. Only a check that FAILED holds the pages back.
+    live: connection !== "offline",
     onChanged: changed,
     revision,
     databases,
@@ -220,12 +213,6 @@ export default function FraudModule() {
             detail={"No reply from the fraud API at " + DEFAULT_BASE + ". Check that the FastAPI service is running."}
             action="Try again"
             onRetry={retry}
-          />
-        ) : !probed ? (
-          <PageState
-            kind="loading"
-            title={live ? "Loading…" : "Connecting…"}
-            detail={live ? "Checking the service databases." : "Checking the fraud API."}
           />
         ) : recordDown ? (
           <PageState

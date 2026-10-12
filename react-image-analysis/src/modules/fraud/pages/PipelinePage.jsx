@@ -47,6 +47,7 @@
  * time it is used to tidy a row up.
  */
 import { useCallback, useEffect, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -1107,15 +1108,8 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
     [baseUrl, live, offset, state, dealerId, stuck],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced, because the dealer box fires this on every keystroke.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   const { items, total, counts, saving } = data;
 

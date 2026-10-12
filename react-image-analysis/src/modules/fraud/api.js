@@ -419,6 +419,7 @@ export function clearApproval(base, comparisonId) {
  * from the real table either way.
  */
 export function startWatcher(base, fields) {
+  sharedStatus = null;
   return send(v1(base, "/auto/start"), { method: "POST", body: form(fields || {}) });
 }
 
@@ -430,6 +431,7 @@ export function startWatcher(base, fields) {
  * nothing. Everything already found stays saved.
  */
 export function stopWatcher(base) {
+  sharedStatus = null;
   return send(v1(base, "/auto/stop"), { method: "POST" });
 }
 
@@ -446,7 +448,34 @@ export function stopWatcher(base) {
  * is written for a person and gets reworded.
  */
 export function getWatcherStatus(base, signal) {
-  return send(v1(base, "/auto/status"), { method: "GET", signal });
+  // One request for everyone who asks within STATUS_SHARE_MS. The sidebar draws
+  // the light twice (rail and menu) and Stage rules and Decoy ask too, so one
+  // screen open used to send three or four identical requests at once.
+  const now = Date.now();
+  if (!sharedStatus || sharedStatus.base !== base || now - sharedStatus.at > STATUS_SHARE_MS) {
+    const promise = send(v1(base, "/auto/status"), { method: "GET" });
+    sharedStatus = { base, at: now, promise };
+    promise.catch(() => {
+      if (sharedStatus?.promise === promise) sharedStatus = null;
+    });
+  }
+  return abortable(sharedStatus.promise, signal);
+}
+
+const STATUS_SHARE_MS = 1000;
+let sharedStatus = null;
+
+/** A shared request seen through one caller's signal: that caller can stop
+ * waiting for it without cancelling it for everyone else. */
+export function abortable(promise, signal) {
+  if (!signal) return promise;
+  const aborted = () => new DOMException("Aborted", "AbortError");
+  if (signal.aborted) return Promise.reject(aborted());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(aborted());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 /**
@@ -1246,13 +1275,13 @@ export function getDealerFloors(base, dealerId, signal) {
 // Nothing here spends: every figure was bought when the image was ingested.
 
 /** Field employees a search box's text refers to, most active first. */
-export function findFieldUsers(base, q, limit = 25, signal) {
-  return send(v1(base, `/history/users${query({ q, limit })}`), { method: "GET", signal });
+export function findFieldUsers(base, q, limit = 25, signal, scope = "ours") {
+  return send(v1(base, `/history/users${query({ q, limit, scope })}`), { method: "GET", signal });
 }
 
 /** Dealers a search box's text refers to, in the same envelope as the users. */
-export function findDealersForHistory(base, q, limit = 25, signal) {
-  return send(v1(base, `/history/dealers${query({ q, limit })}`), { method: "GET", signal });
+export function findDealersForHistory(base, q, limit = 25, signal, scope = "ours") {
+  return send(v1(base, `/history/dealers${query({ q, limit, scope })}`), { method: "GET", signal });
 }
 
 /**
