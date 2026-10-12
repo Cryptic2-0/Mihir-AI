@@ -51,6 +51,8 @@ import {
   saveStageDraft,
 } from "../api.js";
 import { count, shortDate } from "../lib/format.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 import WatchControls from "../components/WatchControls.jsx";
 
 /**
@@ -1063,6 +1065,8 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
     [data],
   );
 
+  // Nothing for a fast first load; the ladder's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     // The switch is drawn even here. The watcher does not depend on the stage
     // rules loading, and a record database that is down is exactly when
@@ -1078,13 +1082,9 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
             action="Try again"
             onRetry={() => load()}
           />
-        ) : (
-          <PageState
-            kind="loading"
-            title="Loading the stage rules…"
-            detail="Reading what each rung of the ladder currently means."
-          />
-        )}
+        ) : slowFirstLoad ? (
+          <ScreenSkeleton tiles={0} rows={10} columns={3} label="Loading the stage rules" />
+        ) : null}
       </div>
     );
   }

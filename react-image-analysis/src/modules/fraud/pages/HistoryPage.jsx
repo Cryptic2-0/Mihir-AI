@@ -22,6 +22,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -573,7 +575,6 @@ function CounterpartRail({
                 data.counterpart_total === 1 ? "" : "s"}`
               : `${noun}s`}
           </Eyebrow>
-          {loading && <Spinner />}
         </div>
         {/* Three orders, because the default one hides the findings. */}
         <Segmented
@@ -984,6 +985,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
 
   // At once when the screen opens; debounced after that, for the typing.
   useListLoad(load, revision);
+  // A history being opened with nothing yet on screen: nothing for a fast load,
+  // the screen's shape in shimmer for a slow one.
+  const slowSubjectLoad = useDelayed(
+    loading && !(data?.kind === "dealer" ? data?.dealer : data?.user) && Boolean(chosen),
+  );
 
   // The rail and the month strip. **Not on `narrow`**: they describe the whole
   // history, so a click that narrows the list must not also redraw the thing
@@ -1297,17 +1303,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         </Section>
       )}
 
-      {/* The loading card only while there is nothing to replace. Once a subject
-          is on screen, a page turn dims the list below instead: putting this
-          card back over something somebody is reading is worse than a moment of
-          stale figures -- the same call Verdict and Turned away make. */}
-      {loading && !subject && chosen && (
-        <PageState
-          kind="loading"
-          title="Reading the history…"
-          detail="One indexed lookup in the CRM, and our own records for the same photographs."
-        />
-      )}
+      {/* The skeleton only while there is nothing to replace, and only for a
+          slow load. Once a subject is on screen, a page turn keeps the list as
+          it is until the next page arrives -- the same call Verdict and Turned
+          away make, and the CRM panel's. */}
+      {slowSubjectLoad && <ScreenSkeleton label="Reading the history" />}
 
       {subject && (
         <SubjectBar
@@ -1428,7 +1428,6 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
               title={<span className="text-sm font-semibold text-foreground/85">Every visit</span>}
               aside={(
                 <span className="flex items-center gap-2 flex-wrap">
-                  {loading && <Spinner />}
                   <span className="text-xs text-muted-foreground">{count(total)} row(s)</span>
                 </span>
               )}
@@ -1491,16 +1490,10 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
                 </GhostButton>
               </div>
 
-              {/* Dimmed, not blanked, while the next page is out — the rows on
-                  screen are the page you just left, and greying them says so
-                  without the list collapsing and jumping the pager out from
-                  under the cursor. */}
-              <div
-                className={`transition-opacity duration-150 motion-reduce:transition-none ${
-                  loading ? "opacity-45" : "opacity-100"
-                }`}
-                aria-busy={loading}
-              >
+              {/* Kept as they are while the next page is out, not dimmed -- as
+                  the CRM panel's tables do. A load answers in about 50 ms, and
+                  fading for that long was a flicker, not a signal. */}
+              <div aria-busy={loading}>
                 {view === "grid" ? (
                   <div className="max-h-[60vh] overflow-y-auto scroll-thin">
                     <VisitGrid

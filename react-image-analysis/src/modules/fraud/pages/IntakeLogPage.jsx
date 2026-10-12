@@ -29,6 +29,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -683,6 +685,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
 
   // Before the first answer: the card, not the screen. Placed after every hook,
   // so the order of hooks is the same on both branches.
+  // Nothing for a fast first load; the screen's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -692,13 +696,9 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading checks…"
-        detail="Reading what the front door has been sent."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading checks" />
+    ) : null;
   }
 
   return (
@@ -791,12 +791,6 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
             value={view}
             onChange={setView}
           />
-          {busy && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!enabled && (
@@ -817,16 +811,10 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           </div>
         )}
 
-        {/* Dimmed, not blanked, while the next page is out. The rows on screen
-            are the page you just left — greying them says so without throwing
-            away the only thing there is to look at, and without the table
-            collapsing to nothing and jumping the page under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            busy ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={busy}
-        >
+        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
+            panel's tables do. A load answers in about 50 ms; fading for that long
+            was a flicker, not a signal. */}
+        <div aria-busy={busy}>
         {view === "grid" ? (
           <div className="max-h-[60vh] overflow-y-auto scroll-thin">
             <PhotoGrid

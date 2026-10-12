@@ -16,6 +16,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -641,9 +643,12 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       ? "Nothing needs a look. Switch to Everything for the full list."
       : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
 
-  // Before the first answer: the card, not the screen. Every tile here starts at
-  // zero, and "0 flagged" is a finding — it must not be shown until it is one.
-  // After every hook, so the hook order is the same down both branches.
+  // Before the first answer: not the screen, because every tile here starts at
+  // zero and "0 flagged" is a finding — it must not be shown until it is one.
+  // Nothing at all for a fast first load, and the screen's shape in shimmer for
+  // a slow one, the CRM panel's way. Hooks above the return, so the hook order
+  // is the same down both branches.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -653,13 +658,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading verdicts…"
-        detail="Reading what has been checked."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading verdicts" />
+    ) : null;
   }
 
   return (
@@ -745,12 +746,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             value={view}
             onChange={setView}
           />
-          {loading && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!live && (
@@ -771,15 +766,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           </div>
         )}
 
-        {/* Dimmed, not blanked, while the next page is out — the rows on screen
-            are the page you just left, and greying them says so without the
-            table collapsing and jumping the pager out from under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            loading ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={loading}
-        >
+        {/* Kept, not blanked or dimmed, while the next page is out — the CRM
+            panel's tables do the same. A load answers in about 50 ms, and fading
+            the rows for that long was a flicker, not a signal. */}
+        <div aria-busy={loading}>
           {view === "grid" ? (
             <div className="max-h-[60vh] overflow-y-auto scroll-thin">
               <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />

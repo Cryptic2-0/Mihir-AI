@@ -10,6 +10,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, SubjectLabel } from "../components/Subject.jsx";
@@ -573,6 +575,8 @@ export default function StageDetectionPage({
   // Before the first answer: the card, not the screen. Every tile here starts at
   // zero, and "0 verdict-passed photos" is a finding — it must not be shown until
   // it is one. After every hook, so the hook order is the same down both branches.
+  // Nothing for a fast first load; the screen's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -582,13 +586,9 @@ export default function StageDetectionPage({
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading stage detection readings…"
-        detail="Reading what has been through the verdict stage."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading stage detection readings" />
+    ) : null;
   }
 
   return (
@@ -685,12 +685,6 @@ export default function StageDetectionPage({
             value={view}
             onChange={setView}
           />
-          {busy && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!live && (
@@ -711,15 +705,10 @@ export default function StageDetectionPage({
             </Notice>
           </div>
         )}
-        {/* Dimmed, not blanked, while the next page is out — the rows on screen
-            are the page just left, and greying them says so without the table
-            collapsing and jumping the pager out from under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            busy ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={busy}
-        >
+        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
+            panel's tables do. A load answers in about 50 ms; fading for that long
+            was a flicker, not a signal. */}
+        <div aria-busy={busy}>
           {view === "grid" ? (
             <div className="max-h-[60vh] overflow-y-auto scroll-thin">
               <StageGrid readings={readings} onOpen={openRow} emptyMessage={emptyMessage} />

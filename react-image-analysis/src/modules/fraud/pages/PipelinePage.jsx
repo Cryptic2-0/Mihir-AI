@@ -48,6 +48,8 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -61,7 +63,6 @@ import {
   Pager,
   Section,
   Segmented,
-  Spinner,
 } from "../components/ui.jsx";
 import { getPipeline } from "../api.js";
 import { EMPTY, count, humanize, shortUrl } from "../lib/format.js";
@@ -1232,6 +1233,8 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
 
   // Before the first answer: the card, not the screen. After every hook, so the
   // hook order is the same down both branches.
+  // Nothing for a fast first load; the screen's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -1241,13 +1244,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading the funnel…"
-        detail="Counting where every photograph has got to."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading the funnel" />
+    ) : null;
   }
 
   return (
@@ -1341,12 +1340,6 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
           <GhostButton size="sm" onClick={() => load()}>
             Refresh
           </GhostButton>
-          {busy && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!live && (
@@ -1386,15 +1379,10 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
           </div>
         )}
 
-        {/* Dimmed, not blanked, while the next page is out: the rows on screen are
-            the page you just left, and greying them says so without the table
-            collapsing and jumping the pager out from under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            busy ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={busy}
-        >
+        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
+            panel's tables do. A load answers in about 50 ms; fading for that long
+            was a flicker, not a signal. */}
+        <div aria-busy={busy}>
           <DataTable
             plain
             columns={columns}
