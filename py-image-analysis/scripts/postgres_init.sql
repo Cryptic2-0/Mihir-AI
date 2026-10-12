@@ -1590,3 +1590,56 @@ CREATE INDEX IF NOT EXISTS image_projects_idx_image ON image_projects (image_id)
 CREATE INDEX IF NOT EXISTS image_projects_idx_project ON image_projects (project_id);
 CREATE INDEX IF NOT EXISTS image_projects_idx_dealer ON image_projects (dealer_id);
 CREATE INDEX IF NOT EXISTS image_projects_idx_basis ON image_projects (basis);
+
+
+-- --------------------------------------------------------------------------
+-- The CRM directory: our copy of the dealers, employees and projects the
+-- screens name. Filled from the CRM by primary key, refreshed daily. See
+-- app/core/crm_directory.py, which carries the same statements.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS crm_dealers (
+  dealer_id       TEXT             NOT NULL,
+  dealer_name     TEXT             NULL,
+  dealer_code     TEXT             NULL,
+  account_type_id INTEGER          NULL,
+  account_title   TEXT             NULL,
+  dealer_type     TEXT             NULL,
+  latitude        DOUBLE PRECISION NULL,
+  longitude       DOUBLE PRECISION NULL,
+  location        TEXT             NULL,
+  area            TEXT             NULL,
+  city            TEXT             NULL,
+  pin_no          TEXT             NULL,
+  state_id        INTEGER          NULL,
+  region          INTEGER          NULL,
+  other_brand     TEXT             NULL,
+  steel_req       TEXT             NULL,
+  d_status        INTEGER          NULL,
+  project_id      TEXT             NULL,
+  project_count   INTEGER          NULL,
+  found           BOOLEAN          NOT NULL DEFAULT TRUE,
+  refreshed_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+  PRIMARY KEY (dealer_id)
+);
+CREATE INDEX IF NOT EXISTS crm_dealers_idx_state ON crm_dealers (state_id);
+
+CREATE TABLE IF NOT EXISTS crm_users (
+  emp_id       TEXT        NOT NULL,
+  name         TEXT        NULL,
+  found        BOOLEAN     NOT NULL DEFAULT TRUE,
+  refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (emp_id)
+);
+
+CREATE TABLE IF NOT EXISTS crm_projects (
+  project_id       TEXT             NOT NULL,
+  name             TEXT             NULL,
+  area_sqft        DOUBLE PRECISION NULL,
+  floors_estimated INTEGER          NULL,
+  total_floor_raw  INTEGER          NULL,
+  crm_steel_kg     DOUBLE PRECISION NULL,
+  found            BOOLEAN          NOT NULL DEFAULT TRUE,
+  refreshed_at     TIMESTAMPTZ      NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id)
+);

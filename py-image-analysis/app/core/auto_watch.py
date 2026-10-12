@@ -1199,6 +1199,15 @@ class AutoWatcher:
             ),
         )
         record["candidates"] = len(found.candidates)
+        # The names every screen will want for this upload and what it was set
+        # against, fetched into our copy of the CRM in the background now rather
+        # than by the first page that shows them.
+        from app.core import crm_directory
+
+        crm_directory.enqueue(
+            dealers=[visit.dealer_id] + [one.dealer_id for one in found.candidates],
+            users=[visit.post_user] + [one.post_user for one in found.candidates],
+        )
 
         if not found.candidates:
             record["status"] = "done" if report.in_radius else "no_circle"

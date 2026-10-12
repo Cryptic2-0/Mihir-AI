@@ -1,0 +1,119 @@
+"""Work the API does on its own, beside the screens, so a screen never waits on it.
+
+Started and stopped by `lifespan` in `app/main.py`, in the one API process --
+the same process the auto watcher lives in, for the reason the stage README
+gives: a second worker would run a second copy of every loop here.
+
+    crm-fill        every CRM_FILL_EVERY_S: fetch the ids a screen met and the
+                    CRM directory did not know yet (`crm_directory.drain_pending`)
+    crm-refresh     daily at CRM_REFRESH_HOUR_IST: re-read every row of the
+                    directory, so a rename reaches the screens
+    stage-catchup   every STAGE_CATCHUP_EVERY_S: the stage-detection reconcile
+                    that used to run inside `GET /progress/floor-readings`
+
+Each loop logs and carries on when its work fails; none of them can take the
+API down. `BACKGROUND_TASKS_ENABLED=false` turns all of them off -- the test
+suite does, since `TestClient` runs the lifespan.
+"""
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Awaitable, Callable, List, Optional
+
+from starlette.concurrency import run_in_threadpool
+
+logger = logging.getLogger(__name__)
+
+# India has one time zone and no daylight saving, so a fixed offset is exact
+# and needs no tz database on Windows.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+_tasks: List[asyncio.Task] = []
+
+
+def seconds_until(hour: int, now: Optional[datetime] = None) -> float:
+    """Seconds from `now` to the next `hour`:00 IST."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    target = now.replace(hour=int(hour) % 24, minute=0, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
+
+
+async def _every(name: str, seconds: float, work: Callable[[], object], first_after: float = 0.0) -> None:
+    await asyncio.sleep(max(0.0, first_after))
+    while True:
+        try:
+            await run_in_threadpool(work)
+        except Exception:  # noqa: BLE001 -- a loop that dies is worse than one that logs
+            logger.exception("Background task %s failed; trying again in %.0fs", name, seconds)
+        await asyncio.sleep(max(1.0, seconds))
+
+
+async def _daily(name: str, hour: int, work: Callable[[], object]) -> None:
+    while True:
+        await asyncio.sleep(seconds_until(hour))
+        try:
+            started = datetime.now(IST)
+            result = await run_in_threadpool(work)
+            logger.info("Background task %s done in %.0fs: %s", name,
+                        (datetime.now(IST) - started).total_seconds(), result)
+        except Exception:  # noqa: BLE001
+            logger.exception("Background task %s failed; next run tomorrow", name)
+
+
+def _fill() -> None:
+    from app.core import crm_directory
+
+    if any(crm_directory.pending().values()):
+        written = crm_directory.drain_pending()
+        if any(written.values()):
+            logger.info("CRM directory filled: %s", written)
+
+
+def _refresh():
+    from app.core.crm_directory import get_crm_directory
+
+    return get_crm_directory().refresh_all()
+
+
+def _stage_catchup():
+    from app.core.floor_stage_source import reconcile
+
+    return reconcile()
+
+
+def start(settings) -> None:
+    """Start every loop this deployment has the inputs for. Idempotent."""
+    if _tasks or not bool(getattr(settings, "background_tasks_enabled", True)):
+        return
+    from app.core import crm_directory
+
+    loops: List[Awaitable] = []
+    if crm_directory.enabled():
+        loops.append(_every("crm-fill", float(settings.crm_fill_every_s), _fill))
+        loops.append(_daily("crm-refresh", int(settings.crm_refresh_hour_ist), _refresh))
+    if getattr(settings, "stage_db_host", None) and float(settings.stage_catchup_every_s) > 0:
+        # First pass a minute after start, so a restart does not pay for the
+        # reconcile while the first screens are opening.
+        loops.append(_every("stage-catchup", float(settings.stage_catchup_every_s),
+                            _stage_catchup, first_after=60.0))
+    for loop in loops:
+        _tasks.append(asyncio.get_running_loop().create_task(loop))
+    if loops:
+        logger.info("Background tasks started: %d", len(loops))
+
+
+async def stop() -> None:
+    """Cancel every loop and wait for them to finish cancelling."""
+    while _tasks:
+        task = _tasks.pop()
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+
+
+def running() -> int:
+    return sum(1 for task in _tasks if not task.done())

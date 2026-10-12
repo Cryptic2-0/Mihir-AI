@@ -157,7 +157,13 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("Startup seeding skipped")
 
+    # The loops beside the screens: the CRM directory's fill and daily refresh,
+    # and the stage-detection catch-up. See app/core/background.py.
+    from app.core import background
+
+    background.start(settings)
     yield
+    await background.stop()
 
     # The auto watcher, if a request started one. Stopped before the clients it
     # depends on are closed, and stopped rather than cancelled: an upload halfway

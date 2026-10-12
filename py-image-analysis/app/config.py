@@ -849,6 +849,18 @@ class Settings(BaseSettings):
     # script -- wrote to the same tables.
     cache_ttl_s: int = 60
 
+    # --- Background work, beside the screens -------------------------------------
+    # See app/core/background.py. All of it runs in the one API process.
+    background_tasks_enabled: bool = True
+    # How often the ids a screen met and the CRM directory did not know are
+    # fetched (app/core/crm_directory.py).
+    crm_fill_every_s: float = 5.0
+    # When the whole directory is re-read from the CRM, in IST.
+    crm_refresh_hour_ist: int = 3
+    # How often the stage-detection reconcile runs. It used to run inside the
+    # Stage detection screen's GET, where it could cost a ~4 s CRM scan. 0 off.
+    stage_catchup_every_s: float = 600.0
+
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the
     # circle. `dealerhistory` goes back to 2022 and the older rows are a

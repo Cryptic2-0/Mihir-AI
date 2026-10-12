@@ -172,9 +172,10 @@ def _with_tmt(rows: list) -> list:
     sites = {}
     if project_ids:
         try:
-            from app.core.visit_db import get_visit_db
+            from app.core.crm_directory import get_crm_directory
 
-            sites = get_visit_db().project_sites(project_ids)
+            # Our copy of the CRM's projects, not the CRM: see crm_directory.
+            sites = get_crm_directory().project_sites(project_ids)
         except Exception as exc:  # noqa: BLE001 -- a figure must not fail a list
             logger.warning("Could not read the project sites for a TMT forecast: %s", exc)
             sites = {}

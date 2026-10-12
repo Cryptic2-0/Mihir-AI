@@ -52,6 +52,9 @@ os.environ["SEED_SAMPLE_IMAGE"] = "false"
 # container, and a suite that read through it would see one test's counts in
 # the next. tests/test_cache.py drives the cache with its own stand-in.
 os.environ["REDIS_URL"] = ""
+# `TestClient` runs the lifespan, and the lifespan starts the background loops,
+# which would read the CRM and the record database between tests.
+os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
 # No config-manager, ever, under pytest. `get_settings()` fetches from it first,
 # and app/core/config_manager.py reads an UNSET APP_ENV as stage -- so on a
 # machine that can reach the private network, a bare `pytest` would pull stage's
@@ -516,6 +519,13 @@ def no_live_clients(monkeypatch):
     # test passes, slowly, over the corporate network. A test that wants the
     # lookups installs its own fake, as `tests/test_comparison_api.py` does.
     monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: _NoVisits())
+    # The screens read names, places and states through the CRM directory, which
+    # keeps a copy in the record database. Under test it passes straight through
+    # to whatever CRM reader the test installed -- the fake above, or a test's
+    # own -- so every test that fakes the CRM still fakes what the screens see.
+    from app.core.crm_directory import CrmPassThrough
+
+    monkeypatch.setattr("app.core.crm_directory.get_crm_directory", lambda: CrmPassThrough())
     # The intake log resolves its own store, and the endpoint swallows a failed
     # write on purpose -- so without this a route test would write a row into
     # whatever RECORD_DB_NAME points at, silently, and still pass. That is the

@@ -27,6 +27,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+
+def _directory():
+    """Where names, places and states are read from: our own copy of the CRM's
+    accounts (`app.core.crm_directory`), never the CRM itself on a page load.
+    A name typed into a dealer box searches the accounts this service has
+    seen, which are the only ones any of its rows can be filtered to."""
+    from app.core.crm_directory import get_crm_directory
+
+    return get_crm_directory()
+
 __all__ = [
     "STATE_NAMES", "dealers_in_states", "names_for", "places_for", "resolve",
     "state_name", "states_present", "users_for",
@@ -129,13 +139,11 @@ def resolve(query: Optional[str]) -> Tuple[Optional[str], Optional[List[str]]]:
         return text, None
 
     try:
-        from app.core.visit_db import get_visit_db
-
-        found = get_visit_db().dealers_matching(text, limit=MAX_MATCHES)
+        found = _directory().search_dealers(text, limit=MAX_MATCHES)
     except Exception as exc:  # noqa: BLE001 -- a search must not 500
         logger.warning("Could not resolve the dealer name %r: %s", text, exc)
         return None, []
-    return None, [one.dealer_id for one in found]
+    return None, [str(one["dealer_id"]) for one in found]
 
 
 def names_for(rows: List[Dict[str, Any]], key: str = "dealer_id") -> Dict[str, str]:
@@ -146,9 +154,7 @@ def names_for(rows: List[Dict[str, Any]], key: str = "dealer_id") -> Dict[str, s
     has, not fail.
     """
     try:
-        from app.core.visit_db import get_visit_db
-
-        return get_visit_db().dealer_names(
+        return _directory().dealer_names(
             [row.get(key) for row in rows if row.get(key)]
         )
     except Exception as exc:  # noqa: BLE001 -- a label must not fail a list
@@ -210,9 +216,7 @@ def places_for(rows: List[Dict[str, Any]], key: str = "dealer_id") -> Dict[str, 
     as an empty string, so the screen draws nothing instead of a blank label.
     """
     try:
-        from app.core.visit_db import get_visit_db
-
-        profiles = get_visit_db().dealer_profiles(
+        profiles = _directory().dealers(
             [row.get(key) for row in rows if row.get(key)]
         )
     except Exception as exc:  # noqa: BLE001 -- a label must not fail a list
@@ -239,9 +243,7 @@ def _states_of(dealer_ids: List[str]) -> Dict[str, int]:
     if not ids:
         return {}
     try:
-        from app.core.visit_db import get_visit_db
-
-        profiles = get_visit_db().dealer_profiles(ids)
+        profiles = _directory().dealers(ids)
     except Exception as exc:  # noqa: BLE001 -- a filter must not 500
         logger.warning("Could not read the dealers' states: %s", exc)
         return {}

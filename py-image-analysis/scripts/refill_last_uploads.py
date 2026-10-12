@@ -121,6 +121,24 @@ async def main() -> None:
               f"failed {final.get('failed')} skipped {final.get('skipped')} "
               f"spent ${float(final.get('spent_usd') or 0):.4f} watermark {final.get('watermark')} "
               f"in {(time.time()-started)/60:.1f} min", flush=True)
+        # The watcher queued every dealer and employee it met for the CRM
+        # directory, and the API's background loop is what normally fetches
+        # them -- which does not run in this process. Fetch them here, so the
+        # refilled rows open with names rather than numbers.
+        from app.core import crm_directory
+
+        filled = {"crm_dealers": 0, "crm_users": 0, "crm_projects": 0}
+        while any(crm_directory.pending().values()):
+            written = crm_directory.drain_pending()
+            for table, count in written.items():
+                filled[table] += count
+            if not any(written.values()):
+                # Nothing written while ids are still queued: the fetch failed
+                # and put them back. The API's loop will retry; this will not.
+                print(f"CRM directory fill stopped with {crm_directory.pending()} still queued",
+                      flush=True)
+                break
+        print(f"CRM directory filled: {filled}", flush=True)
 
 
 if __name__ == "__main__":
