@@ -838,6 +838,17 @@ class Settings(BaseSettings):
     visit_db_pool_idle_ping_s: float = 30.0
     visit_db_pool_max_age_s: float = 600.0
 
+    # --- The cache -------------------------------------------------------------
+    # Redis in front of the screens' counts, breakdowns and lookups. See
+    # app/core/cache.py. Empty means no cache: every value is computed, as
+    # before. Locally it is the `py-image-analysis-redis` container
+    # (redis://localhost:6379/0); the stage Redis replaces it by URL alone.
+    redis_url: str = ""
+    # The expiry of a cached value. Our own writes clear what they change, so
+    # this only bounds how stale a count can be after a SEPARATE process -- a
+    # script -- wrote to the same tables.
+    cache_ttl_s: int = 60
+
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the
     # circle. `dealerhistory` goes back to 2022 and the older rows are a

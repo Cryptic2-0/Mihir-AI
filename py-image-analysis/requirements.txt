@@ -19,6 +19,9 @@ psycopg[binary]==3.3.4
 # MySQL and stays where it is. Pure Python, so it needs no compiler on Windows
 # -- mysqlclient, which this replaced, is a C extension.
 PyMySQL==1.2.0
+# The cache in front of the screens' counts and lookups -- app/core/cache.py.
+# Optional at run time: REDIS_URL empty means no cache.
+redis==8.1.0
 # Draws the threshold charts in scripts/analyze_thresholds.py (five imports
 # there, nowhere else). It was installed but never pinned, so it survived only
 # as a leftover of the chromadb install that pulled it in -- a rebuilt venv

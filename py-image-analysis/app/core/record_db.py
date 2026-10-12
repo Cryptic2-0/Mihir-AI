@@ -36,6 +36,7 @@ to say in production and not in tests.
 """
 import logging
 import queue
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -50,6 +51,60 @@ logger = logging.getLogger(__name__)
 # before it is handed out. One used more recently is not: the probe on every
 # borrow doubled the round trips of every query.
 _IDLE_PROBE_S = 30.0
+
+
+# --- what a write touched, for the cache ---------------------------------------
+#
+# Every write goes through `execute`, `execute_many` or `transaction` here, so
+# this is the one place that can clear what a write made stale without each
+# store having to remember to. The table is read off the statement itself.
+
+_WRITTEN = re.compile(
+    r"^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+\"?([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+
+def written_table(sql: str) -> Optional[str]:
+    """The table a write statement changes, or None for anything else."""
+    found = _WRITTEN.match(sql or "")
+    return found.group(1).lower() if found else None
+
+
+def _cleared(tables) -> None:
+    """Clear the cache areas these tables feed. Never raises."""
+    try:
+        from app.core.cache import invalidate_tables
+
+        invalidate_tables(tables)
+    except Exception:  # pragma: no cover - the cache must never fail a write
+        logger.debug("Cache invalidation skipped", exc_info=True)
+
+
+class _RecordingCursor:
+    """A cursor that notes the table of every write run through it."""
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self.tables = set()
+
+    def execute(self, sql, *args, **kwargs):
+        table = written_table(sql)
+        if table:
+            self.tables.add(table)
+        return self._cursor.execute(sql, *args, **kwargs)
+
+    def executemany(self, sql, *args, **kwargs):
+        table = written_table(sql)
+        if table:
+            self.tables.add(table)
+        return self._cursor.executemany(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+    def __iter__(self):
+        return iter(self._cursor)
 
 __all__ = [
     "RecordDatabaseError",
@@ -329,9 +384,13 @@ class RecordDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.execute(sql, tuple(params) or None)
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> int:
         """One statement, many rows -- the shape a match check writes in."""
@@ -341,9 +400,13 @@ class RecordDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.executemany(sql, [tuple(row) for row in rows])
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Bulk statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     @contextmanager
     def transaction(self):
@@ -359,15 +422,19 @@ class RecordDatabase:
         log write never meets a bare `psycopg.errors.*` and never turns a
         warn-and-continue into a 500.
         """
+        recording = None
         try:
             with self.connection() as connection:
                 with connection.transaction():
                     with connection.cursor() as cursor:
-                        yield cursor
+                        recording = _RecordingCursor(cursor)
+                        yield recording
         except RecordDatabaseError:
             raise
         except Exception as exc:
             raise RecordDatabaseError(f"Transaction failed: {exc}") from exc
+        if recording is not None and recording.tables:
+            _cleared(recording.tables)
 
     # --- schema --------------------------------------------------------------
 

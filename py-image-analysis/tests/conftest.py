@@ -48,6 +48,10 @@ if not (
 ):
     os.environ["RECORD_DB_HOST"] = NO_RECORD_DB
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
+# No cache under test. A developer's .env points REDIS_URL at the local
+# container, and a suite that read through it would see one test's counts in
+# the next. tests/test_cache.py drives the cache with its own stand-in.
+os.environ["REDIS_URL"] = ""
 # No config-manager, ever, under pytest. `get_settings()` fetches from it first,
 # and app/core/config_manager.py reads an UNSET APP_ENV as stage -- so on a
 # machine that can reach the private network, a bare `pytest` would pull stage's

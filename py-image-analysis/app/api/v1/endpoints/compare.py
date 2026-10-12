@@ -62,6 +62,7 @@ from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, stat
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
+from app.core import cache
 from app.core.approval_record import get_approval_record_store
 from app.core.comparison import (
     Comparison,
@@ -641,26 +642,24 @@ async def list_verdicts(
         # counters would describe a different list from the one on screen.
         number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
 
-        # The states on offer, read off the accounts that actually appear on a
-        # saved row rather than off all 566,934 in the master.
-        saved_dealers = await run_in_threadpool(store.dealer_ids)
-        state_mix = await run_in_threadpool(states_present, saved_dealers)
-
-        # What the dealer box offers before anything is typed. Names resolved in
-        # the same one lookup shape as the page's, because a list of bare account
-        # numbers is not something anybody can choose from.
-        latest = await run_in_threadpool(store.recent_dealers, 10)
-        latest_names = await run_in_threadpool(names_for, [{"dealer_id": one} for one in latest])
-        recent_dealers = [
-            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
-        ]
+        # The pickers and whole-table counters, which no filter moves: the
+        # states on offer, the dealer box's first suggestions, and the verdict
+        # and fraud mixes. Cached, and cleared by every write to the table.
+        pickers = await run_in_threadpool(
+            cache.cached, "compare:pickers", None, lambda: _pickers(store)
+        )
+        state_mix = pickers["state_mix"]
+        recent_dealers = pickers["recent_dealers"]
 
         # A state narrows the same way a name does -- to a set of numbers -- so
         # the two INTERSECT rather than one overriding the other. Asking for a
         # dealer AND a state they are not in is correctly empty; without the
         # intersection it would silently answer one of the two questions.
         if state:
-            in_states = await run_in_threadpool(dealers_in_states, saved_dealers, state)
+            in_states = await run_in_threadpool(
+                cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
+                lambda: dealers_in_states(store.dealer_ids(), state),
+            )
             if ids is not None:
                 keep = set(ids) & set(in_states)
                 ids = sorted(keep)
@@ -674,27 +673,31 @@ async def list_verdicts(
             store.all, limit, offset, verdict, number, ids, fraud, flagged, flag
         )
         total = await run_in_threadpool(
-            store.count, verdict, number, ids, fraud, flagged, flag
+            cache.cached,
+            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag])}", None,
+            lambda: store.count(verdict, number, ids, fraud, flagged, flag),
         )
-        mix = await run_in_threadpool(store.verdict_mix)
-        fraud_mix = await run_in_threadpool(store.fraud_mix)
-        # Both halves of the dealer answer, not just the number: `resolve` sets
-        # `ids` and not `number` for a name, and the state block above clears
-        # `number` as it intersects. Passing only the number counted the whole
-        # table under either filter while `flagged_total` below was narrowed.
-        flag_mix = await run_in_threadpool(store.flag_mix, number, ids)
-        # Narrowed by the dealer and by nothing else, to match `flag_mix`. The
-        # counters answer "how much work is there", and a count that moved with
-        # the filter would only ever tell a reviewer what they already selected.
-        flagged_total = await run_in_threadpool(
-            store.count, None, number, ids, None, True
+        mix = pickers["mix"]
+        fraud_mix = pickers["fraud_mix"]
+        # The counters narrowed by the dealer and by nothing else. Both halves
+        # of the dealer answer, not just the number: `resolve` sets `ids` and
+        # not `number` for a name, and the state block above clears `number` as
+        # it intersects. They answer "how much work is there", and a count that
+        # moved with the other filters would only ever tell a reviewer what they
+        # already selected. `checked_total` is the denominator for
+        # `flagged_total` -- `mix` counts the whole table, so a share of it
+        # would exceed 100% as soon as a dealer was searched.
+        counters = await run_in_threadpool(
+            cache.cached, f"compare:counters:{cache.key([number, ids])}", None,
+            lambda: {
+                "flag_mix": store.flag_mix(number, ids),
+                "flagged_total": store.count(None, number, ids, None, True),
+                "checked_total": store.count(None, number, ids, None, None),
+            },
         )
-        # The denominator for that, narrowed by the dealer and by nothing else so
-        # the two agree. `mix` counts the whole table, so it cannot be the whole
-        # here: a share of it would exceed 100% as soon as a dealer was searched.
-        checked_total = await run_in_threadpool(
-            store.count, None, number, ids, None, None
-        )
+        flag_mix = counters["flag_mix"]
+        flagged_total = counters["flagged_total"]
+        checked_total = counters["checked_total"]
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
         approvals = await run_in_threadpool(
@@ -740,6 +743,25 @@ async def list_verdicts(
         state=state or None,
         saving=True,
     )
+
+
+def _pickers(store) -> Dict[str, Any]:
+    """What the Verdict screen offers and counts whatever the filter is."""
+    # The states on offer, read off the accounts that actually appear on a
+    # saved row rather than off all 566,934 in the master.
+    saved_dealers = store.dealer_ids()
+    # What the dealer box offers before anything is typed, with names: a list
+    # of bare account numbers is not something anybody can choose from.
+    latest = store.recent_dealers(10)
+    latest_names = names_for([{"dealer_id": one} for one in latest])
+    return {
+        "state_mix": states_present(saved_dealers),
+        "recent_dealers": [
+            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
+        ],
+        "mix": store.verdict_mix(),
+        "fraud_mix": store.fraud_mix(),
+    }
 
 
 @router.get(

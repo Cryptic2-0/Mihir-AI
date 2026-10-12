@@ -61,6 +61,8 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.core import cache
+
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
@@ -330,7 +332,9 @@ async def list_pipeline(
         rows = await run_in_threadpool(
             store.all, limit, offset, state, dealer_id, stuck_for_s
         )
-        counted = await run_in_threadpool(store.counts)
+        # The funnel's nine buckets, whatever the filter. Cached, and cleared
+        # by every write to the pipeline tables.
+        counted = await run_in_threadpool(cache.cached, "pipeline:counts", None, store.counts)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 

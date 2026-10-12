@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 
 from app.api.v1.links import viewable_url
 from app.config import get_settings
+from app.core import cache
 from app.core.image_id import InvalidImageIdError, validate_image_id
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.vector_store_pg import TABLE as VECTOR_TABLE
@@ -215,9 +216,16 @@ async def stats(service: EmbeddingService = Depends(get_embedding_service)):
     or a database that could not be reached.
     """
     settings = get_settings()
-    totals = await service.scene_totals()
+
+    async def read():
+        return {"totals": await service.scene_totals(), "count": await service.count()}
+
+    # Every module open asks for this, and it is two whole-table aggregates.
+    # Cleared by any write to our tables -- see `cache.invalidate_tables`.
+    found = await cache.cached_async("stats:totals", None, read)
+    totals = found["totals"]
     return StatsResponse(
-        total_embeddings=await service.count(),
+        total_embeddings=found["count"],
         index=VECTOR_TABLE,
         dimension=settings.embedding_dimension,
         total_scene_records=totals["images"],
