@@ -37,10 +37,13 @@ and does not know where it came from.
 import logging
 import queue
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
+from app.core import query_count
+from app.core.record_db import _IDLE_PROBE_S
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +143,7 @@ class StageDatabase:
         # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
         # not free, and a run would otherwise pay for it on every row.
         self._ensured: set = set()
+        self._clock = time.monotonic
 
     # --- connections ---------------------------------------------------------
 
@@ -204,6 +208,7 @@ class StageDatabase:
         permits is a pool that never lends again.
         """
         connection = self._borrow()
+        query_count.add("record")
         returned = False
         try:
             yield connection
@@ -236,18 +241,18 @@ class StageDatabase:
             )
         try:
             try:
-                connection = self._pool.get_nowait()
+                connection, used = self._pool.get_nowait()
             except queue.Empty:
                 # No idle connection, but the permit says there is room for one.
                 return self._connect()
 
             try:
-                # Cheap round trip that proves the session is still there.
-                # Without it a pool that has been idle past the server's idle
-                # timeout hands out sockets that fail on first use.
                 if connection.closed:
                     raise StageDatabaseError("connection closed")
-                connection.execute("SELECT 1")
+                # Only a connection that sat idle pays the round trip; see
+                # `record_db._IDLE_PROBE_S`.
+                if self._clock() - used >= _IDLE_PROBE_S:
+                    connection.execute("SELECT 1")
             except Exception:
                 try:
                     connection.close()
@@ -264,7 +269,7 @@ class StageDatabase:
 
     def _release(self, connection) -> None:
         try:
-            self._pool.put_nowait(connection)
+            self._pool.put_nowait((connection, self._clock()))
         except queue.Full:  # pragma: no cover - only if the pool over-filled
             try:
                 connection.close()
@@ -289,7 +294,7 @@ class StageDatabase:
         """
         while True:
             try:
-                connection = self._pool.get_nowait()
+                connection, _ = self._pool.get_nowait()
             except queue.Empty:
                 break
             try:

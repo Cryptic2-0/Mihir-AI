@@ -828,6 +828,15 @@ class Settings(BaseSettings):
     db_detail_cache_size: int = 5000
     db_connect_timeout: int = 20
     db_read_timeout: int = 120
+    # Connections to the CRM kept open and handed round. Each new one costs a
+    # TCP handshake and a MySQL login -- the connect alone measured 151 ms from
+    # the office on 2026-10-12 -- and a screen used to open four to nine of
+    # them. A connection idle at least `visit_db_pool_idle_ping_s` is pinged
+    # before it is handed out, and one older than `visit_db_pool_max_age_s` is
+    # replaced, so the server's wait_timeout never hands a caller a dead socket.
+    visit_db_pool_size: int = 4
+    visit_db_pool_idle_ping_s: float = 30.0
+    visit_db_pool_max_age_s: float = 600.0
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the

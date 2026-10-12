@@ -36,19 +36,25 @@ names, which cannot be passed as query parameters, are matched against
 `_IDENTIFIER` before being interpolated -- so a name from configuration cannot
 carry SQL with it.
 
-The connection is opened per call and closed again. A run fetches its whole
-work list in one query at the start and then spends minutes in Gemini and the
-record database; a connection held open across that would be dropped by the
-server's `wait_timeout` long before it was next used.
+Connections come from a small pool and go back to it after each query. A new
+one costs a TCP handshake and a MySQL login, and a screen used to pay that four
+to nine times. A query borrows for its own duration only, so a run that spends
+minutes in Gemini between queries never holds one -- and a connection that sat
+idle is pinged before it is reused, and one that is old is replaced, so the
+server's `wait_timeout` cannot hand a caller a dead socket.
 """
 import logging
+import queue
 import re
+import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import get_settings
+from app.core import query_count
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +594,17 @@ class VisitDatabase:
         # link -> the visit, or None for "asked, and there is no row". Insertion
         # ordered, so eviction is oldest-first. See `details_for_urls`.
         self._cache: "OrderedDict[str, Optional[VisitDetail]]" = OrderedDict()
+        # The pool. LIFO, as in `record_db`: the connection used most recently
+        # is the one least likely to have been closed underneath us. Each entry
+        # is (connection, opened_at, last_used_at) on `_clock`.
+        size = max(1, int(getattr(self.settings, "visit_db_pool_size", 4) or 1))
+        self._pool: "queue.LifoQueue" = queue.LifoQueue(maxsize=size)
+        self._pool_size = size
+        # One permit per connection a caller may hold, given back by `_release`
+        # and by `_discard` alike -- see `record_db.RecordDatabase._borrow` for
+        # why a semaphore and not a counter.
+        self._slots = threading.Semaphore(size)
+        self._clock = time.monotonic
 
     # --- the window ----------------------------------------------------------
 
@@ -2567,18 +2584,84 @@ class VisitDatabase:
 
 
     def _select(self, sql: str, params) -> List[tuple]:
-        connection = self._connect()
+        connection, opened = self._borrow()
+        query_count.add("crm")
         try:
             with connection.cursor() as cursor:
                 cursor.execute(sql, params)
-                return list(cursor.fetchall())
-        except Exception as exc:
-            raise VisitDatabaseError(f"Query failed: {exc}") from exc
-        finally:
+                rows = list(cursor.fetchall())
+        except BaseException as exc:
+            # A connection whose statement failed is in an unknown state, so it
+            # is closed rather than handed to the next caller.
+            self._discard(connection)
+            if isinstance(exc, Exception):
+                raise VisitDatabaseError(f"Query failed: {exc}") from exc
+            raise
+        self._release(connection, opened)
+        return rows
+
+    # --- the pool ------------------------------------------------------------
+
+    def _borrow(self) -> Tuple[Any, float]:
+        """A live connection and when it was opened, plus the slot to hold it."""
+        timeout = max(1, int(self.settings.db_connect_timeout))
+        if not self._slots.acquire(timeout=timeout):
+            raise VisitDatabaseError(
+                f"No CRM connection came free within {timeout}s (pool size "
+                f"{self._pool_size}). Every connection is in use."
+            )
+        try:
+            now = self._clock()
             try:
-                connection.close()
-            except Exception:  # pragma: no cover - closing a dead socket
-                pass
+                connection, opened, used = self._pool.get_nowait()
+            except queue.Empty:
+                return self._connect(), now
+
+            max_age = float(getattr(self.settings, "visit_db_pool_max_age_s", 600.0))
+            if max_age > 0 and now - opened >= max_age:
+                self._close_quietly(connection)
+                return self._connect(), now
+            idle_ping = float(getattr(self.settings, "visit_db_pool_idle_ping_s", 30.0))
+            if now - used >= idle_ping:
+                try:
+                    connection.ping(reconnect=False)
+                except Exception:
+                    self._close_quietly(connection)
+                    return self._connect(), now
+            return connection, opened
+        except BaseException:
+            # Left empty-handed: the permit is not ours to keep, or a CRM that
+            # is down would use one up per attempt and never lend again.
+            self._slots.release()
+            raise
+
+    def _release(self, connection, opened: float) -> None:
+        try:
+            self._pool.put_nowait((connection, opened, self._clock()))
+        except queue.Full:  # pragma: no cover - only if the pool over-filled
+            self._close_quietly(connection)
+        finally:
+            self._slots.release()
+
+    def _discard(self, connection) -> None:
+        self._close_quietly(connection)
+        self._slots.release()
+
+    @staticmethod
+    def _close_quietly(connection) -> None:
+        try:
+            connection.close()
+        except Exception:  # pragma: no cover - closing a dead socket
+            pass
+
+    def close(self) -> None:
+        """Close every idle connection. On shutdown, and by tests."""
+        while True:
+            try:
+                connection, _, _ = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            self._close_quietly(connection)
 
 
 _visit_db: Optional[VisitDatabase] = None
@@ -2592,6 +2675,9 @@ def get_visit_db() -> VisitDatabase:
 
 
 def reset_visit_db() -> None:
-    """Drop the cached handle. Used by tests and on config change."""
+    """Drop the cached handle, closing its idle connections. Used by tests and
+    on config change."""
     global _visit_db
+    if _visit_db is not None:
+        _visit_db.close()
     _visit_db = None

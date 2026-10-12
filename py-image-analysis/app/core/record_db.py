@@ -37,12 +37,19 @@ to say in production and not in tests.
 import logging
 import queue
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
+from app.core import query_count
 
 logger = logging.getLogger(__name__)
+
+# A pooled connection idle at least this long is proved alive with `SELECT 1`
+# before it is handed out. One used more recently is not: the probe on every
+# borrow doubled the round trips of every query.
+_IDLE_PROBE_S = 30.0
 
 __all__ = [
     "RecordDatabaseError",
@@ -128,6 +135,7 @@ class RecordDatabase:
         # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
         # not free, and an ingest run would otherwise pay for it 59,000 times.
         self._ensured: set = set()
+        self._clock = time.monotonic
 
     # --- connections ---------------------------------------------------------
 
@@ -193,6 +201,7 @@ class RecordDatabase:
         permits is a pool that never lends again.
         """
         connection = self._borrow()
+        query_count.add("record")
         returned = False
         try:
             yield connection
@@ -225,18 +234,20 @@ class RecordDatabase:
             )
         try:
             try:
-                connection = self._pool.get_nowait()
+                connection, used = self._pool.get_nowait()
             except queue.Empty:
                 # No idle connection, but the permit says there is room for one.
                 return self._connect()
 
             try:
-                # Cheap round trip that proves the session is still there.
-                # Without it a pool that has been idle past the server's idle
-                # timeout hands out sockets that fail on first use.
                 if connection.closed:
                     raise RecordDatabaseError("connection closed")
-                connection.execute("SELECT 1")
+                # A round trip that proves the session is still there, paid only
+                # by a connection that sat idle. Without it a pool idle past the
+                # server's timeout hands out sockets that fail on first use; on
+                # every borrow it doubled the round trips of every query.
+                if self._clock() - used >= _IDLE_PROBE_S:
+                    connection.execute("SELECT 1")
             except Exception:
                 try:
                     connection.close()
@@ -253,7 +264,7 @@ class RecordDatabase:
 
     def _release(self, connection) -> None:
         try:
-            self._pool.put_nowait(connection)
+            self._pool.put_nowait((connection, self._clock()))
         except queue.Full:  # pragma: no cover - only if the pool over-filled
             try:
                 connection.close()
@@ -278,7 +289,7 @@ class RecordDatabase:
         """
         while True:
             try:
-                connection = self._pool.get_nowait()
+                connection, _ = self._pool.get_nowait()
             except queue.Empty:
                 break
             try:
