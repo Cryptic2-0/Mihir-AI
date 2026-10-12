@@ -238,7 +238,14 @@ CREATE_TABLE_SQL = (
     # the reason anybody opens that screen. There was a second index here on
     # `stage`; it went with the column, which the Stage detection screen answers
     # off `image_scenes` now rather than off a verdict row.
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_fraud ON {TABLE} (fraud);"
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_fraud ON {TABLE} (fraud);\n"
+    # The upload side, which the Workflow screen (`left_image_id`), History's
+    # outcome lookups (`left_url`) and its coverage counts (`left_post_user`,
+    # `left_dealer_id`) all filter by. Without them each was a scan of the table.
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_image_id ON {TABLE} (left_image_id);\n"
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_url ON {TABLE} (left_url);\n"
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_post_user ON {TABLE} (left_post_user);\n"
+    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_dealer_id ON {TABLE} (left_dealer_id);"
 )
 
 # `first_saved_at` is not in the SET list -- see the module docstring. Everything

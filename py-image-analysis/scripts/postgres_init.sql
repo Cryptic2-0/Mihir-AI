@@ -439,6 +439,10 @@ CREATE INDEX IF NOT EXISTS image_comparisons_idx_compared_at ON image_comparison
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_verdict ON image_comparisons (verdict);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_dealer_id ON image_comparisons (dealer_id);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_fraud ON image_comparisons (fraud);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_image_id ON image_comparisons (left_image_id);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_url ON image_comparisons (left_url);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_post_user ON image_comparisons (left_post_user);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_dealer_id ON image_comparisons (left_dealer_id);
 
 -- --------------------------------------------------------------------------
 -- image_approvals -- a reviewer's own tick or cross, apart from the verdict

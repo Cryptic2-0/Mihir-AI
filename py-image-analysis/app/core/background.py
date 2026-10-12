@@ -77,10 +77,20 @@ def _refresh():
     return get_crm_directory().refresh_all()
 
 
+_last_stage_catchup = None
+
+
 def _stage_catchup():
+    global _last_stage_catchup
     from app.core.floor_stage_source import reconcile
 
-    return reconcile()
+    _last_stage_catchup = reconcile()
+    return _last_stage_catchup
+
+
+def last_stage_catchup():
+    """What the last background reconcile reported, or None before the first."""
+    return _last_stage_catchup
 
 
 def start(settings) -> None:

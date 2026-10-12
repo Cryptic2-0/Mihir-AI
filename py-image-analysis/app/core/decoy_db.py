@@ -111,6 +111,15 @@ FLOAT_COLUMNS = ("latitude", "longitude")
 BOOL_COLUMNS = ("force",)
 BYTES_COLUMNS = ("photo",)
 
+# What every read except `photo()` selects: each column but the photograph, and
+# whether there is one. `SELECT *` pulled up to a few megabytes of BYTEA per row
+# -- 50 rows on every open of the Decoy screen, and again on every 4 s poll --
+# only for `normalise` to throw the bytes away.
+_SLIM = (
+    ", ".join(column for column in DECOY_COLUMNS if column not in BYTES_COLUMNS)
+    + ", (photo IS NOT NULL) AS photo_present"
+)
+
 # The scheme a file-filed decoy carries instead of a link.
 #
 # **Not an http:// URL back at this service.** The pipeline downloads what it is
@@ -257,7 +266,7 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         column: row.get(column) for column in DECOY_COLUMNS if column not in BYTES_COLUMNS
     }
-    out["has_photo"] = row.get("photo") is not None
+    out["has_photo"] = row.get("photo") is not None or bool(row.get("photo_present"))
     out["force"] = bool(row.get("force"))
     out["dh_id"] = _as_int(out.get("dh_id"))
     for column in FLOAT_COLUMNS:
@@ -499,13 +508,13 @@ class DecoyStore:
         key = _as_int(dh_id)
         if key is None:
             return None
-        row = self.db.select_one(f"SELECT * FROM {TABLE} WHERE dh_id = %s", (key,))
+        row = self.db.select_one(f"SELECT {_SLIM} FROM {TABLE} WHERE dh_id = %s", (key,))
         return normalise(row) if row is not None else None
 
     def all(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
         """Newest first, because this is a worklist: the row anybody wants is the
         one they just filed."""
-        sql = f"SELECT * FROM {TABLE} ORDER BY dh_id DESC"
+        sql = f"SELECT {_SLIM} FROM {TABLE} ORDER BY dh_id DESC"
         params: List[Any] = []
         if limit is not None:
             sql += " LIMIT %s OFFSET %s"
@@ -571,7 +580,7 @@ class DecoyStore:
         the rule about what counts: only a row carrying a link is an upload.
         """
         rows = self.db.select(
-            f"SELECT * FROM {TABLE} WHERE dh_id > %s AND source_url <> '' "
+            f"SELECT {_SLIM} FROM {TABLE} WHERE dh_id > %s AND source_url <> '' "
             f"ORDER BY dh_id ASC LIMIT %s",
             (int(dh_id), max(1, int(limit))),
         )

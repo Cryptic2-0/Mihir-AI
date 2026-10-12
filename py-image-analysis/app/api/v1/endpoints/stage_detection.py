@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.config import get_settings
 from app.core.floor_stage_record import (
     get_floor_reading_store,
     get_project_floor_store,
@@ -261,10 +262,24 @@ async def list_floor_readings(
         # that cannot produce a reading are remembered instead of re-read on every
         # load. It ADDS and never removes; taking a reading away belongs to
         # `refresh_for_image`, which a reviewer's press calls with one id.
-        settled = {}
+        #
+        # **Off the request path when the background loop runs it.** The
+        # reconcile can cost a ~4 s scan of the CRM's visit table, and it ran on
+        # every open of this screen. `app/core/background.py` now runs it every
+        # STAGE_CATCHUP_EVERY_S and this list reads what it left. Two cases still
+        # run it here: no background loop at all, and a lookup of ONE upload that
+        # came back empty -- the Workflow screen asking for a photograph filed a
+        # moment ago, which should not wait ten minutes for its reading.
+        from app.core import background
+
+        settings = get_settings()
+        looped = background.running() > 0 and float(settings.stage_catchup_every_s) > 0
+        scoped = bool(image_id or source_url)
+        settled = background.last_stage_catchup() or {}
         try:
-            settled = await run_in_threadpool(reconcile_stage_readings)
-            if settled.get("written"):
+            if not looped or (scoped and total == 0):
+                settled = await run_in_threadpool(reconcile_stage_readings)
+            if settled.get("written") and (not looped or scoped):
                 total = await run_in_threadpool(
                     store.count,
                     dealer_id=dealer_id,
