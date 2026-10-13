@@ -28,9 +28,11 @@ image was ingested, and this reads them back:
   * the place bucket is a slice of a ranking `plan_area` already computed;
   * the match bucket is one scan of the local vector namespace;
   * the cosines are `numpy` over vectors read in a single `IN (...)`;
-  * the questionnaires are one `get_many`.
+  * the questionnaires are one `get_many`;
+  * the other filings of the upload's own file are one indexed read of
+    `image_urls`.
 
-Six queries per upload, whatever the candidate count.
+Seven queries per upload, whatever the candidate count.
 
 **A candidate the corpus has not read is dropped, not ingested.** Buckets 1 and 2
 come out of `dealerhistory`, where about 59,000 rows of 3.3 million have a vector.
@@ -44,7 +46,11 @@ bytes, so a candidate sharing one with the upload is literally the same photogra
 filed against a second visit. `same_image` marks it, and the caller answers from
 identity and never opens a call.
 
-**Nor does an edited one, since 2026-09-25.** A recoloured, straightened,
+**And it is looked up, not hoped for.** None of the four ways of looking can be
+relied on to find it -- see `_by_identity` -- so the URL log is asked outright
+which other links are the upload's own bytes.
+
+**An edited copy needs no model either, since 2026-09-25.** A recoloured, straightened,
 cropped, screenshotted or turned copy has new bytes, so every candidate is also
 lined up against the upload by its pixels (`near_copy.match`), and `same_frame`
 is identity again. A fifth way of looking, `near_copy`, searches every stored
@@ -68,6 +74,7 @@ __all__ = [
     "BUCKETS",
     "Candidate",
     "CandidateSet",
+    "IDENTITY_BUCKET",
     "gather",
 ]
 
@@ -99,6 +106,16 @@ _BUCKET_WORDS = {
 # first in `_assemble`, so CANDIDATE_MAX can never cut the one photograph most
 # likely to be the finding. See app/core/near_copy.py.
 NEAR_COPY_BUCKET = "near_copy"
+
+# Not one of the four, and deliberately not in `BUCKETS`. The four pick
+# photographs that may RESEMBLE the upload; this is the upload's own file, found
+# under another link, and it is identity rather than a way of looking.
+IDENTITY_BUCKET = "same_file"
+_BUCKET_WORDS[IDENTITY_BUCKET] = "this very file, filed under another link"
+
+# The most other filings of one file that are carried. Each becomes a saved pair
+# and none of them costs a call, so this bounds rows on a screen, not money.
+_IDENTITY_LIMIT = 5
 
 
 @dataclass
@@ -287,9 +304,15 @@ def gather(
         _claim(picks, NEAR_COPY_BUCKET, _by_print(print_store, upload_print, upload, settings, gaps))
         timings["print_search"] = _ms(clock)
 
-    # The upload is not a candidate for itself. Dropped by link and by id, since
-    # a second link onto the same bytes would otherwise come back at 1.0 and read
-    # as the strongest finding on the row.
+    # --- and the upload's own file, under any other link --------------------
+    clock = time.perf_counter()
+    _claim(picks, IDENTITY_BUCKET, _by_identity(url_store, upload, gaps))
+    timings["identity"] = _ms(clock)
+
+    # The upload is not a candidate for itself: its own link is dropped here, and
+    # the match bucket has already skipped its own vector. A DIFFERENT link onto
+    # the same bytes is not the upload finding itself -- it is the file filed a
+    # second time, and it is what the lookup above is for.
     picks.pop(upload.source_url, None)
 
     if not picks:
@@ -568,6 +591,54 @@ def _by_match(
     return picked
 
 
+def _by_identity(
+    url_store, upload: Candidate, gaps: List[str]
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """Every other link the upload's own bytes were filed under, oldest first.
+
+    `image_id` is a hash of the bytes, so this is not a search: it is one indexed
+    read of `image_urls`, and what comes back is the same file and nothing else.
+
+    **None of the four buckets can be relied on to find it.** The match bucket
+    skips the upload's own vector, and an identical file IS that vector -- the
+    namespace holds one row per image, however many links resolve to it. So an
+    earlier filing of the same file reached the verdict only when the account or
+    the circle happened to pick its link, and both of those are read out of
+    `dealerhistory`. A photograph filed into the decoy table is in neither: five
+    decoys were filed a second time, byte for byte, and not one of them was
+    called the same file. The same hole is open under a real upload whose first
+    filing is on another account outside the circle, which is the finding this
+    service exists for.
+    """
+    if url_store is None or not upload.image_id:
+        return []
+    reader = getattr(url_store, "for_image", None)
+    if reader is None:
+        return []
+    try:
+        rows = reader(upload.image_id) or []
+    except Exception as exc:
+        logger.warning("Could not read the other links onto the upload's bytes: %s", exc)
+        gaps.append(
+            "the URL log could not be read for other filings of this same file, so an "
+            "identical photograph under another link would not have been found"
+        )
+        return []
+
+    links: List[str] = []
+    for row in rows:
+        link = str((row or {}).get("source_url") or "").strip()
+        if link and link != upload.source_url and link not in links:
+            links.append(link)
+    if len(links) > _IDENTITY_LIMIT:
+        gaps.append(
+            f"this same file is on record under {len(links)} other links; the "
+            f"{_IDENTITY_LIMIT} earliest are set against it here"
+        )
+        links = links[:_IDENTITY_LIMIT]
+    return [(link, {"image_id": upload.image_id}) for link in links]
+
+
 def _from_visits(rows: Sequence[Any], limit: int) -> List[Tuple[str, Dict[str, Any]]]:
     """Visit rows as (link, hint) pairs, skipping the ones with no photograph.
 
@@ -666,7 +737,10 @@ def _assemble(
             )
         )
     order = {name: position for position, name in enumerate(BUCKETS)}
-    # A hash hit is the likeliest finding on the list, so it goes first of all.
+    # Ahead of all four: `CANDIDATE_MAX` cuts from the end, and the candidates
+    # that settle the verdict for free must never be what it cuts. The identical
+    # file first, then a hash hit, which is the next likeliest finding.
+    order[IDENTITY_BUCKET] = -2
     order[NEAR_COPY_BUCKET] = -1
     built.sort(key=lambda one: min(
         (order.get(name, len(BUCKETS)) for name in one.buckets), default=len(BUCKETS)
@@ -682,10 +756,20 @@ def _dedup(candidates: Sequence[Candidate], upload: Candidate) -> List[Candidate
     are kept on the survivor's `buckets` reasoning by union, and the duplicate
     itself is not lost: `same_image` against the upload is the finding, and two
     candidates sharing an id with each other is not one.
+
+    **Filings of the upload's own file are the exception, and every one is
+    kept.** Each is a separate filing of this photograph, which account each was
+    filed against is not known until the visit rows are attached, and
+    `judgement.by_identity` names the worst of them -- folded into the first, a
+    filing on another account would be hidden behind one on the same account.
+    None of them costs anything: an identical file is settled without a call.
     """
     seen: Dict[str, Candidate] = {}
     out: List[Candidate] = []
     for candidate in candidates:
+        if candidate.same_image:
+            out.append(candidate)
+            continue
         key = candidate.image_id or candidate.source_url
         held = seen.get(key)
         if held is None:
