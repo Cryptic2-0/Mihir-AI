@@ -115,7 +115,13 @@ from app.core.pipeline_record import (
     get_pipeline_store,
 )
 from app.core.record_db import record_db_enabled
-from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
+from app.core.review_record import (
+    REASON_CHALLENGE,
+    REASON_FRAUD,
+    REASON_TAMPER,
+    get_review_store,
+)
+from app.core.tamper_record import get_tamper_record_store
 
 logger = logging.getLogger(__name__)
 
@@ -833,6 +839,9 @@ class IngestQueueWorker:
             arrived released, and     -> review opened, reason `challenge`,
             REVIEW_REQUIRED_FOR_          pipeline `in_review`, EVEN WHEN THE
             CHALLENGE is on               VERDICT IS CLEAN
+            the tamper check          -> review opened, reason `tamper`,
+            flagged it at ingest          pipeline `in_review`, EVEN WHEN THE
+                                          VERDICT IS CLEAN
 
         The third is the user's explicit requirement and it is easy to lose,
         because everything in the code points the other way: the verdict is
@@ -949,8 +958,17 @@ class IngestQueueWorker:
                 grounds.append(REASON_CHALLENGE)
             if found.flagged:
                 grounds.append(REASON_FRAUD)
+            # Independent of the verdict, and that is the point of it: a
+            # photograph of a screen showing an honest site matches nothing in
+            # the corpus, so the fraud check reads it as no evidence. What the
+            # tamper check said at ingest is the only thing that would stop it.
+            tampered = self._tampered(image_id)
+            if tampered:
+                grounds.append(REASON_TAMPER)
 
             note = found.message
+            if tampered:
+                note = f"{note} Tamper check: {tampered}"
             if grounds:
                 opened = self._open_review(image_id, grounds, found, intake_id)
                 if not opened:
@@ -1016,6 +1034,38 @@ class IngestQueueWorker:
             get_url_record_store().relink(link, image_id)
         except Exception as exc:  # noqa: BLE001 -- the check already ran
             logger.warning("Could not relink %s to %s: %s", link, image_id, exc)
+
+    def _tampered(self, image_id: str) -> str:
+        """What the tamper check flagged on this photograph, in words. Never raises.
+
+        Blank for a photograph it flagged nothing on, one it was never asked
+        about, and one whose row could not be read -- the last being the house
+        rule about decoration, with one difference worth knowing: a failed read
+        here lets a flagged photograph through as if it were clean. That is
+        accepted because the alternative is a database blip holding every
+        photograph in the drain at head office, and the row is still there for
+        the Pipeline screen to show.
+
+        Read off `flags` as it was written, which is what reached the bar on the
+        day the photograph was checked, and not re-derived from the levels under
+        today's settings: the review a reviewer opens should say what the service
+        acted on.
+        """
+        settings = self.settings
+        if not bool(getattr(settings, "tamper_check_enabled", False)):
+            return ""
+        if not record_db_enabled(settings):
+            return ""
+        try:
+            row = get_tamper_record_store().latest(image_id)
+        except Exception as exc:  # noqa: BLE001 -- the drain must not stop for it
+            logger.warning("Could not read the tamper check for %s: %s", image_id, exc)
+            return ""
+        if not row or not row.get("flagged"):
+            return ""
+        named = ", ".join(row.get("labels") or row.get("flags") or [])
+        evidence = _text(row.get("evidence"))
+        return f"{named}: {evidence}" if evidence else named
 
     def _open_review(
         self,

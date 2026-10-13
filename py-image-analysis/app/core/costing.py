@@ -41,6 +41,11 @@ class Usage:
     vision_output_tokens: int = 0
     vision_thought_tokens: int = 0
     image_embed_tokens: int = 0
+    # The tamper check, kept on lines of its own because it is priced on its
+    # own: it need not run on the vision model. Output here already includes
+    # any thought tokens, which bill at the same rate.
+    tamper_input_tokens: int = 0
+    tamper_output_tokens: int = 0
     # False only if every component came from a reported usageMetadata, which
     # cannot happen while embedContent reports none.
     estimated: bool = True
@@ -52,6 +57,8 @@ class Usage:
             + self.vision_output_tokens
             + self.vision_thought_tokens
             + self.image_embed_tokens
+            + self.tamper_input_tokens
+            + self.tamper_output_tokens
         )
 
     def __add__(self, other: "Usage") -> "Usage":
@@ -60,6 +67,8 @@ class Usage:
             vision_output_tokens=self.vision_output_tokens + other.vision_output_tokens,
             vision_thought_tokens=self.vision_thought_tokens + other.vision_thought_tokens,
             image_embed_tokens=self.image_embed_tokens + other.image_embed_tokens,
+            tamper_input_tokens=self.tamper_input_tokens + other.tamper_input_tokens,
+            tamper_output_tokens=self.tamper_output_tokens + other.tamper_output_tokens,
             estimated=self.estimated or other.estimated,
         )
 
@@ -76,7 +85,14 @@ class Usage:
             self.vision_output_tokens + self.vision_thought_tokens
         ) * settings.price_vision_output_per_m
         embed = self.image_embed_tokens * settings.price_embed_per_m
-        return (vision_in + vision_out + embed) / 1_000_000.0
+        # Falls back to the vision rates for a settings object that predates the
+        # tamper check, which is the right answer when it runs on the same model.
+        tamper = self.tamper_input_tokens * getattr(
+            settings, "price_tamper_input_per_m", settings.price_vision_input_per_m
+        ) + self.tamper_output_tokens * getattr(
+            settings, "price_tamper_output_per_m", settings.price_vision_output_per_m
+        )
+        return (vision_in + vision_out + embed + tamper) / 1_000_000.0
 
     def to_dict(self, settings=None) -> Dict[str, Any]:
         return {
@@ -84,6 +100,8 @@ class Usage:
             "vision_output_tokens": self.vision_output_tokens,
             "vision_thought_tokens": self.vision_thought_tokens,
             "image_embed_tokens": self.image_embed_tokens,
+            "tamper_input_tokens": self.tamper_input_tokens,
+            "tamper_output_tokens": self.tamper_output_tokens,
             "total_tokens": self.total_tokens,
             "cost_usd": round(self.cost_usd(settings), 8),
             "estimated": self.estimated,
@@ -131,6 +149,22 @@ def from_usage_metadata(usage: Optional[Dict[str, Any]]) -> Usage:
         vision_input_tokens=int(usage.get("promptTokenCount") or 0),
         vision_output_tokens=int(usage.get("candidatesTokenCount") or 0),
         vision_thought_tokens=int(usage.get("thoughtsTokenCount") or 0),
+        estimated=False,
+    )
+
+
+def from_tamper(finding) -> Usage:
+    """What one tamper check was billed, read off its own reported usage.
+
+    Zero for no finding at all -- the check was off, or the photograph was not
+    one it is asked of -- and the real figure for one that failed to answer,
+    because a call that came back unreadable was still charged for.
+    """
+    if finding is None:
+        return Usage(estimated=False)
+    return Usage(
+        tamper_input_tokens=int(finding.prompt_tokens or 0),
+        tamper_output_tokens=int(finding.output_tokens or 0) + int(finding.thought_tokens or 0),
         estimated=False,
     )
 

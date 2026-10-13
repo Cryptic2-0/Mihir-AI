@@ -21,6 +21,12 @@ class UsageReport(BaseModel):
         default=0, description="Billed at the output rate; separated so it can be seen"
     )
     image_embed_tokens: int = 0
+    tamper_input_tokens: int = Field(
+        default=0, description="The tamper check's prompt and image, priced at its own rates"
+    )
+    tamper_output_tokens: int = Field(
+        default=0, description="The tamper check's answer, thought tokens included"
+    )
     total_tokens: int = 0
     cost_usd: float = 0.0
     estimated: bool = True
@@ -108,6 +114,39 @@ class IntakeSummary(BaseModel):
     confidence: Optional[float] = None
 
 
+class TamperSummary(BaseModel):
+    """What the tamper check said about one photograph.
+
+    Four questions asked of a photograph the front door let through -- see
+    `app/core/tamper_check.py`. A finding only ever raises a head office review:
+    `flagged` false means nothing reached the bar, never that the photograph was
+    shown to be genuine.
+    """
+
+    flagged: bool = Field(
+        default=False,
+        description="Whether any check reached the bar that raises a head office review",
+    )
+    flags: List[str] = Field(
+        default_factory=list,
+        description="The checks that reached the bar: `recaptured`, `screenshot`, "
+                    "`stamp_edited`, `ai_made`",
+    )
+    labels: List[str] = Field(default_factory=list, description="The same checks, in words")
+    levels: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Every check's own answer -- `no`, `possible` or `clear` -- whether or "
+                    "not it reached the bar",
+    )
+    evidence: str = Field(default="", description="The model's sentence naming what it saw")
+    answered: bool = Field(
+        default=True,
+        description="False when the check could not be made, which is not the same as four `no`s",
+    )
+    checked_at: Optional[str] = None
+    model: str = ""
+
+
 class EmbedResult(BaseModel):
     image_id: str
     status: str = Field(
@@ -170,6 +209,11 @@ class EmbedResult(BaseModel):
                     "service keeps no copy of the bytes, so there is no other answer.",
     )
     scene: Optional[SceneReport] = None
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="What the tamper check said, when it ran: only on a photograph the "
+                    "front door let through, and only with TAMPER_CHECK_ENABLED on",
+    )
     usage: Optional[UsageReport] = Field(default=None, description="Tokens and cost for this image")
 
 
@@ -4112,6 +4156,11 @@ class ReviewItem(BaseModel):
                     "either way, but a reviewer asked to decide with no picture should be "
                     "told that is why.",
     )
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="The newest tamper check on this photograph, when one was made. It is "
+                    "what stands behind a `tamper` ground in `reason`.",
+    )
 
 
 class ReviewQueueResponse(BaseModel):
@@ -4299,6 +4348,10 @@ class PipelineItem(BaseModel):
                     "retried successfully still says where it is and also says what happened "
                     "-- a cleared error that erased its own message is how a recurring "
                     "failure hides.",
+    )
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="The newest tamper check on this photograph, when one was made.",
     )
 
 

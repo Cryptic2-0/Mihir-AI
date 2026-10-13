@@ -74,7 +74,8 @@ from app.core.pipeline_record import (
     get_pipeline_store,
 )
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
-from app.models.schemas import PipelineItem, PipelineResponse
+from app.core.tamper_record import get_tamper_record_store
+from app.models.schemas import PipelineItem, PipelineResponse, TamperSummary
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,41 @@ def _seconds_in_state(entered_at: Optional[str]) -> Optional[float]:
     return (datetime.now() - stamped).total_seconds()
 
 
-def _item(row: Dict[str, Any], names: Dict[str, str]) -> PipelineItem:
+def _tampers(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The newest tamper check on each photograph of the page. ONE query, never fatal.
+
+    Decoration, like the dealer name: a table this login cannot read must leave
+    the list readable with the column blank rather than fail it.
+    """
+    image_ids = [str(row.get("image_id") or "").strip() for row in rows]
+    image_ids = [image_id for image_id in image_ids if image_id]
+    if not image_ids:
+        return {}
+    try:
+        return get_tamper_record_store().for_ids(image_ids)
+    except Exception as exc:  # noqa: BLE001 -- a label must not fail a list
+        logger.warning("Could not read the tamper checks for this pipeline page: %s", exc)
+        return {}
+
+
+def _tamper_summary(row: Optional[Dict[str, Any]]) -> Optional[TamperSummary]:
+    """A stored tamper row as the response model, or None when there is none."""
+    if not row:
+        return None
+    return TamperSummary(
+        flagged=bool(row.get("flagged")),
+        flags=list(row.get("flags") or []),
+        labels=list(row.get("labels") or []),
+        levels=dict(row.get("levels") or {}),
+        evidence=row.get("evidence") or "",
+        answered=bool(row.get("answered")),
+        checked_at=row.get("checked_at"),
+        model=row.get("model") or "",
+    )
+
+
+def _item(row: Dict[str, Any], names: Dict[str, str],
+          tampers: Optional[Dict[str, Dict[str, Any]]] = None) -> PipelineItem:
     """One stored row as the response model, with the age and the name added.
 
     Built field by field rather than by splatting: `normalise` hands back
@@ -143,8 +178,10 @@ def _item(row: Dict[str, Any], names: Dict[str, str]) -> PipelineItem:
     be inventing a decision nobody took.
     """
     dealer_id = str(row.get("dealer_id") or "").strip()
+    image_id = str(row.get("image_id") or "").strip()
     return PipelineItem(
-        image_id=str(row.get("image_id") or "").strip(),
+        tamper=_tamper_summary((tampers or {}).get(image_id)),
+        image_id=image_id,
         state=str(row.get("state") or "").strip(),
         entered_at=row.get("entered_at"),
         seconds_in_state=_seconds_in_state(row.get("entered_at")),
@@ -339,11 +376,12 @@ async def list_pipeline(
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
     names = await run_in_threadpool(_dealer_names, rows)
+    tampers = await run_in_threadpool(_tampers, rows)
     total = await run_in_threadpool(
         _matching_total, state, dealer_id, stuck_for_s, counted, len(rows) + offset
     )
     return PipelineResponse(
-        items=[_item(row, names) for row in rows],
+        items=[_item(row, names, tampers) for row in rows],
         total=total,
         counts=counted,
         limit=limit,
@@ -387,4 +425,5 @@ async def get_pipeline_row(image_id: str):
             detail="Nothing is recorded about that image in the pipeline.",
         )
     names = await run_in_threadpool(_dealer_names, [row])
-    return _item(row, names)
+    tampers = await run_in_threadpool(_tampers, [row])
+    return _item(row, names, tampers)

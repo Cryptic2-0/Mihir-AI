@@ -1681,3 +1681,47 @@ CREATE TABLE IF NOT EXISTS visit_index_state (
   synced_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (name)
 );
+
+-- --------------------------------------------------------------------------
+-- image_tamper_checks -- what the tamper check said about each photograph
+--
+-- One more question asked of a new photograph the front door has let through:
+-- is this a camera pointed at the scene, or a photo of a screen, a screenshot,
+-- an edited stamp, an AI picture. Four levels -- no, possible, clear -- and the
+-- model's own sentence. Append-only: a re-check under a new prompt_version is a
+-- new row and the newest is the one read.
+--
+-- flags is what reached the bar ON THE DAY (TAMPER_FLAG_LEVEL and the per-check
+-- switches), kept beside the four levels so "what the model saw" and "what the
+-- service acted on" are two columns. A flagged photograph reaches head office
+-- as a `tamper` ground on image_reviews, added by gate 3's worker.
+--
+-- answered = 0 is a check that could not be made, which is not four no's.
+--
+-- Written by app/core/tamper_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_tamper_checks (
+  check_id        CHAR(64)         NOT NULL,
+  image_id        VARCHAR(128)     NOT NULL DEFAULT '',
+  checked_at      TIMESTAMP        NULL,
+  source_url      TEXT             NOT NULL DEFAULT '',
+  model           TEXT             NOT NULL DEFAULT '',
+  prompt_version  TEXT             NOT NULL DEFAULT '',
+  recaptured      TEXT             NOT NULL DEFAULT '',
+  screenshot      TEXT             NOT NULL DEFAULT '',
+  stamp_edited    TEXT             NOT NULL DEFAULT '',
+  ai_made         TEXT             NOT NULL DEFAULT '',
+  evidence        TEXT             NOT NULL DEFAULT '',
+  flags           TEXT             NOT NULL DEFAULT '',
+  answered        SMALLINT         NULL,
+  error           TEXT             NOT NULL DEFAULT '',
+  prompt_tokens   BIGINT           NULL,
+  output_tokens   BIGINT           NULL,
+  thought_tokens  BIGINT           NULL,
+  cost_usd        DOUBLE PRECISION NULL,
+  PRIMARY KEY (check_id)
+);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_image_id ON image_tamper_checks (image_id, checked_at);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_checked_at ON image_tamper_checks (checked_at);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_flags ON image_tamper_checks (flags);

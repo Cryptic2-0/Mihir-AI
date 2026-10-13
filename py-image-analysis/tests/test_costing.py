@@ -184,3 +184,37 @@ async def test_a_batch_total_includes_what_the_failures_spent(
     assert good.status == "success" and bad.status == "error"
     totals = _batch_usage([good, bad])
     assert totals.vision_input_tokens == 2 * fake_vision.scene.prompt_tokens
+
+
+def test_the_tamper_check_is_priced_at_its_own_rates_and_counted_in_the_total():
+    """It need not run on the vision model, so it cannot borrow the vision price."""
+    settings = get_settings().model_copy(update={
+        "price_vision_input_per_m": 0.30, "price_vision_output_per_m": 2.50,
+        "price_tamper_input_per_m": 0.25, "price_tamper_output_per_m": 1.50,
+    })
+    usage = Usage(vision_input_tokens=800, tamper_input_tokens=1600, tamper_output_tokens=60)
+    expected = (800 * 0.30 + 1600 * 0.25 + 60 * 1.50) / 1_000_000
+    assert usage.cost_usd(settings) == pytest.approx(expected)
+    assert usage.total_tokens == 800 + 1600 + 60
+    report = usage.to_dict(settings)
+    assert (report["tamper_input_tokens"], report["tamper_output_tokens"]) == (1600, 60)
+
+
+def test_tamper_tokens_survive_adding_and_the_round_trip_through_a_report():
+    from app.services.embedding_service import _usage_from_report, usage_report
+
+    both = Usage(tamper_input_tokens=1600, tamper_output_tokens=60, estimated=False) + Usage(
+        tamper_input_tokens=10, tamper_output_tokens=5, estimated=False
+    )
+    assert (both.tamper_input_tokens, both.tamper_output_tokens) == (1610, 65)
+    back = _usage_from_report(usage_report(both))
+    assert (back.tamper_input_tokens, back.tamper_output_tokens) == (1610, 65)
+
+
+def test_from_tamper_folds_thought_tokens_into_output():
+    from app.core.tamper_check import TamperFinding
+
+    usage = costing.from_tamper(TamperFinding(prompt_tokens=1600, output_tokens=50, thought_tokens=7))
+    assert (usage.tamper_input_tokens, usage.tamper_output_tokens) == (1600, 57)
+    assert usage.estimated is False
+    assert costing.from_tamper(None).total_tokens == 0

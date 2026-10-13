@@ -487,6 +487,47 @@ class Settings(BaseSettings):
     # `image_id`, the door and the kept original all see the photograph as filed.
     upright_enabled: bool = True
     gemini_upright_model: str = "gemini-2.5-flash"
+
+    # --- The tamper check ----------------------------------------------------
+    # One more call on a new photograph the front door has accepted: is this a
+    # camera pointed at the scene, or a photo of a screen, a screenshot, an
+    # edited stamp, an AI picture. Its own fixed, versioned prompt and never a
+    # field on the door's questionnaire or the judge's -- see
+    # app/core/tamper_check.py. A finding only ever raises a head office review;
+    # the absence of one clears nothing.
+    #
+    # Measured 2026-10-13 on 200 real visit photographs and 56 made cases, see
+    # docs/tamper_check.md: it sees a screenshot (12 of 12) and a photographed
+    # screen where anything of the screen shows (17 of 22 simulated), raised 2 of
+    # the 200 real ones -- both of which look like photographed screens -- and
+    # saw NONE of 6 AI-edited photographs or 8 hand-edited stamps. $0.000475 a
+    # photograph.
+    tamper_check_enabled: bool = True
+    # gemini-3.1-flash-lite and not the vision model: on the same cases it caught
+    # 17 of 22 photographed screens against gemini-2.5-flash's 13, for two thirds
+    # of the price. Blank falls back to GEMINI_VISION_MODEL -- and then
+    # TAMPER_THINKING and the two PRICE_TAMPER rates have to follow it.
+    gemini_tamper_model: str = "gemini-3.1-flash-lite"
+    # A number is Gemini 2.5's thinkingBudget, a word is 3.x's thinkingLevel,
+    # blank sends neither. Thought tokens bill as output, and on a call whose
+    # honest answer is fifty tokens they would be most of the bill. `minimal` is
+    # the least 3.1 Flash-Lite accepts and measured zero thought tokens.
+    tamper_thinking: str = "minimal"
+    # The clues are fine detail, so the picture is sent at the highest detail on
+    # offer. Blank leaves it to the model's default.
+    tamper_media_resolution: str = "MEDIA_RESOLUTION_HIGH"
+    tamper_max_output_tokens: int = 300
+    # The weakest answer that raises a review: `clear` or `possible`.
+    tamper_flag_level: str = "clear"
+    # One switch per check. Off stops the check raising a review; what the model
+    # answered is still recorded, so switching one back on re-reads nothing.
+    # The last two are on because they raised nothing false in 208 genuine
+    # photographs, not because they were seen to work: they caught 0 of 8 and
+    # 0 of 6. Do not read their silence as a finding.
+    tamper_flag_recaptured: bool = True
+    tamper_flag_screenshot: bool = True
+    tamper_flag_stamp_edited: bool = True
+    tamper_flag_ai_made: bool = True
     # Whether the intake verdict is DERIVED from the fifty-eight-field
     # questionnaire the probe has now already answered, instead of bought as a
     # second model call of its own. With the reorder above on, those answers are
@@ -776,6 +817,11 @@ class Settings(BaseSettings):
     # to be quoted later, and a figure that is 3x low on one of its four lines
     # should not be the one on the record.
     price_embed_per_m: float = 0.45
+    # The tamper check's own rates, because it does not run on the vision model:
+    # list price for gemini-3.1-flash-lite on 2026-10-13. Keep them in step with
+    # GEMINI_TAMPER_MODEL.
+    price_tamper_input_per_m: float = 0.25
+    price_tamper_output_per_m: float = 1.50
     # Where the run's cost report is written. Regenerated in full on every
     # ingest run, so the file always describes the last run rather than
     # accumulating.

@@ -41,6 +41,7 @@ from app.models.schemas import (
     IntakeSummary,
     SceneReport,
     SearchResultItem,
+    TamperSummary,
     UsageReport,
 )
 
@@ -114,6 +115,8 @@ def _usage_from_report(report: Optional[UsageReport]) -> Usage:
         vision_output_tokens=report.vision_output_tokens,
         vision_thought_tokens=report.vision_thought_tokens,
         image_embed_tokens=report.image_embed_tokens,
+        tamper_input_tokens=report.tamper_input_tokens,
+        tamper_output_tokens=report.tamper_output_tokens,
         estimated=report.estimated,
     )
 
@@ -549,6 +552,20 @@ class EmbeddingService:
                 # its own, which is what every reader of the questionnaire uses.
                 embedding = await self._stored_vector(resolved_id)
 
+            # ---- the tamper check, under the OLD order --------------------------
+            #
+            # Under the old order the door ruled before anything was embedded and
+            # a refusal returned above, so a photograph reaching this line is one
+            # it let through. Asked ahead of the writes below so they carry what
+            # it cost. Under the new order the door has not been asked yet, and
+            # the same call is made after gate 2 instead.
+            tamper: Optional[Dict[str, Any]] = None
+            if not probe_first:
+                tamper, spent = await self._tamper(
+                    image_bytes, mime_type, gate_id, link, new=held is None
+                )
+                usage = usage + spent
+
             meta = sanitize_metadata(dict(metadata or {}))
             meta["mime_type"] = mime_type
             meta["content_sha256"] = content_id(image_bytes, prefix="sha")[4:]
@@ -597,6 +614,7 @@ class EmbeddingService:
                     embedded=held is None,
                     dimensions=meta.get("dimensions"),
                     scene=report,
+                    tamper=self._tamper_summary(tamper),
                     usage=usage_report(usage, self.settings),
                 )
 
@@ -633,7 +651,23 @@ class EmbeddingService:
             )
             if intake is not None:
                 usage = usage + intake.usage
+
+            # ---- the tamper check: only a photograph the door let through ------
+            #
+            # After gate 2 and not beside gate 1, because the door sends back more
+            # than half of what it is shown and a refused photograph is going
+            # nowhere a tamper finding could matter -- asking first would pay for
+            # the question on every one of them. Before `_settle`, so the one
+            # rewrite of the two stored records carries this cost as well.
+            if intake is None or not intake.reupload_required:
+                tamper, spent = await self._tamper(
+                    image_bytes, mime_type, gate_id, link, new=held is None
+                )
+                usage = usage + spent
+
+            if intake is not None or tamper is not None:
                 await self._settle(resolved_id, embedding, meta, scene, report, usage, intake)
+            if intake is not None:
                 if intake.reupload_required:
                     # HELD. The vector and the scene row are left exactly where
                     # gate 1 put them: deleting them would mean spending the
@@ -651,6 +685,7 @@ class EmbeddingService:
                 embedded=held is None,
                 dimensions=meta.get("dimensions"),
                 scene=report,
+                tamper=self._tamper_summary(tamper),
                 usage=usage_report(usage, self.settings),
             )
         except Exception as exc:
@@ -1298,7 +1333,9 @@ class EmbeddingService:
         answer the caller asked for exists and a metadata refresh is not worth
         losing it over.
         """
-        extra = sanitize_metadata(intake.to_metadata())
+        # `intake` is None when the door does not apply to this ingest and the
+        # tamper check alone is what added to the bill.
+        extra = sanitize_metadata(intake.to_metadata()) if intake is not None else {}
         if not extra and not usage.total_tokens:
             return
         meta.update(self._ingest_metadata(report, usage))
@@ -1554,6 +1591,81 @@ class EmbeddingService:
             return image_bytes, mime_type, None, found.usage
         logger.info("Turned %s %d degrees clockwise before reading it", image_id, found.turn)
         return rotated, rotated_mime, found.turn, found.usage
+
+    async def _tamper(
+        self, image_bytes: bytes, mime_type: str, image_id: str, link: str = "",
+        new: bool = True,
+    ) -> Tuple[Optional[Dict[str, Any]], Usage]:
+        """Ask the tamper check of one photograph, once. Never raises.
+
+        Hands back the finding as `tamper_record.normalise` shapes it -- None
+        when the check did not run -- and what asking cost.
+
+        **Nothing is bought twice.** A photograph the corpus has never seen
+        cannot have been asked, so it is asked without looking. One it already
+        holds is looked up first, and an answered row under the current
+        `PROMPT_VERSION` is handed back for nothing.
+
+        **Only with a record database.** The finding is acted on by the fraud
+        check's worker reading `image_tamper_checks`, so an install with nowhere
+        to write it would be paying for an answer nobody can use.
+
+        **This method raises no flag and moves no state.** It writes the row and
+        returns. Putting a flagged photograph in front of head office is gate 3's
+        job -- `ingest_worker._run_one` reads the row and adds the ground -- for
+        the reason given at the top of this file: nothing here may claim a
+        photograph reached somewhere it has not looked.
+        """
+        nothing = Usage(estimated=False)
+        if not bool(getattr(self.settings, "tamper_check_enabled", False)):
+            return None, nothing
+        try:
+            from app.core.record_db import record_db_enabled
+            from app.core.tamper_check import PROMPT_VERSION, get_tamper_client
+            from app.core.tamper_record import get_tamper_record_store, normalise, to_row
+
+            if not record_db_enabled(self.settings):
+                return None, nothing
+            store = get_tamper_record_store()
+            if not new:
+                earlier = await run_in_threadpool(store.latest, image_id)
+                if (earlier is not None and earlier["answered"]
+                        and earlier["prompt_version"] == PROMPT_VERSION):
+                    return earlier, nothing
+            found = await get_tamper_client().check(image_bytes, mime_type)
+        except Exception as exc:  # noqa: BLE001 -- never fatal to an ingest
+            logger.warning("Tamper check skipped for %s: %s", image_id, exc)
+            return None, nothing
+
+        spent = costing.from_tamper(found)
+        if not found.answered:
+            logger.warning("Tamper check could not be made for %s: %s", image_id, found.error)
+        # Shaped before it is saved, so a failed write loses the row and not the
+        # answer this ingest goes on to report.
+        row = normalise(to_row(image_id, found, self.settings, source_url=link))
+        try:
+            await run_in_threadpool(store.save, image_id, found, self.settings, link)
+        except Exception as exc:  # noqa: BLE001 -- a log write must not fail an ingest
+            logger.warning("Could not log the tamper check for %s: %s", image_id, exc)
+        if row["flagged"]:
+            logger.info("Tamper check flagged %s: %s", image_id, "; ".join(row["flags"]))
+        return row, spent
+
+    @staticmethod
+    def _tamper_summary(row: Optional[Dict[str, Any]]) -> Optional[TamperSummary]:
+        """A stored tamper row as the response model, or None when there is none."""
+        if not row:
+            return None
+        return TamperSummary(
+            flagged=bool(row.get("flagged")),
+            flags=list(row.get("flags") or []),
+            labels=list(row.get("labels") or []),
+            levels=dict(row.get("levels") or {}),
+            evidence=row.get("evidence") or "",
+            answered=bool(row.get("answered")),
+            checked_at=row.get("checked_at"),
+            model=row.get("model") or "",
+        )
 
     async def _embed_and_probe(self, image_bytes: bytes, mime_type: str, with_scene: Optional[bool] = None, skip_embed: bool = False) -> Tuple[Optional[List[float]], Optional[SceneAnalysis], Optional[str], Dict[str, Any], Optional[Exception], Optional[QualityCheck]]:
         """Embed the image and read its scene concurrently.

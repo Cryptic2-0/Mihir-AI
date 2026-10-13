@@ -170,6 +170,7 @@ TABLE_PREFIXES = {
     "image_intake_photos": ("intake:",),
     "image_pipeline": ("pipeline:",),
     "image_reviews": ("pipeline:", "review:"),
+    "image_tamper_checks": ("pipeline:", "review:"),
     "image_workflow": ("pipeline:",),
     "decoy_uploads": ("decoy:",),
     "auto_watcher_runs": ("decoy:",),

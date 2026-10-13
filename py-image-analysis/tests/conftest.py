@@ -97,6 +97,11 @@ os.environ["INTAKE_GATE_INGEST"] = "false"
 # reasons as the two above. Off for the suite; tests/test_upright.py pins it down
 # against a fake transport.
 os.environ["UPRIGHT_ENABLED"] = "false"
+# And the same again for the tamper check: one more paid call on every accepted
+# photograph, resolved lazily inside `ingest_image` and never fatal by design, so
+# left on it would bill a live account from any test that ingests with a record
+# database configured. The tests that are about it switch it on with a fake.
+os.environ["TAMPER_CHECK_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
@@ -561,6 +566,10 @@ def no_live_clients(monkeypatch):
     monkeypatch.setattr("app.services.embedding_service.get_pipeline_store", blocked)
     monkeypatch.setattr("app.core.pipeline_record.get_pipeline_store", blocked)
     monkeypatch.setattr("app.core.review_record.get_review_store", blocked)
+    # The tamper check's client and its log, on the same terms: both resolved
+    # lazily, both swallowed on failure.
+    monkeypatch.setattr("app.core.tamper_check.get_tamper_client", blocked)
+    monkeypatch.setattr("app.core.tamper_record.get_tamper_record_store", blocked)
     # **And the same names again, on the ENDPOINT modules that bound them.**
     # Patching `app.core.x.get_y` does not reach a module that did
     # `from app.core.x import get_y` at import time -- it holds its own
@@ -581,6 +590,9 @@ def no_live_clients(monkeypatch):
         "app.api.v1.endpoints.review.get_review_store",
         "app.api.v1.endpoints.review.get_pipeline_store",
         "app.api.v1.endpoints.pipeline.get_pipeline_store",
+        "app.api.v1.endpoints.pipeline.get_tamper_record_store",
+        "app.api.v1.endpoints.review.get_tamper_record_store",
+        "app.core.ingest_worker.get_tamper_record_store",
     ):
         try:
             monkeypatch.setattr(name, blocked)
