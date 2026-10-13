@@ -576,6 +576,11 @@ def no_live_clients(monkeypatch):
     # lazily, both swallowed on failure.
     monkeypatch.setattr("app.core.tamper_check.get_tamper_client", blocked)
     monkeypatch.setattr("app.core.tamper_record.get_tamper_record_store", blocked)
+    # The verdict rule versions and the verdict log, on the same terms. With no
+    # record database the verdict path reads the starting rules and logs nothing,
+    # so these only bite a test that configures a database and forgets a fake.
+    monkeypatch.setattr("app.core.verdict_rule_store.get_verdict_rule_store", blocked)
+    monkeypatch.setattr("app.core.verdict_record.get_verdict_record_store", blocked)
     # **And the same names again, on the ENDPOINT modules that bound them.**
     # Patching `app.core.x.get_y` does not reach a module that did
     # `from app.core.x import get_y` at import time -- it holds its own

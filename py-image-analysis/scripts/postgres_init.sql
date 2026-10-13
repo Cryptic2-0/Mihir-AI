@@ -1759,3 +1759,67 @@ CREATE TABLE IF NOT EXISTS image_prints (
   created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (image_id)
 );
+
+-- --------------------------------------------------------------------------
+-- verdict_rule_versions -- the published verdict rule sets, one row a version
+--
+-- What decides a verdict is a rule set: named facts about an upload, and rules
+-- that are lists of conditions over them (app/core/verdict_rules.py). Each
+-- publish from the console is a row here, exactly one row is active, and a
+-- rollback is making an earlier row active again -- stage_prompt_versions over
+-- again. With no rows the starting rule set in code is in force.
+--
+-- body is the whole rule set as JSON. version is the caller's own counter and
+-- not a SERIAL, because it is shown to a person and written on every verdict.
+--
+-- Written by app/core/verdict_rule_store.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS verdict_rule_versions (
+  version       INTEGER       NOT NULL,
+  body          TEXT          NOT NULL DEFAULT '',
+  author        VARCHAR(64)   NOT NULL DEFAULT '',
+  note          VARCHAR(500)  NOT NULL DEFAULT '',
+  active        SMALLINT      NULL,
+  published_at  TIMESTAMP     NULL,
+  PRIMARY KEY (version)
+);
+CREATE INDEX IF NOT EXISTS verdict_rule_versions_idx_active ON verdict_rule_versions (active);
+
+-- --------------------------------------------------------------------------
+-- image_verdicts -- every verdict, with its facts and the rules that fired
+--
+-- image_comparisons holds a verdict as a row per PAIR. This holds it once per
+-- UPLOAD, append-only, with the two things no pair row has room for: facts, the
+-- whole input the rules were read against, and rules, every rule that fired
+-- with its reason. Because the facts are the rule engine's entire input, a
+-- changed rule set can be replayed over these rows before it is made live, at
+-- no cost.
+--
+-- verdict is blank when no verdict could be given. top_rule is the first rule
+-- that flagged. decided_by is identity, judge or rules. rule_version is NULL
+-- for the starting rules in code.
+--
+-- Written by app/core/verdict_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_verdicts (
+  verdict_id    CHAR(64)         NOT NULL,
+  image_id      VARCHAR(128)     NOT NULL DEFAULT '',
+  source_url    TEXT             NOT NULL DEFAULT '',
+  dealer_id     TEXT             NOT NULL DEFAULT '',
+  post_user     TEXT             NOT NULL DEFAULT '',
+  visit_date    TEXT             NOT NULL DEFAULT '',
+  judged_at     TIMESTAMP        NULL,
+  rule_version  INTEGER          NULL,
+  verdict       TEXT             NOT NULL DEFAULT '',
+  top_rule      TEXT             NOT NULL DEFAULT '',
+  rules         TEXT             NOT NULL DEFAULT '[]',
+  facts         TEXT             NOT NULL DEFAULT '{}',
+  decided_by    TEXT             NOT NULL DEFAULT '',
+  cost_usd      DOUBLE PRECISION NULL,
+  PRIMARY KEY (verdict_id)
+);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_image_id ON image_verdicts (image_id, judged_at);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_judged_at ON image_verdicts (judged_at);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_top_rule ON image_verdicts (top_rule);
