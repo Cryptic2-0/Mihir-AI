@@ -686,13 +686,16 @@ def test_new_since_only_counts_rows_that_carry_a_link():
     assert "`selfieimage_s3` <> ''" in sql
 
 
-def test_new_since_does_not_apply_the_date_floor():
-    """A row that just arrived cannot be behind DB_MIN_DATE; nothing filters on it here."""
-    db, statements, _ = db_with_rows([], db_min_date="2025-06-01")
+def test_new_since_applies_the_date_floor():
+    """The watcher ingests every row this returns, and its watermark can be set
+    back -- to 0 here, which is the whole table since 2022. So the floor is
+    applied: a row that just arrived cannot be behind DB_MIN_DATE, but a row
+    reached by walking forward from an old watermark can."""
+    db, statements, _ = db_with_rows([], db_min_date="2026-04-01")
     db.new_since(0)
     sql, params = statements[0]
-    assert "`entry_timestamp` >=" not in sql
-    assert params == (0, 500)
+    assert "`entry_timestamp` >= %s" in sql
+    assert params == (0, date(2026, 4, 1), 500)
 
 
 def test_new_since_reads_the_twelve_site_visit_columns():

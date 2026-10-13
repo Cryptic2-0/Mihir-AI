@@ -1839,6 +1839,81 @@ class VisitDatabase:
             params = params + (int(limit),)
         return self._details(self._select(sql, params))
 
+    # --- what the visit location index is built from --------------------------
+    #
+    # `visits_in_box` above is a scan of the whole table on every search --
+    # measured at 1.97 s over a warm connection on 2026-10-13 -- because the two
+    # coordinate columns are text and unindexed. `app/core/visit_index.py` keeps
+    # our own indexed copy of the visits that search may return, and these two
+    # reads are what fill it. They narrow exactly as `visits_in_box` does: a
+    # photograph link, the date floor and the account kind.
+
+    def _eligible(self) -> Tuple[str, List[Any]]:
+        floor_clauses, floor_params = self._floor()
+        kind_clauses, kind_params = self._kind()
+        where = (
+            f"`{self.url_column}` IS NOT NULL AND `{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses + kind_clauses)
+        )
+        return where, [*floor_params, *kind_params]
+
+    def eligible_bounds(self) -> Tuple[Optional[int], Optional[int]]:
+        """`(first eligible dh_id, newest dh_id in the table)`.
+
+        The range the index has to cover. The first is found by a scan -- about
+        five seconds, once per build -- and the second off the primary key.
+        """
+        where, params = self._eligible()
+        rows = self._select(
+            f"SELECT (SELECT MIN(`dh_id`) FROM `{self.table}` WHERE {where}), "
+            f"(SELECT MAX(`dh_id`) FROM `{self.table}`)",
+            tuple(params),
+        )
+        if not rows:
+            return None, None
+        return _to_int(rows[0][0]), _to_int(rows[0][1])
+
+    def newest_dh_id(self) -> Optional[int]:
+        """The newest `dh_id` in the table, off the primary key."""
+        rows = self._select(f"SELECT MAX(`dh_id`) FROM `{self.table}`", ())
+        return _to_int(rows[0][0]) if rows else None
+
+    def eligible_between(self, after_dh_id: int, upto_dh_id: int) -> List[VisitDetail]:
+        """The eligible visits with `after_dh_id < dh_id <= upto_dh_id`, in order.
+
+        A range read on the primary key, so a chunk costs what its rows cost and
+        never a scan. A visit with no usable position is left out: it can never
+        be inside a circle.
+        """
+        columns = (
+            self.url_column, self.date_column, self.order_column, self.lat_column,
+            self.lon_column, self.dealer_column, self.user_column, self.location_column,
+        )
+        selected = ", ".join(f"`{name}`" for name in columns)
+        where, params = self._eligible()
+        rows = self._select(
+            f"SELECT `dh_id`, {selected} FROM `{self.table}` "
+            f"WHERE `dh_id` > %s AND `dh_id` <= %s AND {where} ORDER BY `dh_id`",
+            (int(after_dh_id), int(upto_dh_id), *params),
+        )
+        found: List[VisitDetail] = []
+        for row in rows:
+            link = _to_text(row[1])
+            visit = VisitDetail(
+                source_url=link or "",
+                visit_date=_to_text(row[2]),
+                entry_timestamp=_to_text(row[3]),
+                latitude=_to_float(row[4]),
+                longitude=_to_float(row[5]),
+                dealer_id=_to_text(row[6]),
+                post_user=_to_text(row[7]),
+                location=_to_text(row[8]),
+                dh_id=_to_int(row[0]),
+            )
+            if link and visit.dh_id is not None and visit.has_fix:
+                found.append(visit)
+        return found
+
     # --- the visits of one site ----------------------------------------------
 
     def site_visits(
@@ -2007,14 +2082,20 @@ class VisitDatabase:
         wanted = max(0, int(uploads))
         if wanted <= 0:
             return self.latest_dh_id()
+        # Floored, like every read that selects visits: "N uploads ago" must not
+        # reach back past `DB_MIN_DATE`, or the watcher started from the answer
+        # would be pointed at visits it may not bring in.
+        floor_clauses, floor_params = self._floor()
         rows = self._select(
             f"SELECT `dh_id` FROM `{self.table}` "
-            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
-            f"ORDER BY `dh_id` DESC LIMIT 1 OFFSET %s",
-            (wanted,),
+            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses)
+            + " ORDER BY `dh_id` DESC LIMIT 1 OFFSET %s",
+            (*floor_params, wanted),
         )
-        # Fewer photographs in the table than were asked for: the whole table is
-        # the backlog, and 0 is the watermark that says so.
+        # Fewer photographs since the floor than were asked for: everything since
+        # the floor is the backlog, and 0 is the watermark that says so --
+        # `new_since` applies the floor itself, so 0 cannot reach behind it.
         return _to_int(rows[0][0]) if rows else 0
 
     def new_since(self, dh_id: int, limit: int = 500) -> List["VisitDetail"]:
@@ -2026,9 +2107,12 @@ class VisitDatabase:
         module has to live with, which is what makes polling this cheap enough
         to run every few seconds.
 
-        Same twelve columns as `site_visits`. The `DB_MIN_DATE` floor is not
-        applied -- a row that just arrived cannot be behind it, and this walks
-        forward from a watermark rather than opening a window. Only rows
+        Same twelve columns as `site_visits`. The `DB_MIN_DATE` floor IS
+        applied. A row that just arrived cannot be behind it, but this walks
+        forward from a watermark, and a watermark set back -- by a refill, or
+        by starting the watcher from an old upload -- would otherwise hand the
+        watcher visits from before the floor, every one of which it ingests.
+        At the head of the table the extra clause costs nothing. Only rows
         carrying a selfie link count as an upload; a call or an
         account-created row with no photograph is not one.
         """
@@ -2047,15 +2131,20 @@ class VisitDatabase:
             "remarks",
         )
         selected = ", ".join(f"`{_identifier(name, 'column')}`" for name in columns)
+        # Floored. This is the auto watcher's feed -- every row it returns is
+        # ingested -- so a watermark set back past `DB_MIN_DATE`, by hand or by
+        # a refill, must not hand it visits from before the floor.
+        floor_clauses, floor_params = self._floor()
         sql = (
             f"SELECT {selected} FROM `{self.table}` "
             f"WHERE `dh_id` > %s "
             f"AND `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
-            f"ORDER BY `dh_id` ASC "
-            f"LIMIT %s"
+            + "".join(f"AND {clause} " for clause in floor_clauses)
+            + "ORDER BY `dh_id` ASC "
+            "LIMIT %s"
         )
         found: List[VisitDetail] = []
-        for row in self._select(sql, (int(dh_id), max(1, int(limit)))):
+        for row in self._select(sql, (int(dh_id), *floor_params, max(1, int(limit)))):
             found.append(
                 VisitDetail(
                     source_url=_to_text(row[0]) or "",

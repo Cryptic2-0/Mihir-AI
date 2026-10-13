@@ -7,7 +7,12 @@ gives: a second worker would run a second copy of every loop here.
     crm-fill        every CRM_FILL_EVERY_S: fetch the ids a screen met and the
                     CRM directory did not know yet (`crm_directory.drain_pending`)
     crm-refresh     daily at CRM_REFRESH_HOUR_IST: re-read every row of the
-                    directory, so a rename reaches the screens
+                    directory, so a rename reaches the screens; then rebuild
+                    the visit location index from the CRM, which is what
+                    reconciles anything a sync could not see
+    visit-index     every VISIT_INDEX_SYNC_EVERY_S: add the visits filed since,
+                    re-read the newest ones, and re-fill the Redis geo set if it
+                    was lost (`app/core/visit_index.py`)
     stage-catchup   every STAGE_CATCHUP_EVERY_S: the stage-detection reconcile
                     that used to run inside `GET /progress/floor-readings`
 
@@ -73,8 +78,27 @@ def _fill() -> None:
 
 def _refresh():
     from app.core.crm_directory import get_crm_directory
+    from app.core.visit_index import get_visit_index
 
-    return get_crm_directory().refresh_all()
+    done = {"crm_directory": get_crm_directory().refresh_all()}
+    index = get_visit_index()
+    if index is not None:
+        # Only an index somebody built is rebuilt: the first fill is a decision
+        # (`scripts/build_visit_index.py`), not something a night job starts.
+        if index.usable():
+            done["visit_index"] = index.build()
+    return done
+
+
+def _visit_index():
+    from app.core.visit_index import get_visit_index
+
+    index = get_visit_index()
+    if index is None or not index.usable():
+        return
+    index.sync()
+    if index.heal_mirror():
+        logger.info("Visit index: the Redis geo set was rebuilt from visit_points")
 
 
 _last_stage_catchup = None
@@ -103,6 +127,9 @@ def start(settings) -> None:
     if crm_directory.enabled():
         loops.append(_every("crm-fill", float(settings.crm_fill_every_s), _fill))
         loops.append(_daily("crm-refresh", int(settings.crm_refresh_hour_ist), _refresh))
+        if bool(getattr(settings, "visit_index_enabled", True)):
+            loops.append(_every("visit-index", float(settings.visit_index_sync_every_s),
+                                _visit_index, first_after=5.0))
     if getattr(settings, "stage_db_host", None) and float(settings.stage_catchup_every_s) > 0:
         # First pass a minute after start, so a restart does not pay for the
         # reconcile while the first screens are opening.

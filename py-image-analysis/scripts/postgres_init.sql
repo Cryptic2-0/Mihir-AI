@@ -1647,3 +1647,37 @@ CREATE TABLE IF NOT EXISTS crm_projects (
   refreshed_at     TIMESTAMPTZ      NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id)
 );
+
+
+-- --------------------------------------------------------------------------
+-- The visit location index: our own indexed copy of where every visit was
+-- filed, so the location search is a lookup and not a scan of the CRM's whole
+-- visit table. Filled by scripts/build_visit_index.py, kept current by the
+-- API. See app/core/visit_index.py, which carries the same statements.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS visit_points (
+  dh_id           BIGINT           NOT NULL,
+  source_url      TEXT             NOT NULL DEFAULT '',
+  visit_date      TEXT             NULL,
+  entry_timestamp TEXT             NULL,
+  latitude        DOUBLE PRECISION NOT NULL,
+  longitude       DOUBLE PRECISION NOT NULL,
+  dealer_id       TEXT             NOT NULL DEFAULT '',
+  post_user       TEXT             NOT NULL DEFAULT '',
+  location        TEXT             NULL,
+  PRIMARY KEY (dh_id)
+);
+CREATE INDEX IF NOT EXISTS visit_points_idx_lat_lon ON visit_points (latitude, longitude);
+CREATE INDEX IF NOT EXISTS visit_points_idx_dealer ON visit_points (dealer_id);
+
+CREATE TABLE IF NOT EXISTS visit_index_state (
+  name            TEXT        NOT NULL,
+  low_dh_id       BIGINT      NOT NULL,
+  high_dh_id      BIGINT      NOT NULL,
+  account_type_id INTEGER     NOT NULL DEFAULT 0,
+  min_date        TEXT        NOT NULL DEFAULT '',
+  row_count       BIGINT      NOT NULL DEFAULT 0,
+  synced_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (name)
+);

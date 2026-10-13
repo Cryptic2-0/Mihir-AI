@@ -55,6 +55,11 @@ os.environ["REDIS_URL"] = ""
 # `TestClient` runs the lifespan, and the lifespan starts the background loops,
 # which would read the CRM and the record database between tests.
 os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
+# The location search reads its own index in the record database when there is
+# one. Under test there is not, and every search would wait on a connection to
+# find that out, so it is off and the search asks the test's CRM reader directly.
+# tests/test_visit_index.py drives the index itself.
+os.environ["VISIT_INDEX_ENABLED"] = "false"
 # No config-manager, ever, under pytest. `get_settings()` fetches from it first,
 # and app/core/config_manager.py reads an UNSET APP_ENV as stage -- so on a
 # machine that can reach the private network, a bare `pytest` would pull stage's

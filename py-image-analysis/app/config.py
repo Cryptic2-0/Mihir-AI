@@ -849,6 +849,25 @@ class Settings(BaseSettings):
     # script -- wrote to the same tables.
     cache_ttl_s: int = 60
 
+    # --- The visit location index -------------------------------------------------
+    # Our own indexed copy of where every visit was filed, so "what was filed
+    # within 300 m" is a lookup and not a 1.97 s scan of the CRM's whole visit
+    # table. See app/core/visit_index.py. Off, the search scans the CRM as before.
+    visit_index_enabled: bool = True
+    # Mirror the positions into a Redis geo set (REDIS_URL) for the lookup.
+    # Postgres stays the record; off, or with Redis down, its own index answers.
+    visit_index_redis: bool = True
+    # How many dh_ids one CRM read covers while building or syncing.
+    visit_index_chunk: int = 20000
+    # How many of the newest dh_ids every sync re-reads. A visit row is written
+    # first and its photograph link a moment later, so the newest ids have to be
+    # read again or those visits would never be indexed. About seven hours of
+    # visits at the rate measured on 2026-10-13 (~7,000 dh_ids a day).
+    visit_index_tail: int = 2000
+    # How often the index is synced: by the background loop, and by a search
+    # that finds the last sync older than this.
+    visit_index_sync_every_s: float = 30.0
+
     # --- Background work, beside the screens -------------------------------------
     # See app/core/background.py. All of it runs in the one API process.
     background_tasks_enabled: bool = True
@@ -875,7 +894,16 @@ class Settings(BaseSettings):
     # chosen, and blanking the visit behind an image the corpus holds would
     # remove the date and distance from a match rather than filter anything.
     # Blank disables the floor.
-    db_min_date: str = "2025-06-01"
+    #
+    # **1 April 2026 -- the start of the financial year (Soumya, 2026-10-13):
+    # nothing filed before it is brought in.** It was 1 June 2025 until then.
+    # The auto watcher's feed (`new_since`, `dh_id_back`) and the refill script
+    # apply it too, so a watcher started from an old position cannot import
+    # what the floor keeps out. The visit location index is built for one floor
+    # and refuses to answer under another: after changing this, run
+    # scripts/build_visit_index.py. The console's date pickers carry the same
+    # date as `MIN_DATE` in react-image-analysis/src/modules/fraud/lib/format.js.
+    db_min_date: str = "2026-04-01"
 
     # --- The dealer master and the account types -------------------------------
     # The other two tables this account can read. `account_type_tbl` is what a

@@ -44,13 +44,17 @@ from app.core.visit_db import get_visit_db  # noqa: E402
 def newest_of_kind(count: int, kind: int):
     """The dh_ids of the newest `count` uploads on accounts of `kind`, newest first."""
     db = get_visit_db()
+    # Never before DB_MIN_DATE: a large --count must stop at the floor rather
+    # than walk back past it.
+    floor_clauses, floor_params = db._floor()
+    floor = "".join(f" AND {clause}" for clause in floor_clauses)
     found, offset, page = [], 0, 2000
     while len(found) < count:
         rows = db._select(
             f"SELECT `dh_id`, `{db.dealer_column}` FROM `{db.table}` "
-            f"WHERE `{db.url_column}` IS NOT NULL AND `{db.url_column}` <> '' "
+            f"WHERE `{db.url_column}` IS NOT NULL AND `{db.url_column}` <> ''{floor} "
             f"ORDER BY `dh_id` DESC LIMIT %s OFFSET %s",
-            (page, offset),
+            (*floor_params, page, offset),
         )
         if not rows:
             break
