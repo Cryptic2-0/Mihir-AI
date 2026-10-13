@@ -21,7 +21,15 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.record_db import get_record_db
-from app.core.tamper_check import CHECK_KEYS, CHECKS, PROMPT_VERSION, TamperFinding
+from app.core.tamper_check import (
+    CHECK_KEYS,
+    CHECKS,
+    PROMPT_VERSION,
+    SHAPE_FLAG,
+    SHAPE_LABEL,
+    TamperFinding,
+    shape_sentence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +60,9 @@ TAMPER_COLUMNS = [
     "prompt_version",
     *CHECK_KEYS,
     "evidence",
+    "shape",
     "flags",
+    "asked",
     "answered",
     "error",
     "prompt_tokens",
@@ -77,7 +87,9 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   stamp_edited    TEXT             NOT NULL DEFAULT '',
   ai_made         TEXT             NOT NULL DEFAULT '',
   evidence        TEXT             NOT NULL DEFAULT '',
+  shape           TEXT             NOT NULL DEFAULT '',
   flags           TEXT             NOT NULL DEFAULT '',
+  asked           SMALLINT         NULL,
   answered        SMALLINT         NULL,
   error           TEXT             NOT NULL DEFAULT '',
   prompt_tokens   BIGINT           NULL,
@@ -88,7 +100,9 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 );
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id, checked_at);
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_flags ON {TABLE} (flags);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_flags ON {TABLE} (flags);
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS shape TEXT NOT NULL DEFAULT '';
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS asked SMALLINT NULL;"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(TAMPER_COLUMNS)}) "
@@ -98,7 +112,7 @@ _INSERT_SQL = (
     f"ON CONFLICT (check_id) DO NOTHING"
 )
 
-_LABELS = {check["key"]: check["label"] for check in CHECKS}
+_LABELS = {**{check["key"]: check["label"] for check in CHECKS}, SHAPE_FLAG: SHAPE_LABEL}
 
 
 def check_id(image_id: str, checked_at: Any, prompt_version: str = PROMPT_VERSION) -> str:
@@ -129,7 +143,11 @@ def to_row(image_id: str, finding: TamperFinding, settings=None, source_url: str
         "model": finding.model,
         "prompt_version": finding.prompt_version,
         "evidence": finding.evidence,
+        # The image tool whose size the picture has the shape of, or blank.
+        "shape": finding.shape,
         "flags": LIST_SEPARATOR.join(finding.flags(settings)),
+        # 0 when the model was never asked and the row exists for the shape alone.
+        "asked": 1 if finding.asked else 0,
         "answered": 1 if finding.answered else 0,
         "error": finding.error,
         "prompt_tokens": int(finding.prompt_tokens or 0),
@@ -146,6 +164,8 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     """A stored row as the rest of the service reads it."""
     flags = [part.strip() for part in str(row.get("flags") or "").split(LIST_SEPARATOR.strip())
              if part.strip()]
+    shape = row.get("shape") or ""
+    asked = row.get("asked")
     return {
         "check_id": row.get("check_id") or "",
         "image_id": row.get("image_id") or "",
@@ -154,7 +174,13 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
         "model": row.get("model") or "",
         "prompt_version": row.get("prompt_version") or "",
         "levels": {key: (row.get(key) or "no") for key in CHECK_KEYS},
-        "evidence": row.get("evidence") or "",
+        # What a reviewer reads: the model's sentence, then the shape's.
+        "evidence": " ".join(part for part in (
+            row.get("evidence") or "", shape_sentence(shape) if SHAPE_FLAG in flags else ""
+        ) if part),
+        "shape": shape,
+        # A row written before the column existed was a row the model answered.
+        "asked": True if asked is None else bool(int(asked)),
         "flags": flags,
         "labels": [_LABELS.get(key, key) for key in flags],
         "flagged": bool(flags),

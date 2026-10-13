@@ -1601,6 +1601,12 @@ class EmbeddingService:
         Hands back the finding as `tamper_record.normalise` shapes it -- None
         when the check did not run -- and what asking cost.
 
+        **Two halves.** The shape of the picture is read off the bytes for
+        nothing, always. The model is asked only with TAMPER_ASK_MODEL on, which
+        is not the default: it found none of six AI edits. A photograph with a
+        camera's shape and no model answer leaves no row -- there is nothing to
+        say about it that its stored width and height do not already say.
+
         **Nothing is bought twice.** A photograph the corpus has never seen
         cannot have been asked, so it is asked without looking. One it already
         holds is looked up first, and an answered row under the current
@@ -1620,19 +1626,38 @@ class EmbeddingService:
         if not bool(getattr(self.settings, "tamper_check_enabled", False)):
             return None, nothing
         try:
+            from dataclasses import replace
+
             from app.core.record_db import record_db_enabled
-            from app.core.tamper_check import PROMPT_VERSION, get_tamper_client
+            from app.core.tamper_check import (
+                PROMPT_VERSION,
+                TamperFinding,
+                get_tamper_client,
+                shape_of,
+            )
             from app.core.tamper_record import get_tamper_record_store, normalise, to_row
 
             if not record_db_enabled(self.settings):
                 return None, nothing
+            ask = bool(getattr(self.settings, "tamper_ask_model", False))
             store = get_tamper_record_store()
             if not new:
                 earlier = await run_in_threadpool(store.latest, image_id)
+                # A row kept for the shape alone does not stand in for an answer
+                # once the model is being asked.
                 if (earlier is not None and earlier["answered"]
-                        and earlier["prompt_version"] == PROMPT_VERSION):
+                        and earlier["prompt_version"] == PROMPT_VERSION
+                        and (earlier["asked"] or not ask)):
                     return earlier, nothing
-            found = await get_tamper_client().check(image_bytes, mime_type)
+            shape = shape_of(image_bytes)
+            if ask:
+                found = replace(
+                    await get_tamper_client().check(image_bytes, mime_type), shape=shape
+                )
+            elif shape:
+                found = TamperFinding(asked=False, shape=shape)
+            else:
+                return None, nothing
         except Exception as exc:  # noqa: BLE001 -- never fatal to an ingest
             logger.warning("Tamper check skipped for %s: %s", image_id, exc)
             return None, nothing

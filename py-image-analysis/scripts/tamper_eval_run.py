@@ -2,6 +2,7 @@
 
     python scripts/tamper_eval_run.py run <model> <thinking> <cap_usd> [folder-or-@list ...]
     python scripts/tamper_eval_run.py report [model ...]
+    python scripts/tamper_eval_run.py shapes        the free shape check, nothing spent
 
 Run from py-image-analysis/, after scripts/tamper_eval_set.py has built the set.
 With no folders, `run` takes the whole of made/ and real/. `thinking` is what
@@ -129,6 +130,40 @@ def report(models):
             print(f"{label:<20}{len(group):>4}  " + "  ".join(cells) + f"   {any_clear:>4}/{len(group):<4} {any_poss:>4}/{len(group)}")
     print(f"\ntotal across models: ${total:.4f}")
 
+def shapes():
+    """The free half over the whole set: which files have an image tool's shape."""
+    from PIL import Image
+
+    from app.core.tamper_check import tool_shape
+
+    tally = {}
+    for folder in ("real", "base", "made"):
+        directory = os.path.join(ROOT, folder)
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            if not name.lower().endswith((".jpg", ".jpeg", ".png")):
+                continue
+            # base/ is real photographs too; only made/ carries a label in the name.
+            label = label_of(name) if folder == "made" else "real"
+            try:
+                with Image.open(os.path.join(directory, name)) as image:
+                    width, height = image.size
+            except Exception:
+                continue
+            found = tool_shape(width, height)
+            seen, hit, examples = tally.get(label, (0, 0, []))
+            if found:
+                examples = examples + [f"{name} {width}x{height} -> {found}"]
+            tally[label] = (seen + 1, hit + bool(found), examples)
+    print(f"{'label':<20}{'n':>5}{'tool shape':>12}")
+    for label in sorted(tally, key=lambda one: (one != "real", one)):
+        seen, hit, examples = tally[label]
+        print(f"{label:<20}{seen:>5}{hit:>12}")
+        for line in examples[:6]:
+            print("     ", line)
+
+
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "run":
@@ -136,5 +171,7 @@ if __name__ == "__main__":
         asyncio.run(run(sys.argv[2], sys.argv[3], float(sys.argv[4]), files_of(folders)))
     elif command == "report":
         report(sys.argv[2:])
+    elif command == "shapes":
+        shapes()
     else:
         raise SystemExit(__doc__)

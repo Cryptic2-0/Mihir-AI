@@ -503,6 +503,11 @@ class Settings(BaseSettings):
     # saw NONE of 6 AI-edited photographs or 8 hand-edited stamps. $0.000475 a
     # photograph.
     tamper_check_enabled: bool = True
+    # Whether the model is asked at all. OFF: the one answer this gate acts on is
+    # `ai_made`, and the model gave it for none of 6 AI-edited photographs, so
+    # asking is $0.000475 a photograph for nothing. What still runs with this off
+    # is the free shape check below. Turn it on to have the four levels recorded.
+    tamper_ask_model: bool = False
     # gemini-3.1-flash-lite and not the vision model: on the same cases it caught
     # 17 of 22 photographed screens against gemini-2.5-flash's 13, for two thirds
     # of the price. Blank falls back to GEMINI_VISION_MODEL -- and then
@@ -524,10 +529,19 @@ class Settings(BaseSettings):
     # The last two are on because they raised nothing false in 208 genuine
     # photographs, not because they were seen to work: they caught 0 of 8 and
     # 0 of 6. Do not read their silence as a finding.
-    tamper_flag_recaptured: bool = True
-    tamper_flag_screenshot: bool = True
-    tamper_flag_stamp_edited: bool = True
+    #
+    # This gate is about AI-edited photographs. A photograph of a screen, a
+    # screenshot and a stamp are the compare stage's to act on -- the gate 1
+    # questionnaire already reads `rephotograph_suspected` -- so those three
+    # raise nothing here.
+    tamper_flag_recaptured: bool = False
+    tamper_flag_screenshot: bool = False
+    tamper_flag_stamp_edited: bool = False
     tamper_flag_ai_made: bool = True
+    # The free finding: the picture has the shape an image tool writes and a
+    # phone camera does not. 0 of 469 real photographs, 4 of 5 AI edits. See
+    # TOOL_SHAPES in app/core/tamper_check.py.
+    tamper_flag_ai_shape: bool = True
     # Whether the intake verdict is DERIVED from the fifty-eight-field
     # questionnaire the probe has now already answered, instead of bought as a
     # second model call of its own. With the reorder above on, those answers are

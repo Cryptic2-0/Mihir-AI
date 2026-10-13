@@ -6,7 +6,7 @@
  *   gate 0  the free local look at the bytes    -> `rejected_local`
  *   gate 1  embed and describe, $0.002828       -> `described`
  *   gate 2  the door, $0.000776                 -> `held`, `released`, `queued_fraud`
- *           the tamper check, $0.000475         on what the door accepted. It moves
+ *           the tamper check, free              on what the door accepted. It moves
  *                                               no state: a finding is a ground
  *                                               gate 3 sends to head office
  *   gate 3  the fraud check                     -> `in_review` or on to gate 5

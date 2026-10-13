@@ -1713,7 +1713,9 @@ CREATE TABLE IF NOT EXISTS image_tamper_checks (
   stamp_edited    TEXT             NOT NULL DEFAULT '',
   ai_made         TEXT             NOT NULL DEFAULT '',
   evidence        TEXT             NOT NULL DEFAULT '',
+  shape           TEXT             NOT NULL DEFAULT '',
   flags           TEXT             NOT NULL DEFAULT '',
+  asked           SMALLINT         NULL,
   answered        SMALLINT         NULL,
   error           TEXT             NOT NULL DEFAULT '',
   prompt_tokens   BIGINT           NULL,
@@ -1725,3 +1727,8 @@ CREATE TABLE IF NOT EXISTS image_tamper_checks (
 CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_image_id ON image_tamper_checks (image_id, checked_at);
 CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_checked_at ON image_tamper_checks (checked_at);
 CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_flags ON image_tamper_checks (flags);
+-- shape is the image tool whose size the picture has the shape of, read off the
+-- file for nothing; asked is 0 on a row kept for the shape alone, the model
+-- never having been asked (TAMPER_ASK_MODEL off, which is the default).
+ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS shape TEXT NOT NULL DEFAULT '';
+ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS asked SMALLINT NULL;

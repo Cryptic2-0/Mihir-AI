@@ -38,7 +38,7 @@ the one gate:
       -> gate 2  intake verdict  refuse -> held            ($0.000776, already spent)
                                    challenged -> released
                                  accept -> queued_fraud
-                 tamper check    (no state of its own)     ($0.000475, accepted only)
+                 tamper check    (no state of its own)     (free, accepted only)
       -> gate 3  fraud check              in_review | cleared  ($0.0009 to $0.0045)
       -> gate 4  head office              cleared | closed
       -> gate 5  per-floor stage          staged

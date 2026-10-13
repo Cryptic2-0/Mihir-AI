@@ -46,6 +46,19 @@ that was changed. The six AI cases were made with Google's own image model and
 nothing asked here -- gemini-3.8-flash included -- saw one of them. An edited
 copy of an earlier photograph is the near-copy check's to find, not this one's.
 
+**The half that works on an AI edit is the free one.** Asking the model found
+none of the six, so by default it is not asked (TAMPER_ASK_MODEL) and what runs
+is `tool_shape`: an image tool writes sizes a phone camera does not, and the
+shape survives the app. See TOOL_SHAPES for what was measured and what defeats
+it. The other reliable finder of an AI edit is not here at all -- it is the
+near-copy check in the compare stage, which lined 4 of the 5 edits up with the
+photographs they were made from.
+
+**Only the AI findings raise a review out of the box.** The screen, screenshot
+and stamp answers are still recorded when the model is asked, but their switches
+are off: a photograph of a screen is the questionnaire's `rephotograph_suspected`
+and the compare stage's to act on.
+
 **Never fatal.** A failed or unreadable answer comes back as an unanswered
 finding with the bill it ran up, and the ingest carries on exactly as it did
 before this step existed.
@@ -70,11 +83,17 @@ __all__ = [
     "PROMPT",
     "PROMPT_VERSION",
     "RESPONSE_SCHEMA",
+    "SHAPE_FLAG",
+    "SHAPE_LABEL",
+    "TOOL_SHAPES",
     "TamperClient",
     "TamperFinding",
     "coerce",
     "get_tamper_client",
     "reset_tamper_client",
+    "shape_of",
+    "shape_sentence",
+    "tool_shape",
 ]
 
 # Bumped whenever PROMPT or the schema changes. Written on every row, so the
@@ -98,6 +117,85 @@ CHECKS = (
 )
 CHECK_KEYS = tuple(check["key"] for check in CHECKS)
 _LABELS = {check["key"]: check["label"] for check in CHECKS}
+
+# --- the free half: the shape of the picture ---------------------------------
+#
+# An image model does not write the size it was given. It writes one of a short
+# list of its own, and they are not a camera's: Gemini's "3:4" is 864x1184, which
+# is 0.730 where a phone's 3:4 is 0.750. The app shrinks a photograph and keeps
+# its shape, so the ratio is still there when the file arrives -- 95.3% of 469
+# real visit photographs were 4:3, 16:9 or a tall full-screen mode to within half
+# a per cent.
+#
+# Measured 2026-10-13: NONE of those 469 has one of these shapes, and 4 of the 5
+# photographs edited by `gemini-2.5-flash-image` do. The fifth came back 21:9 and
+# the one generated from text came back square, which are the two shapes left out
+# below because a phone writes them too: square is a camera mode (2.6% of the
+# 469) and 21:9 sits 0.35% from a 20.5:9 phone, inside the rounding at this size.
+#
+# Gemini's sizes were seen here; OpenAI's and the SDXL family's are the sizes
+# those tools document, and were not generated for this test. What defeats it is
+# plain: crop the edited picture, or screenshot it, and the shape is gone. It is
+# evidence that costs nothing, and no more than that.
+#
+# Portrait, width then height; the landscape twin of each is the same shape.
+TOOL_SHAPES = (
+    (832, 1248, "Gemini, OpenAI"),
+    (864, 1184, "Gemini"),
+    (896, 1152, "Gemini, SDXL"),
+    (768, 1344, "Gemini, SDXL, DALL-E 3"),
+    (832, 1216, "SDXL, Flux"),
+)
+# The key this finding carries in `flags`, and the switch that lets it raise.
+SHAPE_FLAG = "ai_shape"
+_SHAPE_SETTING = "tamper_flag_ai_shape"
+SHAPE_LABEL = "AI tool picture shape"
+_LABELS[SHAPE_FLAG] = SHAPE_LABEL
+# Half a per cent. One pixel of rounding at 500 px is 0.2, and the nearest a
+# camera shape comes to any of these is 1.6.
+_SHAPE_TOLERANCE = 0.005
+# Below this the rounding is as large as the difference being measured.
+_SHAPE_MIN_LONG_SIDE = 300
+
+
+def tool_shape(width: Any, height: Any) -> str:
+    """The image tool whose size this picture has the shape of, or '' for none.
+
+    Reads as "864x1184 (Gemini)". Either way round, at any scale.
+    """
+    try:
+        short, long = sorted((int(width), int(height)))
+    except (TypeError, ValueError):
+        return ""
+    if short <= 0 or long < _SHAPE_MIN_LONG_SIDE:
+        return ""
+    ratio = short / float(long)
+    for tool_width, tool_height, who in TOOL_SHAPES:
+        if abs(ratio / (tool_width / float(tool_height)) - 1.0) <= _SHAPE_TOLERANCE:
+            return f"{tool_width}x{tool_height} ({who})"
+    return ""
+
+
+def shape_sentence(shape: str) -> str:
+    """The shape finding as a sentence a reviewer can read, or '' for none."""
+    if not shape:
+        return ""
+    return (f"The picture has the shape of {shape}, a size an AI image tool writes "
+            f"and a phone camera does not.")
+
+
+def shape_of(image_bytes: bytes) -> str:
+    """`tool_shape` for a file. Never raises; an unreadable file has no shape."""
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            return tool_shape(*image.size)
+    except Exception:  # noqa: BLE001 -- never fatal to an ingest
+        return ""
+
 
 # The one sentence, bounded on the way in as well as by the schema.
 EVIDENCE_LIMIT = 240
@@ -176,6 +274,9 @@ class TamperFinding:
 
     `error` non-empty means the question was not answered, which is NOT the same
     as four `no`s -- `answered` says which, and the record keeps both apart.
+    `asked` false means the model was never asked at all (TAMPER_ASK_MODEL off),
+    which is a third thing again. `shape` is the free half and owes nothing to
+    either: it is set whenever the picture has an image tool's shape.
     """
 
     levels: Dict[str, str] = field(default_factory=_no_levels)
@@ -186,24 +287,37 @@ class TamperFinding:
     output_tokens: int = 0
     thought_tokens: int = 0
     error: str = ""
+    asked: bool = True
+    shape: str = ""
 
     @property
     def answered(self) -> bool:
         return not self.error
 
+    @property
+    def shape_note(self) -> str:
+        """The shape finding as a sentence a reviewer can read, or ''."""
+        return shape_sentence(self.shape)
+
     def flags(self, settings=None) -> List[str]:
-        """The checks that put this photograph in front of a reviewer, in CHECKS order."""
-        if not self.answered:
-            return []
+        """What puts this photograph in front of a reviewer: the model's checks in
+        CHECKS order, then the shape."""
         settings = settings or _settings()
-        bar = str(getattr(settings, "tamper_flag_level", "clear") or "clear").strip().lower()
-        # An unrecognised bar is read as the strictest one rather than the laxest.
-        floor = LEVELS.index(bar) if bar in LEVELS[1:] else LEVELS.index("clear")
-        return [
-            check["key"] for check in CHECKS
-            if bool(getattr(settings, check["setting"], True))
-            and LEVELS.index(self.levels.get(check["key"], "no")) >= floor
-        ]
+        raised: List[str] = []
+        if self.asked and self.answered:
+            bar = str(getattr(settings, "tamper_flag_level", "clear") or "clear").strip().lower()
+            # An unrecognised bar is read as the strictest one rather than the laxest.
+            floor = LEVELS.index(bar) if bar in LEVELS[1:] else LEVELS.index("clear")
+            raised = [
+                check["key"] for check in CHECKS
+                if bool(getattr(settings, check["setting"], True))
+                and LEVELS.index(self.levels.get(check["key"], "no")) >= floor
+            ]
+        # Read off the file, so a model that was not asked, or could not answer,
+        # does not take it away.
+        if self.shape and bool(getattr(settings, _SHAPE_SETTING, True)):
+            raised.append(SHAPE_FLAG)
+        return raised
 
     def flagged(self, settings=None) -> bool:
         return bool(self.flags(settings))
@@ -213,8 +327,14 @@ class TamperFinding:
         raised = self.flags(settings)
         if not raised:
             return ""
-        named = ", ".join(f"{_LABELS[key]} ({self.levels[key]})" for key in raised)
-        return f"{named}: {self.evidence}" if self.evidence else named
+        named = ", ".join(
+            _LABELS[key] if key == SHAPE_FLAG else f"{_LABELS[key]} ({self.levels[key]})"
+            for key in raised
+        )
+        said = " ".join(part for part in (
+            self.evidence, self.shape_note if SHAPE_FLAG in raised else ""
+        ) if part)
+        return f"{named}: {said}" if said else named
 
     def cost_usd(self, settings=None) -> float:
         """Dollars, at the tamper model's own rates. Thought tokens bill as output."""

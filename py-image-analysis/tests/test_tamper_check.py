@@ -4,6 +4,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.core import tamper_check
 from app.core.tamper_check import (
     CHECK_KEYS,
@@ -11,9 +13,12 @@ from app.core.tamper_check import (
     LEVELS,
     PROMPT,
     RESPONSE_SCHEMA,
+    SHAPE_FLAG,
     TamperClient,
     TamperFinding,
     coerce,
+    shape_of,
+    tool_shape,
 )
 
 
@@ -24,6 +29,7 @@ def _settings(**changes):
         "tamper_flag_screenshot": True,
         "tamper_flag_stamp_edited": True,
         "tamper_flag_ai_made": True,
+        "tamper_flag_ai_shape": True,
         "price_tamper_input_per_m": 0.30,
         "price_tamper_output_per_m": 2.50,
     }
@@ -117,6 +123,77 @@ def test_cost_is_priced_at_the_tamper_rates():
     found = TamperFinding(prompt_tokens=1000, output_tokens=100, thought_tokens=100)
     # 1000 in at 0.30 a million, 200 out (thoughts bill as output) at 2.50.
     assert abs(found.cost_usd(_settings()) - (0.0003 + 0.0005)) < 1e-12
+
+
+# --- the free half: the shape of the picture ---------------------------------
+
+
+def test_a_size_an_image_tool_writes_is_named_whichever_way_round_and_however_shrunk():
+    assert "864x1184" in tool_shape(864, 1184)
+    assert "864x1184" in tool_shape(1184, 864)
+    # As the app sends it: shrunk to about 700 px, the shape unchanged.
+    assert "864x1184" in tool_shape(514, 704)
+    assert "832x1248" in tool_shape(1024, 1536)
+    assert tool_shape(768, 1344) and tool_shape(896, 1152) and tool_shape(832, 1216)
+
+
+@pytest.mark.parametrize("size", [
+    (510, 383), (432, 576), (816, 612), (500, 375),   # 4:3, the ordinary photograph
+    (512, 288), (510, 287),                           # 16:9
+    (432, 960), (984, 432),                           # the tall full-screen modes
+])
+def test_a_shape_a_phone_camera_writes_is_never_named(size):
+    assert tool_shape(*size) == ""
+
+
+def test_the_two_shapes_both_kinds_write_are_left_out():
+    # Square is a camera mode and was 2.6% of 469 real photographs; 21:9 sits
+    # 0.35% from a 20.5:9 phone, which is inside the rounding at this size.
+    assert tool_shape(1024, 1024) == ""
+    assert tool_shape(1536, 672) == ""
+
+
+def test_a_picture_too_small_for_its_shape_to_be_read_is_not_named():
+    assert tool_shape(86, 118) == ""
+    assert tool_shape(0, 0) == ""
+
+
+def test_shape_of_reads_the_size_off_the_bytes_and_never_raises():
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (514, 704), "grey").save(out, "JPEG")
+    assert "864x1184" in shape_of(out.getvalue())
+    assert shape_of(b"not an image") == ""
+
+
+def test_the_shape_raises_its_own_flag_whatever_the_model_said():
+    settings = _settings()
+    unasked = TamperFinding(asked=False, shape="864x1184 (Gemini)")
+    assert unasked.flags(settings) == [SHAPE_FLAG]
+    assert "864x1184" in unasked.summary(settings)
+    # A model call that failed does not take the free finding down with it.
+    failed = TamperFinding(error="Gemini API returned 503", shape="864x1184 (Gemini)")
+    assert failed.flags(settings) == [SHAPE_FLAG]
+    assert _finding(ai_made="clear").flags(settings) == ["ai_made"]
+    both = TamperFinding(levels={**{key: "no" for key in CHECK_KEYS}, "ai_made": "clear"},
+                         shape="864x1184 (Gemini)")
+    assert both.flags(settings) == ["ai_made", SHAPE_FLAG]
+    assert TamperFinding(asked=False, shape="864x1184 (Gemini)").flags(
+        _settings(tamper_flag_ai_shape=False)) == []
+
+
+def test_out_of_the_box_only_the_two_ai_findings_raise_a_review():
+    """The screen and screenshot answers are the compare stage's to act on."""
+    from app.config import Settings
+
+    shipped = Settings(gemini_api_key="k")
+    assert _finding(recaptured="clear", screenshot="clear", stamp_edited="clear").flags(shipped) == []
+    assert _finding(ai_made="clear").flags(shipped) == ["ai_made"]
+    assert TamperFinding(asked=False, shape="864x1184 (Gemini)").flags(shipped) == [SHAPE_FLAG]
+    assert shipped.tamper_ask_model is False
 
 
 # --- the call ----------------------------------------------------------------
