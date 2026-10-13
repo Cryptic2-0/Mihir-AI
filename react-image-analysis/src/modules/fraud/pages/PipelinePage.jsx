@@ -6,6 +6,9 @@
  *   gate 0  the free local look at the bytes    -> `rejected_local`
  *   gate 1  embed and describe, $0.002828       -> `described`
  *   gate 2  the door, $0.000776                 -> `held`, `released`, `queued_fraud`
+ *           the tamper check, $0.000475         on what the door accepted. It moves
+ *                                               no state: a finding is a ground
+ *                                               gate 3 sends to head office
  *   gate 3  the fraud check                     -> `in_review` or on to gate 5
  *   gate 4  head office                         -> `cleared` or `closed`
  *   gate 5  the per-floor stage reading         -> `staged`
@@ -1141,6 +1144,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
     // all is drawn for it -- never a cross, which would be a decision nobody took.
     release_label:
       row.released === true ? "Released" : row.released === false ? "Release failed" : null,
+    // Only when the tamper check raised something. Its silence is not a finding
+    // that the photograph is genuine, so nothing is drawn for it.
+    tamper_label: row.tamper?.flagged ? (row.tamper.labels || []).join(", ") : null,
   }));
 
   const columns = [
@@ -1173,6 +1179,19 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
       (row) =>
         row.release_label ? (
           <Badge word={row.released ? "indexed" : "error"}>{row.release_label}</Badge>
+        ) : null,
+    ],
+    // Which of the four checks reached the bar, with the model's own sentence
+    // on hover -- the same bargain the error cell below makes for long text.
+    [
+      "tamper_label",
+      "text",
+      "Tamper check",
+      (row) =>
+        row.tamper_label ? (
+          <span title={row.tamper?.evidence || ""}>
+            <Badge word="error">{row.tamper_label}</Badge>
+          </span>
         ) : null,
     ],
     // The whole message, not a truncation with no way to see the rest: the cell
