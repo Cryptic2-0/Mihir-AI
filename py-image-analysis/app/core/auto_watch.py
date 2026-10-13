@@ -1395,9 +1395,13 @@ def _message(
     if judgement is None:
         parts.append("no model verdict was asked for")
     elif judgement.by_identity:
+        what = (
+            "the same photograph edited, by its pixels" if judgement.by_pixels
+            else "byte-for-byte the same file"
+        )
         parts.append(
-            f"candidate {judgement.candidate} is byte-for-byte the same file, so the verdict "
-            f"was settled without a model call"
+            f"candidate {judgement.candidate} is {what}, so the verdict was settled without "
+            f"a model call"
         )
     elif judgement.answered:
         parts.append(

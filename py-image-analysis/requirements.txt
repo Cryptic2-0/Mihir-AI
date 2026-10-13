@@ -8,6 +8,10 @@ httpx==0.28.1
 # app/core/vector_store_pg.py.
 numpy==2.5.1
 pillow==12.3.0
+# The near-copy check lines two photographs up by their keypoints -- see
+# app/core/near_copy.py. Headless: no GUI libraries, so nothing else to install
+# on a server. A wheel, abi3, so it installs on Python 3.14 without a compiler.
+opencv-python-headless==5.0.0.93
 python-dotenv==1.2.2
 pytest==9.1.1
 pytest-asyncio==1.4.0

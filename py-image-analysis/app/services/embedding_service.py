@@ -606,6 +606,8 @@ class EmbeddingService:
                     self.store.upsert, ids=[resolved_id], embeddings=[embedding], metadatas=[meta]
                 )
             await self._record_scene(resolved_id, scene, report, usage, meta)
+            # Off the bytes as filed, not `model_bytes`: see near_copy.fingerprint.
+            await self._record_print(resolved_id, image_bytes, str(meta.get("source_url") or ""))
 
             if not probe_first:
                 return EmbedResult(
@@ -1379,6 +1381,33 @@ class EmbeddingService:
         except Exception as exc:  # noqa: BLE001 -- never fatal, see `_mark`
             logger.debug("Could not tell whether the record database is configured: %s", exc)
             return False
+
+    async def _record_print(self, image_id: str, image_bytes: bytes, source_url: str) -> None:
+        """The near-copy check's print of this photograph. Best effort, like the scene row.
+
+        A few milliseconds and no call: a perceptual hash and a greyscale
+        thumbnail, so the next upload can be lined up against this one without
+        downloading it. A photograph that could not be printed is only a
+        photograph the check will fetch later -- see `candidates._check_frames`
+        -- so nothing here may fail an ingest.
+        """
+        if not getattr(self.settings, "near_copy_enabled", False):
+            return
+        try:
+            from app.core.record_db import record_db_enabled
+
+            if not record_db_enabled(self.settings):
+                return
+            from app.core.near_copy import fingerprint
+            from app.core.print_record import get_print_record_store
+
+            found = await run_in_threadpool(
+                fingerprint, image_bytes, int(getattr(self.settings, "near_copy_thumb_px", 640))
+            )
+            if found is not None:
+                await run_in_threadpool(get_print_record_store().put, image_id, source_url, found)
+        except Exception as exc:  # noqa: BLE001 -- never fatal, see above
+            logger.warning("Could not keep the print of %s: %s", image_id, exc)
 
     async def _mark(self, image_id: str, state: str, **fields: Any) -> None:
         """Move one photograph to a pipeline state. Never fatal, ever.

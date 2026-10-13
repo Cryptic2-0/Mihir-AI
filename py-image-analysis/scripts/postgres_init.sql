@@ -1732,3 +1732,30 @@ CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_flags ON image_tamper_checks 
 -- never having been asked (TAMPER_ASK_MODEL off, which is the default).
 ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS shape TEXT NOT NULL DEFAULT '';
 ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS asked SMALLINT NULL;
+
+-- --------------------------------------------------------------------------
+-- image_prints -- what the near-copy check keeps of every photograph
+--
+-- A 63-bit perceptual hash and a greyscale thumbnail (about 30 KB), written at
+-- ingest, so an upload can be lined up against a photograph filed before it
+-- without downloading that photograph again. A recoloured, straightened,
+-- cropped, screenshotted or turned copy has new bytes -- `image_id` misses it --
+-- and the same exposure, which the thumbnails show. See app/core/near_copy.py.
+--
+-- No index beyond the key. The hash search is a Hamming ball -- bit_count of an
+-- XOR -- and a B-tree cannot serve one; a scan of tens of thousands of BIGINTs
+-- is milliseconds.
+--
+-- Written by app/core/print_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_prints (
+  image_id    VARCHAR(128)    NOT NULL,
+  source_url  VARCHAR(2048)   NOT NULL DEFAULT '',
+  phash       BIGINT          NOT NULL,
+  width       INTEGER         NOT NULL,
+  height      INTEGER         NOT NULL,
+  thumb       BYTEA           NOT NULL,
+  created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (image_id)
+);

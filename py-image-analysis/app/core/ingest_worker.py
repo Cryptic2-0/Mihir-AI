@@ -500,8 +500,12 @@ def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> st
     else:
         parts.append(f"{answer.compared} compared")
     if judgement is not None and judgement.by_identity:
+        what = (
+            "the same photograph edited, by its pixels" if judgement.by_pixels
+            else "byte-for-byte the same file"
+        )
         parts.append(
-            f"candidate {judgement.candidate} is byte-for-byte the same file, so the "
+            f"candidate {judgement.candidate} is {what}, so the "
             f"verdict was settled without a model call"
         )
     elif answer.answered:

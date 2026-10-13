@@ -322,9 +322,11 @@ class Judgement:
     # Picked by a bucket, never ingested, so not in front of the model.
     dropped_unread: int = 0
     structural_basis: str = STRUCTURAL_CALCULATION_BASIS
-    # True when the answer came from a byte-identical `image_id` rather than from
-    # a model. A real finding, and a free one.
+    # True when the answer came from identity rather than from a model: a
+    # byte-identical `image_id`, or -- with `by_pixels` -- a candidate whose
+    # pixels show it is the same exposure edited. A real finding, and a free one.
     by_identity: bool = False
+    by_pixels: bool = False
 
     def get(self, name: str, default=None):
         return self.fields.get(name, default)
@@ -381,6 +383,7 @@ class Judgement:
             "candidate": self.candidate,
             "dropped_unread": self.dropped_unread,
             "by_identity": self.by_identity,
+            "by_pixels": self.by_pixels,
             "total_tokens": self.usage.total_tokens,
         }
 
@@ -400,36 +403,49 @@ def unavailable(reason: str, brief: Optional[Brief] = None) -> Judgement:
 
 
 def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
-    """The verdict a byte-identical candidate settles without a model.
+    """The verdict an identical candidate settles without a model.
 
     `image_id` is a content hash. A candidate carrying the upload's own id is not
     similar to it -- it *is* it, filed against a second visit. There is no
     judgement to make and nothing a model could add, so this returns the finding
     and the call is never opened.
 
+    **And a candidate whose pixels say the same**, since 2026-09-25. A copy that
+    was recoloured, straightened, cropped, stickered, screenshotted or turned has
+    new bytes and the same exposure, and `near_copy.match` tells the two apart
+    from a second photograph of the same view -- which a model shown both
+    pictures did not. It is decided here exactly as the byte-identical file is,
+    one notch less certain, and it is NOT spared for being the same dealer's:
+    `_spare_same_dealer` exists because one dealer's photographs look alike, and
+    this is not a finding that two photographs look alike.
+
     None when no candidate is identical, which is the ordinary case.
     """
-    duplicates = [one for one in brief.candidates if one.same_image]
+    duplicates = [one for one in brief.candidates if one.same_image or one.same_frame]
     if not duplicates:
         return None
     # The one that makes it worst: a different account first, then a different
     # user, then whichever is furthest away. A picture filed twice against one
     # account on one day is a filing duplicate; the same picture on two accounts
-    # is the finding.
+    # is the finding. Between two equally bad, the byte-identical file, which
+    # needs no explaining.
     duplicates.sort(
         key=lambda one: (
             one.same_dealer is not False,
             one.same_user is not False,
+            not one.same_image,
             -(one.distance_m or 0.0),
         )
     )
     named = duplicates[0]
-    reason = _identity_reason(brief.upload, named)
+    by_pixels = not named.same_image
+    reason = _pixels_reason(brief.upload, named) if by_pixels else _identity_reason(brief.upload, named)
     asked = {
         "candidate": named.index,
         "pair": "same_photo",
         "fraud": "fraud" if named.same_dealer is False else "suspected",
-        "fraud_confidence": 1.0,
+        # Not 1.0: the bars behind a pixel match were measured, not proved.
+        "fraud_confidence": 0.95 if by_pixels else 1.0,
         "fraud_kind": "reused_photograph",
         "reason": reason,
     }
@@ -455,11 +471,26 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         candidate=named.index,
         dropped_unread=brief.dropped_unread,
         by_identity=True,
+        by_pixels=by_pixels,
     )
 
 
 def _identity_reason(upload: Candidate, named: Candidate) -> str:
-    parts = [f"Candidate {named.index} is byte-for-byte this same file"]
+    return _filed(upload, named, f"Candidate {named.index} is byte-for-byte this same file")
+
+
+def _pixels_reason(upload: Candidate, named: Candidate) -> str:
+    agreement = named.frame_agreement
+    lead = (
+        f"Candidate {named.index} is this same photograph, edited: {named.frame_points or 0} "
+        f"points line up under a turn, zoom or crop"
+        + (f" and {agreement:.0%} of the picture agrees" if agreement is not None else "")
+    )
+    return _filed(upload, named, lead)
+
+
+def _filed(upload: Candidate, named: Candidate, lead: str) -> str:
+    parts = [lead]
     if named.dealer_id and upload.dealer_id and named.same_dealer is False:
         parts.append(f"filed against account {named.dealer_id} and account {upload.dealer_id}")
     elif named.dealer_id:
@@ -608,6 +639,39 @@ def _note_selfie(
             + " -- which one photograph filed twice cannot be"
         )
     return notes
+
+
+def _note_pixels(
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+) -> List[str]:
+    """Say what the pixels showed when the model claims one photograph. Never overrules.
+
+    A candidate that reached the model was not the same exposure -- `by_identity`
+    answers those -- so a reuse claim against a candidate whose pixels were
+    checked is a claim the pixels did not bear out. Two different shirts at one
+    site, or two back-to-back shots from where the camera stood, read "the same
+    photograph" to a model; the reviewer is told what lined up and what did not,
+    and decides. Nothing is struck, for the reason `_note_selfie` gives.
+    """
+    pair = str(answer.get("pair") or "")
+    kind = str(answer.get("fraud_kind") or "")
+    if pair != "same_photo" and kind != _IDENTITY_KIND:
+        return []
+    if named is None or named.same_image or named.frame_points is None:
+        return []
+    if named.near_copy == "same_view":
+        agreement = named.frame_agreement
+        return [
+            f"the pixels of candidate {named.index} line up with the upload's only in part -- "
+            f"{named.frame_points} points under a turn, zoom or crop, but "
+            + (f"{agreement:.0%} of the picture agrees" if agreement is not None else "the rest does not")
+            + ", where an edited copy agrees almost everywhere -- which reads as a second "
+              "photograph of the same view, not this photograph filed twice"
+        ]
+    return [
+        f"the pixels of candidate {named.index} were lined up against the upload's and do not "
+        f"match ({named.frame_points} points), which an edited copy of one photograph would"
+    ]
 
 
 def _raise_without_construction(
@@ -1056,6 +1120,7 @@ class GeminiJudgeClient(GeminiHTTPClient):
         # After the override, not before: what is worth saying about a reuse
         # claim depends on whether the claim survived.
         overruled += _note_selfie(answer, named, brief)
+        overruled += _note_pixels(answer, named, brief)
         # And last, because they only raise: whatever the guards above settled
         # about the pair, a photograph with no building work in it, or one that
         # looks like none of its dealer's photographs, is still a finding about
@@ -1277,8 +1342,9 @@ async def judge_upload(
     settled = by_identity(brief, settings)
     if settled is not None:
         logger.info(
-            "Upload %s matched candidate %s byte-for-byte; answered without a call",
+            "Upload %s matched candidate %s %s; answered without a call",
             brief.upload.image_id or brief.upload.source_url, settled.candidate,
+            "by its pixels" if settled.by_pixels else "byte-for-byte",
         )
         return settled
 
@@ -1420,9 +1486,12 @@ def _pair_set(
         from app.core.scene_record import get_scene_record_store
 
         scene_store = get_scene_record_store()
-    from app.core.candidates import _attach_scenes
+    from app.core.candidates import _attach_scenes, frame_check
 
     _attach_scenes([other], upload, scene_store, found.gaps)
+    if not other.same_image:
+        # An edited copy is identity, here as on the watcher's path.
+        found.candidates = frame_check(upload, found.candidates, settings, found.gaps)
     if not comparison.visits_read:
         found.gaps.append(
             "the visit table could not be read for this pair, so the dates, the accounts and "

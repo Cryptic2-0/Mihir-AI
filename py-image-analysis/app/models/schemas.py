@@ -2316,9 +2316,17 @@ class ComparisonJudgement(BaseModel):
     by_identity: bool = Field(
         default=False,
         description="Whether this verdict was settled without a model call, because a "
-                    "candidate's image_id -- a hash of the bytes -- equals the upload's. "
-                    "That is one photograph filed twice, decided by identity, and it costs "
-                    "nothing.",
+                    "candidate is the upload: its image_id -- a hash of the bytes -- equals "
+                    "the upload's, or (see by_pixels) its pixels show it is the same "
+                    "exposure edited. One photograph filed twice, decided by identity, and "
+                    "it costs nothing.",
+    )
+    by_pixels: bool = Field(
+        default=False,
+        description="With by_identity: the candidate is not the same file but the same "
+                    "photograph edited -- recoloured, straightened, cropped, stickered, "
+                    "screenshotted or turned -- told by lining the two pictures up. See "
+                    "app/core/near_copy.py.",
     )
     total_tokens: int = 0
 
@@ -2341,7 +2349,8 @@ class VerdictFlag(BaseModel):
         default="",
         description="too_similar, too_different or not_progressing. Stable; safe to "
                     "switch on. too_similar is not raised between two photographs of one dealer "
-                    "unless they are the identical file. PPE "
+                    "unless they are one photograph -- the identical file, or one exposure "
+                    "edited, told by its pixels. PPE "
                     "was removed: a missing helmet is a safety observation, not a fraud, and "
                     "`ppe` is still read and stored without raising a flag.",
     )

@@ -525,11 +525,13 @@ FLAG_RULES = (
         "label": "Same photograph",
         "columns": ("pair",),
         # **No longer raised between two photographs of ONE dealer**, unless they
-        # are byte-for-byte one file. A dealer's visits photograph the same house,
-        # and resembling an earlier one is expected; `judgement._spare_same_dealer`
-        # takes `same_photo` off such a pair before it reaches this column. What
-        # still arrives here is a photograph filed against two accounts, one whose
-        # accounts could not be read, and the identical file.
+        # are one photograph -- byte-for-byte one file, or one exposure edited,
+        # which `near_copy` tells from the pixels. A dealer's visits photograph
+        # the same house, and resembling an earlier one is expected;
+        # `judgement._spare_same_dealer` takes `same_photo` off such a pair
+        # before it reaches this column. What still arrives here is a photograph
+        # filed against two accounts, one whose accounts could not be read, and
+        # the identical photograph however it was edited.
         "values": ("same_photo",),
         "detail": "pair_reason",
         "reason": "this is one photograph filed twice, not two pictures of one thing",

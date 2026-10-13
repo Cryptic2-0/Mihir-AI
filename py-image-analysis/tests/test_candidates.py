@@ -31,6 +31,10 @@ def settings(**overrides):
         "candidate_nearest_place": 10,
         "candidate_nearest_match": 5,
         "candidate_max": 25,
+        # Off unless a test turns it on with a fake print store: left on, it
+        # would reach for the record database's `image_prints`. See
+        # tests/test_near_copy.py for the check itself.
+        "near_copy_enabled": False,
     }
     base.update(overrides)
     return Settings(**base)

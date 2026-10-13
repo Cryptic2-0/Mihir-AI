@@ -1294,6 +1294,39 @@ class Settings(BaseSettings):
     # questionnaire and its match block -- and nothing else.
     candidate_max: int = 25
 
+    # --- The near-copy check: an edited copy, told apart by its pixels -------
+    # `app/core/near_copy.py`. A recoloured, straightened, cropped, stickered,
+    # screenshotted or turned copy of a photograph has new bytes, so `image_id`
+    # misses it, and the judge -- which reads questionnaires, not pictures --
+    # called 0 of 24 of them the same photograph. Local and free: a print is
+    # written for every photograph at ingest, and each candidate's print is
+    # lined up against the upload's before the verdict. A copy found this way
+    # is decided like a byte-identical file, without a model.
+    near_copy_enabled: bool = True
+    # The bars, measured 2026-09-25 with the module itself on real visit
+    # photographs; the module docstring and docs/near_copy.md carry the numbers.
+    #   MIN_POINTS       similarity-fit inliers; unrelated pairs reached 10
+    #   MIN_AGREEMENT    whole-picture edge agreement for a copy; real
+    #                    back-to-back shots of one site reached 0.644
+    #   MAX_PERSPECTIVE  a camera that moved; copies read at most 0.11
+    #   VIEW_AGREEMENT   below this, a fit is noise rather than the same view
+    near_copy_min_points: int = 20
+    near_copy_min_agreement: float = 0.70
+    near_copy_max_perspective: float = 0.15
+    near_copy_view_agreement: float = 0.40
+    # The corpus-wide hash search, which finds a copy no bucket above picked --
+    # a recoloured photograph reused on an account forty kilometres away. Eight
+    # turns and flips. Only a finder: what it returns is confirmed by the
+    # keypoints or dropped, so it never adds a candidate on its own say-so.
+    near_copy_hash_bits: int = 10
+    near_copy_hash_limit: int = 5
+    # Photographs ingested before prints existed have none. Up to this many are
+    # downloaded and printed per verdict -- the account's own photographs first
+    # -- and the print is kept, so each is fetched once. 0 checks only what
+    # already has a print. `scripts/backfill_prints.py` does the rest in bulk.
+    near_copy_fetch_max: int = 8
+    near_copy_thumb_px: int = 640
+
     # --- Quantity take-off from a drawing ---------------------------------------
     # `POST /takeoff`. The only route in this service that reads a *drawing*
     # rather than a photograph, and the only one that is never in the ingest

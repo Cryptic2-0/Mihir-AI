@@ -103,6 +103,12 @@ os.environ["UPRIGHT_ENABLED"] = "false"
 # database configured. The tests that are about it switch it on with a fake.
 os.environ["TAMPER_CHECK_ENABLED"] = "false"
 
+# The near-copy check spends nothing, but it writes a print per ingest and, for
+# a candidate with none, downloads the photograph -- and the suite's links are
+# placeholders. Off for the suite; tests/test_near_copy.py turns it on with a
+# fake print store.
+os.environ["NEAR_COPY_ENABLED"] = "false"
+
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
 from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL  # noqa: E402

@@ -29,6 +29,8 @@ from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
 from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
 from app.core.image_project import TABLE as IMAGE_PROJECT_TABLE
+from app.core.print_record import CREATE_TABLE_SQL as PRINT_DDL
+from app.core.print_record import TABLE as PRINT_TABLE
 from app.core.stage_draft import CREATE_DEFINITIONS_SQL as STAGE_DRAFT_DEFS_DDL
 from app.core.stage_draft import CREATE_TABLE_SQL as STAGE_DRAFT_DDL
 from app.core.stage_draft import DEFINITIONS_TABLE as STAGE_DRAFT_DEFS_TABLE
@@ -161,11 +163,13 @@ def migration_sql():
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
         (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
+        # The near-copy check's hash and thumbnail per photograph.
+        (PRINT_TABLE, PRINT_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
-         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE],
+         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)
@@ -213,10 +217,13 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
         (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
+        # None beyond the key, in both copies: see the migration's note on why.
+        (PRINT_TABLE, PRINT_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE,
-         REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE],
+         REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
+         PRINT_TABLE],
 )
 def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""

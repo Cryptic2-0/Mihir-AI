@@ -20,14 +20,16 @@ app sends a photograph.
 | Method | Where it runs | AI edits caught | False flags | Cost a photograph |
 |---|---|---|---|---|
 | The picture's shape | this step, on | 4 of 5 edits, 0 of 1 generated | 0 of 469 real photographs | free |
-| Lining it up with its original | compare stage, branch `feat/near-copy-check` | 4 of 5 edits | 0 of 200 unrelated pairs | free |
-| Asking a vision model | this step, off | 0 of 6, on three models | 0 of 200 real photographs | $0.000475 |
+| Lining it up with its original | compare stage, the near-copy check | 4 of 5 edits | 0 of 358 honest same-account pairs | free |
+| Asking a Flash model | this step, off | 0 of 6, on three models | 0 of 200 real photographs | $0.000475 |
+| Asking a Pro model | not wired in | 0 of 5 edits, 1 of 1 generated | 0 of 8 real photographs | $0.0044 |
 | Google's SynthID detector | not callable | not tested | not tested | not published |
 
 - **Every one of the five edits is caught by one of the first two.** The four
   the shape check caught and the four that lined up are not the same four.
 - **The image generated from text is caught by neither.** It is square, which a
-  phone also writes, and it has no original to line up with.
+  phone also writes, and it has no original to line up with. It is the one case
+  the Pro model caught.
 - **Six cases is a small sample.** These numbers say the two free methods work
   on this tool; they are not rates.
 
@@ -54,8 +56,9 @@ honest photograph could do the same, though none of the 469 real ones did.
 
 ### Lining it up with its original
 
-The near-copy check on `feat/near-copy-check` asks whether two photographs are
-one exposure. It was run on each edit against the photograph it was made from:
+The near-copy check (`app/core/near_copy.py`, `docs/near_copy.md`) asks whether
+two photographs are one exposure. It was run on each edit against the photograph
+it was made from:
 
 | Edit | Result | Matching points | Edge agreement |
 |---|---|---|---|
@@ -66,13 +69,18 @@ one exposure. It was run on each edit against the photograph it was made from:
 | Background replaced | no match | 9 | — |
 
 Against 40 unrelated real photographs each, none of the five matched anything.
-Two honest photographs taken on different days cannot line up on hundreds of
-points with no change of viewpoint, so "same frame, but the building has
-changed" is the signature of an edit.
+And of 358 honest pairs, each two visits by one account, none was called the
+same frame; the most any reached was 174 points. Two honest photographs taken
+on different days do not line up on hundreds of points with no change of
+viewpoint, so "same frame, but the building has changed" is the signature of an
+edit.
+
+A `same frame` result is decided like a byte-identical file: `suspected` on one
+account, `fraud` across two, with no model call. `same view` changes nothing and
+only adds a note, so the fourth edit above is the shape check's to catch.
 
 It only works when the original is already in the corpus. That is the case that
-matters most: an earlier visit photograph edited to show progress. The check is
-not merged, so this is a measurement and not yet part of the pipeline.
+matters most: an earlier visit photograph edited to show progress.
 
 ### Asking a vision model
 
@@ -92,8 +100,14 @@ real photographs, 50 simulated cases and the 6 AI cases (prompt version 1).
 - **It sees a photograph of something and is blind to a photograph that was
   changed.** The two real photographs it raised both look like photographed
   screens by eye (`dh_id` 13942938 and 13951086).
-- **No model saw an AI edit.** `gemini-2.5-flash` and `gemini-3.8-flash` also
-  scored 0 of 6.
+- **No Flash model saw an AI edit.** `gemini-2.5-flash` and `gemini-3.8-flash`
+  also scored 0 of 6.
+- **A Pro model saw the generated image and none of the edits.**
+  `gemini-3.1-pro-preview`, low thinking, on the 6 AI cases and 8 real
+  photographs: 0 of 5 edits, 1 of 1 generated ("the bamboo scaffolding poles
+  merge into each other"), 0 of 8 real. $0.0044 a photograph, nine times the
+  Flash-Lite price. `gemini-2.5-pro` could not be tested: the API answers that
+  it is "no longer available to new users".
 - **`gemini-3.8-flash` raised stamps for the wrong reason.** It called the year
   2026 "an impossible future date", which it would say of a genuine stamp too.
 - **`gemini-2.5-flash-lite` could not be tested.** The API answers that it is
@@ -136,8 +150,8 @@ no outside file can then be filed at all.
   2026 ($0.25 in, $1.50 out per million tokens), about 1,590 tokens in and 50
   out, $0.000475 a photograph (about ₹0.04 at ₹88 to the dollar).
 
-The measurement cost $0.44: $0.23 to make the six AI cases and $0.21 in model
-calls. The shape and line-up tests cost nothing.
+The measurement cost $0.50: $0.23 to make the six AI cases and $0.27 in model
+calls, $0.06 of that on the Pro model. The shape and line-up tests cost nothing.
 
 ## Running it again
 
@@ -153,8 +167,8 @@ python scripts/tamper_eval_run.py report
 
 The set is written under `TAMPER_EVAL_DIR` (a temp folder by default), never
 into the repository. A change to the prompt or the schema needs a new
-`PROMPT_VERSION` and a new run. The line-up test used `near_copy.py` from
-`feat/near-copy-check` on the same files.
+`PROMPT_VERSION` and a new run. The line-up test is
+`python scripts/near_copy_live_pairs.py edits`, on the same files.
 
 ## Settings
 
