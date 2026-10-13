@@ -11,7 +11,8 @@ TAMPER_THINKING would be for that model: `0` for Gemini 2.5, a level such as
 
 It asks through `app.core.tamper_check.TamperClient` itself, with only the model
 and the thinking setting swapped, so what is measured is the prompt, the schema
-and the request that ship. One photograph at a time. Resumable: a photograph
+and the request that ship. A Pro model cannot switch thinking off: give it a
+small budget (`256`) and set TAMPER_EVAL_MAX_OUTPUT=2000 so the answer still fits. One photograph at a time. Resumable: a photograph
 already answered for a model is skipped, and `cap_usd` stops the run before the
 next call once that model's spend reaches it.
 
@@ -37,6 +38,8 @@ PRICES = {  # USD per million tokens, list, 2026-10
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
 }
 
 def label_of(path):
@@ -73,6 +76,10 @@ async def run(model, thinking, cap, files):
     client = tamper_check.TamperClient()
     client.model = model
     client.thinking = tamper_check._thinking(thinking)
+    # A model that cannot switch thinking off spends it out of the same output
+    # allowance, and the shipped 300 then cuts the answer short. Raised here only.
+    if os.environ.get("TAMPER_EVAL_MAX_OUTPUT"):
+        client.max_output_tokens = int(os.environ["TAMPER_EVAL_MAX_OUTPUT"])
     os.makedirs(OUT, exist_ok=True)
     path, done = load(model)
     spent = sum(cost(model, row) for row in done.values())
