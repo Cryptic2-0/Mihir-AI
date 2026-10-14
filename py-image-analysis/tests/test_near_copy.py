@@ -423,3 +423,66 @@ def test_a_second_photograph_of_the_same_view_is_left_to_the_model():
     assert notes and "second photograph of the same view" in notes[0]
     # And nothing is said when the model made no claim of one photograph.
     assert _note_pixels({"pair": "same_place", "fraud_kind": "none"}, view, brief) == []
+
+
+# --- the parts of a photograph, for a cropped copy --------------------------------
+
+
+def _cropped(image, left, top, right, bottom):
+    w, h = image.size
+    return jpeg(image.crop((int(w * left), int(h * top), int(w * (1 - right)), int(h * (1 - bottom)))))
+
+
+def test_a_print_carries_the_hashes_of_its_parts():
+    printed_ = near_copy.fingerprint(jpeg(scene(21)))
+    assert len(printed_.crops) == 18
+    # The same parts come back from the stored thumbnail, which is how old prints are filled in.
+    assert tuple(near_copy.crop_hashes_of(printed_.thumb)) == printed_.crops
+
+
+@pytest.mark.parametrize("box", [(.15, .15, .15, .15), (.20, 0, 0, 0), (0, 0, 0, .30)])
+def test_a_crop_matches_the_part_it_was_cut_to(box):
+    original = scene(22)
+    stored = near_copy.fingerprint(jpeg(original))
+    upload = near_copy.fingerprint(_cropped(original, *box))
+    turns = near_copy.dihedral_hashes(upload.thumb)
+    whole = min(near_copy.hamming(one, stored.phash) for one in turns)
+    part = min(near_copy.hamming(one, crop) for one in turns for crop in stored.crops)
+    assert part <= 10 and part < whole
+
+
+class _Sql:
+    def __init__(self):
+        self.calls = []
+
+    def ensure_table(self, table, sql):
+        assert "ADD COLUMN IF NOT EXISTS crop_hashes" in sql
+
+    def select(self, sql, params=()):
+        self.calls.append((sql, list(params)))
+        return []
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, list(params)))
+        return 1
+
+
+def test_the_search_reads_the_parts_as_well_as_the_whole():
+    from app.core.print_record import PrintRecordStore
+
+    db = _Sql()
+    PrintRecordStore(db).near([1, 2, 3], max_bits=10, exclude="img_x", limit=5)
+    sql, params = db.calls[0]
+    assert "unnest(crop_hashes)" in sql
+    # The eight-or-so upload hashes twice: once for the whole, once for the parts.
+    assert params[:6] == [1, 2, 3, 1, 2, 3] and params[6:] == ["img_x", 10, 5]
+
+
+def test_a_print_is_written_with_its_parts():
+    from app.core.print_record import PrintRecordStore
+
+    db = _Sql()
+    printed_ = near_copy.fingerprint(jpeg(scene(23)))
+    PrintRecordStore(db).put("img_a", "s3://a.jpg", printed_)
+    sql, params = db.calls[0]
+    assert "crop_hashes" in sql and params[-1] == list(printed_.crops)

@@ -40,15 +40,18 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   height      INTEGER         NOT NULL,
   thumb       BYTEA           NOT NULL,
   created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  crop_hashes BIGINT[]        NULL,
   PRIMARY KEY (image_id)
-);"""
+);
+ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS crop_hashes BIGINT[] NULL;"""
 
 _UPSERT_SQL = (
-    f"INSERT INTO {TABLE} (image_id, source_url, phash, width, height, thumb) "
-    "VALUES (%s, %s, %s, %s, %s, %s) "
+    f"INSERT INTO {TABLE} (image_id, source_url, phash, width, height, thumb, crop_hashes) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (image_id) DO UPDATE SET source_url = CASE WHEN EXCLUDED.source_url <> '' "
     f"THEN EXCLUDED.source_url ELSE {TABLE}.source_url END, phash = EXCLUDED.phash, "
-    "width = EXCLUDED.width, height = EXCLUDED.height, thumb = EXCLUDED.thumb"
+    "width = EXCLUDED.width, height = EXCLUDED.height, thumb = EXCLUDED.thumb, "
+    "crop_hashes = EXCLUDED.crop_hashes"
 )
 
 
@@ -73,7 +76,8 @@ class PrintRecordStore:
         self.db.execute(
             _UPSERT_SQL,
             [image_id, (source_url or "").strip()[:MAX_URL_LENGTH], int(found.phash),
-             int(found.width), int(found.height), found.thumb],
+             int(found.width), int(found.height), found.thumb,
+             [int(one) for one in found.crops] or None],
         )
 
     def get_many(self, image_ids: Iterable[str]) -> Dict[str, Print]:
@@ -100,20 +104,28 @@ class PrintRecordStore:
         """(image_id, source_url, bits) for every print within `max_bits` of any hash.
 
         `hashes` is the upload in all eight turns and flips; a row's distance is
-        its distance to the nearest of them. Closest first.
+        its distance to the nearest of them -- against the whole photograph and
+        against each of its stored parts (`near_copy.crop_hashes`), so an upload
+        that is a crop of a stored photograph matches the part it was cut to.
+        Closest first.
         """
         hashes = [int(one) for one in hashes]
         if not hashes or limit <= 0:
             return []
-        distance = "LEAST(" + ", ".join(
+        whole = "LEAST(" + ", ".join(
             ["bit_count((phash # %s::bigint)::bit(64))"] * len(hashes)
         ) + ")"
+        parts = (
+            "COALESCE((SELECT MIN(LEAST(" + ", ".join(
+                ["bit_count((part # %s::bigint)::bit(64))"] * len(hashes)
+            ) + f")) FROM unnest(crop_hashes) AS part), 64)"
+        )
         rows = self.db.select(
             f"SELECT image_id, source_url, bits FROM ("
-            f"SELECT image_id, source_url, {distance} AS bits FROM {TABLE} "
+            f"SELECT image_id, source_url, LEAST({whole}, {parts}) AS bits FROM {TABLE} "
             f"WHERE image_id <> %s) scored "
             f"WHERE bits <= %s ORDER BY bits ASC, image_id ASC LIMIT %s",
-            [*hashes, (exclude or "").strip(), int(max_bits), int(limit)],
+            [*hashes, *hashes, (exclude or "").strip(), int(max_bits), int(limit)],
         )
         return [
             (row["image_id"], row.get("source_url") or "", int(row["bits"])) for row in rows
@@ -121,6 +133,21 @@ class PrintRecordStore:
 
     def count(self) -> int:
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE}", default=0) or 0)
+
+    def without_crops(self, limit: int = 500) -> List[Tuple[str, bytes]]:
+        """(image_id, thumb) for prints written before the part hashes existed. For the backfill."""
+        rows = self.db.select(
+            f"SELECT image_id, thumb FROM {TABLE} WHERE crop_hashes IS NULL "
+            f"ORDER BY image_id LIMIT %s",
+            (int(limit),),
+        )
+        return [(row["image_id"], bytes(row["thumb"])) for row in rows]
+
+    def set_crops(self, image_id: str, crops: Sequence[int]) -> None:
+        self.db.execute(
+            f"UPDATE {TABLE} SET crop_hashes = %s WHERE image_id = %s",
+            [[int(one) for one in crops], image_id],
+        )
 
     def missing(self, image_ids: Iterable[str]) -> List[str]:
         """Which of these images have no print yet. For the backfill."""
@@ -141,6 +168,7 @@ def _print(row: Dict[str, Any]) -> Print:
         thumb=bytes(row["thumb"]),
         width=int(row["width"]),
         height=int(row["height"]),
+        crops=tuple(int(one) for one in (row.get("crop_hashes") or ())),
     )
 
 

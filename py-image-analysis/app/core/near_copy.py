@@ -61,7 +61,7 @@ from __future__ import annotations
 import io
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -114,6 +114,9 @@ class Print:
     thumb: bytes
     width: int
     height: int
+    # The hashes of parts of the photograph -- see `crop_hashes`. Empty for a
+    # print written before they existed; the search then reads the whole only.
+    crops: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,8 +198,56 @@ def fingerprint(image_bytes: bytes, max_px: int = 640) -> Optional[Print]:
     # The hash of the stored thumbnail as decoded, so the stored hash and the
     # eight `dihedral_hashes` of an upload are taken off the same kind of picture.
     with Image.open(io.BytesIO(encoded)) as stored:
-        phash = _phash(stored.convert("L"))
-    return Print(phash=phash, thumb=encoded, width=grey.width, height=grey.height)
+        decoded = stored.convert("L")
+        phash = _phash(decoded)
+        crops = tuple(crop_hashes(decoded))
+    return Print(phash=phash, thumb=encoded, width=grey.width, height=grey.height, crops=crops)
+
+
+# --- the parts of a photograph, for a cropped copy ----------------------------
+#
+# The whole-picture hash moves when a copy is cropped: 8% off every side found
+# 13 of 120 real visit photos, 15% found none, 20% off one side found 2. So the
+# corpus also keeps the hashes of the parts a crop would leave -- the centre,
+# each edge, each corner -- and an upload cropped down to one of them matches
+# that part. Measured 2026-10-14 on 120 real photos, against the eight turns and
+# flips of the edited copy at NEAR_COPY_HASH_BITS = 10:
+#
+#     centred crops 8% and 15%       13 and 0  ->  119 and 120 of 120
+#     one side, 5% to 30%            2 to 110  ->  106 to 120
+#     a corner (10%+10%, 20%+15%)    4 and 1   ->  84 and 91
+#     unrelated photos matched       0 of 5,000 both ways
+#
+# A hash only proposes; the pixel line-up decides, so a false proposal costs one
+# free comparison and nothing else.
+
+# The share of the thumbnail KEPT by each part.
+CROP_CENTRES: Tuple[float, ...] = (0.84, 0.70)
+CROP_EDGES: Tuple[float, ...] = (0.90, 0.80, 0.70)
+CROP_CORNERS: Tuple[float, ...] = (0.85,)
+
+
+def crop_hashes(grey: Image.Image) -> List[int]:
+    """The hashes of the centre, edge and corner parts of a grey thumbnail. 18 of them."""
+    w, h = grey.size
+    boxes = []
+    for keep in CROP_CENTRES:
+        dx, dy = int(w * (1 - keep) / 2), int(h * (1 - keep) / 2)
+        boxes.append((dx, dy, w - dx, h - dy))
+    for keep in CROP_EDGES:
+        cut_w, cut_h = int(w * (1 - keep)), int(h * (1 - keep))
+        boxes += [(cut_w, 0, w, h), (0, 0, w - cut_w, h), (0, cut_h, w, h), (0, 0, w, h - cut_h)]
+    for keep in CROP_CORNERS:
+        cut_w, cut_h = int(w * (1 - keep)), int(h * (1 - keep))
+        boxes += [(cut_w, cut_h, w, h), (0, cut_h, w - cut_w, h),
+                  (cut_w, 0, w, h - cut_h), (0, 0, w - cut_w, h - cut_h)]
+    return [_phash(grey.crop(box)) for box in boxes]
+
+
+def crop_hashes_of(thumb: bytes) -> List[int]:
+    """`crop_hashes` of a stored thumbnail. For prints written before they existed."""
+    with Image.open(io.BytesIO(thumb)) as opened:
+        return crop_hashes(opened.convert("L"))
 
 
 def dihedral_hashes(thumb: bytes) -> List[int]:

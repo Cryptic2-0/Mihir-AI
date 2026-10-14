@@ -1759,8 +1759,12 @@ CREATE TABLE IF NOT EXISTS image_prints (
   height      INTEGER         NOT NULL,
   thumb       BYTEA           NOT NULL,
   created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- The hashes of the photograph's centre, edges and corners, so a cropped copy
+  -- matches the part it was cut to. See near_copy.crop_hashes.
+  crop_hashes BIGINT[]        NULL,
   PRIMARY KEY (image_id)
 );
+ALTER TABLE image_prints ADD COLUMN IF NOT EXISTS crop_hashes BIGINT[] NULL;
 
 -- --------------------------------------------------------------------------
 -- verdict_rule_versions -- the published verdict rule sets, one row a version
