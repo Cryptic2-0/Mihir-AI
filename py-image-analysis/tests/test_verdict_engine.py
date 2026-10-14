@@ -295,3 +295,18 @@ async def test_the_rules_that_flagged_are_named_for_the_queue_sentence(judging, 
     # The note never flags, so it is not named.
     assert flagging_rules(result) == "AI tool's picture shape"
     assert flagging_rules(None) == ""
+
+
+async def test_a_row_never_carries_the_unlike_flag_when_the_rule_did_not_fire(judging, live):
+    """An edited minimum the account does not meet: no raise, and no flag either."""
+    from app.core.verdict_model import flags_for
+
+    from tests.test_judgement import NOTHING_WRONG, _elsewhere, _same_dealer
+
+    when = copy.deepcopy(rule(STARTING_RULE_SET, "different_building")["when"])
+    when[0]["value"] = 3
+    live(_changed(different_building={"when": when}))
+    result = await judge_upload(found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+                                client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging)
+    assert result.get("fraud") == "no_evidence" and "different_building" not in _ids(result)
+    assert "too_different" not in [flag["key"] for flag in flags_for(result.fields)]

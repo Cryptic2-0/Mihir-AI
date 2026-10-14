@@ -499,7 +499,7 @@ def by_identity(brief: Brief, settings=None, *, rule_set=None) -> Optional[Judge
         reason=reason,
         distance_m=named.distance_m,
         similarity=named.similarity,
-        dealer=_dealer_match(brief, rule_set),
+        dealer=_dealer_match(brief, rule_set, fired if rule_set is not None else None),
     )
     return Judgement(
         answered=True,
@@ -924,17 +924,24 @@ def _spare_same_dealer(
     return notes
 
 
-def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None) -> DealerMatch:
+def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
+                  fired: Optional[List[Dict[str, Any]]] = None) -> DealerMatch:
     """The upload against every other photograph of its dealer in the brief.
 
     With a rule set the two bars are `different_building`'s own numbers, and the
     rule switched off is both bars at 0 -- the reading the environment's own off
     switch has always given. Without one they are the environment's.
+
+    `fired`, when given, is the rules that fired: a reading of too_different the
+    rule did not fire on -- an edited minimum the account does not meet -- is
+    read as with the rule off, because the row's flag is drawn from this reading
+    and must not say what the rule set does not.
     """
     similarity_bar = scene_bar = None
     if rule_set is not None:
         held = verdict_rules.rule(rule_set, "different_building")
-        if held is None or not held.get("enabled", True):
+        quiet = fired is not None and not any(one.get("id") == "different_building" for one in fired)
+        if held is None or not held.get("enabled", True) or quiet:
             similarity_bar = scene_bar = 0.0
         else:
             similarity_bar = verdict_rules.bar(rule_set, "different_building", "own_best_similarity", None)
@@ -1186,7 +1193,7 @@ def apply_rules(
     ):
         # Also says out loud when the question was never answered.
         notes += _raise_without_construction(answer, brief, settings)
-    dealer = _dealer_match(brief, rule_set)
+    dealer = _dealer_match(brief, rule_set, fired)
     if "different_building" in ids and dealer.reading == "too_different":
         notes += _raise_too_different(answer, brief, dealer)
         handled.add("different_building")

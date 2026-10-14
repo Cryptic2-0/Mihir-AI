@@ -348,9 +348,10 @@ async def seed(args) -> None:
 
 
 async def run(args) -> None:
+    from app.core.auto_watch import get_watcher
     from app.core.decoy_db import get_decoy_store
     from app.core.image_fetch import fetch_image
-    from app.core.auto_watch import get_watcher
+    from app.core.image_id import content_id
 
     state = load()
     cap = args.max_inr / INR_PER_USD
@@ -372,6 +373,9 @@ async def run(args) -> None:
             if case["edit"]:
                 data = edit_photo(data, case["edit"], seed=len(case["key"]))
             record.update(photo=data, photo_mime="image/jpeg", filled_from="typed")
+            # The corpus id is the file's hash. Kept so the report can find the
+            # verdict even when the watcher bought nothing for an identical file.
+            case["image_id_guess"] = content_id(data)
         filed = store.file(record)
         case["dh_id"] = filed["dh_id"]
         case["source_url"] = filed["source_url"]
@@ -433,6 +437,9 @@ def report(args) -> None:
     state = load()
     cases = [case for case in state["cases"] if case.get("dh_id")]
     ids = get_url_record_store().image_ids_for_urls([case["source_url"] for case in cases])
+    for case in cases:
+        if not ids.get(case["source_url"]) and case.get("image_id_guess"):
+            ids[case["source_url"]] = case["image_id_guess"]
     verdicts = get_verdict_record_store().for_ids([image_id for image_id in ids.values() if image_id])
     runs = {row["dh_id"]: row for row in get_record_db().select(
         "SELECT dh_id, status, message, cost_usd FROM auto_watcher_runs WHERE dh_id = ANY(%s)",

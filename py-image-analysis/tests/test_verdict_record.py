@@ -121,3 +121,8 @@ def test_round_trip_on_the_database(record_tables):
     assert store.latest("img_upload")["top_rule"] == "ai_picture_shape"
     assert store.counts()["suspected"] == 1
     record_tables.execute(f"DELETE FROM {TABLE}")
+
+
+def test_a_verdict_nobody_gave_is_decided_by_nobody():
+    row = to_row(_judgement(fraud=None, rules=[], answered=False, model=""), _brief())
+    assert row["decided_by"] == "none"

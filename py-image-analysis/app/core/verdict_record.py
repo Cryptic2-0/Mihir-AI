@@ -63,8 +63,8 @@ VERDICT_COLUMNS = [
     "rules",
     # JSON: every fact in `verdict_rules.FACTS`, as the rules read it.
     "facts",
-    # identity (a certain copy, no model), judge (the model answered), or rules
-    # (the rules alone, the judge not asked).
+    # identity (a certain copy, no model), judge (the model answered), rules
+    # (the rules alone, the judge not asked), or none (no verdict was given).
     "decided_by",
     "cost_usd",
 ]
@@ -111,6 +111,8 @@ def _as_timestamp(value: Any) -> Optional[str]:
 
 
 def _decided_by(judgement) -> str:
+    if not getattr(judgement, "answered", True):
+        return "none"
     if getattr(judgement, "by_identity", False):
         return "identity"
     return "rules" if (getattr(judgement, "model", "") or "rules") == "rules" else "judge"
