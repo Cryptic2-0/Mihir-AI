@@ -107,7 +107,7 @@ from app.core.comparison import (
 )
 from app.core.comparison_record import comparison_id
 from app.core.ingest_queue import STATE_DONE, STATE_ERROR, get_ingest_queue_store
-from app.core.judgement import judge_enabled, judge_upload
+from app.core.judgement import flagging_rules, judge_enabled, judge_upload
 from app.core.pipeline_record import (
     STATE_CLEARED,
     STATE_IN_REVIEW,
@@ -118,10 +118,8 @@ from app.core.record_db import record_db_enabled
 from app.core.review_record import (
     REASON_CHALLENGE,
     REASON_FRAUD,
-    REASON_TAMPER,
     get_review_store,
 )
-from app.core.tamper_record import get_tamper_record_store
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +506,8 @@ def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> st
             f"candidate {judgement.candidate} is {what}, so the "
             f"verdict was settled without a model call"
         )
+    elif getattr(judgement, "model", "") == "rules":
+        parts.append("the AI judge gave no verdict, so the rules alone decided")
     elif answer.answered:
         parts.append(
             "one verdict over all of them"
@@ -516,8 +516,10 @@ def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> st
         )
     else:
         parts.append(f"no model verdict: {answer.unavailable or 'the judge said nothing'}")
+    named = flagging_rules(judgement)
     parts.append(
-        f"it came back {answer.fraud}" if answer.flagged else "nothing came back flagged"
+        (f"it came back {answer.fraud}" + (f" on {named}" if named else ""))
+        if answer.flagged else "nothing came back flagged"
     )
     return ". ".join(parts).replace("..", ".") + "."
 
@@ -960,19 +962,14 @@ class IngestQueueWorker:
             grounds: List[str] = []
             if released and bool(getattr(settings, "review_required_for_challenge", True)):
                 grounds.append(REASON_CHALLENGE)
+            # An AI tool's picture shape is a verdict rule now (`ai_picture_shape`),
+            # so a photograph the tamper check caught reaches head office as a
+            # flagged verdict, with the rule that fired named on it, and not on a
+            # ground of its own.
             if found.flagged:
                 grounds.append(REASON_FRAUD)
-            # Independent of the verdict, and that is the point of it: a
-            # photograph of a screen showing an honest site matches nothing in
-            # the corpus, so the fraud check reads it as no evidence. What the
-            # tamper check said at ingest is the only thing that would stop it.
-            tampered = self._tampered(image_id)
-            if tampered:
-                grounds.append(REASON_TAMPER)
 
             note = found.message
-            if tampered:
-                note = f"{note} Tamper check: {tampered}"
             if grounds:
                 opened = self._open_review(image_id, grounds, found, intake_id)
                 if not opened:
@@ -1038,38 +1035,6 @@ class IngestQueueWorker:
             get_url_record_store().relink(link, image_id)
         except Exception as exc:  # noqa: BLE001 -- the check already ran
             logger.warning("Could not relink %s to %s: %s", link, image_id, exc)
-
-    def _tampered(self, image_id: str) -> str:
-        """What the tamper check flagged on this photograph, in words. Never raises.
-
-        Blank for a photograph it flagged nothing on, one it was never asked
-        about, and one whose row could not be read -- the last being the house
-        rule about decoration, with one difference worth knowing: a failed read
-        here lets a flagged photograph through as if it were clean. That is
-        accepted because the alternative is a database blip holding every
-        photograph in the drain at head office, and the row is still there for
-        the Pipeline screen to show.
-
-        Read off `flags` as it was written, which is what reached the bar on the
-        day the photograph was checked, and not re-derived from the levels under
-        today's settings: the review a reviewer opens should say what the service
-        acted on.
-        """
-        settings = self.settings
-        if not bool(getattr(settings, "tamper_check_enabled", False)):
-            return ""
-        if not record_db_enabled(settings):
-            return ""
-        try:
-            row = get_tamper_record_store().latest(image_id)
-        except Exception as exc:  # noqa: BLE001 -- the drain must not stop for it
-            logger.warning("Could not read the tamper check for %s: %s", image_id, exc)
-            return ""
-        if not row or not row.get("flagged"):
-            return ""
-        named = ", ".join(row.get("labels") or row.get("flags") or [])
-        evidence = _text(row.get("evidence"))
-        return f"{named}: {evidence}" if evidence else named
 
     def _open_review(
         self,

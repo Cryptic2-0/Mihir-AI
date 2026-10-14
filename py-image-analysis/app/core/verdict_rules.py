@@ -112,12 +112,12 @@ _ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
-def _rule(rule_id, name, family, when, outcome, kind, reason, settles=False):
+def _rule(rule_id, name, family, when, outcome, kind, reason, settles=False, enabled=True):
     return {
         "id": rule_id, "name": name, "family": family,
         "when": [{"fact": fact, "op": op, "value": value} for fact, op, value in when],
         "outcome": outcome, "kind": kind, "reason": reason,
-        "enabled": True, "settles": settles, "builtin": True,
+        "enabled": enabled, "settles": settles, "builtin": True,
     }
 
 
@@ -159,9 +159,13 @@ STARTING_RULE_SET: Dict[str, Any] = {
         _rule("no_building_work", "No building work", "same_area",
               [("building_work", "is", "no")], "suspected", "staged_or_unrelated",
               "The photo shows no building work."),
+        # Parked 2026-10-14, switched off and kept: AI-made pictures are left for
+        # a later round. The intake check that feeds `ai_shape` is off too
+        # (`TAMPER_CHECK_ENABLED`); switch both on to bring it back.
         _rule("ai_picture_shape", "AI tool's picture shape", "tampering",
               [("ai_shape", "is", True)], "suspected", "staged_or_unrelated",
-              "The picture has the shape an AI image tool writes, not a phone camera's."),
+              "The picture has the shape an AI image tool writes, not a phone camera's.",
+              enabled=False),
         _rule("nothing_to_compare", "Nothing to compare against", "note",
               [("photos_compared", "at_most", 0)], "note", "none",
               "No earlier photo was available to compare this one with."),

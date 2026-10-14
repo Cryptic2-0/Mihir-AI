@@ -93,7 +93,7 @@ from app.core.candidates import gather
 from app.core.comparison import Comparison, ComparisonError, apply_judgement, compare_pair, save_comparison
 from app.core.comparison_record import comparison_id
 from app.core.dealer_area import AreaSearchError, plan_area, rank_area, score_candidates
-from app.core.judgement import judge_enabled, judge_upload, worst_case_cost
+from app.core.judgement import flagging_rules, judge_enabled, judge_upload, worst_case_cost
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, VisitDetail, get_visit_db
 
@@ -1403,6 +1403,8 @@ def _message(
             f"candidate {judgement.candidate} is {what}, so the verdict was settled without "
             f"a model call"
         )
+    elif getattr(judgement, "model", "") == "rules":
+        parts.append("the AI judge gave no verdict, so the rules alone decided")
     elif judgement.answered:
         parts.append(
             f"one verdict over all {judgement.neighbours_read} of them"
@@ -1411,8 +1413,10 @@ def _message(
         )
     else:
         parts.append(f"no model verdict: {judgement.unavailable}")
+    named = flagging_rules(judgement)
     parts.append(
-        "it came back flagged" if flagged else "nothing came back flagged"
+        ("it came back flagged" + (f" on {named}" if named else ""))
+        if flagged else "nothing came back flagged"
     )
     if stopped:
         parts.append("the cost ceiling refused the verdict")

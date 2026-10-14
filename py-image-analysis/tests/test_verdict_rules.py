@@ -73,8 +73,8 @@ def test_the_four_copy_rules_settle_and_nothing_else_does():
 
 
 def test_the_worst_outcome_wins_and_every_fired_rule_is_kept():
-    fired = evaluate(STARTING_RULE_SET, _facts(ai_shape=True, same_file_other_account=True))
-    assert _ids(fired) == ["same_file_other_account", "ai_picture_shape"]
+    fired = evaluate(STARTING_RULE_SET, _facts(building_work="no", same_file_other_account=True))
+    assert _ids(fired) == ["same_file_other_account", "no_building_work"]
     assert worst(fired) == "fraud"
     assert fired[0]["family"] == "reupload" and fired[0]["settles"] is True
 
@@ -112,8 +112,15 @@ def test_the_judges_reuse_call_needs_the_bar_and_another_account():
 
 
 def test_a_switched_off_rule_does_not_fire():
-    off = _changed("ai_picture_shape", enabled=False)
-    assert evaluate(off, _facts(ai_shape=True)) == []
+    off = _changed("no_building_work", enabled=False)
+    assert evaluate(off, _facts(building_work="no")) == []
+
+
+def test_the_ai_picture_rule_ships_switched_off():
+    """Parked 2026-10-14: AI-made pictures are left for a later round."""
+    assert rule(STARTING_RULE_SET, "ai_picture_shape")["enabled"] is False
+    assert evaluate(STARTING_RULE_SET, _facts(ai_shape=True)) == []
+    assert evaluate(_changed("ai_picture_shape", enabled=True), _facts(ai_shape=True))
 
 
 def test_a_note_never_flags():

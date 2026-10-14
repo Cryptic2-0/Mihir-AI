@@ -502,7 +502,12 @@ class Settings(BaseSettings):
     # the 200 real ones -- both of which look like photographed screens -- and
     # saw NONE of 6 AI-edited photographs or 8 hand-edited stamps. $0.000475 a
     # photograph.
-    tamper_check_enabled: bool = True
+    #
+    # PARKED 2026-10-14, off by default and kept: AI-made pictures are left for a
+    # later round. Edited copies of real photographs are still caught, by the
+    # pixel line-up (NEAR_COPY_ENABLED), which is a re-upload check and not this.
+    # Switch this on with the `ai_picture_shape` verdict rule to bring it back.
+    tamper_check_enabled: bool = False
     # Whether the model is asked at all. OFF: the one answer this gate acts on is
     # `ai_made`, and the model gave it for none of 6 AI-edited photographs, so
     # asking is $0.000475 a photograph for nothing. What still runs with this off

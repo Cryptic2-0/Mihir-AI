@@ -18,8 +18,9 @@ on it can be filed against a real pair.
     evidence about itself.
   * The photo facts are the stored questionnaire. `ai_shape` is handed in,
     because it lives in `image_tamper_checks` and this module does no I/O.
-  * The judge facts are the judge's raw answer, before anything strikes or
-    raises it, and the candidate it named.
+  * The judge facts are the judge's answer and the candidate it named, read
+    after the two reuse guards (`judgement.apply_rules` says why) and before
+    anything raises it.
 
 **An empty number is None, never zero.** "No own photograph was compared" and
 "the best own photograph is 0.0 alike" are different facts, and a rule reading
@@ -32,7 +33,7 @@ from typing import Any, Dict, List, Optional
 from app.core.scene_verdict import DealerMatch, derive_dealer_match
 from app.core.verdict_rules import FACTS
 
-__all__ = ["collect", "source"]
+__all__ = ["collect", "copies", "source"]
 
 _JUDGE_VERDICTS = tuple(FACTS["judge_verdict"]["choices"])
 _JUDGE_KINDS = tuple(FACTS["judge_kind"]["choices"])
@@ -48,7 +49,7 @@ def _worst_first(group: List[Any]) -> List[Any]:
     return sorted(group, key=lambda one: (one.same_user is not False, -(one.distance_m or 0.0)))
 
 
-def _copies(brief) -> Dict[str, List[Any]]:
+def copies(brief) -> Dict[str, List[Any]]:
     """Each copy fact's candidates, worst first. Empty lists for the facts that are false."""
     files = [one for one in brief.candidates if one.same_image]
     shots = [one for one in brief.candidates if one.same_frame and not one.same_image]
@@ -121,10 +122,10 @@ def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = 
     from app.core.judgement import _has_face
 
     fields = brief.upload.fields or {}
-    copies = _copies(brief)
+    groups = copies(brief)
     own = _own(brief)
     other = _best_other(brief)
-    facts: Dict[str, Any] = {name: bool(group) for name, group in copies.items()}
+    facts: Dict[str, Any] = {name: bool(group) for name, group in groups.items()}
     facts.update({
         "photos_compared": len(brief.candidates),
         "own_photos_compared": own.photos,
@@ -144,9 +145,9 @@ def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = 
 
 def source(brief, fact: str, answer: Optional[Dict[str, Any]] = None) -> Optional[int]:
     """The candidate index a fact is about, or None for a fact about the upload alone."""
-    copies = _copies(brief)
-    if fact in copies:
-        return copies[fact][0].index if copies[fact] else None
+    groups = copies(brief)
+    if fact in groups:
+        return groups[fact][0].index if groups[fact] else None
     if fact in ("own_best_similarity", "own_best_agreement", "own_photos_compared"):
         return _own(brief).closest
     if fact in ("other_best_similarity", "other_best_distance_km"):

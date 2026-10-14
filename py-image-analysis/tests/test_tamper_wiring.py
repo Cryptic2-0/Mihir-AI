@@ -5,7 +5,6 @@ import asyncio
 
 import pytest
 
-from app.core.ingest_worker import IngestQueueWorker
 from app.core.review_record import REASON_TAMPER, REASONS
 from app.core.tamper_check import CHECK_KEYS, PROMPT_VERSION, SHAPE_FLAG, TamperFinding
 from app.core.tamper_record import normalise, to_row
@@ -268,52 +267,8 @@ def test_a_photograph_the_door_refuses_is_never_checked(wired, monkeypatch, prob
 # --- a ground for head office ------------------------------------------------
 
 
-def test_tamper_is_a_ground_the_queue_counts():
+def test_tamper_is_still_a_ground_the_queue_counts():
+    """Reviews opened on it before the verdict rules still count. New photographs
+    reach head office as a flagged verdict instead: see `ai_picture_shape`."""
     assert REASON_TAMPER == "tamper"
     assert REASON_TAMPER in REASONS
-
-
-class _Rows:
-    def __init__(self, row=None, error=None):
-        self.row = row
-        self.error = error
-
-    def latest(self, image_id):
-        if self.error:
-            raise self.error
-        return self.row
-
-
-def _worker(monkeypatch, rows, enabled=True, database=True):
-    worker = IngestQueueWorker.__new__(IngestQueueWorker)
-    worker.settings = type("S", (), {"tamper_check_enabled": enabled})()
-    monkeypatch.setattr("app.core.ingest_worker.record_db_enabled", lambda *_: database)
-    monkeypatch.setattr("app.core.ingest_worker.get_tamper_record_store", lambda: rows)
-    return worker
-
-
-def test_the_worker_reads_a_flagged_photograph_in_words(monkeypatch):
-    flagged = normalise(to_row("img_1", _finding(ai_made="clear"), None))
-    said = _worker(monkeypatch, _Rows(flagged))._tampered("img_1")
-    assert said.startswith("AI-made or pasted in")
-    assert "the scaffolding melts into the wall" in said
-
-
-def test_the_worker_reads_a_shape_finding_in_words(monkeypatch):
-    shaped = normalise(to_row("img_1", TamperFinding(asked=False, shape="864x1184 (Gemini)"), None))
-    said = _worker(monkeypatch, _Rows(shaped))._tampered("img_1")
-    assert said.startswith("AI tool picture shape")
-    assert "864x1184" in said
-
-
-def test_the_worker_says_nothing_for_a_clean_or_unasked_photograph(monkeypatch):
-    clean = normalise(to_row("img_1", _finding(), None))
-    assert _worker(monkeypatch, _Rows(clean))._tampered("img_1") == ""
-    assert _worker(monkeypatch, _Rows(None))._tampered("img_1") == ""
-
-
-def test_the_worker_never_stops_for_the_lookup(monkeypatch):
-    flagged = normalise(to_row("img_1", _finding(ai_made="clear"), None))
-    assert _worker(monkeypatch, _Rows(error=RuntimeError("db down")))._tampered("img_1") == ""
-    assert _worker(monkeypatch, _Rows(flagged), enabled=False)._tampered("img_1") == ""
-    assert _worker(monkeypatch, _Rows(flagged), database=False)._tampered("img_1") == ""

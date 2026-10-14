@@ -580,6 +580,12 @@ def no_live_clients(monkeypatch):
     # record database the verdict path reads the starting rules and logs nothing,
     # so these only bite a test that configures a database and forgets a fake.
     monkeypatch.setattr("app.core.verdict_rule_store.get_verdict_rule_store", blocked)
+    # And the verdict path reads the starting rules without asking a store, so a
+    # judge test is not handed a "could not be read" gap it never asked for.
+    from app.core.verdict_rules import STARTING_RULE_SET
+
+    monkeypatch.setattr("app.core.judgement.active_rule_set",
+                        lambda settings=None: (STARTING_RULE_SET, None, ""))
     monkeypatch.setattr("app.core.verdict_record.get_verdict_record_store", blocked)
     # **And the same names again, on the ENDPOINT modules that bound them.**
     # Patching `app.core.x.get_y` does not reach a module that did

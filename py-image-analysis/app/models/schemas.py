@@ -2328,6 +2328,18 @@ class ComparisonJudgement(BaseModel):
                     "screenshotted or turned -- told by lining the two pictures up. See "
                     "app/core/near_copy.py.",
     )
+    rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Every verdict rule that fired, in rule order: id, name, family, "
+                    "outcome (fraud, suspected or note), kind, reason and whether it settles. "
+                    "The verdict is the worst outcome among them. See "
+                    "app/core/verdict_rules.py.",
+    )
+    rule_version: Optional[int] = Field(
+        default=None,
+        description="The published verdict rule set this was decided under. Null for the "
+                    "starting rules in code.",
+    )
     total_tokens: int = 0
 
 
