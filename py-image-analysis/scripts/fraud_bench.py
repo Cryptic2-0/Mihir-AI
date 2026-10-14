@@ -309,7 +309,17 @@ async def seed(args) -> None:
         _say(f"picking {args.accounts} accounts and {args.donors} donors ...")
         state["accounts"], state["donors"] = pick_accounts(args.accounts, args.donors)
         save(state)
-    links = [visit["source_url"] for account in state["accounts"] for visit in account["visits"][:3]]
+    # The accounts the cases use first: their history is what a case is judged
+    # against. The rest are background, and `--cases-only` leaves them out.
+    used = set()
+    for case in build_cases(state["accounts"], state["donors"]):
+        used.add(case["target"])
+        if case["source"]:
+            used.add(case["source"])
+    ordered = sorted(state["accounts"], key=lambda account: str(account["dealer_id"]) not in used)
+    if args.cases_only:
+        ordered = [account for account in ordered if str(account["dealer_id"]) in used]
+    links = [visit["source_url"] for account in ordered for visit in account["visits"][:3]]
     todo = [link for link in links if link not in state["seeded"]]
     _say(f"{len(links)} seed photographs, {len(todo)} to go; spent so far ${spent(state):.4f} "
          f"of ${cap:.4f}")
@@ -483,6 +493,8 @@ def main() -> None:
     one.add_argument("--accounts", type=int, default=100)
     one.add_argument("--donors", type=int, default=12)
     one.add_argument("--max-inr", type=float, default=140.0)
+    one.add_argument("--cases-only", action="store_true",
+                     help="seed only the accounts the cases use, not the background ones")
     two = sub.add_parser("run")
     two.add_argument("--max-inr", type=float, default=140.0)
     sub.add_parser("report")
