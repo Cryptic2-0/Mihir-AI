@@ -582,6 +582,9 @@ def no_live_clients(monkeypatch):
     # record database the verdict path reads the starting rules and logs nothing,
     # so these only bite a test that configures a database and forgets a fake.
     monkeypatch.setattr("app.core.verdict_rule_store.get_verdict_rule_store", blocked)
+    import datetime as _dt
+
+    monkeypatch.setattr("app.core.intake_model._today", lambda: _dt.date(2099, 1, 1))
     # And the verdict path reads the starting rules without asking a store, so a
     # judge test is not handed a "could not be read" gap it never asked for.
     from app.core.verdict_rules import STARTING_RULE_SET

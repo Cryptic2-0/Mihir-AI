@@ -82,6 +82,7 @@ FACTS: Dict[str, Dict[str, Any]] = {
     "selfie": _flag("A face is in the frame"),
     "screen_photo": _flag("It looks like a photo of a screen or a print"),
     "ai_shape": _flag("The picture has an AI tool's shape"),
+    "door_selfie": _flag("The front door read it as a selfie"),
     "judge_asked": _flag("The AI judge answered"),
     "judge_verdict": _choice("What the AI judge said", "fraud", "suspected", "no_evidence",
                              "indeterminate", "none"),
@@ -106,7 +107,7 @@ OPERATORS: Dict[str, Tuple[str, ...]] = {
 
 # `judge` is the judge's own word, fraud or suspected. `note` never flags.
 OUTCOMES = ("fraud", "suspected", "judge", "note")
-FAMILIES = ("reupload", "tampering", "same_area", "judge", "note")
+FAMILIES = ("reupload", "tampering", "same_area", "door", "judge", "note")
 
 _FLAGGING = ("fraud", "suspected", "judge")
 _ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -171,12 +172,26 @@ STARTING_RULE_SET: Dict[str, Any] = {
               [("ai_shape", "is", True)], "suspected", "staged_or_unrelated",
               "The picture has the shape an AI image tool writes, not a phone camera's.",
               enabled=False),
+        # The front door refuses a selfie -- except until `selfie_pass_until`,
+        # when it lets one through and this flags it instead (2026-10-14, for
+        # field staff whose app still takes the visit photo as a selfie).
+        _rule("selfie_let_through", "Selfie let through at the door", "door",
+              [("door_selfie", "is", True)], "suspected", "staged_or_unrelated",
+              "The front door read this photo as a selfie and let it through while selfies "
+              "are allowed; check that it shows the site."),
         _rule("nothing_to_compare", "Nothing to compare against", "note",
               [("photos_compared", "at_most", 0)], "note", "none",
               "No earlier photo was available to compare this one with."),
     ],
-    "settings": {"no_progress_days": 60, "no_progress_visits": 3},
+    "settings": {"no_progress_days": 60, "no_progress_visits": 3,
+                 # The last day the front door lets a selfie through (flagged by
+                 # `selfie_let_through`). Blank: never. Read by intake_model.
+                 "selfie_pass_until": "2026-10-15"},
 }
+
+# Settings that are a date (YYYY-MM-DD, or blank for off) rather than a count.
+# Optional, so a version published before one existed is still valid.
+DATE_SETTINGS = ("selfie_pass_until",)
 
 # A starting rule can be switched off and its numbers changed. It cannot be
 # removed, because the wording and the settle step in `judgement` are tied to it.
@@ -281,9 +296,23 @@ def validate(rule_set: Any) -> List[str]:
         return problems + ["A rule set needs its settings."]
     for name in STARTING_RULE_SET["settings"]:
         value = settings.get(name)
+        if name in DATE_SETTINGS:
+            if value not in (None, "") and not _is_day(value):
+                problems.append(f"The setting {name} must be a date as YYYY-MM-DD, or blank.")
+            continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             problems.append(f"The setting {name} must be a whole number of 1 or more.")
     return problems
+
+
+def _is_day(value: Any) -> bool:
+    from datetime import date
+
+    try:
+        date.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return len(str(value)) == 10
 
 
 # --- reading a rule set against the facts ----------------------------------------

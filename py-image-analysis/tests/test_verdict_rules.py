@@ -27,6 +27,7 @@ SPEC_IDS = [
     "shared_between_accounts",
     "no_building_work",
     "ai_picture_shape",
+    "selfie_let_through",
     "nothing_to_compare",
 ]
 
@@ -58,7 +59,8 @@ def _ids(fired):
 def test_the_starting_rule_set_is_valid_and_is_the_eleven_in_the_design():
     assert validate(STARTING_RULE_SET) == []
     assert [one["id"] for one in STARTING_RULE_SET["rules"]] == SPEC_IDS
-    assert STARTING_RULE_SET["settings"] == {"no_progress_days": 60, "no_progress_visits": 3}
+    assert STARTING_RULE_SET["settings"] == {"no_progress_days": 60, "no_progress_visits": 3,
+                                             "selfie_pass_until": "2026-10-15"}
 
 
 def test_at_rest_nothing_fires():
@@ -280,3 +282,20 @@ def test_a_rule_that_only_reads_the_photo_can_be_tried_on_old_verdicts():
     found = replay(_changed("ai_picture_shape", enabled=True), rows)
     assert found["changed"] == 1 and found["examples"][0]["now"] == "suspected"
     assert found["examples"][0]["rules"] == ["ai_picture_shape"]
+
+
+# --- selfies at the door ------------------------------------------------------------
+
+
+def test_a_selfie_the_door_let_through_is_flagged():
+    fired = evaluate(STARTING_RULE_SET, _facts(door_selfie=True))
+    assert _ids(fired) == ["selfie_let_through"] and worst(fired) == "suspected"
+
+
+@pytest.mark.parametrize("value, ok", [("2026-10-15", True), ("", True), (None, True),
+                                       ("15/10/2026", False), ("2026-13-01", False), (20261015, False)])
+def test_the_selfie_date_is_a_day_or_blank(value, ok):
+    rules = copy.deepcopy(STARTING_RULE_SET)
+    rules["settings"]["selfie_pass_until"] = value
+    problems = validate(rules)
+    assert (problems == []) is ok, problems

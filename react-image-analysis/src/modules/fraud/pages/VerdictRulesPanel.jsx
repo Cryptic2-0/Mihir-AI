@@ -415,6 +415,23 @@ export default function VerdictRulesPanel({ baseUrl, live }) {
         </div>
       </Section>
 
+      <Section title="Front door">
+        <p className="m-0 text-xs text-muted-foreground leading-relaxed">
+          Until this day (included) the front door lets a selfie through instead of sending it back,
+          and the rule “Selfie let through at the door” flags it. Leave it blank to send selfies back.
+        </p>
+        <Field label="Let selfies through until">
+          <input
+            type="date"
+            value={draft.settings.selfie_pass_until || ""}
+            onChange={(event) => setDraft({
+              ...draft, settings: { ...draft.settings, selfie_pass_until: event.target.value },
+            })}
+            className={`${sized("w-44")} h-8`}
+          />
+        </Field>
+      </Section>
+
       <Section title="Try and publish">
         {(problems.length > 0 || serverProblems.length > 0) && (
           <Notice tone="bad">

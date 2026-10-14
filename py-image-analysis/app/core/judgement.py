@@ -167,6 +167,8 @@ class Brief:
     rule_set: Optional[Dict[str, Any]] = None
     rule_version: Optional[int] = None
     ai_shape: bool = False
+    # Whether the front door read the upload as a selfie (and let it through).
+    door_selfie: bool = False
 
     def render(self) -> str:
         """The brief as the one text part of the request.
@@ -457,7 +459,7 @@ def by_identity(brief: Brief, settings=None, *, rule_set=None) -> Optional[Judge
         fired: List[Dict[str, Any]] = []
         facts: Dict[str, Any] = {}
     else:
-        facts = verdict_facts.collect(brief, ai_shape=brief.ai_shape)
+        facts = verdict_facts.collect(brief, ai_shape=brief.ai_shape, door_selfie=brief.door_selfie)
         fired = verdict_rules.evaluate(rule_set, facts)
         duplicates = _settling(brief, rule_set, fired)
     if not duplicates:
@@ -1080,6 +1082,24 @@ def _ai_shape(image_id: str, settings=None) -> bool:
     return bool(row) and "ai_shape" in (row.get("flags") or [])
 
 
+def _door_selfie(image_id: str, settings=None) -> bool:
+    """Whether the front door's latest reading of this photo called it a selfie. Never raises."""
+    if not image_id:
+        return False
+    try:
+        from app.core.record_db import record_db_enabled
+
+        if not record_db_enabled(settings):
+            return False
+        from app.core.intake_record import get_intake_record_store
+
+        rows = get_intake_record_store().history(image_id)
+    except Exception as exc:  # noqa: BLE001 -- the verdict must not fail on it
+        logger.warning("Could not read the front door's answer for %s: %s", image_id, exc)
+        return False
+    return bool(rows) and str(rows[-1].get("selfie_framing") or "") == "selfie"
+
+
 def _reads(rule_set: Dict[str, Any], fact: str) -> bool:
     """Whether any rule switched on tests this fact."""
     return any(
@@ -1178,7 +1198,8 @@ def apply_rules(
         notes += _note_selfie(answer, named, brief)
         notes += _note_pixels(answer, named, brief)
 
-    facts = verdict_facts.collect(brief, answer if judged else None, ai_shape=brief.ai_shape)
+    facts = verdict_facts.collect(brief, answer if judged else None, ai_shape=brief.ai_shape,
+                                  door_selfie=brief.door_selfie)
     fired = verdict_rules.evaluate(rule_set, facts)
     ids = {one.get("id") for one in fired}
     if judged:
@@ -1717,6 +1738,8 @@ async def judge_upload(
     # Read only when a live rule asks: parked, the AI check costs no lookup.
     if _reads(brief.rule_set, "ai_shape"):
         brief.ai_shape = _ai_shape(brief.upload.image_id, settings)
+    if _reads(brief.rule_set, "door_selfie"):
+        brief.door_selfie = _door_selfie(brief.upload.image_id, settings)
 
     judgement = await _decide(brief, max_cost=max_cost, settings=settings, client=client)
     judgement.rule_version = version

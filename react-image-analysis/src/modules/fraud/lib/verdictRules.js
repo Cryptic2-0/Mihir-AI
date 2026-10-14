@@ -21,6 +21,7 @@ export const FAMILY_LABELS = {
   reupload: "Re-upload",
   tampering: "Edited copies",
   same_area: "Same area",
+  door: "Front door",
   judge: "AI judge",
   note: "Notes",
 };
@@ -33,6 +34,8 @@ export const OUTCOME_LABELS = {
 };
 
 const FLAGGING = new Set(["fraud", "suspected", "judge"]);
+// Settings that are a day (YYYY-MM-DD) or blank, not a count.
+export const DATE_SETTINGS = ["selfie_pass_until"];
 const ID = /^[a-z][a-z0-9_]{1,63}$/;
 
 function said(value) {
@@ -115,6 +118,10 @@ export function problemsOf(ruleSet, facts, operators) {
     }
   }
   for (const [name, value] of Object.entries(ruleSet?.settings || {})) {
+    if (DATE_SETTINGS.includes(name)) {
+      if (value && !/^\d{4}-\d{2}-\d{2}$/.test(String(value))) problems.push(`The setting ${name} must be a date, or blank.`);
+      continue;
+    }
     if (!Number.isInteger(value) || value < 1) problems.push(`The setting ${name} must be a whole number above 0.`);
   }
   return problems;

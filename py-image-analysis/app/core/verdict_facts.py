@@ -115,7 +115,8 @@ def _building_work(fields: Dict[str, Any]) -> str:
     return "unknown" if seen is None else ("yes" if seen else "no")
 
 
-def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = False) -> Dict[str, Any]:
+def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = False,
+            door_selfie: bool = False) -> Dict[str, Any]:
     """Every fact in `FACTS` for this upload. `answer` is the judge's raw answer, or
     None when the judge was not asked."""
     # Imported here: `judgement` imports this module.
@@ -138,6 +139,7 @@ def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = 
         "selfie": _has_face(fields),
         "screen_photo": fields.get("rephotograph_suspected") is True,
         "ai_shape": bool(ai_shape),
+        "door_selfie": bool(door_selfie),
     })
     facts.update(_judge(brief, answer))
     return facts

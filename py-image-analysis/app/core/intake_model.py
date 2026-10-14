@@ -252,7 +252,7 @@ REUPLOAD_RULES: List[Rule] = [
     ),
     Rule(
         "selfie",
-        lambda a, s: a.get("selfie_framing") == "selfie",
+        lambda a, s: a.get("selfie_framing") == "selfie" and not selfies_let_through(),
         "This is a selfie. Photograph the building, not yourself -- workers in the "
         "picture are fine.",
         setting="intake_reject_selfies",
@@ -281,6 +281,31 @@ REUPLOAD_RULES: List[Rule] = [
         setting="intake_require_whole_building",
     ),
 ]
+
+
+def _today():
+    from datetime import date
+
+    return date.today()
+
+
+def selfies_let_through(today=None) -> bool:
+    """Whether the door lets a selfie through today. Never raises.
+
+    Until the verdict rule set's `selfie_pass_until` (inclusive) a selfie is not
+    sent back; the verdict rule `selfie_let_through` flags it instead. Blank, a
+    date that has passed, or rules that cannot be read: selfies are sent back.
+    """
+    from datetime import date
+
+    try:
+        from app.core.verdict_rule_store import active_rule_set
+
+        until = str((active_rule_set()[0].get("settings") or {}).get("selfie_pass_until") or "")
+        last = date.fromisoformat(until.strip()[:10]) if until.strip() else None
+    except Exception:  # noqa: BLE001 -- the door's own rule stands
+        return False
+    return last is not None and (today or _today()) <= last
 
 
 def reasons_for(answer: Dict[str, Any], settings=None) -> List[Dict[str, str]]:

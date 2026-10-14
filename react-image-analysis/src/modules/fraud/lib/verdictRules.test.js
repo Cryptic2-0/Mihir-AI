@@ -119,3 +119,13 @@ describe("the rest", () => {
     expect(groups[1].rules.map((one) => one.at)).toEqual([0, 2]);
   });
 });
+
+describe("the front door's date", () => {
+  it("is a day or blank, never a count", () => {
+    const base = { rules: [], settings: { no_progress_days: 60, no_progress_visits: 3 } };
+    expect(problemsOf({ ...base, settings: { ...base.settings, selfie_pass_until: "2026-10-15" } }, {}, {})).toEqual([]);
+    expect(problemsOf({ ...base, settings: { ...base.settings, selfie_pass_until: "" } }, {}, {})).toEqual([]);
+    expect(problemsOf({ ...base, settings: { ...base.settings, selfie_pass_until: "15/10/2026" } }, {}, {})[0])
+      .toMatch(/must be a date/);
+  });
+});
