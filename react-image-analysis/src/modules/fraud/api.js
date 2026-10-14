@@ -1342,3 +1342,35 @@ export function resolveNames(base, users, dealers, projects, dealerProjects, sig
     { method: "GET", signal },
   );
 }
+
+// --- The verdict rules ----------------------------------------------------------
+//
+// What decides fraud: named facts about an upload, and rules over them. Every
+// publish is a version and the one before is one press away; `try` reads a rule
+// set over past verdicts and changes nothing. See app/core/verdict_rules.py.
+
+/** The rules in force, their history, and the vocabulary a rule is written in. */
+export function getVerdictRules(base, signal) {
+  return send(v1(base, "/rules/verdict"), { method: "GET", signal });
+}
+
+/** Put a rule set live as the next version. A 400 carries `detail.problems`. */
+export function publishVerdictRules(base, ruleSet, note, author = "admin") {
+  return send(v1(base, "/rules/verdict"), json("POST", {
+    rules: ruleSet.rules, settings: ruleSet.settings, note, author,
+  }));
+}
+
+/** Make an earlier version live again. Costs nothing. */
+export function activateVerdictRules(base, version) {
+  return send(v1(base, `/rules/verdict/${encodeURIComponent(version)}/activate`), {
+    method: "POST",
+  });
+}
+
+/** What a rule set would have said about past verdicts. Free; nothing is written. */
+export function tryVerdictRules(base, ruleSet, limit = 500) {
+  return send(v1(base, "/rules/verdict/try"), json("POST", {
+    rules: ruleSet.rules, settings: ruleSet.settings, limit,
+  }));
+}

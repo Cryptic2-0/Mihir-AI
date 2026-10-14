@@ -83,6 +83,9 @@ function columns(render) {
  * the upload being reviewed. `flags` is the labels, because the table sorts and
  * builds its tooltip from the cell value; the objects ride along as `flag_list`.
  */
+// A rule's outcome as a badge tone: the two that flag are filled, a note is muted.
+const RULE_TONE = { fraud: "flagged", suspected: "near", note: "none" };
+
 function toRow(verdict) {
   const left = verdict.left_visit_date || "";
   const right = verdict.right_visit_date || "";
@@ -294,6 +297,19 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
           Nothing flagged. Not proof the visit is genuine — none of the checks found
           anything in these photos or nearby records.
         </p>
+      )}
+
+      {/* Which verdict rules fired on this upload -- the rule set's own names, so
+          a reviewer can find the rule on the Rules screen. A note never flags. */}
+      {(row.rules || []).length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1">
+            Rules that fired
+          </span>
+          {row.rules.map((one) => (
+            <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
+          ))}
+        </div>
       )}
 
       {/* The pair beside the readings taken off it. Shared with the Workflow

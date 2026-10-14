@@ -54,6 +54,7 @@ import { count, shortDate } from "../lib/format.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 import WatchControls from "../components/WatchControls.jsx";
+import VerdictRulesPanel from "./VerdictRulesPanel.jsx";
 
 /**
  * One body as `{rung: definition}`, plus whatever preamble sat above the rungs.
@@ -838,7 +839,31 @@ function DraftModal({ row, liveBody, onClose, onEdit, onPublish, onDelete, ...re
   );
 }
 
-export default function RulesPage({ baseUrl, live, onChanged, revision }) {
+/**
+ * Two rule sets live on this screen: what each construction stage means, and
+ * what decides a verdict. One tab each.
+ */
+export default function RulesPage(props) {
+  const [tab, setTab] = useState("stages");
+  return (
+    <div className="flex flex-col gap-6">
+      <Segmented
+        options={[
+          { value: "stages", label: "Stage rules" },
+          { value: "verdict", label: "Verdict rules" },
+        ]}
+        value={tab}
+        onChange={setTab}
+        className="self-start"
+      />
+      {tab === "verdict"
+        ? <VerdictRulesPanel baseUrl={props.baseUrl} live={props.live} />
+        : <StageRulesPage {...props} />}
+    </div>
+  );
+}
+
+function StageRulesPage({ baseUrl, live, onChanged, revision }) {
   const [data, setData] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);

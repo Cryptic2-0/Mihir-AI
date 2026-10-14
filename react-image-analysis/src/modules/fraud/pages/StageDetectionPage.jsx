@@ -45,6 +45,20 @@ import {
   stageWord,
 } from "../lib/stages.js";
 
+// The one thing said about a site with no progress over a long stretch. The
+// count behind it is kept on the server and deliberately not shown: a stalled
+// site is not a fraud, it is a site to visit less often. The two numbers are
+// the verdict rule set's settings -- see app/core/site_priority.py.
+const NOT_ON_PRIORITY_LIST = "not_on_priority_list";
+
+function PriorityLabel() {
+  return (
+    <Tip text="No progress at this site over a long stretch, so it is not on the priority list.">
+      <Badge word="none">Not on priority list</Badge>
+    </Tip>
+  );
+}
+
 const PAGE = 25;
 
 const VIEWS = [
@@ -136,6 +150,11 @@ function StageGrid({ readings, onOpen, emptyMessage }) {
               {reading.beyond_estimate && (
                 <span className="absolute bottom-1.5 right-1.5">
                   <Badge word="flagged">Exceeds estimate</Badge>
+                </span>
+              )}
+              {reading.priority?.label === NOT_ON_PRIORITY_LIST && (
+                <span className="absolute bottom-1.5 left-1.5">
+                  <PriorityLabel />
                 </span>
               )}
             </div>
@@ -534,9 +553,16 @@ export default function StageDetectionPage({
         return `${obs ?? EMPTY} / ${r.floors_estimated ?? EMPTY}`;
       },
       status: (r) => {
-        if (r.beyond_estimate) return <Badge word="flagged">Exceeds estimate</Badge>;
-        if (isTerminalStage(r.headline_stage)) return <Badge word="clear">Complete</Badge>;
-        return <Badge word="near">In progress</Badge>;
+        let word = <Badge word="near">In progress</Badge>;
+        if (r.beyond_estimate) word = <Badge word="flagged">Exceeds estimate</Badge>;
+        else if (isTerminalStage(r.headline_stage)) word = <Badge word="clear">Complete</Badge>;
+        if (r.priority?.label !== NOT_ON_PRIORITY_LIST) return word;
+        return (
+          <span className="inline-flex items-center gap-1.5 flex-wrap">
+            {word}
+            <PriorityLabel />
+          </span>
+        );
       },
       tmt: (r) => {
         const tmt = r.tmt;
