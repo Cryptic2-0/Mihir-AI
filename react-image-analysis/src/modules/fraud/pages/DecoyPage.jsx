@@ -89,6 +89,7 @@ const FLAG_WORD = {
 const STATUS_WORD = {
   done: ["clear", "went through"],
   no_circle: ["none", "nothing to compare"],
+  held: ["near", "held at the front door"],
   stopped: ["near", "ceiling stopped it"],
   failed: ["flagged", "failed"],
 };

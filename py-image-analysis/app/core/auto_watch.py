@@ -1009,6 +1009,25 @@ class AutoWatcher:
                 # upload, not the findings.
                 logger.warning("Could not record auto-watcher run %s: %s", visit.dh_id, exc)
 
+    def _door_refusal(self, link: str, report) -> str:
+        """The front door's sentence when it refused this upload, or "". Never raises.
+
+        Only asked when the upload has no image id: a stored photograph passed.
+        A link row that cannot be read is not a refusal -- the check goes on.
+        """
+        if getattr(report, "reference_image_id", None):
+            return ""
+        try:
+            from app.core.url_record import get_url_record_store
+
+            row = get_url_record_store().get(link)
+        except Exception as exc:  # noqa: BLE001 -- a lookup must not stop the check
+            logger.warning("Could not read the front door's answer for %s: %s", link, exc)
+            return ""
+        if row and str(row.get("status") or "") == "refused":
+            return str(row.get("message") or "the front door refused it").strip()
+        return ""
+
     def _open_review(self, image_id: str, comparison: str, visit: VisitDetail) -> None:
         """Put a flagged upload in front of head office. Never fatal.
 
@@ -1219,6 +1238,18 @@ class AutoWatcher:
         record["embed_failed"] = report.embed_failed
         record["embed_skipped"] = report.embed_skipped
         record["cost_usd"] = round(budget.spent, 8)
+
+        # --- the front door said no ----------------------------------------
+        #
+        # A photograph gate 2 refused is held: it was not stored, so it has no
+        # image id and nothing to be compared by. Judging it anyway spent a call
+        # on a "no evidence" about nothing, and wrote that verdict where a
+        # reviewer would read it. It stops here, as it does on the ingest route.
+        held = await loop.run_in_executor(None, self._door_refusal, link, report)
+        if held:
+            record["status"] = "held"
+            record["message"] = f"Held at the front door, so it was not judged: {held}"[:500]
+            return
 
         # --- 4. pick what to judge it against ------------------------------
         #

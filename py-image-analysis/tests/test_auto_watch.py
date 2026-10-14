@@ -1273,3 +1273,51 @@ def test_a_session_limit_past_999_is_refused(client, monkeypatch):
     response = client.post("/api/v1/auto/start", data={"max_session_usd": "1000"})
     assert response.status_code == 400
     assert "at most $999" in response.json()["detail"]
+
+
+# --- the front door said no -------------------------------------------------------
+
+
+class _Links:
+    def __init__(self, row):
+        self.row = row
+
+    def get(self, url):
+        return self.row
+
+
+def _refused_at_the_door(monkeypatch, row):
+    import app.core.auto_watch as module
+
+    real_plan = module.plan_area
+
+    def plan(*args, **kwargs):
+        report = real_plan(*args, **kwargs)
+        # The door refused it, so nothing was stored and it has no id.
+        report.reference_image_id = None
+        return report
+
+    monkeypatch.setattr(module, "plan_area", plan)
+    monkeypatch.setattr("app.core.url_record.get_url_record_store", lambda: _Links(row))
+
+
+async def test_an_upload_the_front_door_refused_is_held_and_not_judged(watcher, monkeypatch):
+    """It was never stored, so there is nothing to compare it by; judging it spent
+    a call on a verdict about nothing. It stops at the door, as the flow says."""
+    watch, seen = watcher
+    _refused_at_the_door(monkeypatch, {"status": "refused",
+                                       "message": "This is a selfie. Photograph the building."})
+    await watch._handle(upload(120))
+
+    row = seen["recorded"][0]
+    assert row["status"] == "held"
+    assert "This is a selfie" in row["message"]
+    assert seen["gathered"] == [] and seen["judged"] == 0
+
+
+async def test_an_upload_with_no_id_for_another_reason_still_goes_on(watcher, monkeypatch):
+    watch, seen = watcher
+    _refused_at_the_door(monkeypatch, {"status": "success", "message": ""})
+    await watch._handle(upload(121))
+    assert seen["recorded"][0]["status"] != "held"
+    assert len(seen["gathered"]) == 1

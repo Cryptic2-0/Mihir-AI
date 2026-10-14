@@ -2943,8 +2943,10 @@ class WatcherRun(BaseModel):
     status: str = Field(
         default="",
         description="`done` -- the pipeline ran to the end, whatever it concluded. `no_circle` -- "
-                    "no GPS fix on the visit, or nothing else filed near it. `stopped` -- the "
-                    "cost ceiling stopped it partway. `failed` -- see `error`.",
+                    "no GPS fix on the visit, or nothing else filed near it. `held` -- the "
+                    "front door refused the photograph, so it was not judged; `message` says "
+                    "why. `stopped` -- the cost ceiling stopped it partway. `failed` -- see "
+                    "`error`.",
     )
     radius_m: Optional[float] = None
     in_radius: Optional[int] = Field(
