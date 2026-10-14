@@ -377,3 +377,54 @@ def test_the_geo_radius_covers_the_whole_box():
         for corner_lon in (min_lon, max_lon):
             assert haversine_m(lat, lon, corner_lat, corner_lon) <= radius
     assert math.isclose(lat, HERE[0], abs_tol=1e-9) and math.isclose(lon, HERE[1], abs_tol=1e-9)
+
+
+# --- the visit behind a link ------------------------------------------------------
+
+
+class LinkIndex(MemoryIndex):
+    def _rows_for_links(self, links):
+        return sorted((one for one in self.rows.values() if one.source_url in links),
+                      key=lambda one: one.dh_id)
+
+
+def test_the_index_answers_the_visit_behind_a_link(crm):
+    index = LinkIndex(crm)
+    index.build()
+    link = next(iter(index.rows.values())).source_url
+    found = index.details_for_urls([link, "s3://not-held.jpg", "", link])
+    assert list(found) == [link]
+    assert found[link].dealer_id and found[link].latitude is not None
+
+
+def test_the_crm_is_scanned_only_for_the_links_the_index_does_not_hold(crm, monkeypatch):
+    from tests.test_visit_db import _linked_visit_row, db_with_rows
+
+    index = LinkIndex(crm)
+    index.build()
+    held = next(iter(index.rows.values())).source_url
+    monkeypatch.setattr("app.core.visit_index.get_visit_index", lambda: index)
+    db, statements, _ = db_with_rows([_linked_visit_row("https://x/other.png", "22.5", "88.3")])
+
+    found = db.details_for_urls([held, "https://x/other.png"])
+    assert set(found) == {held, "https://x/other.png"}
+    # One CRM query, and it asked only for the link the index did not hold.
+    assert len(statements) == 1 and statements[0][1] == ("https://x/other.png",)
+
+    # Everything held: the CRM is not asked at all.
+    db2, statements2, _ = db_with_rows([])
+    assert set(db2.details_for_urls([held])) == {held}
+    assert statements2 == []
+
+
+def test_an_index_that_cannot_answer_leaves_the_crm_scan_as_it_was(crm, monkeypatch):
+    from tests.test_visit_db import _linked_visit_row, db_with_rows
+
+    class Broken(LinkIndex):
+        def _rows_for_links(self, links):
+            raise RuntimeError("the record database went away")
+
+    monkeypatch.setattr("app.core.visit_index.get_visit_index", lambda: Broken(crm))
+    db, statements, _ = db_with_rows([_linked_visit_row("https://x/a.png", "22.5", "88.3")])
+    assert set(db.details_for_urls(["https://x/a.png"])) == {"https://x/a.png"}
+    assert len(statements) == 1

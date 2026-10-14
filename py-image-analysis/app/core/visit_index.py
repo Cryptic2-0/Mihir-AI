@@ -46,6 +46,7 @@ __all__ = [
     "get_visit_index",
     "reset_visit_index",
     "visits_in_box",
+    "details_for_links",
     "circle_around",
     "TABLE",
     "STATE_TABLE",
@@ -85,7 +86,8 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   PRIMARY KEY (dh_id)
 );
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_lat_lon ON {TABLE} (latitude, longitude);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer ON {TABLE} (dealer_id);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer ON {TABLE} (dealer_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_url ON {TABLE} (source_url);"""
 
 CREATE_STATE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
@@ -242,6 +244,13 @@ class VisitIndex:
             params.append(int(limit))
         return [_as_visit(row) for row in self.db.select(sql, params)]
 
+    def _rows_for_links(self, links: List[str]) -> List[VisitDetail]:
+        rows = self.db.select(
+            f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE source_url = ANY(%s) ORDER BY dh_id",
+            (list(links),),
+        )
+        return [_as_visit(row) for row in rows]
+
     def _points_after(self, after: int, limit: int) -> List[Tuple[int, float, float]]:
         rows = self.db.select(
             f"SELECT dh_id, latitude, longitude FROM {TABLE} WHERE dh_id > %s "
@@ -266,6 +275,29 @@ class VisitIndex:
     def usable(self) -> bool:
         """Whether the index is complete for the settings in force."""
         return self._covers(self.state())
+
+    # --- the visit behind a link ---------------------------------------------
+
+    def details_for_urls(self, links: Iterable[str]) -> Dict[str, VisitDetail]:
+        """The visit behind each link this index holds, keyed by the link.
+
+        What `VisitDatabase.details_for_urls` answers by scanning all 3.3M rows of
+        the CRM's visit table, because its link column has no index -- about four
+        seconds a lookup, and more than two minutes when that server struggles.
+        Here it is one indexed query. A link not held here is simply absent from
+        the answer, and the caller scans the CRM for it as before; so unlike the
+        circle, this needs no completeness check -- a visit row never changes,
+        and a partial index answers fewer links, never wrong ones.
+        """
+        wanted = [link for link in dict.fromkeys(str(one or "").strip() for one in links) if link]
+        if not wanted:
+            return {}
+        found: Dict[str, VisitDetail] = {}
+        for visit in self._rows_for_links(wanted):
+            # The lowest dh_id for a link filed twice, so the answer does not
+            # depend on the order the server returned.
+            found.setdefault(visit.source_url, visit)
+        return found
 
     # --- filling it -------------------------------------------------------------
 
@@ -514,6 +546,18 @@ def get_visit_index() -> Optional[VisitIndex]:
 def reset_visit_index() -> None:
     global _index
     _index = None
+
+
+def details_for_links(links: Iterable[str]) -> Dict[str, VisitDetail]:
+    """The visits this index holds for these links; {} when it cannot answer. Never raises."""
+    try:
+        index = get_visit_index()
+        if index is None:
+            return {}
+        return index.details_for_urls(links)
+    except Exception as exc:  # noqa: BLE001 -- the CRM scan is slower, never wrong
+        logger.warning("The visit index could not look up links, scanning the CRM instead: %s", exc)
+        return {}
 
 
 def visits_in_box(crm, min_lat: float, max_lat: float, min_lon: float, max_lon: float,

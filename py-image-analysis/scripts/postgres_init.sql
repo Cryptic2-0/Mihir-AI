@@ -1670,6 +1670,8 @@ CREATE TABLE IF NOT EXISTS visit_points (
 );
 CREATE INDEX IF NOT EXISTS visit_points_idx_lat_lon ON visit_points (latitude, longitude);
 CREATE INDEX IF NOT EXISTS visit_points_idx_dealer ON visit_points (dealer_id);
+-- The visit behind a photograph link, which the CRM can only find by a full scan.
+CREATE INDEX IF NOT EXISTS visit_points_idx_url ON visit_points (source_url);
 
 CREATE TABLE IF NOT EXISTS visit_index_state (
   name            TEXT        NOT NULL,

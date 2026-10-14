@@ -861,6 +861,19 @@ class VisitDatabase:
                 continue
             wanted.append(link)
 
+        # Our own location index first: it holds these same fields for every
+        # visit the area search may return, found by an indexed link in
+        # milliseconds. Only the links it does not hold -- an older visit, one
+        # with no fix, another kind of account -- are scanned for on the CRM.
+        if wanted:
+            from app.core.visit_index import details_for_links
+
+            held = details_for_links(wanted)
+            for link, detail in held.items():
+                self._remember(link, detail)
+                answer[link] = detail
+            wanted = [link for link in wanted if link not in held]
+
         cap = int(self.settings.db_detail_max_urls)
         if cap > 0 and len(wanted) > cap:
             logger.info(
