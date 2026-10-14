@@ -906,9 +906,14 @@ class Settings(BaseSettings):
     # --- The cache -------------------------------------------------------------
     # Redis in front of the screens' counts, breakdowns and lookups. See
     # app/core/cache.py. Empty means no cache: every value is computed, as
-    # before. Locally it is the `py-image-analysis-redis` container
-    # (redis://localhost:6379/0); the stage Redis replaces it by URL alone.
+    # before. From config-manager's `redis.server.url`, which every service
+    # shares (`global.redis.server.url`, the stage Redis on the database host);
+    # config-manager beats a local .env's `redis://localhost:6379/0`.
     redis_url: str = ""
+    # The Redis database this service keeps to, when REDIS_URL names none. The
+    # server is shared: py-ai-pjp keeps to 5 and others to 0, so ours is 4
+    # (empty when this was set, 2026-10-14). config-manager key `redisDb`.
+    redis_db: int = 4
     # The expiry of a cached value. Our own writes clear what they change, so
     # this only bounds how stale a count can be after a SEPARATE process -- a
     # script -- wrote to the same tables.

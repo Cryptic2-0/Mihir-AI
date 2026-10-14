@@ -121,3 +121,22 @@ def test_values_round_trip_as_json(fake):
     value = {"rows": [{"id": 1, "name": "A"}], "total": 1, "ratio": 0.5, "none": None}
     cache.cached("k", 60, lambda: value)
     assert cache.cached("k", 60, lambda: {"wrong": True}) == value
+
+
+def test_the_shared_server_is_read_in_this_services_own_database():
+    """`global.redis.server.url` names no database, and none is database 0 -- someone else's."""
+    assert cache.target("redis://10.10.141.234:6379", 4) == "redis://10.10.141.234:6379/4"
+    assert cache.target("redis://10.10.141.234:6379/", 4) == "redis://10.10.141.234:6379/4"
+    # A URL that names one is taken at its word.
+    assert cache.target("redis://localhost:6379/0", 4) == "redis://localhost:6379/0"
+    assert cache.target("redis://:pw@host:6380/7?ssl=true", 4) == "redis://:pw@host:6380/7?ssl=true"
+    assert cache.target("", 4) == ""
+
+
+def test_the_database_ships_as_four_and_config_manager_can_move_it():
+    from app.config import Settings
+    from app.core import config_manager
+
+    assert Settings.model_fields["redis_db"].default == 4
+    assert config_manager.CONFIG_KEYS["REDIS_URL"] == "redis.server.url"
+    assert config_manager.CONFIG_KEYS["REDIS_DB"] == "redisDb"

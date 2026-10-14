@@ -81,6 +81,12 @@ CONFIG_KEYS: Dict[str, str] = {
     "DB_USER": "dbUser",
     "DB_PASSWORD": "dbPassword",
     "DB_NAME": "dbName",
+    # The shared stage Redis, under the name the other services read it by
+    # (`global.redis.server.url`, the CAS and Document Manager too). Its URL names
+    # no database, so `redisDb` -- py-ai-pjp's spelling -- picks ours; unset, it
+    # is REDIS_DB's default of 4. See app/core/cache.py.
+    "REDIS_URL": "redis.server.url",
+    "REDIS_DB": "redisDb",
     # NOT here: STAGE_DB_*, the per-floor stage readings. No environment has ever
     # set them, so all five resolved to <missing> on every boot and the fallback in
     # Settings (`_stage_db_fallback`) pointed stage readings at the record database

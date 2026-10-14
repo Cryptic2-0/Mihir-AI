@@ -11,8 +11,9 @@ The expiry is only a safety net for writes made by a separate process, such as
 **A cache, never a dependency.** `REDIS_URL` empty means no cache, and a Redis
 that is down costs a screen nothing: the value is computed exactly as it would
 have been, and Redis is left alone for `_BACKOFF_S` so a dead server does not
-cost every call a connect timeout. Locally it is the `py-image-analysis-redis`
-container on localhost:6379; moving to the stage Redis is a change of URL.
+cost every call a connect timeout. The server is the stage Redis every service
+shares (config-manager `redis.server.url`), so this service keeps to its own
+database, `REDIS_DB` (4), whenever the URL does not name one.
 
 Values are JSON, so only plain data is cached -- counts, lists, dicts of ids and
 names -- never models or rows with dates as objects (`default=str` would turn
@@ -44,10 +45,28 @@ _redis_url: Optional[str] = None
 _down_until = 0.0
 
 
+def target(url: str, db: int) -> str:
+    """`url` with this service's database on it, unless the URL already names one.
+
+    The shared `redis.server.url` names none, and a URL without one is database 0
+    -- another service's.
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    url = (url or "").strip()
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if parts.path.strip("/"):
+        return url
+    return urlunsplit(parts._replace(path=f"/{int(db)}"))
+
+
 def _client():
     """The Redis client for `REDIS_URL`, or None when no cache is configured."""
     global _redis, _redis_url
-    url = (getattr(get_settings(), "redis_url", "") or "").strip()
+    settings = get_settings()
+    url = target(getattr(settings, "redis_url", "") or "", getattr(settings, "redis_db", 4))
     if not url:
         return None
     if _redis is None or _redis_url != url:
