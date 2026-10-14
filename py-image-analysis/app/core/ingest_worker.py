@@ -106,6 +106,7 @@ from app.core.comparison import (
     save_comparison,
 )
 from app.core.comparison_record import comparison_id
+from app.core.dealer_area import AreaSearchError, plan_area, rank_area
 from app.core.ingest_queue import STATE_DONE, STATE_ERROR, get_ingest_queue_store
 from app.core.judgement import flagging_rules, judge_enabled, judge_upload
 from app.core.pipeline_record import (
@@ -270,12 +271,12 @@ async def check_fraud(
 
     **The three ways this differs from `_process`, all forced by the caller.**
 
-      * No circle. `_process` plans a 300 m area first and passes the ranking in
-        as `report`, which fills the `nearest_place` bucket for free. A queue row
-        carries no coordinates, so `report` is None and that bucket is empty. The
-        other three ways of looking are unaffected, and the one that finds a
-        photograph reused forty kilometres away -- `nearest_match`, one scan of
-        the vector namespace -- is not the geographic one.
+      * A circle that buys nothing. `_process` plans the 300 m area round the
+        visit and embeds what the corpus is missing in it; this plans the same
+        area from the visit's own fix and ranks only what the corpus already
+        holds (`allow_embed=False`), which fills the `nearest_place` bucket for
+        free. With no fix, no dealer or no link there is no circle and that
+        bucket is empty; the other three ways of looking are unaffected.
       * No `Budget`. `_process` prices the call against the watcher's
         per-upload ceiling before making it, because it has already spent on
         embeds out of the same allowance and a request in flight cannot be
@@ -318,7 +319,10 @@ async def check_fraud(
     # not a wrong one.
     latitude, longitude = await _fix_for(link)
 
-    # --- 2. what to judge it against ----------------------------------------
+    # --- 2. the circle, from what is already held ---------------------------
+    report = await _circle(link, dealer, latitude, longitude, settings)
+
+    # --- 3. what to judge it against ----------------------------------------
     found = await loop.run_in_executor(
         None,
         lambda: gather(
@@ -329,8 +333,8 @@ async def check_fraud(
             longitude=longitude,
             visit_date=_text(visit_date) or None,
             post_user=_text(post_user) or None,
-            # No circle -- see the docstring. The place bucket is empty here.
-            report=None,
+            # None when no circle could be drawn -- see the docstring.
+            report=report,
             # The service-wide setting, not `AUTO_WATCHER_ACCOUNT_TYPE_ID`. That
             # override exists only because the watcher had the setting first and
             # its own docstring says nothing new should use it.
@@ -340,7 +344,7 @@ async def check_fraud(
     )
     answer.candidates = len(found.candidates)
 
-    # --- 3. the cosines. Free, and every pair gets one -----------------------
+    # --- 4. the cosines. Free, and every pair gets one -----------------------
     results = {}
     if link:
         for candidate in found.candidates:
@@ -366,7 +370,7 @@ async def check_fraud(
                     link, candidate.source_url, exc,
                 )
 
-    # --- 4. ONE judgement over the whole list --------------------------------
+    # --- 5. ONE judgement over the whole list --------------------------------
     #
     # Called even when layer three is switched off, because `judge_upload` is
     # what knows the difference between the reasons it cannot answer and says so
@@ -393,7 +397,7 @@ async def check_fraud(
             None,
         )
 
-    # --- 5. write every pair, judge the one that was judged ------------------
+    # --- 6. write every pair, judge the one that was judged ------------------
     worst: Optional[str] = None
     for candidate in found.candidates:
         result = results.get(candidate.source_url)
@@ -474,6 +478,39 @@ async def _fix_for(link: str):
     if detail is None:
         return None, None
     return detail.latitude, detail.longitude
+
+
+async def _circle(link: str, dealer: str, latitude, longitude, settings):
+    """The circle round the visit, ranked from what the corpus holds. Never spends.
+
+    None when there is nothing to centre it on or the area cannot be read: a
+    thinner list of candidates, never a failed check.
+    """
+    if not (link and dealer and latitude is not None and longitude is not None):
+        return None
+    loop = asyncio.get_running_loop()
+    try:
+        report = await loop.run_in_executor(
+            None,
+            lambda: plan_area(
+                dealer,
+                float(getattr(settings, "auto_watcher_radius_m", 300.0)),
+                # Every photograph in the circle, not a screenful, as `_process`
+                # keeps it; `CANDIDATE_MAX` is what bounds the prompt.
+                max(1, int(getattr(settings, "auto_watcher_max_neighbours", 10)) * 4),
+                latitude=latitude,
+                longitude=longitude,
+                reference_url=link,
+                sort_by="distance",
+                allow_embed=False,
+            ),
+        )
+        return await loop.run_in_executor(None, rank_area, report)
+    except AreaSearchError as exc:
+        logger.info("No circle round %s: %s", link, exc)
+    except Exception as exc:  # noqa: BLE001 -- a missing circle is not a failed check
+        logger.warning("Could not draw the circle round %s: %s", link, exc)
+    return None
 
 
 def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> str:
