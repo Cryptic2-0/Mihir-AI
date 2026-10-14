@@ -214,6 +214,19 @@ class FakeJudge:
         return [part for part in self.parts if "inlineData" in part]
 
 
+@pytest.fixture
+def judge_other_on(monkeypatch):
+    """The starting rules with `judge_other` switched back on (it ships off)."""
+    import copy
+
+    from app.core.verdict_rules import STARTING_RULE_SET, rule
+
+    rules = copy.deepcopy(STARTING_RULE_SET)
+    rule(rules, "judge_other")["enabled"] = True
+    monkeypatch.setattr("app.core.judgement.active_rule_set",
+                        lambda settings=None: (rules, None, ""))
+
+
 @pytest.fixture(autouse=True)
 def judging(monkeypatch):
     """Layer three on, for every test in this file."""
@@ -438,7 +451,7 @@ async def test_byte_identity_is_never_overruled_by_a_cosine(judging):
     assert result.get("fraud_kind") == "reused_photograph"
 
 
-async def test_a_call_that_is_not_about_identity_is_left_alone(judging):
+async def test_a_call_that_is_not_about_identity_is_left_alone(judging, judge_other_on):
     """`wrong_time`, `wrong_place` and `staged_or_unrelated` rest on the dates,
     the fixes and the questionnaires, not on the two files being one file."""
     judge = FakeJudge(body_for(answer(pair="close", fraud_kind="wrong_time")))
@@ -1054,7 +1067,7 @@ async def test_other_dealers_photos_never_count_as_the_dealers(judging):
     assert result.get("fraud") == "no_evidence"
 
 
-async def test_a_fraud_call_of_the_models_own_keeps_its_kind(judging):
+async def test_a_fraud_call_of_the_models_own_keeps_its_kind(judging, judge_other_on):
     result = await judge_upload(
         found(_same_dealer(similarity=0.52, fields=_elsewhere())),
         client=FakeJudge(body_for(answer(pair="different", fraud="fraud",

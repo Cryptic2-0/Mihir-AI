@@ -145,10 +145,14 @@ STARTING_RULE_SET: Dict[str, Any] = {
               [("judge_says_reused", "is", True), ("judge_similarity", "at_least", 0.90),
                ("judge_same_account", "is_not", "yes")], "judge", "",
               "The AI judge called this a reused photo, and the two are {judge_similarity} alike."),
+        # Switched off 2026-10-14. Over the 78 verdicts logged by the bench it
+        # fired 3 times, all on honest visits and all "wrong time", and on
+        # nothing that should have been flagged. Kept, so it can be switched
+        # back on from the console.
         _rule("judge_other", "AI judge: other fraud", "judge",
               [("judge_verdict", "one_of", ["fraud", "suspected"]),
                ("judge_says_reused", "is", False)], "judge", "",
-              "The AI judge found evidence against this visit."),
+              "The AI judge found evidence against this visit.", enabled=False),
         _rule("different_building", "Different building", "same_area",
               [("own_photos_compared", "at_least", 1), ("own_best_similarity", "below", 0.75),
                ("own_best_agreement", "below", 0.70)], "suspected", "wrong_place",

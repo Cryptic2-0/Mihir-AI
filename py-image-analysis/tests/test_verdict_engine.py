@@ -161,7 +161,17 @@ async def test_with_the_judge_rule_off_its_call_is_struck_and_the_row_says_why(j
     assert any("no rule" in gap for gap in result.gaps)
 
 
-async def test_the_judges_other_findings_stand_under_the_starting_rules(judging):
+async def test_the_judges_other_findings_are_struck_under_the_starting_rules(judging):
+    """`judge_other` ships switched off, so a "wrong time" call is struck and says why."""
+    said = answer(candidate=1, pair="close", fraud="suspected", fraud_kind="wrong_time",
+                  reason="Candidate 1 was filed the same hour 41 km away.")
+    result = await judge_upload(found(), client=FakeJudge(body_for(said)), settings=judging)
+    assert result.get("fraud") == "no_evidence" and _ids(result) == []
+    assert any("no rule" in gap for gap in result.gaps)
+
+
+async def test_switched_back_on_the_judges_other_findings_stand(judging, live):
+    live(_changed(judge_other={"enabled": True}))
     said = answer(candidate=1, pair="close", fraud="suspected", fraud_kind="wrong_time",
                   reason="Candidate 1 was filed the same hour 41 km away.")
     result = await judge_upload(found(), client=FakeJudge(body_for(said)), settings=judging)

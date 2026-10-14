@@ -95,10 +95,18 @@ def test_the_bars_are_the_ones_in_the_design():
 
 
 def test_a_judge_rule_takes_the_judges_word_and_needs_one():
+    on = _changed("judge_other", enabled=True)
     said = _facts(judge_asked=True, judge_verdict="suspected", judge_kind="wrong_time")
-    fired = evaluate(STARTING_RULE_SET, said)
+    fired = evaluate(on, said)
     assert _ids(fired) == ["judge_other"] and fired[0]["outcome"] == "suspected"
     said["judge_verdict"] = "no_evidence"
+    assert evaluate(on, said) == []
+
+
+def test_the_judges_other_calls_ship_switched_off():
+    """Off since 2026-10-14: on the bench it flagged only honest visits."""
+    assert rule(STARTING_RULE_SET, "judge_other")["enabled"] is False
+    said = _facts(judge_asked=True, judge_verdict="suspected", judge_kind="wrong_time")
     assert evaluate(STARTING_RULE_SET, said) == []
 
 
