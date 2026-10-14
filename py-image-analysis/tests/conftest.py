@@ -578,6 +578,15 @@ def no_live_clients(monkeypatch):
     # lazily, both swallowed on failure.
     monkeypatch.setattr("app.core.tamper_check.get_tamper_client", blocked)
     monkeypatch.setattr("app.core.tamper_record.get_tamper_record_store", blocked)
+    # The building check fetches both photographs and asks Gemini, and swallows
+    # either failure. Under test it is not asked unless a test installs a fake.
+    from app.core.same_building import SameBuilding
+
+    async def not_asked(*_args, **_kwargs):
+        return SameBuilding()
+
+    monkeypatch.setattr("app.core.same_building.ask", not_asked)
+    monkeypatch.setattr("app.core.same_building.get_same_building_client", blocked)
     # The verdict rule versions and the verdict log, on the same terms. With no
     # record database the verdict path reads the starting rules and logs nothing,
     # so these only bite a test that configures a database and forgets a fake.

@@ -18,6 +18,8 @@ on it can be filed against a real pair.
     evidence about itself.
   * The photo facts are the stored questionnaire. `ai_shape` is handed in,
     because it lives in `image_tamper_checks` and this module does no I/O.
+  * `gemini_same_building` is Gemini's answer, asked with the pictures by
+    `same_building.ask` and left on the brief; "not_asked" when it was not.
   * The judge facts are the judge's answer and the candidate it named, read
     after the two reuse guards (`judgement.apply_rules` says why) and before
     anything raises it.
@@ -37,6 +39,7 @@ __all__ = ["collect", "copies", "source"]
 
 _JUDGE_VERDICTS = tuple(FACTS["judge_verdict"]["choices"])
 _JUDGE_KINDS = tuple(FACTS["judge_kind"]["choices"])
+_SAME_BUILDING = tuple(FACTS["gemini_same_building"]["choices"])
 
 
 def _other_account(one) -> bool:
@@ -110,6 +113,12 @@ def _judge(brief, answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _same_building(brief) -> str:
+    """Gemini's word on the building, or not_asked."""
+    word = str(getattr(getattr(brief, "same_building", None), "answer", "") or "")
+    return word if word in _SAME_BUILDING else "not_asked"
+
+
 def _building_work(fields: Dict[str, Any]) -> str:
     seen = (fields or {}).get("construction_present")
     return "unknown" if seen is None else ("yes" if seen else "no")
@@ -132,6 +141,7 @@ def collect(brief, answer: Optional[Dict[str, Any]] = None, *, ai_shape: bool = 
         "own_photos_compared": own.photos,
         "own_best_similarity": own.similarity,
         "own_best_agreement": own.scene_agreement,
+        "gemini_same_building": _same_building(brief),
         "other_best_similarity": None if other is None else float(other.similarity),
         "other_best_distance_km": None if other is None or other.distance_m is None
         else round(float(other.distance_m) / 1000.0, 3),
@@ -152,6 +162,9 @@ def source(brief, fact: str, answer: Optional[Dict[str, Any]] = None) -> Optiona
         return groups[fact][0].index if groups[fact] else None
     if fact in ("own_best_similarity", "own_best_agreement", "own_photos_compared"):
         return _own(brief).closest
+    if fact == "gemini_same_building":
+        compared = getattr(getattr(brief, "same_building", None), "compared", None) or []
+        return compared[0] if compared else None
     if fact in ("other_best_similarity", "other_best_distance_km"):
         other = _best_other(brief)
         return None if other is None else other.index

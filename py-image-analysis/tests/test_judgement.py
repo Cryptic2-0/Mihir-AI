@@ -1011,25 +1011,120 @@ async def test_the_identical_file_on_one_dealer_is_still_flagged(judging):
     assert "too_similar" in [flag["key"] for flag in flags_for(result.fields)]
 
 
-async def test_unlike_every_dealer_photo_is_suspected(judging):
+def _gemini_says(monkeypatch, word, reason="", compared=(1,), **spent):
+    """Install a building check that answers `word`, and count the times it is asked."""
+    from app.core.same_building import SameBuilding
+
+    asked = []
+
+    async def ask(brief, settings=None, client=None):
+        asked.append(brief)
+        return SameBuilding(answer=word, reason=reason, photos=len(compared),
+                            compared=list(compared), model="fake", **spent)
+
+    monkeypatch.setattr("app.core.same_building.ask", ask)
+    return asked
+
+
+async def test_gemini_saying_different_building_is_suspected(judging, monkeypatch):
     from app.core.verdict_model import flags_for
 
+    asked = _gemini_says(monkeypatch, "different",
+                         "The new photo shows a shop front; the earlier one a two-storey house.",
+                         compared=(2,), prompt_tokens=1000, output_tokens=40)
+    result = await judge_upload(
+        found(_same_dealer(1, similarity=0.91, fields=scene()),
+              _same_dealer(2, image_id="img_third", similarity=0.60, fields=scene())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert len(asked) == 1
+    assert result.facts["gemini_same_building"] == "different"
+    assert [one["id"] for one in result.rules] == ["different_building"]
+    assert result.get("dealer_match") == "too_different"
+    assert result.get("fraud") == "suspected"
+    assert result.get("fraud_kind") == "wrong_place"
+    assert result.get("fraud_confidence") == 0.5
+    # Filed against the photo Gemini was shown, so the verdict lands on a real pair.
+    assert result.candidate == 2
+    assert result.get("pair_reason").startswith("Gemini set it beside this account's 1 most recent")
+    assert "two-storey house" in result.get("pair_reason")
+    assert "too_different" in [flag["key"] for flag in flags_for(result.fields)]
+    # The numbers are still reported; they decided nothing.
+    assert result.get("dealer_similarity") == 0.91
+    # And its call is on the bill.
+    expected = (1000 * judging.price_vision_input_per_m + 40 * judging.price_vision_output_per_m) / 1e6
+    assert result.cost_usd >= expected
+    assert result.usage.vision_input_tokens >= 1000
+
+
+async def test_unlike_every_dealer_photo_is_not_enough_any_more(judging, monkeypatch):
+    """The two numbers caught 0 of 7 different buildings on the bench. Gemini decides."""
+    _gemini_says(monkeypatch, "same", "Same red-brick house with the blue door.")
     result = await judge_upload(
         found(_same_dealer(similarity=0.52, fields=_elsewhere())),
         client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
     )
 
-    assert result.get("dealer_match") == "too_different"
-    assert result.get("fraud") == "suspected"
-    assert result.get("fraud_kind") == "wrong_place"
-    assert result.get("fraud_confidence") == 0.5
-    # Filed against the dealer's closest photo, so the verdict lands on a real pair.
-    assert result.candidate == 1
-    assert result.get("pair_reason").startswith("Looks like none of this dealer's")
-    assert "too_different" in [flag["key"] for flag in flags_for(result.fields)]
-    assert result.get("dealer_photos") == 1
+    assert result.get("dealer_match") == "matches"
+    assert result.get("fraud") == "no_evidence"
     assert result.get("dealer_similarity") == 0.52
-    assert result.get("dealer_scene_agreement") < 0.70
+
+
+async def test_gemini_unsure_flags_nothing(judging, monkeypatch):
+    _gemini_says(monkeypatch, "unsure", "Only a face is in the new photo.")
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("fraud") == "no_evidence"
+    assert result.rules == []
+
+
+async def test_gemini_is_not_asked_when_the_rule_is_off(judging, monkeypatch):
+    import copy
+
+    from app.core.verdict_rules import STARTING_RULE_SET, rule
+
+    off = copy.deepcopy(STARTING_RULE_SET)
+    rule(off, "different_building")["enabled"] = False
+    monkeypatch.setattr("app.core.judgement.active_rule_set", lambda settings=None: (off, 7, ""))
+    asked = _gemini_says(monkeypatch, "different")
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert asked == []
+    assert result.get("fraud") == "no_evidence"
+
+
+async def test_a_settled_copy_never_asks_gemini(judging, monkeypatch):
+    asked = _gemini_says(monkeypatch, "different")
+    result = await judge_upload(
+        found(_same_dealer(image_id="img_upload", same_image=True)),
+        client=FakeJudge(), settings=judging,
+    )
+
+    assert asked == []
+    assert result.by_identity
+
+
+async def test_a_building_check_that_failed_is_said_and_flags_nothing(judging, monkeypatch):
+    from app.core.same_building import SameBuilding
+
+    async def ask(brief, settings=None, client=None):
+        return SameBuilding(answer="unsure", error="the photo could not be fetched: 404")
+
+    monkeypatch.setattr("app.core.same_building.ask", ask)
+    result = await judge_upload(
+        found(_same_dealer(similarity=0.52, fields=_elsewhere())),
+        client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
+    )
+
+    assert result.get("fraud") == "no_evidence"
+    assert any("building check did not answer" in gap for gap in result.gaps)
 
 
 async def test_one_matching_dealer_photo_clears_it(judging):
@@ -1084,6 +1179,7 @@ async def test_a_fraud_call_of_the_models_own_keeps_its_kind(judging, judge_othe
 
 async def test_the_dealer_bars_at_zero_switch_the_flag_off(judging, monkeypatch):
     monkeypatch.setattr(judging, "dealer_mismatch_similarity", 0.0, raising=False)
+    asked = _gemini_says(monkeypatch, "different")
     result = await judge_upload(
         found(_same_dealer(similarity=0.52, fields=_elsewhere())),
         client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
@@ -1091,6 +1187,7 @@ async def test_the_dealer_bars_at_zero_switch_the_flag_off(judging, monkeypatch)
 
     assert result.get("dealer_match") == "matches"
     assert result.get("fraud") == "no_evidence"
+    assert asked == []
 
 
 async def test_the_pair_carries_its_scene_comparison_beside_the_cosine(judging):

@@ -1178,6 +1178,25 @@ class Settings(BaseSettings):
     # with two inline images each that this replaced.
     judge_max_cost: float = 0.0
 
+    # "Different building" is Gemini's word, asked with the pictures and nothing
+    # else (`app/core/same_building.py`): the new photograph beside this
+    # account's most recent earlier ones. Asked only when the verdict rule
+    # `different_building` is on and the account has an earlier photograph.
+    # Blank follows JUDGE_MODEL, then GEMINI_VISION_MODEL; it is billed at the
+    # vision rates, so keep it on a model priced like them.
+    same_building_model: str = ""
+    # As JUDGE_THINKING: a number is 2.5's thinkingBudget, a word is 3.x's
+    # thinkingLevel, blank sends neither. 1024 and not 0: on the 2026-10-14
+    # bench thinking took different buildings caught from 5 of 10 to 8 of 10
+    # and honest visits called different from 4 of 25 to 3, for $0.0021 a
+    # check against $0.0005. A budget is added to the output cap below.
+    same_building_thinking: str = "1024"
+    # How many earlier photographs go beside the new one. Each is one image tile.
+    same_building_photos: int = 3
+    # The longest side each picture is shrunk to before it is sent.
+    same_building_max_px: int = 768
+    same_building_max_output_tokens: int = 200
+
     # And one number layer three does NOT pay for. `scene_verdict` derives
     # `area_agreement` -- two photographs logged at one spot that are not of the
     # same place -- from the metres, the cosine and both stored questionnaires.

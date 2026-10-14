@@ -82,18 +82,28 @@ def test_the_worst_outcome_wins_and_every_fired_rule_is_kept():
     assert fired[0]["family"] == "reupload" and fired[0]["settles"] is True
 
 
+# What `different_building` read until 2026-10-14. A person can still write it.
+_BY_NUMBERS = [{"fact": "own_photos_compared", "op": "at_least", "value": 1},
+               {"fact": "own_best_similarity", "op": "below", "value": 0.75},
+               {"fact": "own_best_agreement", "op": "below", "value": 0.70}]
+
+
 def test_a_number_condition_never_holds_on_an_empty_number():
+    by_numbers = _changed("different_building", when=copy.deepcopy(_BY_NUMBERS))
     known = dict(own_photos_compared=2, own_best_similarity=None, own_best_agreement=0.2)
-    assert "different_building" not in _ids(evaluate(STARTING_RULE_SET, _facts(**known)))
+    assert "different_building" not in _ids(evaluate(by_numbers, _facts(**known)))
     known["own_best_similarity"] = 0.41
-    assert "different_building" in _ids(evaluate(STARTING_RULE_SET, _facts(**known)))
+    assert "different_building" in _ids(evaluate(by_numbers, _facts(**known)))
 
 
-def test_the_bars_are_the_ones_in_the_design():
-    over = _facts(own_photos_compared=2, own_best_similarity=0.75, own_best_agreement=0.10)
-    assert "different_building" not in _ids(evaluate(STARTING_RULE_SET, over))
-    under = _facts(own_photos_compared=2, own_best_similarity=0.74, own_best_agreement=0.69)
-    assert "different_building" in _ids(evaluate(STARTING_RULE_SET, under))
+def test_different_building_is_geminis_word_alone():
+    for word in ("same", "unsure", "not_asked"):
+        unlike = _facts(own_photos_compared=2, own_best_similarity=0.10, own_best_agreement=0.10,
+                        gemini_same_building=word)
+        assert "different_building" not in _ids(evaluate(STARTING_RULE_SET, unlike))
+    alike = _facts(own_photos_compared=2, own_best_similarity=0.99, own_best_agreement=0.99,
+                   gemini_same_building="different")
+    assert _ids(evaluate(STARTING_RULE_SET, alike)) == ["different_building"]
 
 
 def test_a_judge_rule_takes_the_judges_word_and_needs_one():
@@ -141,7 +151,7 @@ def test_a_note_never_flags():
 
 
 def test_a_reason_fills_in_the_values_of_the_facts_it_names():
-    told = _changed("different_building",
+    told = _changed("different_building", when=copy.deepcopy(_BY_NUMBERS),
                     reason="Only {own_best_similarity} alike over {own_photos_compared} photos; shape {ai_shape}.")
     fired = evaluate(told, _facts(own_photos_compared=3, own_best_similarity=0.4123,
                                   own_best_agreement=0.2))

@@ -76,6 +76,8 @@ FACTS: Dict[str, Dict[str, Any]] = {
     "own_photos_compared": _number("Of those, this account's own"),
     "own_best_similarity": _number("Best similarity to this account's photos"),
     "own_best_agreement": _number("Best agreement of the answers with this account's photos"),
+    "gemini_same_building": _choice("Gemini: the same building as this account's earlier photos",
+                                    "same", "different", "unsure", "not_asked"),
     "other_best_similarity": _number("Best similarity to another account's photo"),
     "other_best_distance_km": _number("How far away that other account's photo was filed, km"),
     "building_work": _choice("Building work in the photo", "yes", "no", "unknown"),
@@ -154,11 +156,13 @@ STARTING_RULE_SET: Dict[str, Any] = {
               [("judge_verdict", "one_of", ["fraud", "suspected"]),
                ("judge_says_reused", "is", False)], "judge", "",
               "The AI judge found evidence against this visit.", enabled=False),
+        # Gemini's word alone, asked with the pictures (`same_building.py`). It
+        # was the similarity and the answers' agreement until 2026-10-14, and on
+        # the bench those caught 0 of 7 different buildings: faces and any two
+        # building sites read alike to both.
         _rule("different_building", "Different building", "same_area",
-              [("own_photos_compared", "at_least", 1), ("own_best_similarity", "below", 0.75),
-               ("own_best_agreement", "below", 0.70)], "suspected", "wrong_place",
-              "It is unlike all {own_photos_compared} of this account's other photos: at best "
-              "{own_best_similarity} alike."),
+              [("gemini_same_building", "is", "different")], "suspected", "wrong_place",
+              "Gemini says it shows a different building from this account's earlier photos."),
         _rule("shared_between_accounts", "Shared between accounts", "same_area",
               [("same_view_other_account", "is", True)], "suspected", "wrong_place",
               "It lines up with a photo of the same view filed on another account."),

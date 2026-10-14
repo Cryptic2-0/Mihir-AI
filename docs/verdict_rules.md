@@ -40,12 +40,29 @@ the service makes of the judge's answer is said in the rules instead.
 | `own_photo_repeated` | the identical file is filed again on this account | suspected | yes |
 | `edited_copy_own_photo` | an edited copy of this account's own photo | suspected | yes |
 | `judge_reused` | the judge says reused, similarity ≥ 0.90, not this account's photo | the judge's word | no |
-| `judge_other` | the judge says fraud or suspected, and not reuse | the judge's word | no |
-| `different_building` | ≥ 1 own photo compared, best similarity < 0.75 and best answer agreement < 0.70 | suspected | no |
+| `judge_other` | the judge says fraud or suspected, and not reuse | the judge's word | no; **switched off** |
+| `different_building` | Gemini, shown the photo beside this account's 3 most recent photos, says it is a different building | suspected | no |
 | `shared_between_accounts` | a second photo of the same view is on another account | suspected | no |
 | `no_building_work` | the questionnaire read no building work | suspected | no |
 | `ai_picture_shape` | the picture has an AI tool's shape | suspected | no; **switched off** |
+| `selfie_let_through` | the front door read it as a selfie and let it through (until `selfie_pass_until`) | suspected | no |
 | `nothing_to_compare` | 0 earlier photos compared | note | no |
+
+**`different_building` is Gemini's word alone** (2026-10-14). It was the
+similarity and the answers' agreement, which caught 0 of 7 different buildings on
+the bench below. Now, when the rule is on and the account has an earlier photo,
+one Gemini call is shown the new photo and the account's 3 most recent photos,
+and nothing else, and answers same, different or unsure. Only "different" flags.
+A photo that does not show the building (a selfie, a shop interior, a dark
+frame) is "unsure". About ₹0.18 a check. See `app/core/same_building.py`.
+
+| gemini-2.5-flash, on the bench's cases | Different buildings (10) | Honest visits (25) |
+|---|---|---|
+| no thinking | 5 different, 4 same, 1 unsure | 4 different |
+| thinking budget 1024 (shipped) | 8 different, 2 unsure | 3 different |
+
+Two of the three honest visits it called different look, by eye, like another
+building (a finished painted house, a tin shed); the third is a close-up of a gate.
 
 **`ai_picture_shape` is parked** (2026-10-14). It ships switched off, and the
 intake check that feeds it is off too (`TAMPER_CHECK_ENABLED=false`). The code
@@ -169,7 +186,8 @@ the 25 honest controls**: 9 "not a photograph of construction work", 8 "a selfie
   0.74 to 0.87; honest controls scored 0.79 to 0.93 and 0.74 to 1.00. Tried over
   the logged verdicts, bars of 0.78 and 0.85 catch 4 of 7 with 0 of 14 controls
   flagged, and 0.80 and 0.85 catch 5 of 7 but flag 3 of 14. These are small
-  samples: use Try before publishing a change.
+  samples: use Try before publishing a change. **Replaced the same day** by
+  asking Gemini; see the rule table above.
 - **The AI judge's own calls (`judge_other`) flagged 3 of 14 clean controls**, all
   as "wrong time".
 - **The front door is the largest problem found**: it sent back 44% of honest

@@ -169,6 +169,9 @@ class Brief:
     ai_shape: bool = False
     # Whether the front door read the upload as a selfie (and let it through).
     door_selfie: bool = False
+    # Gemini's word on whether it is the account's building, a
+    # `same_building.SameBuilding`; None when it was not asked.
+    same_building: Any = None
 
     def render(self) -> str:
         """The brief as the one text part of the request.
@@ -932,7 +935,9 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
 
     With a rule set the two bars are `different_building`'s own numbers, and the
     rule switched off is both bars at 0 -- the reading the environment's own off
-    switch has always given. Without one they are the environment's.
+    switch has always given. Without one they are the environment's. A rule that
+    reads `gemini_same_building` takes Gemini's word instead: too_different when
+    it said different, the two numbers reported beside it and deciding nothing.
 
     `fired`, when given, is the rules that fired: a reading of too_different the
     rule did not fire on -- an edited minimum the account does not meet -- is
@@ -940,11 +945,16 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
     and must not say what the rule set does not.
     """
     similarity_bar = scene_bar = None
+    gemini = False
     if rule_set is not None:
         held = verdict_rules.rule(rule_set, "different_building")
         quiet = fired is not None and not any(one.get("id") == "different_building" for one in fired)
         if held is None or not held.get("enabled", True) or quiet:
             similarity_bar = scene_bar = 0.0
+        elif verdict_rules.has_condition(rule_set, "different_building", "gemini_same_building"):
+            # Gemini's word decides, below; the two numbers are only reported.
+            similarity_bar = scene_bar = 0.0
+            gemini = True
         else:
             similarity_bar = verdict_rules.bar(rule_set, "different_building", "own_best_similarity", None)
             scene_bar = verdict_rules.bar(rule_set, "different_building", "own_best_agreement", None)
@@ -953,7 +963,7 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
             note="The upload's dealer is not known, so it could not be set against a dealer's "
                  "photographs. That is missing evidence, not a finding.",
         )
-    return derive_dealer_match(
+    found = derive_dealer_match(
         brief.upload.fields,
         [
             (one.index, one.similarity, one.fields)
@@ -963,6 +973,18 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
         similarity_bar=similarity_bar,
         scene_bar=scene_bar,
     )
+    said = brief.same_building
+    if gemini and getattr(said, "answer", None) == "different":
+        found.reading = "too_different"
+        if said.compared:
+            found.closest = said.compared[0]
+        shown = len(said.compared) or said.photos
+        reason = str(said.reason or "").strip()
+        found.note = (
+            f"Gemini set it beside this account's {shown} most recent photo(s) and says it "
+            f"shows a different building" + (f": {reason}" if reason else ".")
+        )[:300]
+    return found
 
 
 def _raise_too_different(
@@ -1745,8 +1767,40 @@ async def judge_upload(
     judgement.rule_version = version
     if store_gap:
         judgement.gaps.append(store_gap)
+    _bill_same_building(judgement, brief, settings)
     _log(judgement, brief, settings)
     return judgement
+
+
+async def _ask_same_building(brief: Brief, settings) -> None:
+    """Gemini's word on the building, when a rule switched on reads it. Never raises."""
+    if not _reads(_rules_of(brief, settings), "gemini_same_building"):
+        return
+    from app.core import same_building
+
+    try:
+        brief.same_building = await same_building.ask(brief, settings)
+    except Exception as exc:  # noqa: BLE001 -- the verdict must not fail on it
+        logger.warning("The building check failed on %s: %s",
+                       brief.upload.image_id or brief.upload.source_url, exc)
+        return
+    said = brief.same_building
+    if said.answer != "not_asked":
+        logger.info("Building check on %s: %s against %d photo(s) -- %s",
+                    brief.upload.image_id or brief.upload.source_url, said.answer, said.photos,
+                    said.reason or said.error)
+
+
+def _bill_same_building(judgement: Judgement, brief: Brief, settings) -> None:
+    """Add the building check's call to the verdict's usage and cost, and say when it failed."""
+    said = brief.same_building
+    if said is None:
+        return
+    if said.prompt_tokens or said.output_tokens or said.thought_tokens:
+        judgement.usage = judgement.usage + said.usage()
+        judgement.cost_usd = round(float(judgement.cost_usd or 0.0) + said.cost_usd(settings), 8)
+    if said.error:
+        judgement.gaps.append(f"Gemini's building check did not answer: {said.error}"[:300])
 
 
 async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) -> Judgement:
@@ -1777,6 +1831,9 @@ async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) 
             "there is no evidence to judge it on and nothing was asked.",
             settings,
         )
+    # Past the free answers and the unusable picture, and before the judge's own
+    # refusals: it reads the pictures, not the questionnaires.
+    await _ask_same_building(brief, settings)
     if not brief.upload.read and not any(one.read for one in brief.candidates):
         return _unasked(
             brief,
