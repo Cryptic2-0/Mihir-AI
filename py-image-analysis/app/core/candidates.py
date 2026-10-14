@@ -737,11 +737,16 @@ def _assemble(
             )
         )
     order = {name: position for position, name in enumerate(BUCKETS)}
-    # Ahead of all four: `CANDIDATE_MAX` cuts from the end, and the candidates
-    # that settle the verdict for free must never be what it cuts. The identical
-    # file first, then a hash hit, which is the next likeliest finding.
-    order[IDENTITY_BUCKET] = -2
-    order[NEAR_COPY_BUCKET] = -1
+    # Ahead of the routine three: `CANDIDATE_MAX` cuts from the end, and the
+    # candidates that settle the verdict for free must never be what it cuts.
+    # The identical file first, then a hash hit, which is the next likeliest
+    # finding -- and then the look-alikes from anywhere, which find a photograph
+    # reused on another account. Until 2026-10-14 they sorted LAST, so once the
+    # corpus was full the account's own visits, the nearest dates and the circle
+    # filled the cap on their own and cut exactly the finding this bucket is for.
+    order[IDENTITY_BUCKET] = -3
+    order[NEAR_COPY_BUCKET] = -2
+    order["nearest_match"] = -1
     built.sort(key=lambda one: min(
         (order.get(name, len(BUCKETS)) for name in one.buckets), default=len(BUCKETS)
     ))

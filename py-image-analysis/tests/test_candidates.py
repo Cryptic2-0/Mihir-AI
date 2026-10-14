@@ -604,3 +604,27 @@ def test_a_failed_lookup_keeps_the_candidates_and_says_so():
 
     assert _of_kind(everything, 10, KindDb(set(), fails=True), gaps) == everything
     assert any("could not be read" in gap for gap in gaps)
+
+
+def test_a_look_alike_from_another_account_survives_the_cap():
+    """The routine sources -- the account's own visits, the nearest dates, the
+    circle -- can fill CANDIDATE_MAX on their own once the corpus is full. The
+    look-alike from far away is the one that finds a photograph reused on
+    another account, so it is never what the cap cuts first."""
+    rows = [visit(f"s3://n{i}.jpg") for i in range(6)]
+    vectors = FakeVectors(
+        vectors={"img_upload": [1.0, 0.0], "img_far": [0.99, 0.01]},
+        hits=[
+            ("img_upload", 1.0, {"source_url": "s3://upload.jpg"}),
+            ("img_far", 0.97, {"source_url": "s3://faraway.jpg"}),
+        ],
+    )
+    found = run(
+        visit_db=FakeVisits(rows),
+        vector_store=vectors,
+        settings=settings(candidate_same_dealer=6, candidate_max=3),
+        url_store=FakeUrls({f"s3://n{i}.jpg": f"img_{i}" for i in range(6)}),
+    )
+    assert len(found.candidates) == 3
+    assert found.candidates[0].image_id == "img_far"
+    assert found.candidates[0].buckets == ["nearest_match"]
