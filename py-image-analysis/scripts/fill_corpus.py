@@ -1,0 +1,124 @@
+"""Fill the corpus cheaply: a vector and a pixel print for every recent visit photo.
+
+A photograph can only be found as a re-upload if the corpus holds it. Reading
+every visit photo fully -- the 59 answers -- costs about $0.0029 each; this
+stores only what the searches need to FIND a photograph: its vector (the
+look-alike search) and its pixel print (the edited-copy search), about $0.0003
+each with the upright check. The 59 answers are bought later, only for the
+photographs a check actually picks (`app/core/candidate_reads.py`).
+
+Which photos: the visit location index (`visit_points`) -- every IHB visit with a
+photograph and a position, filed on or after DB_MIN_DATE -- newest first. A link
+the corpus already logged is skipped, so a run can be stopped and started again.
+The front door is skipped: this is history, not an upload being admitted.
+
+    python scripts/fill_corpus.py --count 20 --dry-run
+    python scripts/fill_corpus.py --count 20 --max-inr 5
+    python scripts/fill_corpus.py --count 10000 --max-inr 400
+"""
+import argparse
+import asyncio
+import os
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+INR_PER_USD = 88.0
+# The worst one vector-only ingest costs, held back before each one is bought:
+# an embed plus the upright check, with room for a retried upright call.
+WORST_USD = 0.0006
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+def newest_links(count: int, page: int = 5000):
+    """The newest `count` visit photos the corpus has not logged yet, from the index."""
+    from app.core.record_db import get_record_db
+    from app.core.url_record import get_url_record_store
+
+    db = get_record_db()
+    urls = get_url_record_store()
+    found, after = [], None
+    while len(found) < count:
+        if after is None:
+            rows = db.select(
+                "SELECT dh_id, source_url FROM visit_points WHERE source_url <> '' "
+                "ORDER BY dh_id DESC LIMIT %s", (page,))
+        else:
+            rows = db.select(
+                "SELECT dh_id, source_url FROM visit_points WHERE source_url <> '' AND dh_id < %s "
+                "ORDER BY dh_id DESC LIMIT %s", (after, page))
+        if not rows:
+            break
+        after = rows[-1]["dh_id"]
+        links = list(dict.fromkeys(row["source_url"] for row in rows))
+        known = urls.known(links)
+        found += [link for link in links if link not in known]
+    return found[:count]
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--count", type=int, default=20)
+    parser.add_argument("--max-inr", type=float, default=5.0)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    from app.core.costing import Usage
+    from app.core.image_fetch import fetch_image
+    from app.core.image_id import content_id
+    from app.core.uploads import validate_image
+    from app.services.embedding_service import EmbeddingService, _usage_from_report
+
+    links = newest_links(args.count)
+    cap = args.max_inr / INR_PER_USD
+    say(f"{len(links)} visit photo(s) not yet in the corpus; cap ${cap:.4f} (Rs {args.max_inr:.0f}); "
+        f"estimate at most ${len(links) * WORST_USD:.4f}")
+    if args.dry_run or not links:
+        return 0
+
+    service = EmbeddingService()
+    spent = Usage(estimated=False)
+    done = failed = 0
+    started = time.time()
+    for number, link in enumerate(links, 1):
+        if spent.cost_usd() + WORST_USD > cap:
+            say(f"stopping: the next photo could pass the cap (${spent.cost_usd():.4f} spent)")
+            break
+        metadata = {"source_url": link, "source": "fill_corpus"}
+        try:
+            data, mime = await fetch_image(link)
+            validate_image(data)
+            result = await service.ingest_image(image_bytes=data, mime_type=mime, image_id=None,
+                                                metadata=metadata, with_scene=False, with_intake=False)
+            result.source_url = link
+            if result.status == "success":
+                result.url = link
+            await service.record_url(link, result, size_bytes=len(data), mime_type=mime,
+                                     metadata={**metadata, "content_sha256": content_id(data, prefix="sha")[4:]})
+            spent = spent + _usage_from_report(result.usage)
+            done += result.status == "success"
+            failed += result.status != "success"
+        except Exception as exc:  # noqa: BLE001 -- one dead link must not end the run
+            failed += 1
+            try:
+                await service.record_url(link, None, message=f"{type(exc).__name__}: {exc}"[:300],
+                                         metadata=metadata)
+            except Exception:  # noqa: BLE001
+                pass
+        if number % 50 == 0 or number == len(links):
+            minutes = (time.time() - started) / 60
+            say(f"[{minutes:6.1f} min] {number}/{len(links)} done {done} failed {failed} "
+                f"spent ${spent.cost_usd():.4f} (Rs {spent.cost_usd() * INR_PER_USD:.1f}) "
+                f"{(time.time() - started) / number:.1f} s a photo")
+    say(f"finished: {done} stored, {failed} failed, ${spent.cost_usd():.4f} "
+        f"(Rs {spent.cost_usd() * INR_PER_USD:.1f}) in {(time.time() - started) / 60:.1f} min")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

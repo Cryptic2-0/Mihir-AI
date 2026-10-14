@@ -1292,6 +1292,19 @@ class AutoWatcher:
             users=[visit.post_user] + [one.post_user for one in found.candidates],
         )
 
+        # The 59 answers for the best few candidates that have only a vector --
+        # the backlog is stored vector-only. Inside this upload's ceiling, and
+        # each one is bought once for every later check. See candidate_reads.
+        unread = [one for one in found.candidates if not one.read]
+        if unread and int(getattr(settings, "candidate_read_on_demand", 0) or 0) > 0:
+            from app.core.candidate_reads import read_unread
+
+            self._say(visit, "reading the photos it will be compared with", key="picking")
+            left = max(0.0, ceiling - budget.spent) if ceiling > 0 else 0.0
+            read = await read_unread(found, settings=settings, max_cost=left)
+            budget.spent_usage = budget.spent_usage + read
+            self.state.spent_usd = self.state.settled_usd + budget.spent
+
         if not found.candidates:
             record["status"] = "done" if report.in_radius else "no_circle"
             record["compared"] = 0

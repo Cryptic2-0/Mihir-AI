@@ -102,6 +102,8 @@ os.environ["UPRIGHT_ENABLED"] = "false"
 # left on it would bill a live account from any test that ingests with a record
 # database configured. The tests that are about it switch it on with a fake.
 os.environ["TAMPER_CHECK_ENABLED"] = "false"
+# No test buys a candidate's questionnaire; the tests that are about it pass their own.
+os.environ["CANDIDATE_READ_ON_DEMAND"] = "0"
 
 # The near-copy check spends nothing, but it writes a print per ingest and, for
 # a candidate with none, downloads the photograph -- and the suite's links are

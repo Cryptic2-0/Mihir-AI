@@ -344,6 +344,13 @@ async def check_fraud(
     )
     answer.candidates = len(found.candidates)
 
+    # The 59 answers for the best few candidates that have only a vector. The
+    # one spend here besides the judge, bounded by CANDIDATE_READ_ON_DEMAND.
+    from app.core.candidate_reads import read_unread
+
+    read = await read_unread(found, settings=settings)
+    read_cost = read.cost_usd(settings)
+
     # --- 4. the cosines. Free, and every pair gets one -----------------------
     results = {}
     if link:
@@ -381,7 +388,7 @@ async def check_fraud(
     judgement = await judge_upload(found, settings=settings)
     answer.answered = bool(judgement.answered)
     answer.unavailable = _text(judgement.unavailable)
-    answer.cost_usd = round(float(judgement.cost_usd or 0.0), 8)
+    answer.cost_usd = round(float(judgement.cost_usd or 0.0) + read_cost, 8)
     if judgement.answered:
         answer.verdict = _text(judgement.pair)
         answer.fraud = _text(judgement.fraud)

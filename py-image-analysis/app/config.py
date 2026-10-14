@@ -1285,19 +1285,27 @@ class Settings(BaseSettings):
     # is found at all: no geofence can see it, and it is exactly the case the
     # three fixed bars were written for and cannot reach.
     #
-    # Nothing here spends. Every vector and every questionnaire these read back
-    # was bought when the image was ingested; a candidate the corpus has NOT read
-    # is dropped and counted, never ingested to fill a bucket -- that would cost
-    # $0.002828 a head, more than the verdict it feeds.
+    # Picking spends nothing: every vector these read back was bought when the
+    # image was ingested, and a candidate the corpus holds no vector for is
+    # dropped and counted, never ingested to fill a bucket. A candidate that has
+    # a vector but no questionnaire -- the backlog is stored vector-only, see
+    # scripts/fill_corpus.py -- is read on demand, CANDIDATE_READ_ON_DEMAND below.
     candidate_same_dealer: int = 10
     candidate_nearest_date: int = 10
     candidate_nearest_place: int = 10
-    candidate_nearest_match: int = 5
+    candidate_nearest_match: int = 10
     # The post-dedup cap, and the one that actually bounds the bill: the four
     # buckets overlap heavily, so 35 slots usually yields 15-25 distinct
     # photographs. Each costs up to about 700 tokens of prompt -- its whole
     # questionnaire and its match block -- and nothing else.
-    candidate_max: int = 25
+    candidate_max: int = 30
+    # How many picked candidates that have a vector but no questionnaire get their
+    # 59 answers read for this check, best first (the identical file, edited
+    # copies, look-alikes, then the routine sources). About $0.003 each, bought
+    # once and reused by every later check that picks the same photograph. 0 is
+    # off: such a candidate then goes to the judge with its similarity alone.
+    # See app/core/candidate_reads.py.
+    candidate_read_on_demand: int = 5
 
     # --- The near-copy check: an edited copy, told apart by its pixels -------
     # `app/core/near_copy.py`. A recoloured, straightened, cropped, stickered,
