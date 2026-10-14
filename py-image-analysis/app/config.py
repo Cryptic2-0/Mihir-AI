@@ -487,6 +487,66 @@ class Settings(BaseSettings):
     # `image_id`, the door and the kept original all see the photograph as filed.
     upright_enabled: bool = True
     gemini_upright_model: str = "gemini-2.5-flash"
+
+    # --- The tamper check ----------------------------------------------------
+    # One more call on a new photograph the front door has accepted: is this a
+    # camera pointed at the scene, or a photo of a screen, a screenshot, an
+    # edited stamp, an AI picture. Its own fixed, versioned prompt and never a
+    # field on the door's questionnaire or the judge's -- see
+    # app/core/tamper_check.py. A finding only ever raises a head office review;
+    # the absence of one clears nothing.
+    #
+    # Measured 2026-10-13 on 200 real visit photographs and 56 made cases, see
+    # docs/tamper_check.md: it sees a screenshot (12 of 12) and a photographed
+    # screen where anything of the screen shows (17 of 22 simulated), raised 2 of
+    # the 200 real ones -- both of which look like photographed screens -- and
+    # saw NONE of 6 AI-edited photographs or 8 hand-edited stamps. $0.000475 a
+    # photograph.
+    #
+    # PARKED 2026-10-14, off by default and kept: AI-made pictures are left for a
+    # later round. Edited copies of real photographs are still caught, by the
+    # pixel line-up (NEAR_COPY_ENABLED), which is a re-upload check and not this.
+    # Switch this on with the `ai_picture_shape` verdict rule to bring it back.
+    tamper_check_enabled: bool = False
+    # Whether the model is asked at all. OFF: the one answer this gate acts on is
+    # `ai_made`, and the model gave it for none of 6 AI-edited photographs, so
+    # asking is $0.000475 a photograph for nothing. What still runs with this off
+    # is the free shape check below. Turn it on to have the four levels recorded.
+    tamper_ask_model: bool = False
+    # gemini-3.1-flash-lite and not the vision model: on the same cases it caught
+    # 17 of 22 photographed screens against gemini-2.5-flash's 13, for two thirds
+    # of the price. Blank falls back to GEMINI_VISION_MODEL -- and then
+    # TAMPER_THINKING and the two PRICE_TAMPER rates have to follow it.
+    gemini_tamper_model: str = "gemini-3.1-flash-lite"
+    # A number is Gemini 2.5's thinkingBudget, a word is 3.x's thinkingLevel,
+    # blank sends neither. Thought tokens bill as output, and on a call whose
+    # honest answer is fifty tokens they would be most of the bill. `minimal` is
+    # the least 3.1 Flash-Lite accepts and measured zero thought tokens.
+    tamper_thinking: str = "minimal"
+    # The clues are fine detail, so the picture is sent at the highest detail on
+    # offer. Blank leaves it to the model's default.
+    tamper_media_resolution: str = "MEDIA_RESOLUTION_HIGH"
+    tamper_max_output_tokens: int = 300
+    # The weakest answer that raises a review: `clear` or `possible`.
+    tamper_flag_level: str = "clear"
+    # One switch per check. Off stops the check raising a review; what the model
+    # answered is still recorded, so switching one back on re-reads nothing.
+    # The last two are on because they raised nothing false in 208 genuine
+    # photographs, not because they were seen to work: they caught 0 of 8 and
+    # 0 of 6. Do not read their silence as a finding.
+    #
+    # This gate is about AI-edited photographs. A photograph of a screen, a
+    # screenshot and a stamp are the compare stage's to act on -- the gate 1
+    # questionnaire already reads `rephotograph_suspected` -- so those three
+    # raise nothing here.
+    tamper_flag_recaptured: bool = False
+    tamper_flag_screenshot: bool = False
+    tamper_flag_stamp_edited: bool = False
+    tamper_flag_ai_made: bool = True
+    # The free finding: the picture has the shape an image tool writes and a
+    # phone camera does not. 0 of 469 real photographs, 4 of 5 AI edits. See
+    # TOOL_SHAPES in app/core/tamper_check.py.
+    tamper_flag_ai_shape: bool = True
     # Whether the intake verdict is DERIVED from the fifty-eight-field
     # questionnaire the probe has now already answered, instead of bought as a
     # second model call of its own. With the reorder above on, those answers are
@@ -776,6 +836,11 @@ class Settings(BaseSettings):
     # to be quoted later, and a figure that is 3x low on one of its four lines
     # should not be the one on the record.
     price_embed_per_m: float = 0.45
+    # The tamper check's own rates, because it does not run on the vision model:
+    # list price for gemini-3.1-flash-lite on 2026-10-13. Keep them in step with
+    # GEMINI_TAMPER_MODEL.
+    price_tamper_input_per_m: float = 0.25
+    price_tamper_output_per_m: float = 1.50
     # Where the run's cost report is written. Regenerated in full on every
     # ingest run, so the file always describes the last run rather than
     # accumulating.
@@ -828,6 +893,57 @@ class Settings(BaseSettings):
     db_detail_cache_size: int = 5000
     db_connect_timeout: int = 20
     db_read_timeout: int = 120
+    # Connections to the CRM kept open and handed round. Each new one costs a
+    # TCP handshake and a MySQL login -- the connect alone measured 151 ms from
+    # the office on 2026-10-12 -- and a screen used to open four to nine of
+    # them. A connection idle at least `visit_db_pool_idle_ping_s` is pinged
+    # before it is handed out, and one older than `visit_db_pool_max_age_s` is
+    # replaced, so the server's wait_timeout never hands a caller a dead socket.
+    visit_db_pool_size: int = 4
+    visit_db_pool_idle_ping_s: float = 30.0
+    visit_db_pool_max_age_s: float = 600.0
+
+    # --- The cache -------------------------------------------------------------
+    # Redis in front of the screens' counts, breakdowns and lookups. See
+    # app/core/cache.py. Empty means no cache: every value is computed, as
+    # before. Locally it is the `py-image-analysis-redis` container
+    # (redis://localhost:6379/0); the stage Redis replaces it by URL alone.
+    redis_url: str = ""
+    # The expiry of a cached value. Our own writes clear what they change, so
+    # this only bounds how stale a count can be after a SEPARATE process -- a
+    # script -- wrote to the same tables.
+    cache_ttl_s: int = 60
+
+    # --- The visit location index -------------------------------------------------
+    # Our own indexed copy of where every visit was filed, so "what was filed
+    # within 300 m" is a lookup and not a 1.97 s scan of the CRM's whole visit
+    # table. See app/core/visit_index.py. Off, the search scans the CRM as before.
+    visit_index_enabled: bool = True
+    # Mirror the positions into a Redis geo set (REDIS_URL) for the lookup.
+    # Postgres stays the record; off, or with Redis down, its own index answers.
+    visit_index_redis: bool = True
+    # How many dh_ids one CRM read covers while building or syncing.
+    visit_index_chunk: int = 20000
+    # How many of the newest dh_ids every sync re-reads. A visit row is written
+    # first and its photograph link a moment later, so the newest ids have to be
+    # read again or those visits would never be indexed. About seven hours of
+    # visits at the rate measured on 2026-10-13 (~7,000 dh_ids a day).
+    visit_index_tail: int = 2000
+    # How often the index is synced: by the background loop, and by a search
+    # that finds the last sync older than this.
+    visit_index_sync_every_s: float = 30.0
+
+    # --- Background work, beside the screens -------------------------------------
+    # See app/core/background.py. All of it runs in the one API process.
+    background_tasks_enabled: bool = True
+    # How often the ids a screen met and the CRM directory did not know are
+    # fetched (app/core/crm_directory.py).
+    crm_fill_every_s: float = 5.0
+    # When the whole directory is re-read from the CRM, in IST.
+    crm_refresh_hour_ist: int = 3
+    # How often the stage-detection reconcile runs. It used to run inside the
+    # Stage detection screen's GET, where it could cost a ~4 s CRM scan. 0 off.
+    stage_catchup_every_s: float = 600.0
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the
@@ -843,7 +959,16 @@ class Settings(BaseSettings):
     # chosen, and blanking the visit behind an image the corpus holds would
     # remove the date and distance from a match rather than filter anything.
     # Blank disables the floor.
-    db_min_date: str = "2025-06-01"
+    #
+    # **1 April 2026 -- the start of the financial year (Soumya, 2026-10-13):
+    # nothing filed before it is brought in.** It was 1 June 2025 until then.
+    # The auto watcher's feed (`new_since`, `dh_id_back`) and the refill script
+    # apply it too, so a watcher started from an old position cannot import
+    # what the floor keeps out. The visit location index is built for one floor
+    # and refuses to answer under another: after changing this, run
+    # scripts/build_visit_index.py. The console's date pickers carry the same
+    # date as `MIN_DATE` in react-image-analysis/src/modules/fraud/lib/format.js.
+    db_min_date: str = "2026-04-01"
 
     # --- The dealer master and the account types -------------------------------
     # The other two tables this account can read. `account_type_tbl` is what a
@@ -1174,6 +1299,39 @@ class Settings(BaseSettings):
     # questionnaire and its match block -- and nothing else.
     candidate_max: int = 25
 
+    # --- The near-copy check: an edited copy, told apart by its pixels -------
+    # `app/core/near_copy.py`. A recoloured, straightened, cropped, stickered,
+    # screenshotted or turned copy of a photograph has new bytes, so `image_id`
+    # misses it, and the judge -- which reads questionnaires, not pictures --
+    # called 0 of 24 of them the same photograph. Local and free: a print is
+    # written for every photograph at ingest, and each candidate's print is
+    # lined up against the upload's before the verdict. A copy found this way
+    # is decided like a byte-identical file, without a model.
+    near_copy_enabled: bool = True
+    # The bars, measured 2026-09-25 with the module itself on real visit
+    # photographs; the module docstring and docs/near_copy.md carry the numbers.
+    #   MIN_POINTS       similarity-fit inliers; unrelated pairs reached 10
+    #   MIN_AGREEMENT    whole-picture edge agreement for a copy; real
+    #                    back-to-back shots of one site reached 0.644
+    #   MAX_PERSPECTIVE  a camera that moved; copies read at most 0.11
+    #   VIEW_AGREEMENT   below this, a fit is noise rather than the same view
+    near_copy_min_points: int = 20
+    near_copy_min_agreement: float = 0.70
+    near_copy_max_perspective: float = 0.15
+    near_copy_view_agreement: float = 0.40
+    # The corpus-wide hash search, which finds a copy no bucket above picked --
+    # a recoloured photograph reused on an account forty kilometres away. Eight
+    # turns and flips. Only a finder: what it returns is confirmed by the
+    # keypoints or dropped, so it never adds a candidate on its own say-so.
+    near_copy_hash_bits: int = 10
+    near_copy_hash_limit: int = 5
+    # Photographs ingested before prints existed have none. Up to this many are
+    # downloaded and printed per verdict -- the account's own photographs first
+    # -- and the print is kept, so each is fetched once. 0 checks only what
+    # already has a print. `scripts/backfill_prints.py` does the rest in bulk.
+    near_copy_fetch_max: int = 8
+    near_copy_thumb_px: int = 640
+
     # --- Quantity take-off from a drawing ---------------------------------------
     # `POST /takeoff`. The only route in this service that reads a *drawing*
     # rather than a photograph, and the only one that is never in the ingest
@@ -1223,14 +1381,18 @@ class Settings(BaseSettings):
     # bounds which photographs the watcher runs a *full, separately saved*
     # judgement against.
     auto_watcher_radius_m: float = 300.0
-    # Seconds between polls. `new_since` is an indexed scan, so this can be short
-    # without loading the CRM's database -- see `scripts/watch_new_uploads.py`,
-    # which polls the same way from outside the process at the same default.
+    # Seconds to wait after a poll that found NOTHING. A poll that found something
+    # is followed by the next one at once -- a burst is drained at the speed of
+    # the pipeline, not of this clock -- so this only decides how soon a quiet
+    # table is noticed to have woken up. `new_since` is an indexed scan, so it
+    # can be short without loading the CRM's database -- see
+    # `scripts/watch_new_uploads.py`, which polls the same way from outside the
+    # process at the same default.
     auto_watcher_poll_interval_s: float = 5.0
     # The most new rows one poll will read. A ceiling on one tick's work, not on
-    # detection -- a burst larger than this is simply finished over the next few
-    # polls rather than in one.
-    auto_watcher_batch: int = 50
+    # detection: a burst larger than this is read ten at a time, each batch
+    # followed straight away by the next, until a poll comes back empty.
+    auto_watcher_batch: int = 10
     # Every photograph the watcher touches is embedded and judged one at a time,
     # never in lanes -- this service runs one image at a time everywhere, and the
     # watcher is not the exception.
@@ -1241,6 +1403,14 @@ class Settings(BaseSettings):
     # ceiling, which is not the default: a busy dealer's circle can hold hundreds
     # of photographs, and nobody is watching this run to press stop.
     auto_watcher_max_cost_per_upload: float = 1.0
+    # A ceiling in dollars on one whole watching SESSION, start to stop. The
+    # per-upload ceiling above bounds one upload; nothing bounded how many
+    # uploads a session left running overnight would pay for. Each upload's
+    # ceiling is narrowed to what is left of this, so the session cannot pass it,
+    # and the loop stops itself -- drainer included -- once nothing is left.
+    # A start may send its own, up to AUTO_WATCHER_MAX_SESSION_USD_LIMIT.
+    auto_watcher_max_session_usd: float = 5.0
+    auto_watcher_max_session_usd_limit: float = 999.0
     # How wide a ranking the circle keeps to choose candidates from. It is NOT a
     # cap on judgements any more: one upload is one `generateContent` however
     # many photographs it is set against, and what bounds the prompt is

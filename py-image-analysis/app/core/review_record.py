@@ -126,6 +126,7 @@ __all__ = [
     "REASONS",
     "REASON_CHALLENGE",
     "REASON_FRAUD",
+    "REASON_TAMPER",
     "REVIEW_COLUMNS",
     "ReviewStore",
     "TABLE",
@@ -172,7 +173,13 @@ LIST_SEPARATOR = "; "
 # whichever wins, it wins in this tuple and the callers follow.
 REASON_CHALLENGE = "challenge"
 REASON_FRAUD = "fraud"
-REASONS = (REASON_CHALLENGE, REASON_FRAUD)
+# The third ground: the tamper check read the photograph as something other than
+# a camera pointed at the scene -- a photo of a screen, a screenshot, an edited
+# stamp, an AI picture. Independent of the other two, and like a challenge it has
+# no pair: the finding is about one photograph on its own. See
+# `app/core/tamper_check.py`.
+REASON_TAMPER = "tamper"
+REASONS = (REASON_CHALLENGE, REASON_FRAUD, REASON_TAMPER)
 
 # `note` is VARCHAR(1024), the same cap `image_intake_challenges.reason` carries,
 # on the same grounds: a reviewer's sentence is a sentence, and a column that

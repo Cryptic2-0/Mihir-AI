@@ -62,6 +62,7 @@ from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, stat
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
+from app.core import cache
 from app.core.approval_record import get_approval_record_store
 from app.core.comparison import (
     Comparison,
@@ -402,13 +403,45 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 _REVIEW_STATE = {None: "awaiting", True: "approved", False: "upheld"}
 
 
+def _fired_rules(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """The rules that fired on each row's upload, off the verdict log. One query.
+
+    Keyed by `comparison_id`, through `_photo_ids`: `left_image_id` is blank on
+    the watcher's rows, and the link is how those find their photograph.
+
+    Decoration, so never fatal: a log that cannot be read leaves the rows without
+    their rule names rather than failing the page.
+    """
+    if not rows or not record_db_enabled():
+        return {}
+    ids = _photo_ids(rows)
+    if not ids:
+        return {}
+    try:
+        from app.core.verdict_record import get_verdict_record_store
+
+        found = get_verdict_record_store().for_ids(set(ids.values()))
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("Could not read the verdict log for a page of verdicts: %s", exc)
+        return {}
+    return {
+        comparison: [
+            {key: one.get(key) for key in ("id", "name", "family", "outcome")}
+            for one in found[image_id].get("rules") or []
+        ]
+        for comparison, image_id in ids.items()
+        if image_id in found
+    }
+
+
 def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
               dealer_name: Optional[str] = None,
               dealer_place: Optional[str] = None,
               project=None,
               orientations: Optional[Dict[str, Dict[str, Any]]] = None,
               review: Optional[Dict[str, Any]] = None,
-              reviews: Optional[Dict[str, Dict[str, Any]]] = None) -> ComparisonVerdict:
+              reviews: Optional[Dict[str, Dict[str, Any]]] = None,
+              rules: Optional[List[Dict[str, Any]]] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
@@ -446,6 +479,7 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         compared_at=row.get("compared_at"),
         first_saved_at=row.get("first_saved_at"),
         saved=True,
+        rules=list(rules or []),
         flags=flags,
         flagged=bool(flags),
         verdict=verdict,
@@ -682,8 +716,7 @@ async def list_verdicts(
     ),
     flag: Optional[str] = Query(
         None,
-        description="One reason only, by key: `too_similar`, `too_different` or "
-                    "`not_progressing` "
+        description="One reason only, by key: `too_similar` or `too_different` "
                     "-- the same keys `flag_mix` counts under, generated from "
                     "`verdict_model.FLAG_RULES`. Narrowed in SQL for the reason `flagged` "
                     "is: filtering the reasons down to one in the browser pages over the "
@@ -766,26 +799,24 @@ async def list_verdicts(
         # counters would describe a different list from the one on screen.
         number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
 
-        # The states on offer, read off the accounts that actually appear on a
-        # saved row rather than off all 566,934 in the master.
-        saved_dealers = await run_in_threadpool(store.dealer_ids)
-        state_mix = await run_in_threadpool(states_present, saved_dealers)
-
-        # What the dealer box offers before anything is typed. Names resolved in
-        # the same one lookup shape as the page's, because a list of bare account
-        # numbers is not something anybody can choose from.
-        latest = await run_in_threadpool(store.recent_dealers, 10)
-        latest_names = await run_in_threadpool(names_for, [{"dealer_id": one} for one in latest])
-        recent_dealers = [
-            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
-        ]
+        # The pickers and whole-table counters, which no filter moves: the
+        # states on offer, the dealer box's first suggestions, and the verdict
+        # and fraud mixes. Cached, and cleared by every write to the table.
+        pickers = await run_in_threadpool(
+            cache.cached, "compare:pickers", None, lambda: _pickers(store)
+        )
+        state_mix = pickers["state_mix"]
+        recent_dealers = pickers["recent_dealers"]
 
         # A state narrows the same way a name does -- to a set of numbers -- so
         # the two INTERSECT rather than one overriding the other. Asking for a
         # dealer AND a state they are not in is correctly empty; without the
         # intersection it would silently answer one of the two questions.
         if state:
-            in_states = await run_in_threadpool(dealers_in_states, saved_dealers, state)
+            in_states = await run_in_threadpool(
+                cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
+                lambda: dealers_in_states(store.dealer_ids(), state),
+            )
             if ids is not None:
                 keep = set(ids) & set(in_states)
                 ids = sorted(keep)
@@ -800,33 +831,38 @@ async def list_verdicts(
             awaiting, needs_person,
         )
         total = await run_in_threadpool(
-            store.count, verdict, number, ids, fraud, flagged, flag, awaiting, needs_person
+            cache.cached,
+            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person])}",
+            None,
+            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person),
         )
-        mix = await run_in_threadpool(store.verdict_mix)
-        fraud_mix = await run_in_threadpool(store.fraud_mix)
-        # Both halves of the dealer answer, not just the number: `resolve` sets
-        # `ids` and not `number` for a name, and the state block above clears
-        # `number` as it intersects. Passing only the number counted the whole
-        # table under either filter while `flagged_total` below was narrowed.
-        flag_mix = await run_in_threadpool(store.flag_mix, number, ids)
-        # Narrowed by the dealer and by nothing else, to match `flag_mix`. The
-        # counters answer "how much work is there", and a count that moved with
-        # the filter would only ever tell a reviewer what they already selected.
-        flagged_total = await run_in_threadpool(
-            store.count, None, number, ids, None, True
+        mix = pickers["mix"]
+        fraud_mix = pickers["fraud_mix"]
+        # The counters narrowed by the dealer and by nothing else. Both halves
+        # of the dealer answer, not just the number: `resolve` sets `ids` and
+        # not `number` for a name, and the state block above clears `number` as
+        # it intersects. They answer "how much work is there", and a count that
+        # moved with the other filters would only ever tell a reviewer what they
+        # already selected. `checked_total` is the denominator for
+        # `flagged_total` -- `mix` counts the whole table, so a share of it
+        # would exceed 100% as soon as a dealer was searched.
+        #
+        # `awaiting_total` is counted separately from `flagged_total`: a
+        # challenged photograph can raise no reason of its own, so adding it in
+        # would report work under a heading that does not describe it.
+        counters = await run_in_threadpool(
+            cache.cached, f"compare:counters:{cache.key([number, ids])}", None,
+            lambda: {
+                "flag_mix": store.flag_mix(number, ids),
+                "flagged_total": store.count(None, number, ids, None, True),
+                "awaiting_total": store.count(None, number, ids, None, None, None, True),
+                "checked_total": store.count(None, number, ids, None, None),
+            },
         )
-        # Counted the same way, and separately: a challenged photograph can raise
-        # no reason of its own, so adding it into `flagged_total` would report
-        # work under a heading that does not describe it.
-        awaiting_total = await run_in_threadpool(
-            store.count, None, number, ids, None, None, None, True
-        )
-        # The denominator for that, narrowed by the dealer and by nothing else so
-        # the two agree. `mix` counts the whole table, so it cannot be the whole
-        # here: a share of it would exceed 100% as soon as a dealer was searched.
-        checked_total = await run_in_threadpool(
-            store.count, None, number, ids, None, None
-        )
+        flag_mix = counters["flag_mix"]
+        flagged_total = counters["flagged_total"]
+        awaiting_total = counters["awaiting_total"]
+        checked_total = counters["checked_total"]
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
         approvals = await run_in_threadpool(
@@ -845,6 +881,7 @@ async def list_verdicts(
         # What the head office queue says about each row's photograph. One read
         # for the page, beside the approvals -- see `_reviews`.
         reviews = await run_in_threadpool(_reviews, rows)
+        fired = await run_in_threadpool(_fired_rules, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -855,7 +892,8 @@ async def list_verdicts(
                       dealer_place=places.get(row.get("dealer_id") or ""),
                       project=projects.get(row.get("left_url") or ""),
                       orientations=orientations,
-                      review=reviews.get(row["comparison_id"]) or {})
+                      review=reviews.get(row["comparison_id"]) or {},
+                      rules=fired.get(row["comparison_id"]))
             for row in rows
         ],
         total=total,
@@ -879,6 +917,25 @@ async def list_verdicts(
         state=state or None,
         saving=True,
     )
+
+
+def _pickers(store) -> Dict[str, Any]:
+    """What the Verdict screen offers and counts whatever the filter is."""
+    # The states on offer, read off the accounts that actually appear on a
+    # saved row rather than off all 566,934 in the master.
+    saved_dealers = store.dealer_ids()
+    # What the dealer box offers before anything is typed, with names: a list
+    # of bare account numbers is not something anybody can choose from.
+    latest = store.recent_dealers(10)
+    latest_names = names_for([{"dealer_id": one} for one in latest])
+    return {
+        "state_mix": states_present(saved_dealers),
+        "recent_dealers": [
+            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
+        ],
+        "mix": store.verdict_mix(),
+        "fraud_mix": store.fraud_mix(),
+    }
 
 
 @router.get(

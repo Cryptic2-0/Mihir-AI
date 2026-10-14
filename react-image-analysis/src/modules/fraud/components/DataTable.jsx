@@ -18,11 +18,12 @@ import { fmt, same } from "../lib/format.js";
 
 const RIGHT_KINDS = new Set(["num", "score", "rank"]);
 
-// 44px rows under a 54px header, which is the panel's table. The rules between them
-// are `border-divider`, not `border-border`: at 55 columns the darker grey turns the
-// table into a drawn grid, and what a reviewer is scanning is the numbers.
+// The panel's table: 12px medium type in 40px rows, under a slate-50 band of bold
+// uppercase headings. The rules between rows are `border-divider` (slate-100), not
+// `border-border`: at 55 columns the darker grey turns the table into a drawn grid,
+// and what a reviewer is scanning is the numbers.
 const CELL_BASE =
-  "h-11 px-4 border-b border-divider align-middle max-w-80 overflow-hidden text-ellipsis";
+  "h-10 px-4 border-b border-divider align-middle max-w-80 overflow-hidden text-ellipsis";
 
 function align(kind) {
   if (RIGHT_KINDS.has(kind)) return "text-right";
@@ -46,11 +47,11 @@ function cellClass(kind, pinned, rowFill) {
 
 function headClass(kind, pinned, active) {
   const parts = [
-    "sticky top-0 h-[54px] px-4 py-2.5 bg-subtle border-b border-divider align-bottom",
-    "text-[11px] font-medium whitespace-nowrap cursor-pointer select-none",
+    "sticky top-0 px-4 py-3 bg-subtle border-b border-border align-bottom",
+    "text-[11px] font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer select-none",
     align(kind),
     pinned ? "z-[3] left-0 border-r border-divider" : "z-[2]",
-    active ? "text-foreground" : "text-muted-foreground",
+    active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
   ];
   return parts.join(" ");
 }
@@ -109,8 +110,8 @@ export default function DataTable({
   const all = queryRow ? [queryRow, ...body] : body;
 
   return (
-    <div className="scroll-thin overflow-auto rounded-b-lg" style={{ maxHeight }}>
-      <table className="w-full border-separate border-spacing-0 text-[13px] whitespace-nowrap">
+    <div className="scroll-thin overflow-auto rounded-b-2xl" style={{ maxHeight }}>
+      <table className="w-full border-separate border-spacing-0 text-xs font-medium whitespace-nowrap">
         <thead>
           <tr>
             {columns.map((column, index) => {
@@ -142,7 +143,7 @@ export default function DataTable({
                         are the same thing on screen. Off on a `plain` table — see
                         the prop. */}
                     {!plain && (
-                      <span className="font-mono text-[9.5px] font-normal tracking-normal text-muted-foreground/70">
+                      <span className="font-mono text-[9.5px] font-normal normal-case tracking-normal text-muted-foreground/70">
                         {name}
                       </span>
                     )}
@@ -170,7 +171,7 @@ export default function DataTable({
               <tr
                 key={rowKey ? rowKey(row, rowIndex) : rowIndex}
                 onClick={clickable ? () => onSelectRow(row) : undefined}
-                className={clickable ? "cursor-pointer hover:[&>td]:bg-subtle" : undefined}
+                className={clickable ? "cursor-pointer transition-colors hover:[&>td]:bg-subtle" : undefined}
               >
                 {columns.map((column, columnIndex) => {
                   // A fourth element is an optional cell renderer, for the one

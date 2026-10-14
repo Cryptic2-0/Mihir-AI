@@ -36,13 +36,75 @@ to say in production and not in tests.
 """
 import logging
 import queue
+import re
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
+from app.core import query_count
 
 logger = logging.getLogger(__name__)
+
+# A pooled connection idle at least this long is proved alive with `SELECT 1`
+# before it is handed out. One used more recently is not: the probe on every
+# borrow doubled the round trips of every query.
+_IDLE_PROBE_S = 30.0
+
+
+# --- what a write touched, for the cache ---------------------------------------
+#
+# Every write goes through `execute`, `execute_many` or `transaction` here, so
+# this is the one place that can clear what a write made stale without each
+# store having to remember to. The table is read off the statement itself.
+
+_WRITTEN = re.compile(
+    r"^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+\"?([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+
+def written_table(sql: str) -> Optional[str]:
+    """The table a write statement changes, or None for anything else."""
+    found = _WRITTEN.match(sql or "")
+    return found.group(1).lower() if found else None
+
+
+def _cleared(tables) -> None:
+    """Clear the cache areas these tables feed. Never raises."""
+    try:
+        from app.core.cache import invalidate_tables
+
+        invalidate_tables(tables)
+    except Exception:  # pragma: no cover - the cache must never fail a write
+        logger.debug("Cache invalidation skipped", exc_info=True)
+
+
+class _RecordingCursor:
+    """A cursor that notes the table of every write run through it."""
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self.tables = set()
+
+    def execute(self, sql, *args, **kwargs):
+        table = written_table(sql)
+        if table:
+            self.tables.add(table)
+        return self._cursor.execute(sql, *args, **kwargs)
+
+    def executemany(self, sql, *args, **kwargs):
+        table = written_table(sql)
+        if table:
+            self.tables.add(table)
+        return self._cursor.executemany(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+    def __iter__(self):
+        return iter(self._cursor)
 
 __all__ = [
     "RecordDatabaseError",
@@ -128,6 +190,7 @@ class RecordDatabase:
         # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
         # not free, and an ingest run would otherwise pay for it 59,000 times.
         self._ensured: set = set()
+        self._clock = time.monotonic
 
     # --- connections ---------------------------------------------------------
 
@@ -193,6 +256,7 @@ class RecordDatabase:
         permits is a pool that never lends again.
         """
         connection = self._borrow()
+        query_count.add("record")
         returned = False
         try:
             yield connection
@@ -225,18 +289,20 @@ class RecordDatabase:
             )
         try:
             try:
-                connection = self._pool.get_nowait()
+                connection, used = self._pool.get_nowait()
             except queue.Empty:
                 # No idle connection, but the permit says there is room for one.
                 return self._connect()
 
             try:
-                # Cheap round trip that proves the session is still there.
-                # Without it a pool that has been idle past the server's idle
-                # timeout hands out sockets that fail on first use.
                 if connection.closed:
                     raise RecordDatabaseError("connection closed")
-                connection.execute("SELECT 1")
+                # A round trip that proves the session is still there, paid only
+                # by a connection that sat idle. Without it a pool idle past the
+                # server's timeout hands out sockets that fail on first use; on
+                # every borrow it doubled the round trips of every query.
+                if self._clock() - used >= _IDLE_PROBE_S:
+                    connection.execute("SELECT 1")
             except Exception:
                 try:
                     connection.close()
@@ -253,7 +319,7 @@ class RecordDatabase:
 
     def _release(self, connection) -> None:
         try:
-            self._pool.put_nowait(connection)
+            self._pool.put_nowait((connection, self._clock()))
         except queue.Full:  # pragma: no cover - only if the pool over-filled
             try:
                 connection.close()
@@ -278,7 +344,7 @@ class RecordDatabase:
         """
         while True:
             try:
-                connection = self._pool.get_nowait()
+                connection, _ = self._pool.get_nowait()
             except queue.Empty:
                 break
             try:
@@ -318,9 +384,13 @@ class RecordDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.execute(sql, tuple(params) or None)
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> int:
         """One statement, many rows -- the shape a match check writes in."""
@@ -330,9 +400,13 @@ class RecordDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.executemany(sql, [tuple(row) for row in rows])
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise RecordDatabaseError(f"Bulk statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     @contextmanager
     def transaction(self):
@@ -348,15 +422,19 @@ class RecordDatabase:
         log write never meets a bare `psycopg.errors.*` and never turns a
         warn-and-continue into a 500.
         """
+        recording = None
         try:
             with self.connection() as connection:
                 with connection.transaction():
                     with connection.cursor() as cursor:
-                        yield cursor
+                        recording = _RecordingCursor(cursor)
+                        yield recording
         except RecordDatabaseError:
             raise
         except Exception as exc:
             raise RecordDatabaseError(f"Transaction failed: {exc}") from exc
+        if recording is not None and recording.tables:
+            _cleared(recording.tables)
 
     # --- schema --------------------------------------------------------------
 

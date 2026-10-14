@@ -640,6 +640,76 @@ async def test_a_failed_poll_leaves_the_watermark_alone(watcher, monkeypatch):
     assert [row["dh_id"] for row in seen["recorded"]] == [101]
 
 
+async def test_a_failed_freshness_read_is_remembered_like_a_successful_one(watcher, monkeypatch):
+    """The visit database is unreachable and the watcher is stopped.
+
+    `refresh_source` is what every poll of the status runs, and the rail light
+    polls from every open tab. A failure used to be the one outcome the cache
+    forgot, so each poll retried the connect and held an executor thread for
+    the whole DB_CONNECT_TIMEOUT -- a stopped watcher turning a dead MySQL into
+    a dead service. One attempt per `max_age_s`, whatever the attempt returned.
+    """
+    import app.core.auto_watch as module
+    from app.core.visit_db import VisitDatabaseError
+
+    watch, _ = watcher
+
+    class DeadVisitDb(FakeVisitDb):
+        def __init__(self):
+            super().__init__([])
+            self.asked = 0
+
+        def newest_upload(self):
+            self.asked += 1
+            raise VisitDatabaseError("connect timed out")
+
+    db = DeadVisitDb()
+    monkeypatch.setattr(module, "get_visit_db", lambda: db)
+
+    for _ in range(3):
+        await watch.refresh_source(max_age_s=30.0)
+
+    assert db.asked == 1
+    assert watch.state.source_newest_at is None  # swallowed, as before
+
+    # The outage is remembered, not permanent: past the age it is asked again.
+    await watch.refresh_source(max_age_s=0.0)
+    assert db.asked == 2
+
+
+async def test_a_batch_is_followed_at_once_and_only_an_empty_poll_waits(watcher, monkeypatch):
+    """Twelve uploads, read ten at a time, with a five-second interval.
+
+    The interval is for a table with nothing new. It used to be slept after
+    every poll, so a burst was paced by the clock rather than by the pipeline:
+    ten uploads, five seconds, ten more. Here the second page follows the first
+    without a wait, and the clock starts only on the poll that found nothing.
+    """
+    import app.core.auto_watch as module
+
+    watch, _ = watcher
+    watch.settings = watch.settings.model_copy(
+        update={"auto_watcher_batch": 10, "auto_watcher_poll_interval_s": 5.0}
+    )
+    db = FakeVisitDb([upload(101 + i) for i in range(12)])
+    monkeypatch.setattr(module, "get_visit_db", lambda: db)
+    watch.state.watermark = 100
+    watch.state.running = True
+
+    task = asyncio.create_task(watch._loop())
+    # A fraction of ONE interval: had either page been followed by the wait,
+    # the watermark could not have got past 110.
+    await asyncio.sleep(0.3)
+
+    assert db.polls == 3  # ten, two, and the empty one that started the clock
+    assert watch.state.watermark == 112
+    assert watch.state.doing == "idle"
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 async def test_an_upload_that_raises_is_recorded_as_failed(watcher, monkeypatch):
     """Never lost. A row saying `failed` is the only thing that distinguishes an
     upload the watcher choked on from one it never saw."""
@@ -674,6 +744,93 @@ def test_the_status_is_free_and_says_the_price(client):
     assert body["radius_m"] == 300.0
     # Off in the suite, so the watcher would run the fixed bars only.
     assert body["judging"] is False
+
+
+def _account_kinds_thread():
+    import threading
+
+    return [one for one in threading.enumerate() if one.name == "account-kinds"]
+
+
+def test_the_account_kind_label_never_waits_for_the_visit_database(monkeypatch):
+    """The visit database is unreachable and a screen is polling the status.
+
+    `_kind_title` is built into every `current_status`, inside `async def`
+    routes, and it used to open the connection itself: with a dead MySQL each
+    poll held the event loop for the whole DB_CONNECT_TIMEOUT, and `/v1/health`
+    went unanswered with it -- three of those in a row and the load balancer
+    replaces the task. The read is on a thread of its own now. Three polls land
+    while the connect is still hanging: all three are answered, without the
+    label, and only the first of them started a connect.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    import app.api.v1.endpoints.auto as module
+    from app.core.visit_db import VisitDatabaseError
+
+    entered = threading.Event()
+    release = threading.Event()
+    asked = []
+
+    class DeadVisitDb:
+        def dealer_types(self):
+            asked.append(threading.current_thread().name)
+            entered.set()
+            release.wait(5)
+            raise VisitDatabaseError("connect timed out")
+
+    monkeypatch.setattr(module, "get_visit_db", lambda: DeadVisitDb())
+    monkeypatch.setattr(module, "get_watcher", lambda: SimpleNamespace(_account_kind=lambda: 10))
+    monkeypatch.setattr(module, "_KIND_TITLES", None)
+    monkeypatch.setattr(module, "_KIND_TITLES_ASKED_AT", None)
+
+    try:
+        titles = [module._kind_title(None) for _ in range(3)]
+        assert entered.wait(5)
+        # Answered while the connect was still hanging, and not from this thread.
+        assert titles == [None, None, None]
+        assert asked == ["account-kinds"]
+    finally:
+        release.set()
+    for one in _account_kinds_thread():
+        one.join(5)
+
+    # The outage is remembered, not permanent: past the wait it is asked again.
+    monkeypatch.setattr(module, "KIND_TITLES_RETRY_S", 0.0)
+    assert module._kind_title(None) is None
+    for one in _account_kinds_thread():
+        one.join(5)
+    assert len(asked) == 2
+
+
+def test_the_account_kind_label_is_on_the_poll_after_the_read(monkeypatch):
+    """A reachable visit database: the first status goes out without the label
+    rather than wait for it, and the next one -- two or three seconds later on a
+    screen -- carries it. Read once; nothing is asked again after that."""
+    from types import SimpleNamespace
+
+    import app.api.v1.endpoints.auto as module
+
+    asked = []
+
+    class VisitDb:
+        def dealer_types(self):
+            asked.append(1)
+            return [SimpleNamespace(account_type_id=10, account_title="IHB OWNER")]
+
+    monkeypatch.setattr(module, "get_visit_db", lambda: VisitDb())
+    monkeypatch.setattr(module, "get_watcher", lambda: SimpleNamespace(_account_kind=lambda: 10))
+    monkeypatch.setattr(module, "_KIND_TITLES", None)
+    monkeypatch.setattr(module, "_KIND_TITLES_ASKED_AT", None)
+
+    assert module._kind_title(None) is None
+    for one in _account_kinds_thread():
+        one.join(5)
+
+    assert module._kind_title(None) == "IHB OWNER"
+    assert module._kind_title(None) == "IHB OWNER"
+    assert len(asked) == 1
 
 
 def test_stopping_a_watcher_that_never_started_is_not_an_error(client):
@@ -1036,3 +1193,83 @@ async def test_a_queue_that_will_not_open_does_not_fail_the_upload(watcher, monk
     row = seen["recorded"][0]
     assert row["status"] == "done"
     assert row["flagged"] == 1
+
+
+# --- the session spending limit ---------------------------------------------------
+
+
+async def test_a_session_at_its_limit_stops_before_the_next_upload(watcher, monkeypatch):
+    """Before the upload, not during it, and the watermark stays put -- so the
+    upload it could not afford is the first one the next session picks up. The
+    drainer goes with it: a limit that left the queue spending is half a stop."""
+    watch, seen = watcher
+    watch.max_session_usd = 0.10
+    watch.state.spent_usd = 0.10
+    drained = []
+
+    async def fake_stop_drainer():
+        drained.append(True)
+
+    monkeypatch.setattr(watch, "_stop_drainer", fake_stop_drainer)
+    db = FakeVisitDb([upload(101), upload(102)])
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    assert seen["recorded"] == [], "nothing was started once the money was gone"
+    assert watch.state.watermark == 100
+    assert watch.state.running is False
+    assert "$0.10 session limit" in watch.state.error
+    assert drained == [True]
+
+
+async def test_the_limit_is_checked_before_every_upload_of_a_poll(watcher, monkeypatch):
+    """One poll can return fifty uploads. The limit has to be read before each of
+    them, not once per poll, or a busy table spends a whole batch past it."""
+    watch, _ = watcher
+    watch.max_session_usd = 0.10
+    handled = []
+
+    async def fake_handle(visit):
+        handled.append(visit.dh_id)
+        watch.state.spent_usd += 0.04
+
+    monkeypatch.setattr(watch, "_handle", fake_handle)
+    monkeypatch.setattr(watch, "_stop_drainer", lambda: asyncio.sleep(0))
+    db = FakeVisitDb([upload(101), upload(102), upload(103), upload(104)])
+
+    await _run_briefly(watch, monkeypatch, db)
+
+    # 0.00 → 0.04 → 0.08 → 0.12: the fourth finds nothing left.
+    assert handled == [101, 102, 103]
+    assert watch.state.watermark == 103
+    assert "session limit" in watch.state.error
+
+
+async def test_each_upload_runs_under_what_is_left_of_the_session(watcher, monkeypatch):
+    """The per-upload ceiling is $1, but with $0.003 left of the session the
+    verdict that would cost $0.05 is refused before the call -- so the session
+    limit holds with the same arithmetic the per-upload one does."""
+    import app.core.auto_watch as module
+
+    monkeypatch.setattr(module, "worst_case_cost", lambda s=None, candidates=1: 0.05)
+    watch, seen = watcher
+    watch.max_session_usd = 0.003
+
+    await watch._handle(upload(120))
+
+    assert seen["judged"] == 0
+    assert seen["recorded"][0]["status"] == "stopped"
+
+
+def test_the_status_says_the_session_limit(client):
+    body = client.get("/api/v1/auto/status").json()
+    assert body["max_session_usd"] == 5.0
+
+
+def test_a_session_limit_past_999_is_refused(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "db_host", "visit-db.local")
+    response = client.post("/api/v1/auto/start", data={"max_session_usd": "1000"})
+    assert response.status_code == 400
+    assert "at most $999" in response.json()["detail"]

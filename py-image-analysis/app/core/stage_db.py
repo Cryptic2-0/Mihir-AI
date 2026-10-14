@@ -37,10 +37,13 @@ and does not know where it came from.
 import logging
 import queue
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
+from app.core import query_count
+from app.core.record_db import _IDLE_PROBE_S, _cleared, _RecordingCursor, written_table
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +143,7 @@ class StageDatabase:
         # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
         # not free, and a run would otherwise pay for it on every row.
         self._ensured: set = set()
+        self._clock = time.monotonic
 
     # --- connections ---------------------------------------------------------
 
@@ -204,6 +208,7 @@ class StageDatabase:
         permits is a pool that never lends again.
         """
         connection = self._borrow()
+        query_count.add("record")
         returned = False
         try:
             yield connection
@@ -236,18 +241,18 @@ class StageDatabase:
             )
         try:
             try:
-                connection = self._pool.get_nowait()
+                connection, used = self._pool.get_nowait()
             except queue.Empty:
                 # No idle connection, but the permit says there is room for one.
                 return self._connect()
 
             try:
-                # Cheap round trip that proves the session is still there.
-                # Without it a pool that has been idle past the server's idle
-                # timeout hands out sockets that fail on first use.
                 if connection.closed:
                     raise StageDatabaseError("connection closed")
-                connection.execute("SELECT 1")
+                # Only a connection that sat idle pays the round trip; see
+                # `record_db._IDLE_PROBE_S`.
+                if self._clock() - used >= _IDLE_PROBE_S:
+                    connection.execute("SELECT 1")
             except Exception:
                 try:
                     connection.close()
@@ -264,7 +269,7 @@ class StageDatabase:
 
     def _release(self, connection) -> None:
         try:
-            self._pool.put_nowait(connection)
+            self._pool.put_nowait((connection, self._clock()))
         except queue.Full:  # pragma: no cover - only if the pool over-filled
             try:
                 connection.close()
@@ -289,7 +294,7 @@ class StageDatabase:
         """
         while True:
             try:
-                connection = self._pool.get_nowait()
+                connection, _ = self._pool.get_nowait()
             except queue.Empty:
                 break
             try:
@@ -329,9 +334,13 @@ class StageDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.execute(sql, tuple(params) or None)
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise StageDatabaseError(f"Statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> int:
         """One statement, many rows — the shape a batch write takes."""
@@ -341,9 +350,13 @@ class StageDatabase:
             try:
                 with connection.cursor() as cursor:
                     cursor.executemany(sql, [tuple(row) for row in rows])
-                    return max(0, cursor.rowcount)
+                    count = max(0, cursor.rowcount)
             except Exception as exc:
                 raise StageDatabaseError(f"Bulk statement failed: {exc}") from exc
+        table = written_table(sql)
+        if table:
+            _cleared({table})
+        return count
 
     @contextmanager
     def transaction(self):
@@ -359,15 +372,19 @@ class StageDatabase:
         log write never meets a bare `psycopg.errors.*` and never turns a
         warn-and-continue into a 500.
         """
+        recording = None
         try:
             with self.connection() as connection:
                 with connection.transaction():
                     with connection.cursor() as cursor:
-                        yield cursor
+                        recording = _RecordingCursor(cursor)
+                        yield recording
         except StageDatabaseError:
             raise
         except Exception as exc:
             raise StageDatabaseError(f"Transaction failed: {exc}") from exc
+        if recording is not None and recording.tables:
+            _cleared(recording.tables)
 
     # --- schema --------------------------------------------------------------
 

@@ -87,7 +87,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import get_settings
-from app.core import radix
+from app.core import radix, visit_index
 from app.core.geo import bounding_box, haversine_m
 from app.core.visit_db import VisitDatabaseError, VisitDetail, get_visit_db, median_fix
 
@@ -466,8 +466,11 @@ def plan_area(
     started = time.perf_counter()
     min_lat, max_lat, min_lon, max_lon = bounding_box(report.latitude, report.longitude, radius)
     try:
-        boxed = visits.visits_in_box(
-            min_lat, max_lat, min_lon, max_lon, limit=int(settings.area_box_max_rows)
+        # Through the visit location index when it is complete -- a lookup in our
+        # own databases -- and the CRM's own scan of 3.4M rows only when it is
+        # not. The rows are the same either way. See app/core/visit_index.py.
+        boxed = visit_index.visits_in_box(
+            visits, min_lat, max_lat, min_lon, max_lon, limit=int(settings.area_box_max_rows)
         )
     except VisitDatabaseError as exc:
         raise AreaSearchError(str(exc)) from None

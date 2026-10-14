@@ -21,6 +21,9 @@
  * most recently and call it the top of the list.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -125,7 +128,7 @@ function SubjectBar({ subject, coverage, kind, counterparts, children }) {
   ].filter(Boolean);
 
   return (
-    <div className="bg-card border border-divider rounded-lg shadow-sm px-5 py-4
+    <div className="bg-card border border-divider rounded-2xl shadow-sm px-5 py-4
       flex items-center gap-5 flex-wrap">
       <span className="flex items-center gap-3 min-w-0">
         <span
@@ -243,7 +246,7 @@ function CoverageLine({ coverage, kind }) {
   }
 
   return (
-    <div className="px-4 py-2.5 rounded-lg border border-divider bg-subtle
+    <div className="px-4 py-2.5 rounded-2xl border border-divider bg-subtle
       text-xs text-foreground/85 leading-relaxed">
       {body}
     </div>
@@ -259,7 +262,7 @@ function Thumb({ row, height = 32 }) {
       alt=""
       loading="lazy"
       style={{ height: `${height}px` }}
-      className="w-auto max-w-20 rounded-sm border border-border bg-subtle object-cover"
+      className="w-auto max-w-20 rounded-lg border border-border bg-subtle object-cover"
     />
   );
 }
@@ -290,7 +293,7 @@ function VisitGrid({ rows, onOpen, emptyMessage, named }) {
           key={row.dh_id || `${row.visit_date}-${row.dealer_id}`}
           type="button"
           onClick={() => onOpen(row)}
-          className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+          className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
             overflow-hidden text-left cursor-pointer transition-colors
             hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
             focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -557,7 +560,7 @@ function CounterpartRail({
 
   return (
     <div className="w-full lg:w-[19rem] lg:shrink-0 bg-card border border-divider
-      rounded-lg shadow-sm flex flex-col min-w-0 max-h-[70vh]">
+      rounded-2xl shadow-sm flex flex-col min-w-0 max-h-[70vh]">
       <div className="px-4 py-3.5 border-b border-divider flex flex-col gap-2.5">
         <SearchInput
           value={filter}
@@ -572,7 +575,6 @@ function CounterpartRail({
                 data.counterpart_total === 1 ? "" : "s"}`
               : `${noun}s`}
           </Eyebrow>
-          {loading && <Spinner />}
         </div>
         {/* Three orders, because the default one hides the findings. */}
         <Segmented
@@ -633,7 +635,7 @@ function RailRow({ active, onClick, label, value, share, note }) {
       type="button"
       onClick={onClick}
       aria-current={active || undefined}
-      className={`w-full text-left px-3 py-2.5 rounded-lg border flex flex-col gap-1.5
+      className={`w-full text-left px-3 py-2.5 rounded-2xl border flex flex-col gap-1.5
         cursor-pointer transition-colors focus-visible:outline-none
         focus-visible:ring-[3px] focus-visible:ring-ring/40 ${
         active
@@ -726,7 +728,7 @@ function MonthStrip({ months, known, chosen, onChoose, whose }) {
   const every = months.length > 18 ? 3 : 1;
 
   return (
-    <div className="bg-card border border-divider rounded-lg shadow-sm px-5 pt-4 pb-3">
+    <div className="bg-card border border-border/80 rounded-2xl shadow-xs px-5 pt-4 pb-3">
       <div className="flex items-baseline justify-between gap-4 flex-wrap mb-3">
         <span className="text-[13px] font-semibold text-foreground truncate">
           {whose ? `Visits to ${whose}, month by month` : "Visits month by month"}
@@ -836,6 +838,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const [term, setTerm] = useState("");
   const [options, setOptions] = useState([]);
   const [searching, setSearching] = useState(false);
+  // `ours` searches who this service has seen -- instant, from its own copy of
+  // the CRM. `crm` is the whole CRM, asked for by the button under the results,
+  // and slow as it always was. Typing again goes back to `ours`.
+  const [scope, setScope] = useState("ours");
+  useEffect(() => setScope("ours"), [term, kind]);
   const [chosen, setChosen] = useState(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -894,7 +901,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     timer.current = setTimeout(() => {
       setSearching(true);
       const ask = kind === "user" ? findFieldUsers : findDealersForHistory;
-      ask(baseUrl, text, 25, controller.signal)
+      ask(baseUrl, text, 25, controller.signal, scope)
         .then((body) => {
           setOptions(body.users || []);
           setError("");
@@ -910,7 +917,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
       clearTimeout(timer.current);
       controller.abort();
     };
-  }, [baseUrl, live, term, kind]);
+  }, [baseUrl, live, term, kind, scope]);
 
   /** The id the API takes: a dealer's number is in `code`, an employee's is `emp_id`. */
   const idOf = useCallback(
@@ -976,16 +983,13 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     [baseUrl, live, kind, chosen, idOf, offset, narrow],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced, because the search box fires this on every keystroke and each
-    // one is a query against somebody else's production database.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
+  // A history being opened with nothing yet on screen: nothing for a fast load,
+  // the screen's shape in shimmer for a slow one.
+  const slowSubjectLoad = useDelayed(
+    loading && !(data?.kind === "dealer" ? data?.dealer : data?.user) && Boolean(chosen),
+  );
 
   // The rail and the month strip. **Not on `narrow`**: they describe the whole
   // history, so a click that narrows the list must not also redraw the thing
@@ -1271,7 +1275,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
                       {one.label}
                     </span>
                     <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-                      {one.visits ? `${count(one.visits)} visits` : "no visits in window"}
+                      {scope === "crm"
+                  ? one.visits ? `${count(one.visits)} visits` : "no visits in window"
+                  : null}
                     </span>
                   </button>
                 ))}
@@ -1280,24 +1286,28 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
 
             {term.trim().length >= 2 && !searching && options.length === 0 && (
               <span className="text-[11px] text-muted-foreground">
-                Nothing matches “{term.trim()}”.
+                {scope === "crm"
+                  ? `Nothing in the CRM matches “${term.trim()}”.`
+                  : `Nobody this service has seen matches “${term.trim()}”.`}
+              </span>
+            )}
+
+            {term.trim().length >= 2 && !searching && scope === "ours" && (
+              <span>
+                <GhostButton size="sm" onClick={() => setScope("crm")}>
+                  Search the whole CRM
+                </GhostButton>
               </span>
             )}
           </div>
         </Section>
       )}
 
-      {/* The loading card only while there is nothing to replace. Once a subject
-          is on screen, a page turn dims the list below instead: putting this
-          card back over something somebody is reading is worse than a moment of
-          stale figures -- the same call Verdict and Turned away make. */}
-      {loading && !subject && chosen && (
-        <PageState
-          kind="loading"
-          title="Reading the history…"
-          detail="One indexed lookup in the CRM, and our own records for the same photographs."
-        />
-      )}
+      {/* The skeleton only while there is nothing to replace, and only for a
+          slow load. Once a subject is on screen, a page turn keeps the list as
+          it is until the next page arrives -- the same call Verdict and Turned
+          away make, and the CRM panel's. */}
+      {slowSubjectLoad && <ScreenSkeleton label="Reading the history" />}
 
       {subject && (
         <SubjectBar
@@ -1326,7 +1336,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
 
       {/* The switcher's results, under the bar rather than over the page. */}
       {subject && options.length > 0 && (
-        <div className="bg-card border border-divider rounded-lg shadow-sm
+        <div className="bg-card border border-divider rounded-2xl shadow-sm
           flex flex-col divide-y divide-divider">
           {options.map((one) => (
             <button
@@ -1338,7 +1348,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
             >
               <span className="text-xs font-semibold text-foreground truncate">{one.label}</span>
               <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-                {one.visits ? `${count(one.visits)} visits` : "no visits in window"}
+                {scope === "crm"
+                  ? one.visits ? `${count(one.visits)} visits` : "no visits in window"
+                  : null}
               </span>
             </button>
           ))}
@@ -1416,7 +1428,6 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
               title={<span className="text-sm font-semibold text-foreground/85">Every visit</span>}
               aside={(
                 <span className="flex items-center gap-2 flex-wrap">
-                  {loading && <Spinner />}
                   <span className="text-xs text-muted-foreground">{count(total)} row(s)</span>
                 </span>
               )}
@@ -1479,16 +1490,10 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
                 </GhostButton>
               </div>
 
-              {/* Dimmed, not blanked, while the next page is out — the rows on
-                  screen are the page you just left, and greying them says so
-                  without the list collapsing and jumping the pager out from
-                  under the cursor. */}
-              <div
-                className={`transition-opacity duration-150 motion-reduce:transition-none ${
-                  loading ? "opacity-45" : "opacity-100"
-                }`}
-                aria-busy={loading}
-              >
+              {/* Kept as they are while the next page is out, not dimmed -- as
+                  the CRM panel's tables do. A load answers in about 50 ms, and
+                  fading for that long was a flicker, not a signal. */}
+              <div aria-busy={loading}>
                 {view === "grid" ? (
                   <div className="max-h-[60vh] overflow-y-auto scroll-thin">
                     <VisitGrid

@@ -17,7 +17,7 @@ matter are about money and about not losing a finding:
 import pytest
 
 from app.config import Settings
-from app.core.candidates import BUCKETS, gather
+from app.core.candidates import BUCKETS, IDENTITY_BUCKET, gather
 from app.core.dealer_area import AreaCandidate, AreaReport
 from app.core.visit_db import VisitDetail
 
@@ -31,6 +31,10 @@ def settings(**overrides):
         "candidate_nearest_place": 10,
         "candidate_nearest_match": 5,
         "candidate_max": 25,
+        # Off unless a test turns it on with a fake print store: left on, it
+        # would reach for the record database's `image_prints`. See
+        # tests/test_near_copy.py for the check itself.
+        "near_copy_enabled": False,
     }
     base.update(overrides)
     return Settings(**base)
@@ -72,6 +76,10 @@ class FakeUrls:
     def image_ids_for_urls(self, urls):
         self.asked.append(list(urls))
         return {url: self.mapping[url] for url in urls if url in self.mapping}
+
+    def for_image(self, image_id):
+        """The join read the other way, oldest first -- insertion order here."""
+        return [{"source_url": url} for url, held in self.mapping.items() if held == image_id]
 
 
 class FakeVectors:
@@ -348,6 +356,113 @@ def test_a_byte_identical_candidate_is_marked():
 
     assert found.candidates[0].same_image is True
     assert found.duplicates == found.candidates
+
+
+def test_the_same_file_under_another_link_is_found_when_no_bucket_picks_it():
+    """The account does not hold it, the circle does not hold it, and the match
+    bucket skips it because an identical file IS the upload's own vector. The URL
+    log is asked outright, or the one free finding is left to luck."""
+    found = run(
+        visit_db=FakeVisits(details={"s3://elsewhere.jpg": visit("s3://elsewhere.jpg", dealer="D2")}),
+        url_store=FakeUrls({"s3://upload.jpg": "img_upload", "s3://elsewhere.jpg": "img_upload"}),
+        vector_store=FakeVectors(
+            vectors={"img_upload": [1.0, 0.0]},
+            hits=[("img_upload", 1.0, {"source_url": "s3://upload.jpg"})],
+        ),
+    )
+
+    assert [one.source_url for one in found.candidates] == ["s3://elsewhere.jpg"]
+    assert found.candidates[0].same_image is True
+    assert found.candidates[0].buckets == [IDENTITY_BUCKET]
+    assert found.candidates[0].same_dealer is False
+    assert found.candidates[0].similarity == pytest.approx(1.0)
+
+
+def test_the_uploads_own_link_is_not_another_filing_of_it():
+    found = run(url_store=FakeUrls({"s3://upload.jpg": "img_upload"}))
+
+    assert found.candidates == []
+
+
+def test_every_other_filing_of_the_same_file_is_kept():
+    """Which account each was filed against is not known until the visit rows are
+    attached, so folding them into the first would hide a filing on another
+    account behind one on the same account."""
+    found = run(
+        visit_db=FakeVisits(details={
+            "s3://same-account.jpg": visit("s3://same-account.jpg", dealer="D1"),
+            "s3://other-account.jpg": visit("s3://other-account.jpg", dealer="D2"),
+        }),
+        url_store=FakeUrls({
+            "s3://same-account.jpg": "img_upload",
+            "s3://other-account.jpg": "img_upload",
+        }),
+    )
+
+    assert [one.same_dealer for one in found.candidates] == [True, False]
+    assert all(one.same_image for one in found.candidates)
+    assert [one.index for one in found.candidates] == [1, 2]
+
+
+def test_the_same_file_is_never_what_candidate_max_cuts():
+    """The cap cuts from the end, and the candidate that settles the verdict
+    without a call must not be at the end."""
+    rows = [visit(f"s3://n{i}.jpg") for i in range(10)]
+    links = {f"s3://n{i}.jpg": f"img_{i}" for i in range(10)}
+    links["s3://elsewhere.jpg"] = "img_upload"
+    found = run(
+        visit_db=FakeVisits(rows),
+        settings=settings(candidate_max=3),
+        url_store=FakeUrls(links),
+    )
+
+    assert len(found.candidates) == 3
+    assert found.candidates[0].same_image is True
+
+
+def test_a_file_on_record_many_times_is_bounded_and_says_so():
+    found = run(
+        url_store=FakeUrls({f"s3://copy{i}.jpg": "img_upload" for i in range(9)}),
+    )
+
+    assert len(found.candidates) == 5
+    assert any("under 9 other links" in gap for gap in found.gaps)
+
+
+def test_a_url_log_that_cannot_say_who_else_filed_it_is_a_named_gap():
+    class Unreadable(FakeUrls):
+        def for_image(self, image_id):
+            raise RuntimeError("image_urls is unreachable")
+
+    found = run(url_store=Unreadable({}))
+
+    assert found.candidates == []
+    assert any("other filings of this same file" in gap for gap in found.gaps)
+
+
+def test_a_decoy_filed_twice_is_found_as_the_same_file(monkeypatch):
+    """A photograph filed into the decoy table is in neither the account's visits
+    nor the circle -- both are read out of `dealerhistory` -- so the second
+    filing of one file went through five times without being called that."""
+    import app.core.decoy_db as decoy_db
+
+    class Decoys:
+        def get(self, dh_id):
+            return {
+                "dh_id": dh_id, "source_url": f"decoy://{dh_id}", "dealer_id": "D1",
+                "post_user": "U1", "visit_date": "2025-08-01",
+                "latitude": HERE[0], "longitude": HERE[1],
+            }
+
+    monkeypatch.setattr(decoy_db, "get_decoy_store", lambda: Decoys())
+    found = run(
+        upload_url="decoy://900000044",
+        url_store=FakeUrls({"decoy://900000043": "img_upload", "decoy://900000044": "img_upload"}),
+    )
+
+    assert [one.source_url for one in found.candidates] == ["decoy://900000043"]
+    assert found.candidates[0].same_image is True
+    assert found.candidates[0].dealer_id == "D1"
 
 
 # --- the match numbers ---------------------------------------------------------------

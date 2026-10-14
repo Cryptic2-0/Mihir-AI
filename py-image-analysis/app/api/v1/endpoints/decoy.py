@@ -31,6 +31,7 @@ under. That is why `start` is a parameter and not an assumption: filing without
 starting leaves the row waiting, and `GET /decoy/uploads` reports how many are.
 """
 import logging
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
@@ -442,7 +443,14 @@ async def file_upload(
     borrowed: List[str] = []
     if force:
         stand_in = await run_in_threadpool(_stand_in)
-        for field in ("dealer_id", "latitude", "longitude", "post_user", "visit_date", "location"):
+        # **The place is borrowed; the date is not.** `visit_date` used to be in
+        # this list, and the home's date is the date of the one visit the place
+        # was first borrowed from -- so every forced upload since was stamped
+        # 2026-08-31, including the ones filed in October. Two forced uploads
+        # then never had two dates between them, which is what the progress
+        # reading subtracts over, and each sat a fixed two days after the
+        # dealer's own last visit however long ago that had become.
+        for field in ("dealer_id", "latitude", "longitude", "post_user", "location"):
             if stand_in.get(field) in (None, ""):
                 continue
             if typed.get(field) not in (None, ""):
@@ -457,6 +465,12 @@ async def file_upload(
             # visit; a borrowed place is a third answer and reading it as either
             # of the other two would overstate what the run proves.
             record["filled_from"] = "decoy"
+        # A photograph off a phone has no visit behind it, so it is a visit
+        # logged now -- which is what the CRM would have written had it received
+        # this upload itself. A date somebody typed, or one read off the link's
+        # own `dealerhistory` row, is a fact about the photograph and stands.
+        if not record["visit_date"]:
+            record["visit_date"] = date.today().isoformat()
 
     store = get_decoy_store()
     try:

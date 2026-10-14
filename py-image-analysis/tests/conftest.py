@@ -48,6 +48,26 @@ if not (
 ):
     os.environ["RECORD_DB_HOST"] = NO_RECORD_DB
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
+# No cache under test. A developer's .env points REDIS_URL at the local
+# container, and a suite that read through it would see one test's counts in
+# the next. tests/test_cache.py drives the cache with its own stand-in.
+os.environ["REDIS_URL"] = ""
+# `TestClient` runs the lifespan, and the lifespan starts the background loops,
+# which would read the CRM and the record database between tests.
+os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
+# The location search reads its own index in the record database when there is
+# one. Under test there is not, and every search would wait on a connection to
+# find that out, so it is off and the search asks the test's CRM reader directly.
+# tests/test_visit_index.py drives the index itself.
+os.environ["VISIT_INDEX_ENABLED"] = "false"
+# No config-manager, ever, under pytest. `get_settings()` fetches from it first,
+# and app/core/config_manager.py reads an UNSET APP_ENV as stage -- so on a
+# machine that can reach the private network, a bare `pytest` would pull stage's
+# credentials into os.environ before a single test ran, and `_test_settings`
+# below would then take stage's RECORD_DB_HOST for the record tests' server.
+# This is the client's own escape hatch and it is NOT `setdefault`: the suite
+# reads its settings from this file and `.env`, and nowhere else.
+os.environ["CONFIG_FROM_ENV"] = "true"
 # Every image in this suite comes out of `make_image` below: a 64x64 rectangle
 # of one flat colour. That is precisely what the local quality gate exists to
 # refuse -- no edge detail at all, and under its size floor -- so left on it
@@ -77,6 +97,17 @@ os.environ["INTAKE_GATE_INGEST"] = "false"
 # reasons as the two above. Off for the suite; tests/test_upright.py pins it down
 # against a fake transport.
 os.environ["UPRIGHT_ENABLED"] = "false"
+# And the same again for the tamper check: one more paid call on every accepted
+# photograph, resolved lazily inside `ingest_image` and never fatal by design, so
+# left on it would bill a live account from any test that ingests with a record
+# database configured. The tests that are about it switch it on with a fake.
+os.environ["TAMPER_CHECK_ENABLED"] = "false"
+
+# The near-copy check spends nothing, but it writes a print per ingest and, for
+# a candidate with none, downloads the photograph -- and the suite's links are
+# placeholders. Off for the suite; tests/test_near_copy.py turns it on with a
+# fake print store.
+os.environ["NEAR_COPY_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
@@ -504,6 +535,13 @@ def no_live_clients(monkeypatch):
     # test passes, slowly, over the corporate network. A test that wants the
     # lookups installs its own fake, as `tests/test_comparison_api.py` does.
     monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: _NoVisits())
+    # The screens read names, places and states through the CRM directory, which
+    # keeps a copy in the record database. Under test it passes straight through
+    # to whatever CRM reader the test installed -- the fake above, or a test's
+    # own -- so every test that fakes the CRM still fakes what the screens see.
+    from app.core.crm_directory import CrmPassThrough
+
+    monkeypatch.setattr("app.core.crm_directory.get_crm_directory", lambda: CrmPassThrough())
     # The intake log resolves its own store, and the endpoint swallows a failed
     # write on purpose -- so without this a route test would write a row into
     # whatever RECORD_DB_NAME points at, silently, and still pass. That is the
@@ -534,6 +572,21 @@ def no_live_clients(monkeypatch):
     monkeypatch.setattr("app.services.embedding_service.get_pipeline_store", blocked)
     monkeypatch.setattr("app.core.pipeline_record.get_pipeline_store", blocked)
     monkeypatch.setattr("app.core.review_record.get_review_store", blocked)
+    # The tamper check's client and its log, on the same terms: both resolved
+    # lazily, both swallowed on failure.
+    monkeypatch.setattr("app.core.tamper_check.get_tamper_client", blocked)
+    monkeypatch.setattr("app.core.tamper_record.get_tamper_record_store", blocked)
+    # The verdict rule versions and the verdict log, on the same terms. With no
+    # record database the verdict path reads the starting rules and logs nothing,
+    # so these only bite a test that configures a database and forgets a fake.
+    monkeypatch.setattr("app.core.verdict_rule_store.get_verdict_rule_store", blocked)
+    # And the verdict path reads the starting rules without asking a store, so a
+    # judge test is not handed a "could not be read" gap it never asked for.
+    from app.core.verdict_rules import STARTING_RULE_SET
+
+    monkeypatch.setattr("app.core.judgement.active_rule_set",
+                        lambda settings=None: (STARTING_RULE_SET, None, ""))
+    monkeypatch.setattr("app.core.verdict_record.get_verdict_record_store", blocked)
     # **And the same names again, on the ENDPOINT modules that bound them.**
     # Patching `app.core.x.get_y` does not reach a module that did
     # `from app.core.x import get_y` at import time -- it holds its own
@@ -554,6 +607,11 @@ def no_live_clients(monkeypatch):
         "app.api.v1.endpoints.review.get_review_store",
         "app.api.v1.endpoints.review.get_pipeline_store",
         "app.api.v1.endpoints.pipeline.get_pipeline_store",
+        "app.api.v1.endpoints.pipeline.get_tamper_record_store",
+        "app.api.v1.endpoints.review.get_tamper_record_store",
+        "app.core.ingest_worker.get_tamper_record_store",
+        "app.api.v1.endpoints.verdict_rules.get_verdict_rule_store",
+        "app.api.v1.endpoints.verdict_rules.get_verdict_record_store",
     ):
         try:
             monkeypatch.setattr(name, blocked)

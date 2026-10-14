@@ -2,9 +2,27 @@
 
 deriveJobParams()
 
-ENV_SERVICE_NAME = 'buildyn-crm-panel'
-ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/buildyn-crm.git'
-PROJECT_DIR      = 'buildyn-crm-panel'
+// ─── Per-frontend configuration (the only lines to change for a new panel) ───
+// The visit-verification console: a static Vite/React SPA deployed to S3 +
+// CloudFront by the shared frontend pipeline. There is no Docker image and no
+// ECR push here — the build produces a bundle that is synced to a bucket and
+// then invalidated at the edge.
+//
+// Bucket, distribution id and the VITE_* build env come from
+// frontendDeployConfig('react-image-analysis'), i.e. the `react-image-analysis`
+// entry in ssml-build-pipeline-lib's
+// resources/in/ssml/json/frontend_deploy_config.json — that entry must exist
+// before the first run. Its VITE_FRAUD_API_BASE_URL is what points this console
+// at the py-image-analysis API: unset, the app falls back to the /fraud-api Vite
+// dev proxy, which does not exist in a deployed bundle.
+//
+// This is the `uzi-image-analysis` monorepo and each deployable has its own job:
+// the FastAPI service builds from py-image-analysis/Jenkinsfile, this console
+// from here. Point this Jenkins job's script path at
+// react-image-analysis/Jenkinsfile.
+ENV_SERVICE_NAME = 'react-image-analysis'
+ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
+PROJECT_DIR      = 'react-image-analysis'
 
 frontendJenkinsBuildPipeline(ENV_SERVICE_NAME, ENV_GIT_URL,
         frontendDeployConfig(ENV_SERVICE_NAME), 'node:24-alpine', 'dist', PROJECT_DIR)

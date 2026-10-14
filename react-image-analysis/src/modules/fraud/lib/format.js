@@ -124,9 +124,10 @@ export function shortUrl(value) {
  * pickers refuse what the server would have ignored: a reviewer who picks January
  * and gets June's rows back has been answered a question they did not ask.
  *
- * Keep it equal to `DB_MIN_DATE` in the API's .env.
+ * Keep it equal to `DB_MIN_DATE` -- `db_min_date` in the API's app/config.py.
+ * 1 April 2026, the start of the financial year: nothing before it is brought in.
  */
-export const MIN_DATE = "2025-06-01";
+export const MIN_DATE = "2026-04-01";
 
 /** A date clamped to `MIN_DATE`, for the case a stale value gets in. */
 export function notBefore(value) {

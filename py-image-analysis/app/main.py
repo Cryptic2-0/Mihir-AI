@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.router import api_router
 from app.config import get_settings
+from app.core import query_count
 from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.vector_store import VectorStoreError
 from app.core.vector_store_pg import TABLE as VECTOR_TABLE
@@ -156,7 +157,13 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("Startup seeding skipped")
 
+    # The loops beside the screens: the CRM directory's fill and daily refresh,
+    # and the stage-detection catch-up. See app/core/background.py.
+    from app.core import background
+
+    background.start(settings)
     yield
+    await background.stop()
 
     # The auto watcher, if a request started one. Stopped before the clients it
     # depends on are closed, and stopped rather than cancelled: an upload halfway
@@ -218,7 +225,25 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-CRM-Queries", "X-Record-Queries"],
     )
+
+    @app.middleware("http")
+    async def count_queries(request: Request, call_next):
+        """Write how many CRM and Postgres queries this request ran onto it.
+
+        The measure the fast-screens work is judged by: a list screen should
+        open with no CRM query at all. `scripts/time_screens.py` reads these.
+        """
+        token = query_count.start()
+        try:
+            response = await call_next(request)
+            counts = query_count.current() or {}
+            response.headers["X-CRM-Queries"] = str(counts.get("crm", 0))
+            response.headers["X-Record-Queries"] = str(counts.get("record", 0))
+            return response
+        finally:
+            query_count.stop(token)
 
     # Include API routes
     app.include_router(api_router, prefix="/api/v1")

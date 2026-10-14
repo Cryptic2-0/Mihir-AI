@@ -53,6 +53,7 @@ collapsing duplicate detection everywhere, cross-dealer reuse included.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import time
@@ -63,6 +64,7 @@ from app.core.candidates import Candidate, CandidateSet
 from app.core.costing import Usage, from_usage_metadata
 from app.core.gemini_client import GeminiAPIError, GeminiHTTPClient
 from app.core.image_fields import MODEL_FIELDS, salvage_json
+from app.core import verdict_facts, verdict_rules
 from app.core.scene_verdict import DealerMatch, derive, derive_dealer_match
 from app.core.verdict_model import (
     ASKED,
@@ -75,6 +77,8 @@ from app.core.verdict_model import (
     validate_asked,
 )
 from app.core.verdict_model import FIELDS as _VERDICT_SPEC
+from app.core.verdict_model import FRAUD_KINDS
+from app.core.verdict_rule_store import active_rule_set
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +86,10 @@ __all__ = [
     "Brief",
     "Judgement",
     "GeminiJudgeClient",
+    "apply_rules",
     "build_brief",
+    "flagging_rules",
+    "in_force",
     "get_judge_client",
     "judge_enabled",
     "judge_pair",
@@ -153,6 +160,13 @@ class Brief:
     # one reached with it, and a reviewer has to be able to tell.
     gaps: List[str] = field(default_factory=list)
     dropped_unread: int = 0
+    # The rule set in force for this verdict, its version (None for the starting
+    # rules in code), and whether the picture has an AI tool's shape. Set by
+    # `judge_upload`. Never rendered: the prompt is load-bearing and the rules
+    # are applied to the answer, not put to the model.
+    rule_set: Optional[Dict[str, Any]] = None
+    rule_version: Optional[int] = None
+    ai_shape: bool = False
 
     def render(self) -> str:
         """The brief as the one text part of the request.
@@ -322,9 +336,17 @@ class Judgement:
     # Picked by a bucket, never ingested, so not in front of the model.
     dropped_unread: int = 0
     structural_basis: str = STRUCTURAL_CALCULATION_BASIS
-    # True when the answer came from a byte-identical `image_id` rather than from
-    # a model. A real finding, and a free one.
+    # True when the answer came from identity rather than from a model: a
+    # byte-identical `image_id`, or -- with `by_pixels` -- a candidate whose
+    # pixels show it is the same exposure edited. A real finding, and a free one.
     by_identity: bool = False
+    by_pixels: bool = False
+    # Every rule that fired, in rule order, with its outcome and its reason; the
+    # facts they were read against; and the rule set's version, None for the
+    # starting rules in code. See `app/core/verdict_rules.py`.
+    rules: List[Dict[str, Any]] = field(default_factory=list)
+    facts: Dict[str, Any] = field(default_factory=dict)
+    rule_version: Optional[int] = None
 
     def get(self, name: str, default=None):
         return self.fields.get(name, default)
@@ -381,6 +403,9 @@ class Judgement:
             "candidate": self.candidate,
             "dropped_unread": self.dropped_unread,
             "by_identity": self.by_identity,
+            "by_pixels": self.by_pixels,
+            "rules": [dict(one) for one in self.rules],
+            "rule_version": self.rule_version,
             "total_tokens": self.usage.total_tokens,
         }
 
@@ -399,37 +424,69 @@ def unavailable(reason: str, brief: Optional[Brief] = None) -> Judgement:
 # --- the free answer -------------------------------------------------------------
 
 
-def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
-    """The verdict a byte-identical candidate settles without a model.
+def by_identity(brief: Brief, settings=None, *, rule_set=None) -> Optional[Judgement]:
+    """The verdict an identical candidate settles without a model.
 
     `image_id` is a content hash. A candidate carrying the upload's own id is not
     similar to it -- it *is* it, filed against a second visit. There is no
     judgement to make and nothing a model could add, so this returns the finding
     and the call is never opened.
 
+    **And a candidate whose pixels say the same**, since 2026-09-25. A copy that
+    was recoloured, straightened, cropped, stickered, screenshotted or turned has
+    new bytes and the same exposure, and `near_copy.match` tells the two apart
+    from a second photograph of the same view -- which a model shown both
+    pictures did not. It is decided here exactly as the byte-identical file is,
+    one notch less certain, and it is NOT spared for being the same dealer's:
+    `_spare_same_dealer` exists because one dealer's photographs look alike, and
+    this is not a finding that two photographs look alike.
+
+    **With a rule set, the copy rules say which copies settle and what they are
+    called.** A copy settles only when a rule that `settles` fired on it, and the
+    verdict is the worst of every rule that fired -- so switching
+    `own_photo_repeated` off sends an account's own duplicate to the judge, and
+    making it `fraud` makes it fraud. Only the identical-file and edited-copy
+    facts settle: a second photograph of the same view is not one photograph,
+    and a settling rule over anything else fires but is left to the judge.
+    `rule_set=None` is the behaviour from before the rules.
+
     None when no candidate is identical, which is the ordinary case.
     """
-    duplicates = [one for one in brief.candidates if one.same_image]
+    if rule_set is None:
+        duplicates = [one for one in brief.candidates if one.same_image or one.same_frame]
+        fired: List[Dict[str, Any]] = []
+        facts: Dict[str, Any] = {}
+    else:
+        facts = verdict_facts.collect(brief, ai_shape=brief.ai_shape)
+        fired = verdict_rules.evaluate(rule_set, facts)
+        duplicates = _settling(brief, rule_set, fired)
     if not duplicates:
         return None
     # The one that makes it worst: a different account first, then a different
     # user, then whichever is furthest away. A picture filed twice against one
     # account on one day is a filing duplicate; the same picture on two accounts
-    # is the finding.
+    # is the finding. Between two equally bad, the byte-identical file, which
+    # needs no explaining.
     duplicates.sort(
         key=lambda one: (
             one.same_dealer is not False,
             one.same_user is not False,
+            not one.same_image,
             -(one.distance_m or 0.0),
         )
     )
     named = duplicates[0]
-    reason = _identity_reason(brief.upload, named)
+    by_pixels = not named.same_image
+    reason = _pixels_reason(brief.upload, named) if by_pixels else _identity_reason(brief.upload, named)
+    fraud = "fraud" if named.same_dealer is False else "suspected"
+    if rule_set is not None:
+        fraud = verdict_rules.worst(fired) or fraud
     asked = {
         "candidate": named.index,
         "pair": "same_photo",
-        "fraud": "fraud" if named.same_dealer is False else "suspected",
-        "fraud_confidence": 1.0,
+        "fraud": fraud,
+        # Not 1.0: the bars behind a pixel match were measured, not proved.
+        "fraud_confidence": 0.95 if by_pixels else 1.0,
         "fraud_kind": "reused_photograph",
         "reason": reason,
     }
@@ -442,7 +499,7 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         reason=reason,
         distance_m=named.distance_m,
         similarity=named.similarity,
-        dealer=_dealer_match(brief),
+        dealer=_dealer_match(brief, rule_set, fired if rule_set is not None else None),
     )
     return Judgement(
         answered=True,
@@ -455,11 +512,54 @@ def by_identity(brief: Brief, settings=None) -> Optional[Judgement]:
         candidate=named.index,
         dropped_unread=brief.dropped_unread,
         by_identity=True,
+        by_pixels=by_pixels,
+        rules=fired,
+        facts=facts,
+        rule_version=brief.rule_version,
     )
 
 
+# The copy facts that may settle a verdict without the judge.
+_SETTLING_FACTS = ("same_file_other_account", "same_file_same_account",
+                   "same_shot_other_account", "same_shot_same_account")
+
+
+def _settling(brief: Brief, rule_set: Dict[str, Any], fired: List[Dict[str, Any]]) -> List[Candidate]:
+    """The candidates a fired settling rule is about, in no particular order."""
+    groups = verdict_facts.copies(brief)
+    picked: List[Candidate] = []
+    seen: set = set()
+    for one in fired:
+        if not one.get("settles"):
+            continue
+        whole = verdict_rules.rule(rule_set, one.get("id")) or {}
+        for condition in whole.get("when") or []:
+            fact = condition.get("fact")
+            if fact not in _SETTLING_FACTS:
+                continue
+            for candidate in groups.get(fact) or []:
+                if id(candidate) not in seen:
+                    seen.add(id(candidate))
+                    picked.append(candidate)
+    return picked
+
+
 def _identity_reason(upload: Candidate, named: Candidate) -> str:
-    parts = [f"Candidate {named.index} is byte-for-byte this same file"]
+    return _filed(upload, named, f"Candidate {named.index} is byte-for-byte this same file")
+
+
+def _pixels_reason(upload: Candidate, named: Candidate) -> str:
+    agreement = named.frame_agreement
+    lead = (
+        f"Candidate {named.index} is this same photograph, edited: {named.frame_points or 0} "
+        f"points line up under a turn, zoom or crop"
+        + (f" and {agreement:.0%} of the picture agrees" if agreement is not None else "")
+    )
+    return _filed(upload, named, lead)
+
+
+def _filed(upload: Candidate, named: Candidate, lead: str) -> str:
+    parts = [lead]
     if named.dealer_id and upload.dealer_id and named.same_dealer is False:
         parts.append(f"filed against account {named.dealer_id} and account {upload.dealer_id}")
     elif named.dealer_id:
@@ -610,6 +710,39 @@ def _note_selfie(
     return notes
 
 
+def _note_pixels(
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+) -> List[str]:
+    """Say what the pixels showed when the model claims one photograph. Never overrules.
+
+    A candidate that reached the model was not the same exposure -- `by_identity`
+    answers those -- so a reuse claim against a candidate whose pixels were
+    checked is a claim the pixels did not bear out. Two different shirts at one
+    site, or two back-to-back shots from where the camera stood, read "the same
+    photograph" to a model; the reviewer is told what lined up and what did not,
+    and decides. Nothing is struck, for the reason `_note_selfie` gives.
+    """
+    pair = str(answer.get("pair") or "")
+    kind = str(answer.get("fraud_kind") or "")
+    if pair != "same_photo" and kind != _IDENTITY_KIND:
+        return []
+    if named is None or named.same_image or named.frame_points is None:
+        return []
+    if named.near_copy == "same_view":
+        agreement = named.frame_agreement
+        return [
+            f"the pixels of candidate {named.index} line up with the upload's only in part -- "
+            f"{named.frame_points} points under a turn, zoom or crop, but "
+            + (f"{agreement:.0%} of the picture agrees" if agreement is not None else "the rest does not")
+            + ", where an edited copy agrees almost everywhere -- which reads as a second "
+              "photograph of the same view, not this photograph filed twice"
+        ]
+    return [
+        f"the pixels of candidate {named.index} were lined up against the upload's and do not "
+        f"match ({named.frame_points} points), which an edited copy of one photograph would"
+    ]
+
+
 def _raise_without_construction(
     answer: Dict[str, Any], brief: Brief, settings=None
 ) -> List[str]:
@@ -685,13 +818,17 @@ def _raise_without_construction(
 
 
 def _bound_identity(
-    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief, *,
+    bar: Optional[float] = None,
 ) -> List[str]:
     """Strike a reuse claim the stored readings do not support. Mutates `answer`.
 
     Returns the sentences for `gaps` -- empty when nothing was overruled, which is
     the ordinary outcome. A byte-identical candidate is never touched: the hash is
     the strongest evidence in the service and no cosine overturns it.
+
+    `bar` is the number the `judge_reused` rule holds a reuse claim to; None is
+    the place threshold, which is what it was before the rules.
     """
     pair = str(answer.get("pair") or "")
     kind = str(answer.get("fraud_kind") or "")
@@ -700,16 +837,16 @@ def _bound_identity(
     if named is not None and named.same_image:
         return []
 
-    bar = float(brief.thresholds.get(_IDENTITY_BAR) or 0.0)
+    limit = float(brief.thresholds.get(_IDENTITY_BAR) or 0.0) if bar is None else float(bar)
     similarity = None if named is None else named.similarity
-    if similarity is not None and float(similarity) >= bar:
+    if similarity is not None and float(similarity) >= limit:
         return []
 
     seen = (
         "no candidate was named to be the same photograph as it"
         if similarity is None
         else f"the two stored readings are {float(similarity):.0%} alike, below the "
-             f"{bar:.0%} that two photographs of one place read, let alone one photograph "
+             f"{limit:.0%} that two photographs of one place read, let alone one photograph "
              f"filed twice"
     )
     notes: List[str] = []
@@ -787,8 +924,28 @@ def _spare_same_dealer(
     return notes
 
 
-def _dealer_match(brief: Brief) -> DealerMatch:
-    """The upload against every other photograph of its dealer in the brief."""
+def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
+                  fired: Optional[List[Dict[str, Any]]] = None) -> DealerMatch:
+    """The upload against every other photograph of its dealer in the brief.
+
+    With a rule set the two bars are `different_building`'s own numbers, and the
+    rule switched off is both bars at 0 -- the reading the environment's own off
+    switch has always given. Without one they are the environment's.
+
+    `fired`, when given, is the rules that fired: a reading of too_different the
+    rule did not fire on -- an edited minimum the account does not meet -- is
+    read as with the rule off, because the row's flag is drawn from this reading
+    and must not say what the rule set does not.
+    """
+    similarity_bar = scene_bar = None
+    if rule_set is not None:
+        held = verdict_rules.rule(rule_set, "different_building")
+        quiet = fired is not None and not any(one.get("id") == "different_building" for one in fired)
+        if held is None or not held.get("enabled", True) or quiet:
+            similarity_bar = scene_bar = 0.0
+        else:
+            similarity_bar = verdict_rules.bar(rule_set, "different_building", "own_best_similarity", None)
+            scene_bar = verdict_rules.bar(rule_set, "different_building", "own_best_agreement", None)
     if not brief.upload.dealer_id:
         return DealerMatch(
             note="The upload's dealer is not known, so it could not be set against a dealer's "
@@ -801,6 +958,8 @@ def _dealer_match(brief: Brief) -> DealerMatch:
             for one in brief.candidates
             if one.same_dealer is True and not one.same_image
         ],
+        similarity_bar=similarity_bar,
+        scene_bar=scene_bar,
     )
 
 
@@ -838,6 +997,288 @@ def _raise_too_different(
     # the call on the row; one it wrote about a finding of its own is kept.
     answer["reason"] = (note if raised else f"{note} {was}").strip()[:300]
     return []
+
+
+# --- the rules ---------------------------------------------------------------------
+#
+# What the guards above do is what the rule set in force says. `apply_rules` is
+# the one place an answer meets it: the two reuse guards run with the numbers
+# `judge_reused` holds them to, the facts are read, the rules are evaluated, a
+# judge's call no rule takes is struck, and every other rule that flagged raises
+# the verdict -- the two raises above for their own rules, one plain raise for
+# the rest. Nothing here lowers a call a rule took.
+#
+# The facts are read AFTER the two reuse guards. A reuse claim the bar strikes is
+# then no longer a reuse claim, and what the judge said besides it -- a wrong
+# date, a wrong place -- is read as the call it is, which is how it stood before
+# the rules.
+
+_RANK = {"fraud": 2, "suspected": 1}
+
+# The kinds a rule may write onto a verdict: the judge's own vocabulary.
+_KINDS = tuple(kind for kind in FRAUD_KINDS if kind and kind != "none")
+
+
+def in_force(rule_set: Dict[str, Any], settings=None) -> Dict[str, Any]:
+    """The rule set with the environment's two off switches applied.
+
+    `DEALER_MISMATCH_SIMILARITY` or `DEALER_MISMATCH_SCENE_AGREEMENT` at 0, and
+    `SUSPECT_WITHOUT_CONSTRUCTION` off, are older than the rules and still switch
+    their rule off, so an install that set them sees no change. Changing a rule
+    is done in the console; these only ever turn one off.
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    off = []
+    if not bool(getattr(settings, "suspect_without_construction", True)):
+        off.append("no_building_work")
+    try:
+        bars = (float(getattr(settings, "dealer_mismatch_similarity", 0.75)),
+                float(getattr(settings, "dealer_mismatch_scene_agreement", 0.70)))
+    except (TypeError, ValueError):
+        bars = (0.75, 0.70)
+    if min(bars) <= 0:
+        off.append("different_building")
+    live = [rule_id for rule_id in off
+            if (verdict_rules.rule(rule_set, rule_id) or {"enabled": False}).get("enabled", True)]
+    if not live:
+        return rule_set
+    copied = copy.deepcopy(rule_set)
+    for rule_id in live:
+        verdict_rules.rule(copied, rule_id)["enabled"] = False
+    return copied
+
+
+def _rules_of(brief: Brief, settings=None) -> Dict[str, Any]:
+    """The rule set this brief is judged under. The starting rules when no caller set one."""
+    if brief.rule_set is not None:
+        return brief.rule_set
+    return in_force(verdict_rules.STARTING_RULE_SET, settings)
+
+
+def _ai_shape(image_id: str, settings=None) -> bool:
+    """Whether the tamper check found an AI tool's picture shape. Never raises.
+
+    Read off the row the check wrote at intake. A row that cannot be read is
+    read as no finding, on the house rule that a lookup never costs a verdict.
+    """
+    if not image_id:
+        return False
+    try:
+        from app.core.record_db import record_db_enabled
+
+        if not record_db_enabled(settings):
+            return False
+        from app.core.tamper_record import get_tamper_record_store
+
+        row = get_tamper_record_store().latest(image_id)
+    except Exception as exc:  # noqa: BLE001 -- the verdict must not fail on it
+        logger.warning("Could not read the tamper check for %s: %s", image_id, exc)
+        return False
+    return bool(row) and "ai_shape" in (row.get("flags") or [])
+
+
+def _reads(rule_set: Dict[str, Any], fact: str) -> bool:
+    """Whether any rule switched on tests this fact."""
+    return any(
+        one.get("enabled", True) and any(c.get("fact") == fact for c in one.get("when") or [])
+        for one in (rule_set or {}).get("rules") or []
+    )
+
+
+def _enabled(rule_set: Dict[str, Any], rule_id: str) -> bool:
+    held = verdict_rules.rule(rule_set, rule_id)
+    return held is not None and bool(held.get("enabled", True))
+
+
+def _strike_unaccepted(
+    answer: Dict[str, Any], rule_set: Dict[str, Any], fired: List[Dict[str, Any]]
+) -> List[str]:
+    """Strike a fraud or suspected call that no rule in force takes. Mutates `answer`."""
+    said = str(answer.get("fraud") or "")
+    if said not in _RANK:
+        return []
+    takes = {one.get("id") for one in (rule_set or {}).get("rules") or []
+             if one.get("outcome") == "judge"}
+    if any(one.get("id") in takes for one in fired):
+        return []
+    kind = str(answer.get("fraud_kind") or "none")
+    answer["fraud"] = "no_evidence"
+    answer["fraud_kind"] = "none"
+    answer["fraud_confidence"] = 0.0
+    was = str(answer.get("reason") or "").strip()
+    struck = "No rule in force takes the model's call."
+    answer["reason"] = f"{struck} The model said: {was}"[:300] if was else struck
+    return [
+        f"the model answered {said} ({kind}), and no rule in force takes that call; the fraud "
+        f"call reads no_evidence here, which is not a finding that the visit was sound"
+    ]
+
+
+def _raise_for(answer: Dict[str, Any], brief: Brief, one: Dict[str, Any],
+               rule_set: Dict[str, Any]) -> None:
+    """Raise the verdict to one fired rule's outcome. Mutates `answer`. Only ever raises."""
+    word = one.get("outcome")
+    if word not in _RANK:
+        return
+    was_flagged = str(answer.get("fraud") or "") in _RANK
+    if _RANK[word] > _RANK.get(str(answer.get("fraud") or ""), 0):
+        answer["fraud"] = word
+    kind = str(answer.get("fraud_kind") or "").strip()
+    if (not kind or kind == "none") and one.get("kind") in _KINDS:
+        answer["fraud_kind"] = one.get("kind")
+    try:
+        existing = float(answer.get("fraud_confidence") or 0.0)
+    except (TypeError, ValueError):
+        existing = 0.0
+    # A rule is a reading, not a sighting: not above halfway on its own.
+    answer["fraud_confidence"] = max(existing, 0.5)
+    if _named(brief, answer.get("candidate")) is None:
+        whole = verdict_rules.rule(rule_set, one.get("id")) or {}
+        for condition in whole.get("when") or []:
+            index = verdict_facts.source(brief, condition.get("fact"))
+            if index is not None:
+                answer["candidate"] = index
+                break
+    note = str(one.get("reason") or "").strip()
+    was = str(answer.get("reason") or "").strip()
+    # A clean call's own sentence no longer describes the row; a flag's does.
+    answer["reason"] = (f"{note} {was}" if was_flagged else note).strip()[:300]
+
+
+def apply_rules(
+    answer: Dict[str, Any], brief: Brief, *, judged: bool = True, settings=None,
+) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any], DealerMatch]:
+    """Read the rule set in force over one answer. Mutates `answer`.
+
+    `judged` false is the verdict the rules give alone, when the judge was not
+    asked or did not answer: `answer` starts clean and only a rule raises it.
+
+    Returns the sentences for `gaps`, the rules that fired, the facts they read,
+    and the dealer reading `derive` writes beside the verdict.
+    """
+    rule_set = _rules_of(brief, settings)
+    notes: List[str] = []
+    if judged:
+        named = _named(brief, answer.get("candidate"))
+        # `judge_reused`'s own conditions at work, with its own numbers. A rule
+        # edited to drop one simply stops that guard.
+        if verdict_rules.has_condition(rule_set, "judge_reused", "judge_similarity"):
+            notes += _bound_identity(
+                answer, named, brief,
+                bar=verdict_rules.bar(rule_set, "judge_reused", "judge_similarity", None),
+            )
+        # Resemblance to the SAME dealer's photographs is expected, not reuse.
+        if verdict_rules.has_condition(rule_set, "judge_reused", "judge_same_account"):
+            notes += _spare_same_dealer(answer, named, brief)
+        # After the strikes: what is worth saying about a reuse claim depends on
+        # whether the claim survived.
+        notes += _note_selfie(answer, named, brief)
+        notes += _note_pixels(answer, named, brief)
+
+    facts = verdict_facts.collect(brief, answer if judged else None, ai_shape=brief.ai_shape)
+    fired = verdict_rules.evaluate(rule_set, facts)
+    ids = {one.get("id") for one in fired}
+    if judged:
+        notes += _strike_unaccepted(answer, rule_set, fired)
+
+    # The raises, last, because they only raise. The two with sentences of their
+    # own first, as before the rules; then every other rule that flagged, last
+    # rule first so the first rule's reason leads.
+    handled = {"no_building_work"}
+    if _enabled(rule_set, "no_building_work") and (
+        "no_building_work" in ids or facts.get("building_work") != "no"
+    ):
+        # Also says out loud when the question was never answered.
+        notes += _raise_without_construction(answer, brief, settings)
+    dealer = _dealer_match(brief, rule_set, fired)
+    if "different_building" in ids and dealer.reading == "too_different":
+        notes += _raise_too_different(answer, brief, dealer)
+        handled.add("different_building")
+    takes = {one.get("id") for one in rule_set.get("rules") or [] if one.get("outcome") == "judge"}
+    for one in reversed(fired):
+        if one.get("id") in handled or one.get("id") in takes:
+            continue
+        _raise_for(answer, brief, one, rule_set)
+    return notes, fired, facts, dealer
+
+
+def _unasked(brief: Brief, reason: str, settings=None, *, failed: bool = False) -> Judgement:
+    """The verdict when the judge was not asked, or did not answer.
+
+    The rules that read only the photograph and the copies still run. When one
+    of them flags, that is the verdict, answered by the rules alone and saying
+    so; when none does, the judgement is `unavailable` as it always was, with
+    any notes and the facts attached.
+    """
+    answer: Dict[str, Any] = {
+        "candidate": None, "pair": "indeterminate", "fraud": "no_evidence",
+        "fraud_kind": "none", "fraud_confidence": 0.0, "reason": "",
+    }
+    notes, fired, facts, dealer = apply_rules(answer, brief, judged=False, settings=settings)
+    if not verdict_rules.worst(fired):
+        found = unavailable(reason, brief)
+        found.rules, found.facts, found.rule_version = fired, facts, brief.rule_version
+        return found
+
+    named = _named(brief, answer.get("candidate"))
+    if named is not None:
+        answer["pair"] = _band_for(named.similarity, brief.thresholds)
+    said = str(answer.get("reason") or "").strip()
+    derived = derive(
+        brief.upload.fields,
+        named.fields if named else {},
+        left_date=brief.upload.visit_date,
+        right_date=named.visit_date if named else None,
+        pair=answer.get("pair"),
+        reason=said,
+        distance_m=named.distance_m if named else None,
+        similarity=named.similarity if named else None,
+        dealer=dealer,
+    )
+    judgement = Judgement(
+        answered=True,
+        fields=merge(answer, derived),
+        model="rules",
+        usage=Usage(estimated=False),
+        cost_usd=0.0,
+        gaps=list(brief.gaps),
+        neighbours_read=len(brief.candidates),
+        candidate=named.index if named else None,
+        dropped_unread=brief.dropped_unread,
+        rules=fired,
+        facts=facts,
+        rule_version=brief.rule_version,
+    )
+    lead = "the AI judge did not answer" if failed else "the AI judge was not asked"
+    judgement.gaps.append(f"{lead}: {reason.rstrip('.')}; this verdict is the rules' alone")
+    judgement.gaps.extend(notes)
+    return judgement
+
+
+def flagging_rules(judgement: Optional[Judgement]) -> str:
+    """The names of the rules that flagged a verdict, for a sentence. Blank for none."""
+    names = [str(one.get("name") or one.get("id") or "")
+             for one in getattr(judgement, "rules", None) or []
+             if one.get("outcome") in _RANK]
+    return ", ".join(name for name in names if name)
+
+
+def _log(judgement: Judgement, brief: Brief, settings=None) -> None:
+    """Write the verdict to `image_verdicts`. Never fatal: a log is never worth an answer."""
+    try:
+        from app.core.record_db import record_db_enabled
+
+        if not record_db_enabled(settings):
+            return
+        from app.core.verdict_record import get_verdict_record_store, to_row
+
+        get_verdict_record_store().save(to_row(judgement, brief))
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("Could not log the verdict on %s: %s",
+                       brief.upload.image_id or brief.upload.source_url, exc)
 
 
 # --- the client ------------------------------------------------------------------
@@ -1045,26 +1486,12 @@ class GeminiJudgeClient(GeminiHTTPClient):
                 len(problems), "; ".join(problems[:5]),
             )
 
-        named = _named(brief, answer.get("candidate"))
-        # Before anything reads the answer: strike the one claim the stored
-        # readings refute. `answer` is what `merge` writes to the row, so this has
-        # to happen here and not on the way out.
-        overruled = _bound_identity(answer, named, brief)
-        # Resemblance to the SAME dealer's photographs is expected, not reuse.
-        # After `_bound_identity`, so a claim already struck is not struck twice.
-        overruled += _spare_same_dealer(answer, named, brief)
-        # After the override, not before: what is worth saying about a reuse
-        # claim depends on whether the claim survived.
-        overruled += _note_selfie(answer, named, brief)
-        # And last, because they only raise: whatever the guards above settled
-        # about the pair, a photograph with no building work in it, or one that
-        # looks like none of its dealer's photographs, is still a finding about
-        # the upload itself. See `SUSPECT_WITHOUT_CONSTRUCTION`.
-        overruled += _raise_without_construction(answer, brief)
-        dealer = _dealer_match(brief)
-        overruled += _raise_too_different(answer, brief, dealer)
-        # Again: the raise may have named the dealer's closest photograph as the
-        # pair, so the verdict is filed against a row that exists.
+        # Before anything reads the answer: the rule set in force strikes what
+        # no rule takes and raises what a rule flagged. `answer` is what `merge`
+        # writes to the row, so this has to happen here and not on the way out.
+        overruled, fired, facts, dealer = apply_rules(answer, brief)
+        # A raise may have named the photograph its rule is about as the pair, so
+        # the verdict is filed against a row that exists.
         named = _named(brief, answer.get("candidate"))
         reason = str(answer.get("reason") or "").strip()
         derived = derive(
@@ -1092,6 +1519,9 @@ class GeminiJudgeClient(GeminiHTTPClient):
             neighbours_read=len(brief.candidates),
             candidate=named.index if named else None,
             dropped_unread=brief.dropped_unread,
+            rules=fired,
+            facts=facts,
+            rule_version=brief.rule_version,
         )
         judgement.gaps.extend(overruled)
         if truncated:
@@ -1257,6 +1687,12 @@ async def judge_upload(
     because the comparisons in hand are real answers already: the cosines
     happened, the bands were computed, and losing the judgement must not lose
     them. A caller that wants the exception can call `GeminiJudgeClient.judge`.
+
+    **The rule set in force decides.** It is read once here; the copy rules
+    settle what they can, the judge is asked about the rest, and the rules are
+    applied to its answer. When the judge is not asked or does not answer, a
+    rule that reads only the photograph can still flag it. Every verdict is
+    logged to `image_verdicts` with its facts and the rules that fired.
     """
     if settings is None:
         from app.config import get_settings
@@ -1272,44 +1708,69 @@ async def judge_upload(
             brief,
         )
 
+    # A store that could not be read hands back the starting rules and one
+    # sentence. The sentence goes on the verdict and never into the brief,
+    # whose wording is load-bearing.
+    rule_set, version, store_gap = active_rule_set(settings)
+    brief.rule_set = in_force(rule_set, settings)
+    brief.rule_version = version
+    # Read only when a live rule asks: parked, the AI check costs no lookup.
+    if _reads(brief.rule_set, "ai_shape"):
+        brief.ai_shape = _ai_shape(brief.upload.image_id, settings)
+
+    judgement = await _decide(brief, max_cost=max_cost, settings=settings, client=client)
+    judgement.rule_version = version
+    if store_gap:
+        judgement.gaps.append(store_gap)
+    _log(judgement, brief, settings)
+    return judgement
+
+
+async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) -> Judgement:
+    """`judge_upload` past the switch: settle, refuse, or ask."""
     # Free, and it answers the case the product exists for. Before the ceiling,
     # because a finding that costs nothing must not be refused by a cost ceiling.
-    settled = by_identity(brief, settings)
+    settled = by_identity(brief, settings, rule_set=brief.rule_set)
     if settled is not None:
         logger.info(
-            "Upload %s matched candidate %s byte-for-byte; answered without a call",
+            "Upload %s matched candidate %s %s; answered without a call",
             brief.upload.image_id or brief.upload.source_url, settled.candidate,
+            "by its pixels" if settled.by_pixels else "byte-for-byte",
         )
         return settled
 
     if not brief.candidates:
-        return unavailable(
+        return _unasked(
+            brief,
             "there is nothing to judge: no other photograph the corpus holds was picked by "
             "any of the four ways of looking.",
-            brief,
+            settings,
         )
 
     if brief.upload.fields.get("image_usable") is False:
-        return unavailable(
+        return _unasked(
+            brief,
             "the upload's own questionnaire recorded nothing in the picture to read, so "
             "there is no evidence to judge it on and nothing was asked.",
-            brief,
+            settings,
         )
     if not brief.upload.read and not any(one.read for one in brief.candidates):
-        return unavailable(
+        return _unasked(
+            brief,
             "there is nothing to judge: neither the upload nor any candidate has a stored "
             "questionnaire, so only similarities would have been in front of the model.",
-            brief,
+            settings,
         )
 
     ceiling = float(max_cost if max_cost is not None else getattr(settings, "judge_max_cost", 0.0))
     worst = worst_case_cost(settings, candidates=len(brief.candidates))
     if ceiling > 0 and worst > ceiling:
-        return unavailable(
+        return _unasked(
+            brief,
             f"one judgement over {len(brief.candidates)} candidate(s) could cost up to "
             f"${worst:.4f} and the ceiling for this call is ${ceiling:.4f}, so nothing was "
             f"asked. Raise it, or lower CANDIDATE_MAX.",
-            brief,
+            settings,
         )
 
     try:
@@ -1318,7 +1779,7 @@ async def judge_upload(
     except GeminiAPIError as exc:
         logger.warning("The judge could not answer: %s", exc)
         billed = from_usage_metadata(exc.usage)
-        answer = unavailable(str(exc), brief)
+        answer = _unasked(brief, str(exc), settings, failed=True)
         # A refused call is often a billed call. Reporting it as free would make
         # the failures look like the cheap outcome, when a runaway answer is the
         # most expensive thing this layer does.
@@ -1327,7 +1788,8 @@ async def judge_upload(
         return answer
     except Exception as exc:  # pragma: no cover - defensive
         logger.exception("The judge failed unexpectedly")
-        return unavailable(f"the judgement failed: {type(exc).__name__}", brief)
+        return _unasked(brief, f"the judgement failed: {type(exc).__name__}", settings,
+                        failed=True)
 
 
 async def judge_pair(
@@ -1420,9 +1882,12 @@ def _pair_set(
         from app.core.scene_record import get_scene_record_store
 
         scene_store = get_scene_record_store()
-    from app.core.candidates import _attach_scenes
+    from app.core.candidates import _attach_scenes, frame_check
 
     _attach_scenes([other], upload, scene_store, found.gaps)
+    if not other.same_image:
+        # An edited copy is identity, here as on the watcher's path.
+        found.candidates = frame_check(upload, found.candidates, settings, found.gaps)
     if not comparison.visits_read:
         found.gaps.append(
             "the visit table could not be read for this pair, so the dates, the accounts and "

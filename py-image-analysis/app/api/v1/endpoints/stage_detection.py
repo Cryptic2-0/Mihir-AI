@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.config import get_settings
 from app.core.floor_stage_record import (
     get_floor_reading_store,
     get_project_floor_store,
@@ -58,12 +59,13 @@ async def run_stage_detection(
             since=since,
             store=store,
         )
+        readings = await run_in_threadpool(_with_crm, list(report.readings))
         return FloorReadingRunResponse(
             candidates=report.candidates,
             read=report.read,
             written=report.written,
             dropped=dict(report.dropped),
-            readings=[FloorReadingModel(**row) for row in _with_tmt(_with_declared_stage(list(report.readings)))],
+            readings=[FloorReadingModel(**row) for row in readings],
             message=report.message,
         )
     except Exception as exc:
@@ -133,6 +135,47 @@ def _with_declared_stage(rows: list) -> list:
             row["floor_estimate_raw_label"] = estimate["stage"]
     return rows
 
+
+def _with_priority(store, rows: list) -> list:
+    """Each reading with its site's priority label. Call it through the threadpool.
+
+    The label is worked out over every reading of the account, not the page, with
+    the two numbers the live verdict rule set holds -- see
+    `app/core/site_priority.py`. Decoration, so never fatal: a failure leaves the
+    rows without it.
+    """
+    try:
+        from app.core.site_priority import points_from_readings, priority_of, settings_of
+        from app.core.verdict_rule_store import active_rule_set
+
+        bars = settings_of(active_rule_set()[0])
+        history = store.stage_history(row.get("dealer_id") for row in rows)
+        found = {dealer: priority_of(points_from_readings(readings), **bars)
+                 for dealer, readings in history.items()}
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("Could not work out the priority labels: %s", exc)
+        return rows
+    for row in rows:
+        row["priority"] = found.get(str(row.get("dealer_id") or "").strip())
+    return rows
+
+
+def _with_crm(rows: list) -> list:
+    """Both CRM decorations for a page of readings. Call it through the threadpool.
+
+    One function so a route has one thing to hand over. Each half opens a
+    connection to the CRM's MySQL, and called straight from an `async def` route
+    that connection is made on the event loop -- so while it waits, nothing else
+    is answered, `/v1/health` included. Measured on a container that could not
+    reach the CRM: one `GET /progress/floor-readings` silenced `/v1/health` for
+    forty seconds, two DB_CONNECT_TIMEOUTs back to back.
+
+    Neither half raises, so this does not either. An unreachable CRM still costs
+    the request those forty seconds; it no longer costs every other request them.
+    """
+    return _with_tmt(_with_declared_stage(rows))
+
+
 def _with_tmt(rows: list) -> list:
     """Attach the outstanding TMT requirement to each reading.
 
@@ -154,9 +197,10 @@ def _with_tmt(rows: list) -> list:
     sites = {}
     if project_ids:
         try:
-            from app.core.visit_db import get_visit_db
+            from app.core.crm_directory import get_crm_directory
 
-            sites = get_visit_db().project_sites(project_ids)
+            # Our copy of the CRM's projects, not the CRM: see crm_directory.
+            sites = get_crm_directory().project_sites(project_ids)
         except Exception as exc:  # noqa: BLE001 -- a figure must not fail a list
             logger.warning("Could not read the project sites for a TMT forecast: %s", exc)
             sites = {}
@@ -242,10 +286,24 @@ async def list_floor_readings(
         # that cannot produce a reading are remembered instead of re-read on every
         # load. It ADDS and never removes; taking a reading away belongs to
         # `refresh_for_image`, which a reviewer's press calls with one id.
-        settled = {}
+        #
+        # **Off the request path when the background loop runs it.** The
+        # reconcile can cost a ~4 s scan of the CRM's visit table, and it ran on
+        # every open of this screen. `app/core/background.py` now runs it every
+        # STAGE_CATCHUP_EVERY_S and this list reads what it left. Two cases still
+        # run it here: no background loop at all, and a lookup of ONE upload that
+        # came back empty -- the Workflow screen asking for a photograph filed a
+        # moment ago, which should not wait ten minutes for its reading.
+        from app.core import background
+
+        settings = get_settings()
+        looped = background.running() > 0 and float(settings.stage_catchup_every_s) > 0
+        scoped = bool(image_id or source_url)
+        settled = background.last_stage_catchup() or {}
         try:
-            settled = await run_in_threadpool(reconcile_stage_readings)
-            if settled.get("written"):
+            if not looped or (scoped and total == 0):
+                settled = await run_in_threadpool(reconcile_stage_readings)
+            if settled.get("written") and (not looped or scoped):
                 total = await run_in_threadpool(
                     store.count,
                     dealer_id=dealer_id,
@@ -274,9 +332,11 @@ async def list_floor_readings(
         # it. Missing when the reconcile itself failed -- None says "not known",
         # which is not the same as zero.
         unread = settled.get("missing")
+        items = await run_in_threadpool(_with_crm, items)
+        items = await run_in_threadpool(_with_priority, store, items)
         return FloorReadingListResponse(
             total=total,
-            items=[FloorReadingModel(**row) for row in _with_tmt(_with_declared_stage(items))],
+            items=[FloorReadingModel(**row) for row in items],
             limit=limit,
             offset=offset,
             passed_gate=settled.get("passed"),
@@ -318,7 +378,8 @@ async def get_floor_reading(image_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No floor reading found for image {image_id}",
             )
-        return FloorReadingModel(**_with_tmt(_with_declared_stage([reading]))[0])
+        decorated = await run_in_threadpool(_with_crm, [reading])
+        return FloorReadingModel(**decorated[0])
     except HTTPException:
         raise
     except StageDatabaseError as exc:

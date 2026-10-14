@@ -3,30 +3,52 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { BreadcrumbProvider } from '@/context/BreadcrumbContext';
+import { ChromeVisibilityProvider, useChromeVisibility } from '@/context/ChromeVisibilityContext';
 import { titleCase } from '@/lib/fields';
 import ThemePalette from '@/shared/layout/ThemePalette';
 import ConsoleTopHeader from './ConsoleTopHeader';
 import OrgHierarchyModal from '@/modules/org/components/OrgHierarchyModal';
+import WatcherLight from '@/modules/fraud/components/WatcherLight.jsx';
 import {
   HiBars3,
   HiOutlineArrowRightOnRectangle,
   HiOutlineChevronDown,
+  HiOutlineChevronLeft,
   HiOutlineChevronRight,
   HiOutlineShieldCheck,
   HiXMark,
 } from 'react-icons/hi2';
 
+// The Buildyn panel's shell (v1.0.0): a 56px icon rail that is always on screen, and the
+// full menu sliding out beside it on hover. This build serves one section of that panel,
+// so the rail carries the fraud section alone.
 type NavItem = { label: string; to: string; exact?: boolean; match?: () => boolean };
 type NavSection = { key: string; label: string; icon: ReactNode; items: NavItem[] };
 
+// The DB mark leaves this app for the Buildyn CRM panel's own dashboard. A plain
+// anchor, not a router Link: the panel is a different SPA at the domain root, and
+// a Link would resolve inside this app's /image-analysis basename. Same origin on
+// stage and prod, so '/' is the panel; VITE_CRM_CONSOLE_URL overrides it (local dev).
+const CRM_HOME = import.meta.env.VITE_CRM_CONSOLE_URL || '/';
+
 export default function ConsoleLayout() {
+  return (
+    <ChromeVisibilityProvider>
+      <ConsoleLayoutInner />
+    </ChromeVisibilityProvider>
+  );
+}
+
+function ConsoleLayoutInner() {
   const { theme } = useTheme();
   const { user, signOut } = useAuth();
+  const { topHeaderHidden } = useChromeVisibility();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showOrgModal, setShowOrgModal] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
 
   const activeStyle = (active: boolean) =>
     active
@@ -39,12 +61,13 @@ export default function ConsoleLayout() {
       : item.exact
         ? location.pathname === item.to
         : location.pathname.startsWith(item.to);
+  const isSectionActive = (section: NavSection) => section.items.some(isItemActive);
 
   const sections: NavSection[] = [
     {
       key: 'fraud',
       label: 'Fraud detection',
-      icon: <HiOutlineShieldCheck className="h-4 w-4" />,
+      icon: <HiOutlineShieldCheck className="w-4 h-4" />,
       items: [
         { label: 'Stage rules', to: '/fraud/rules', exact: true },
         { label: 'Pipeline', to: '/fraud/report/pipeline', exact: true },
@@ -59,19 +82,23 @@ export default function ConsoleLayout() {
     },
   ];
 
+  const closeMenus = () => {
+    setMobileMenuOpen(false);
+    setSidebarExpanded(false);
+  };
+  const userInitial = (user?.name || user?.username || '?').trim().charAt(0).toUpperCase();
+
   return (
     <BreadcrumbProvider>
       <div className="min-h-screen flex flex-col md:flex-row bg-slate-100/90 text-slate-800 antialiased">
+        {/* Mobile top bar */}
         <div className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-gray-200 sticky top-0 z-30 shadow-xs">
-          <Link to="/fraud/rules" className="flex items-center space-x-2">
-            <div
-              className="text-white font-bold px-2.5 py-1 rounded-lg text-xs"
-              style={{ background: theme.gradient }}
-            >
-              AG
+          <a href={CRM_HOME} title="Buildyn console" className="flex items-center space-x-2">
+            <div className="text-white font-bold px-2.5 py-1 rounded-lg text-xs" style={{ background: theme.gradient }}>
+              DB
             </div>
-            <span className="font-bold text-gray-900 text-sm">Visit Verification</span>
-          </Link>
+            <span className="font-bold text-gray-900 text-sm">Console</span>
+          </a>
           <button
             type="button"
             onClick={() => setMobileMenuOpen((open) => !open)}
@@ -83,30 +110,81 @@ export default function ConsoleLayout() {
         </div>
 
         {mobileMenuOpen && (
-          <button
-            type="button"
-            aria-label="Close navigation menu"
+          <div
             onClick={() => setMobileMenuOpen(false)}
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs z-40 md:hidden"
           />
         )}
 
+        {/* Desktop: a click outside the expanded menu closes it. */}
+        {sidebarExpanded && (
+          <div
+            onClick={() => setSidebarExpanded(false)}
+            className="hidden md:block fixed inset-0 z-30"
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Desktop icon rail — always visible; hovering it expands the full menu. */}
+        <div
+          onMouseEnter={() => setSidebarExpanded(true)}
+          className="hidden md:flex fixed top-0 left-0 bottom-0 z-40 w-14 bg-white border-r border-gray-200 flex-col items-center py-3 gap-1"
+        >
+          <a href={CRM_HOME} title="Buildyn console" className="mb-2">
+            <div className="text-white font-bold px-2 py-1 rounded-lg text-xs" style={{ background: theme.gradient }}>
+              DB
+            </div>
+          </a>
+          {sections.map((section) => (
+            <button
+              key={section.key}
+              type="button"
+              title={section.label}
+              onClick={() => setSidebarExpanded(true)}
+              className="w-10 h-10 flex items-center justify-center rounded-lg transition-colors hover:bg-gray-100"
+              style={activeStyle(isSectionActive(section))}
+            >
+              {section.icon}
+            </button>
+          ))}
+          {/* Auto watch: blinks while the watcher runs, and a press flips it. */}
+          <WatcherLight variant="rail" />
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <button
+              type="button"
+              title="Expand menu"
+              onClick={() => setSidebarExpanded((open) => !open)}
+              className="w-10 h-10 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500"
+            >
+              {sidebarExpanded ? <HiOutlineChevronLeft className="w-4 h-4" /> : <HiOutlineChevronRight className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              title={user?.name || 'Account'}
+              onClick={() => { navigate('/account'); setSidebarExpanded(false); }}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold"
+              style={{ background: theme.primary }}
+            >
+              {userInitial}
+            </button>
+          </div>
+        </div>
+
+        {/* The full menu: beside the rail on desktop, over the page on mobile. Closes when
+            the pointer leaves the rail + menu together. */}
         <aside
-          className={
-            'fixed md:sticky top-0 left-0 bottom-0 z-40 w-64 bg-white shadow-sm border-r border-gray-200 flex flex-col h-screen overflow-hidden transition-transform duration-200 ' +
-            (mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0')
-          }
+          onMouseLeave={() => setSidebarExpanded(false)}
+          className={`fixed top-0 bottom-0 z-[35] w-64 bg-white border-r border-gray-200 flex flex-col h-screen overflow-hidden transition-transform duration-200 left-0 md:left-14 ${
+            mobileMenuOpen || sidebarExpanded ? 'translate-x-0 shadow-lg' : '-translate-x-full'
+          }`}
         >
           <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
-            <Link to="/fraud/rules" className="flex items-center space-x-2">
-              <div
-                className="text-white font-bold px-3 py-1.5 rounded-lg text-sm"
-                style={{ background: theme.gradient }}
-              >
-                AG
+            <a href={CRM_HOME} title="Buildyn console" className="flex items-center space-x-2">
+              <div className="text-white font-bold px-3 py-1.5 rounded-lg text-sm" style={{ background: theme.gradient }}>
+                DB
               </div>
-              <span className="font-bold text-gray-900">Visit Verification</span>
-            </Link>
+              <span className="font-bold text-gray-900">Console</span>
+            </a>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -124,29 +202,19 @@ export default function ConsoleLayout() {
                 <div key={section.key}>
                   <button
                     type="button"
-                    onClick={() =>
-                      setCollapsed((current) => ({
-                        ...current,
-                        [section.key]: !current[section.key],
-                      }))
-                    }
+                    onClick={() => setCollapsed((current) => ({ ...current, [section.key]: !current[section.key] }))}
                     className="w-full flex items-center justify-between px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-gray-400 hover:text-gray-600"
                   >
-                    <span className="flex items-center gap-2">
-                      {section.icon} {section.label}
-                    </span>
-                    {isCollapsed ? (
-                      <HiOutlineChevronRight className="w-4 h-4" />
-                    ) : (
-                      <HiOutlineChevronDown className="w-4 h-4" />
-                    )}
+                    <span className="flex items-center gap-2">{section.icon} {section.label}</span>
+                    {isCollapsed ? <HiOutlineChevronRight className="w-4 h-4" /> : <HiOutlineChevronDown className="w-4 h-4" />}
                   </button>
+                  {!isCollapsed && section.key === 'fraud' && <WatcherLight variant="menu" />}
                   {!isCollapsed &&
                     section.items.map((item) => (
                       <Link
                         key={item.to}
                         to={item.to}
-                        onClick={() => setMobileMenuOpen(false)}
+                        onClick={closeMenus}
                         className="block px-3 py-2 rounded-lg text-sm transition-colors"
                         style={activeStyle(isItemActive(item))}
                       >
@@ -161,7 +229,7 @@ export default function ConsoleLayout() {
           <div className="border-t border-gray-200 p-3 space-y-2">
             <Link
               to="/account"
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={closeMenus}
               title="Account settings"
               className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 transition-colors"
               style={activeStyle(location.pathname === '/account')}
@@ -170,15 +238,12 @@ export default function ConsoleLayout() {
                 className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
                 style={{ background: theme.primary }}
               >
-                {(user?.name || user?.username || '?').trim().charAt(0).toUpperCase()}
+                {userInitial}
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-bold text-gray-800 truncate">
-                  {user?.name || user?.username || 'Signed in'}
-                </p>
+                <p className="text-xs font-bold text-gray-800 truncate">{user?.name || user?.username || 'Signed in'}</p>
                 <p className="text-[10px] text-gray-400 font-mono truncate">
-                  {user?.username}
-                  {user?.roleKey ? ' • ' + titleCase(user.roleKey) : ''}
+                  {user?.username}{user?.roleKey ? ` • ${titleCase(user.roleKey)}` : ''}
                 </p>
               </div>
             </Link>
@@ -206,18 +271,22 @@ export default function ConsoleLayout() {
           </div>
         </aside>
 
-        <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-          <ConsoleTopHeader onShowOrgModal={() => setShowOrgModal(true)} />
+        {/* Main column, offset by the rail on desktop. */}
+        <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden md:ml-14">
+          {/* Collapses only when a page opts in via useHideHeaderOnScroll; clipped only while
+              collapsed, so the header's own dropdowns are not cut off the rest of the time. */}
+          <div
+            className="shrink-0 transition-[max-height] duration-200 ease-in-out"
+            style={{ maxHeight: topHeaderHidden ? 0 : 200, overflow: topHeaderHidden ? 'hidden' : 'visible' }}
+          >
+            <ConsoleTopHeader onShowOrgModal={() => setShowOrgModal(true)} />
+          </div>
           <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
             <Outlet />
           </main>
         </div>
 
-        <OrgHierarchyModal
-          open={showOrgModal}
-          onClose={() => setShowOrgModal(false)}
-          employeeId={user?.employeeId || user?.userId}
-        />
+        <OrgHierarchyModal open={showOrgModal} onClose={() => setShowOrgModal(false)} employeeId={user?.employeeId || user?.userId} />
         <ThemePalette />
       </div>
     </BreadcrumbProvider>

@@ -38,9 +38,16 @@ the one gate:
       -> gate 2  intake verdict  refuse -> held            ($0.000776, already spent)
                                    challenged -> released
                                  accept -> queued_fraud
+                 tamper check    (no state of its own)     (free, accepted only)
       -> gate 3  fraud check              in_review | cleared  ($0.0009 to $0.0045)
       -> gate 4  head office              cleared | closed
       -> gate 5  per-floor stage          staged
+
+**The tamper check moves nothing here, deliberately.** It is asked of a
+photograph the door accepted and its answer goes to `image_tamper_checks`. A
+finding is a GROUND and not a state: gate 3's worker reads it and sends the
+photograph to `in_review` whatever the fraud check concluded, the same way a
+released challenge is sent. See `app/core/tamper_check.py`.
 
 `released` is a state AND a column, and they say different things. The state is
 where the photograph is now; the column is the fact that it got past the door on

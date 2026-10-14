@@ -8,6 +8,10 @@ httpx==0.28.1
 # app/core/vector_store_pg.py.
 numpy==2.5.1
 pillow==12.3.0
+# The near-copy check lines two photographs up by their keypoints -- see
+# app/core/near_copy.py. Headless: no GUI libraries, so nothing else to install
+# on a server. A wheel, abi3, so it installs on Python 3.14 without a compiler.
+opencv-python-headless==5.0.0.93
 python-dotenv==1.2.2
 pytest==9.1.1
 pytest-asyncio==1.4.0
@@ -19,6 +23,9 @@ psycopg[binary]==3.3.4
 # MySQL and stays where it is. Pure Python, so it needs no compiler on Windows
 # -- mysqlclient, which this replaced, is a C extension.
 PyMySQL==1.2.0
+# The cache in front of the screens' counts and lookups -- app/core/cache.py.
+# Optional at run time: REDIS_URL empty means no cache.
+redis==8.1.0
 # Draws the threshold charts in scripts/analyze_thresholds.py (five imports
 # there, nowhere else). It was installed but never pinned, so it survived only
 # as a leftover of the chromadb install that pulled it in -- a rebuilt venv

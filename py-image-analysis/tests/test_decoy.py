@@ -419,6 +419,48 @@ def test_what_was_typed_beats_what_the_lookup_found(decoy_routes, monkeypatch):
     assert body["lookup"] == "found"
 
 
+HOME = {"dealer_id": "233120077", "latitude": 23.2341359, "longitude": 91.541483,
+        "post_user": "3805", "visit_date": "2026-08-31", "location": "", "source": "decoy"}
+
+
+def test_a_forced_upload_borrows_the_place_and_not_the_date(decoy_routes, monkeypatch):
+    """The home's date is the date of the one visit the place was first borrowed
+    from. Stamped on every forced upload, it left a set of them with no two dates
+    between them -- which is what the progress reading subtracts over -- and each
+    one a fixed two days after the dealer's own last visit, whenever it was filed."""
+    from datetime import date
+
+    import app.api.v1.endpoints.decoy as module
+
+    monkeypatch.setattr(module, "_stand_in", lambda: dict(HOME))
+    client, _, _ = decoy_routes
+
+    upload = client.post(
+        "/api/v1/decoy/uploads",
+        data={"url": LINK, "lookup": "false", "start": "false", "force": "true"},
+    ).json()["upload"]
+
+    assert upload["dealer_id"] == "233120077"
+    assert upload["latitude"] == 23.2341359
+    assert upload["filled_from"] == "decoy"
+    assert upload["visit_date"] == date.today().isoformat()
+
+
+def test_a_date_somebody_typed_on_a_forced_upload_stands(decoy_routes, monkeypatch):
+    import app.api.v1.endpoints.decoy as module
+
+    monkeypatch.setattr(module, "_stand_in", lambda: dict(HOME))
+    client, _, _ = decoy_routes
+
+    upload = client.post(
+        "/api/v1/decoy/uploads",
+        data={"url": LINK, "lookup": "false", "start": "false", "force": "true",
+              "visit_date": "2026-07-04"},
+    ).json()["upload"]
+
+    assert upload["visit_date"] == "2026-07-04"
+
+
 def test_a_link_the_crm_has_no_row_for_is_still_filable(decoy_routes, monkeypatch):
     import app.api.v1.endpoints.decoy as module
 

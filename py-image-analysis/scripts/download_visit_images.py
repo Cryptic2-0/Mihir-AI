@@ -27,7 +27,7 @@ def parse_args():
     # fresh one from the CRM MySQL (dealerhistory.selfieimage_s3, the live
     # source) with the columns this script reads --
     # dealer_id, date, post_user, entry_timestamp, selfieimage_s3, latitude,
-    # longitude -- and remember DB_MIN_DATE: nothing before 2025-06-01.
+    # longitude -- and remember DB_MIN_DATE: nothing before 2026-04-01.
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     corpus = os.path.join(root, "test data")
     p = argparse.ArgumentParser()

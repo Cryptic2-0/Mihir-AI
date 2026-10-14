@@ -504,8 +504,8 @@ assert not _unaccounted, (
 
 # --- what puts a row in front of a reviewer -----------------------------------
 #
-# **Four reasons, and there are no others.** The questionnaire above answers
-# twenty-odd things about a pair; exactly four of them are grounds for putting the
+# **Two reasons, and there are no others.** The questionnaire above answers
+# twenty-odd things about a pair; exactly two of them are grounds for putting the
 # row on somebody's worklist, and this table is the whole list. Everything else on
 # the row explains a flag rather than raising one.
 #
@@ -525,11 +525,13 @@ FLAG_RULES = (
         "label": "Same photograph",
         "columns": ("pair",),
         # **No longer raised between two photographs of ONE dealer**, unless they
-        # are byte-for-byte one file. A dealer's visits photograph the same house,
-        # and resembling an earlier one is expected; `judgement._spare_same_dealer`
-        # takes `same_photo` off such a pair before it reaches this column. What
-        # still arrives here is a photograph filed against two accounts, one whose
-        # accounts could not be read, and the identical file.
+        # are one photograph -- byte-for-byte one file, or one exposure edited,
+        # which `near_copy` tells from the pixels. A dealer's visits photograph
+        # the same house, and resembling an earlier one is expected;
+        # `judgement._spare_same_dealer` takes `same_photo` off such a pair
+        # before it reaches this column. What still arrives here is a photograph
+        # filed against two accounts, one whose accounts could not be read, and
+        # the identical photograph however it was edited.
         "values": ("same_photo",),
         "detail": "pair_reason",
         "reason": "this is one photograph filed twice, not two pictures of one thing",
@@ -543,25 +545,13 @@ FLAG_RULES = (
         "reason": "the photograph looks like none of the dealer's other photographs, by image "
                   "or by scene",
     },
-    {
-        "key": "not_progressing",
-        "label": "Not progressing",
-        "columns": ("progress",),
-        # Both are "the building has not moved on". `regressed` is the sharper of
-        # the two -- a site reading EARLIER than it did is usually a photograph of
-        # somewhere else filed against the visit -- but neither is progress, and a
-        # column that flagged only the sharper one would pass a stalled site.
-        #
-        # **Both readings require the two photographs to be of one site**, and
-        # that is enforced upstream in `scene_verdict.derive_progress` rather than
-        # here: a pair whose visit fixes are further apart than a site is wide
-        # derives `no_earlier_photograph` and never reaches this table. Without
-        # it, two houses eight hundred kilometres apart that both read
-        # `structural_frame` raised this flag off a rung they merely shared.
-        "values": ("regressed", "no_change"),
-        "detail": "progress_note",
-        "reason": "the site is no further on than the earlier photographs of it",
-    },
+    # **`not_progressing` was a rule here and is gone (2026-10-14).** A site that
+    # has not moved on is not a fraud: it is a site to visit less often. The
+    # reading stays -- `progress` and `progress_note` are still on every row --
+    # and the count is kept on the Stage detection screen, where a site with no
+    # progress over a long stretch is labelled "not on the priority list"; see
+    # `app/core/site_priority.py`, whose two numbers are the verdict rule set's
+    # settings.
     # **PPE was a rule here and is gone from this layer entirely.** Not merely
     # unflagged: `ppe` and `ppe_note` were fields of the questionnaire and
     # columns of `image_comparisons`, and both were removed with it.

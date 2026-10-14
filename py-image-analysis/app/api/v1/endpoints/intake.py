@@ -99,12 +99,13 @@ What is still not here: notifying the field officer, holding the visit open, and
 counting the retries. All of that belongs to whatever owns the upload.
 """
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
+from app.core import cache
 from app.core.image_fetch import ImageFetchError, fetch_image
 from app.core.image_id import content_id
 from app.core.ingest_queue import (
@@ -408,24 +409,22 @@ async def list_checks(
         store = get_intake_record_store()
         number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
 
-        # The states on offer, read off the accounts that actually appear on a
-        # check rather than off all 566,934 in the master.
-        checked_dealers = await run_in_threadpool(store.dealer_ids)
-        state_mix = await run_in_threadpool(states_present, checked_dealers)
-
-        # What the dealer box offers before anything is typed, with names: a list
-        # of bare account numbers is not something anybody can choose from.
-        latest = await run_in_threadpool(store.recent_dealers, 10)
-        latest_names = await run_in_threadpool(names_for, [{"dealer_id": one} for one in latest])
-        recent_dealers = [
-            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
-        ]
+        # The states on offer and the dealer box's first suggestions, which no
+        # filter moves. Cached, and cleared by every write to the intake tables.
+        pickers = await run_in_threadpool(
+            cache.cached, "intake:pickers", None, lambda: _pickers(store)
+        )
+        state_mix = pickers["state_mix"]
+        recent_dealers = pickers["recent_dealers"]
 
         # A state narrows to a set of numbers exactly as a name does, so the two
         # INTERSECT. Asking for a dealer AND a state they are not in is correctly
         # empty; without this it would silently answer only one of the two.
         if state:
-            in_states = await run_in_threadpool(dealers_in_states, checked_dealers, state)
+            in_states = await run_in_threadpool(
+                cache.cached, f"intake:in_states:{cache.key(sorted(state))}", None,
+                lambda: dealers_in_states(store.dealer_ids(), state),
+            )
             if ids is not None:
                 ids = sorted(set(ids) & set(in_states))
             elif number:
@@ -438,10 +437,17 @@ async def list_checks(
             store.all, limit, offset, verdict, status_filter, reason, number, since, ids, url, image_id
         )
         total = await run_in_threadpool(
-            store.matching, verdict, status_filter, reason, number, since, ids, url, image_id
+            cache.cached,
+            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id])}",
+            None,
+            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id),
         )
-        verdicts = await run_in_threadpool(store.verdict_mix, since)
-        reasons = await run_in_threadpool(store.reason_mix, since)
+        mixes = await run_in_threadpool(
+            cache.cached, f"intake:mixes:{cache.key([since])}", None,
+            lambda: {"verdicts": store.verdict_mix(since), "reasons": store.reason_mix(since)},
+        )
+        verdicts = mixes["verdicts"]
+        reasons = mixes["reasons"]
         # One query for the page, not one per row: the screen has to know which
         # rows will answer with a picture before it draws a frame for them.
         with_photo = await run_in_threadpool(
@@ -1363,3 +1369,18 @@ async def list_challenges(
         total=total,
         saving=True,
     )
+
+
+def _pickers(store) -> Dict[str, Any]:
+    """What the Turned away screen offers whatever the filter is."""
+    # Read off the accounts that actually appear on a check rather than off all
+    # 566,934 in the master; and the dealer box's suggestions with names, since a
+    # list of bare account numbers is not something anybody can choose from.
+    latest = store.recent_dealers(10)
+    latest_names = names_for([{"dealer_id": one} for one in latest])
+    return {
+        "state_mix": states_present(store.dealer_ids()),
+        "recent_dealers": [
+            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
+        ],
+    }

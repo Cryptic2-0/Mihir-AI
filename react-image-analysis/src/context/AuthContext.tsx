@@ -77,14 +77,21 @@ function clearStoredSession(): void {
   // still prefills next time. It's cleared only by unticking "Keep me signed in".
 }
 
+// The login screen's real URL. These are full navigations, not router pushes, so
+// they bypass the router's basename and have to carry Vite's base themselves:
+// deployed the app lives at /image-analysis/, and a bare '/login' would leave it
+// for whatever answers /login at the console's domain root. '/login' in dev,
+// where base is '/'.
+const LOGIN_URL = `${import.meta.env.BASE_URL.replace(/\/+$/, '')}/login`;
+
 // Clear the session and bounce to the login screen. Exported so the axios 401
 // handler can trigger it from outside React.
 export function forceSignOut(): void {
   clearStoredSession();
   // Full navigation rather than a router push: this runs from the axios layer,
   // and a hard reset is the safest way to drop all in-memory authed state.
-  if (!window.location.pathname.startsWith('/login')) {
-    window.location.assign('/login');
+  if (!window.location.pathname.startsWith(LOGIN_URL)) {
+    window.location.assign(LOGIN_URL);
   }
 }
 
@@ -125,7 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Hard navigation (not a router push) so ALL in-memory authed state is dropped:
     // React contexts (meta/options), cached workspace lists, and the axios client's
     // request queue. A soft sign-out would carry that into the next login.
-    window.location.assign('/login');
+    window.location.assign(LOGIN_URL);
   }, [session]);
 
   return (

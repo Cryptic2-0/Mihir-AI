@@ -64,13 +64,13 @@ function workflowSubject(location) {
 
 function StatusPill({ live, offline, label }) {
   const tone = offline
-    ? "bg-destructive/10 text-destructive"
+    ? "border-rose-200 bg-rose-50 text-rose-700"
     : live
-      ? "bg-emerald-50 text-emerald-600"
-      : "bg-muted text-muted-foreground";
+      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+      : "border-slate-200 bg-slate-100 text-slate-500";
   const dot = offline ? "bg-destructive" : live ? "bg-emerald-500" : "bg-muted-foreground";
   return (
-    <span className={"inline-flex h-7 items-center gap-2 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap " + tone}>
+    <span className={"inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold whitespace-nowrap " + tone}>
       <span className={"h-1.5 w-1.5 rounded-full " + dot} />
       {live ? "Fraud API live" : "Fraud API " + label}
     </span>
@@ -93,7 +93,6 @@ export default function FraudModule() {
 
   const [connection, setConnection] = useState("checking");
   const [databases, setDatabases] = useState(null);
-  const [probed, setProbed] = useState(false);
   const [reprobe, setReprobe] = useState(0);
   const [revision, setRevision] = useState(0);
   const previousLocation = useRef(location);
@@ -101,34 +100,26 @@ export default function FraudModule() {
 
   const changed = useCallback(() => setRevision((value) => value + 1), []);
 
+  // Both checks at once, and nothing waits on them: the screen below renders
+  // straight away and fetches its own data. They only decide whether to swap it
+  // for the "nothing is answering" or "database unreachable" card. This used to
+  // wait 250 ms, then ask /stats, then /health, and show the screen only after
+  // both -- three steps in a row before a page could even start loading.
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      setConnection("checking");
-      setProbed(false);
-      getStats(DEFAULT_BASE, controller.signal)
-        .then(() => {
-          setConnection("live");
-          return getHealth(DEFAULT_BASE, { deep: true }, controller.signal)
-            .then((health) => setDatabases(health?.databases || null))
-            .catch((error) => {
-              if (error?.name !== "AbortError" && !controller.signal.aborted) setDatabases(null);
-            })
-            .finally(() => {
-              if (!controller.signal.aborted) setProbed(true);
-            });
-        })
-        .catch((error) => {
-          if (error?.name === "AbortError" || controller.signal.aborted) return;
-          setConnection("offline");
-          setDatabases(null);
-          setProbed(true);
-        });
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
+    const aborted = (error) => error?.name === "AbortError" || controller.signal.aborted;
+    setConnection("checking");
+    getStats(DEFAULT_BASE, controller.signal)
+      .then(() => setConnection("live"))
+      .catch((error) => {
+        if (!aborted(error)) setConnection("offline");
+      });
+    getHealth(DEFAULT_BASE, { deep: true }, controller.signal)
+      .then((result) => setDatabases(result?.databases || null))
+      .catch((error) => {
+        if (!aborted(error)) setDatabases(null);
+      });
+    return () => controller.abort();
   }, [reprobe]);
 
   useEffect(() => {
@@ -174,7 +165,9 @@ export default function FraudModule() {
   const subject = useMemo(() => workflowSubject(location), [location]);
   const shared = {
     baseUrl: DEFAULT_BASE,
-    live: connection === "live",
+    // Optimistic on purpose: a page starts fetching while the check is still
+    // out, rather than after it. Only a check that FAILED holds the pages back.
+    live: connection !== "offline",
     onChanged: changed,
     revision,
     databases,
@@ -197,23 +190,21 @@ export default function FraudModule() {
 
   return (
     <SubjectProvider baseUrl={DEFAULT_BASE} onNavigate={navigate}>
-      <div className="flex min-w-0 flex-col gap-7">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <p className="max-w-4xl text-sm leading-6 text-slate-500">{blurb}</p>
-          <div className="flex shrink-0 items-center gap-2">
-            <StatusPill live={live} offline={offline} label={connectionLabel} />
-          </div>
-        </div>
-
-        {/* Only Detection's own two halves. Pipeline, Detection and Stage
-            detection are siblings in the console's nav and were drawn a second
-            time here as a row of tabs -- one list of the same three places, in
-            two styles, in two corners of the screen. */}
-        {inDetection && (
-          <div>
+      <div className="flex min-w-0 flex-col gap-5">
+        {/* The panel's page toolbar: one white strip with the screen's name, its
+            one line, and the controls that belong to the whole screen. */}
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="m-0 text-sm font-bold text-slate-800 whitespace-nowrap">{title}</h1>
+          <p className="m-0 min-w-0 flex-1 basis-64 text-xs text-slate-400 font-medium">{blurb}</p>
+          {/* Only Detection's own two halves. Pipeline, Detection and Stage
+              detection are siblings in the console's nav and were drawn a second
+              time here as a row of tabs -- one list of the same three places, in
+              two styles, in two corners of the screen. */}
+          {inDetection && (
             <Segmented options={DETECTION_VIEWS} value={screen} onChange={navigate} />
-          </div>
-        )}
+          )}
+          <StatusPill live={live} offline={offline} label={connectionLabel} />
+        </div>
 
         {offline ? (
           <PageState
@@ -222,12 +213,6 @@ export default function FraudModule() {
             detail={"No reply from the fraud API at " + DEFAULT_BASE + ". Check that the FastAPI service is running."}
             action="Try again"
             onRetry={retry}
-          />
-        ) : !probed ? (
-          <PageState
-            kind="loading"
-            title={live ? "Loading…" : "Connecting…"}
-            detail={live ? "Checking the service databases." : "Checking the fraud API."}
           />
         ) : recordDown ? (
           <PageState

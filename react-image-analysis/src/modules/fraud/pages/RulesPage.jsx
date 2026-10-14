@@ -51,7 +51,10 @@ import {
   saveStageDraft,
 } from "../api.js";
 import { count, shortDate } from "../lib/format.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 import WatchControls from "../components/WatchControls.jsx";
+import VerdictRulesPanel from "./VerdictRulesPanel.jsx";
 
 /**
  * One body as `{rung: definition}`, plus whatever preamble sat above the rungs.
@@ -96,7 +99,7 @@ function RungName({ rung, step }) {
   const said = name.replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
   return (
     <span
-      className="shrink-0 sm:w-52 px-3.5 py-3 rounded-lg border border-divider bg-subtle
+      className="shrink-0 sm:w-52 px-3.5 py-3 rounded-2xl border border-divider bg-subtle
         flex items-center gap-2.5"
     >
       {step != null && (
@@ -123,7 +126,7 @@ function Definition({ children, tone = "plain" }) {
     now: "border-primary/40 bg-primary/5 text-foreground",
   }[tone];
   return (
-    <span className={`px-3.5 py-2.5 rounded-lg border text-xs leading-relaxed ${skin}`}>
+    <span className={`px-3.5 py-2.5 rounded-2xl border text-xs leading-relaxed ${skin}`}>
       {children}
     </span>
   );
@@ -593,7 +596,7 @@ function StageEditor({ baseUrl, data, onAnswer, onError }) {
 
       {/* Adding. The definition is required: a stage the model is offered and
           never told the meaning of is a stage its readings will not use. */}
-      <div className="flex flex-col gap-3 p-4 rounded-lg border border-divider bg-subtle">
+      <div className="flex flex-col gap-3 p-4 rounded-2xl border border-divider bg-subtle">
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           Add a stage
         </span>
@@ -816,7 +819,7 @@ function DraftModal({ row, liveBody, onClose, onEdit, onPublish, onDelete, ...re
           {row.notes && (
             // What the person was TRYING to change, in their own words. Kept
             // because without it the body is all there is and the intent is gone.
-            <div className="p-3 rounded-lg border border-divider bg-subtle flex flex-col gap-1">
+            <div className="p-3 rounded-2xl border border-divider bg-subtle flex flex-col gap-1">
               <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                 What was asked for
               </span>
@@ -836,7 +839,31 @@ function DraftModal({ row, liveBody, onClose, onEdit, onPublish, onDelete, ...re
   );
 }
 
-export default function RulesPage({ baseUrl, live, onChanged, revision }) {
+/**
+ * Two rule sets live on this screen: what each construction stage means, and
+ * what decides a verdict. One tab each.
+ */
+export default function RulesPage(props) {
+  const [tab, setTab] = useState("stages");
+  return (
+    <div className="flex flex-col gap-6">
+      <Segmented
+        options={[
+          { value: "stages", label: "Stage rules" },
+          { value: "verdict", label: "Verdict rules" },
+        ]}
+        value={tab}
+        onChange={setTab}
+        className="self-start"
+      />
+      {tab === "verdict"
+        ? <VerdictRulesPanel baseUrl={props.baseUrl} live={props.live} />
+        : <StageRulesPage {...props} />}
+    </div>
+  );
+}
+
+function StageRulesPage({ baseUrl, live, onChanged, revision }) {
   const [data, setData] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1063,6 +1090,8 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
     [data],
   );
 
+  // Nothing for a fast first load; the ladder's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     // The switch is drawn even here. The watcher does not depend on the stage
     // rules loading, and a record database that is down is exactly when
@@ -1078,13 +1107,9 @@ export default function RulesPage({ baseUrl, live, onChanged, revision }) {
             action="Try again"
             onRetry={() => load()}
           />
-        ) : (
-          <PageState
-            kind="loading"
-            title="Loading the stage rules…"
-            detail="Reading what each rung of the ladder currently means."
-          />
-        )}
+        ) : slowFirstLoad ? (
+          <ScreenSkeleton tiles={0} rows={10} columns={3} label="Loading the stage rules" />
+        ) : null}
       </div>
     );
   }

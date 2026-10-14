@@ -23,7 +23,7 @@
 -- ============================================================================
 
 SET @group_id   = 6;
-SET @group_name = 'Py-Image-Analysis';
+SET @group_name = 'Py Image Analysis';
 
 INSERT INTO global_config_group (id, name, created_at, updated_at)
 VALUES (@group_id, @group_name, NOW(), NOW())
@@ -54,23 +54,16 @@ VALUES ('py-image-analysis.v1.recordDbPassword', @group_id, '', '', 'Record DB p
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.recordDbName', @group_id, '', 'uzi_image_analysis', 'Record DB name', 1, NOW(), NOW());
 
--- ─── Stage database: per-floor construction stage readings ──────────────────
--- Optional. Unset, readings are computed on the fly and not stored.
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.stageDbHost', @group_id, '', '', 'Stage DB (PostgreSQL) host', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.stageDbPort', @group_id, '', '5432', 'Stage DB port', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.stageDbUser', @group_id, '', '', 'Stage DB user', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.stageDbPassword', @group_id, '', '', 'Stage DB password', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.stageDbName', @group_id, '', 'uzi_stage_detection', 'Stage DB name', 1, NOW(), NOW());
-
+-- ─── NOT seeded here, on purpose: the stage database ─────────────────────────
+-- STAGE_DB_HOST / PORT / USER / PASSWORD / NAME were registered here and fetched
+-- on every boot, and no environment ever held a value for any of them: all five
+-- answered <missing>, and `_stage_db_fallback` in app/config.py pointed the stage
+-- readings at the record database -- which is where they are actually stored.
+-- Removed from CONFIG_KEYS too, so the five keys are no longer fetched across
+-- three scopes each to arrive at the default they already had. To give the stage
+-- readings a database of their own, add the rows back here AND the mapping in
+-- app/core/config_manager.py.
+--
 -- ─── NOT seeded here, on purpose: the visit database ─────────────────────────
 -- DB_HOST / DB_PORT / DB_USER / DB_PASSWORD / DB_NAME are the CRM's MySQL
 -- (dealerhistory), which this service only reads and does not own. They already

@@ -103,8 +103,12 @@ def _renamed() -> Dict[str, str]:
     status_code=status.HTTP_200_OK,
     tags=["Construction progress"],
 )
-async def stages():
+def stages():
     """The construction-stage ladder, and the weighting every reading uses.
+
+    A plain `def` on purpose: the ladder is read from the record database when
+    its short cache has lapsed, and FastAPI runs a `def` route in the threadpool,
+    so that read can never stall every other request on the event loop.
 
     A configurable master list, in the sense that matters: the stage *names* are
     the closed enum every image in the corpus was already asked against -- change

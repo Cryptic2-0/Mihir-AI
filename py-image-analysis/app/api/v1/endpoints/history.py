@@ -25,7 +25,9 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core.history import coverage_for, outcomes_for_urls
-from app.core.visit_db import VisitDatabaseError, get_visit_db
+from app.core.crm_directory import get_crm_directory
+from app.core.record_db import RecordDatabaseError
+from app.core.visit_db import FieldUser, VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     BreakdownMonth,
     BreakdownResponse,
@@ -49,10 +51,19 @@ def _user_model(found) -> FieldUserModel:
     return FieldUserModel(**found.to_dict())
 
 
+# Where a search box looks. `ours` is every account and employee this service
+# has seen -- instant, from our own copy. `crm` is the whole CRM, for anyone we
+# have never checked, and it is the slow search it always was.
+SCOPE = Query("ours", pattern="^(ours|crm)$",
+              description="`ours`: who this service has seen, instantly. "
+                          "`crm`: the whole CRM, slowly.")
+
+
 @router.get("/users", response_model=FieldUsersResponse, tags=[TAG])
 async def find_field_users(
     q: str = Query(..., min_length=1, description="An employee id or part of a name"),
     limit: int = Query(25, ge=1, le=100),
+    scope: str = SCOPE,
 ):
     """Field employees the text refers to, by ID or by NAME, most active first.
 
@@ -65,13 +76,25 @@ async def find_field_users(
     opens with the people who have actually been out rather than alphabetically.
     """
     try:
-        found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
-    except VisitDatabaseError as exc:
+        if scope == "crm":
+            found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
+        else:
+            rows = await _in_threadpool(get_crm_directory().search_users, str(q), int(limit))
+            found = [
+                FieldUser(emp_id=int(row["emp_id"]) if str(row["emp_id"]).isdigit() else 0,
+                          name=row.get("name"))
+                for row in rows
+            ]
+    except (VisitDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return FieldUsersResponse(
         query=str(q),
         users=[_user_model(one) for one in found],
-        message="" if found else f"No field employee matches {q!r}.",
+        message="" if found else (
+            f"No field employee matches {q!r}." if scope == "crm"
+            else f"No field employee this service has seen matches {q!r}. "
+                 f"Search the whole CRM to look further."
+        ),
     )
 
 
@@ -200,7 +223,10 @@ async def resolve_names(
     empty = {"users": {}, "dealers": {}, "projects": {}, "dealer_projects": {}}
     if not any([want_users, want_dealers, want_projects, want_dealer_projects]):
         return empty
-    db = get_visit_db()
+    # Our own copy of the CRM's names, never the CRM itself: see
+    # `app.core.crm_directory`. An id it does not know yet is absent here and
+    # queued, and a later page load names it.
+    db = get_crm_directory()
     try:
         found_users = (
             await _in_threadpool(db.user_names, want_users) if want_users else {}
@@ -216,7 +242,7 @@ async def resolve_names(
             if want_dealer_projects
             else {}
         )
-    except VisitDatabaseError as exc:
+    except (VisitDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return {
         "users": found_users,
@@ -230,6 +256,7 @@ async def resolve_names(
 async def find_dealers_for_history(
     q: str = Query(..., min_length=1, description="A dealer number or part of a name"),
     limit: int = Query(25, ge=1, le=100),
+    scope: str = SCOPE,
 ):
     """Dealers the text refers to. Same one-field-one-meaning rule as the users.
 
@@ -237,8 +264,12 @@ async def find_dealers_for_history(
     box on the screen, two subjects, one shape to render.
     """
     try:
-        found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
-    except VisitDatabaseError as exc:
+        if scope == "crm":
+            found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
+        else:
+            rows = await _in_threadpool(get_crm_directory().search_dealers, str(q), int(limit))
+            found = [_Dealer(str(row["dealer_id"]), row.get("dealer_name")) for row in rows]
+    except (VisitDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return FieldUsersResponse(
         query=str(q),
@@ -257,8 +288,20 @@ async def find_dealers_for_history(
             )
             for one in found
         ],
-        message="" if found else f"No dealer matches {q!r}.",
+        message="" if found else (
+            f"No dealer matches {q!r}." if scope == "crm"
+            else f"No dealer this service has seen matches {q!r}. "
+                 f"Search the whole CRM to look further."
+        ),
     )
+
+
+class _Dealer:
+    """A directory row in the shape `dealers_matching` answers with."""
+
+    def __init__(self, dealer_id: str, dealer_name):
+        self.dealer_id = dealer_id
+        self.dealer_name = dealer_name
 
 
 @router.get("/dealers/{dealer_id}", response_model=HistoryResponse, tags=[TAG])
@@ -297,7 +340,7 @@ async def dealer_history(
         _filters, q, photo, examined, outcome, counterpart, dealer_id=dealer_id
     )
     try:
-        names = await _in_threadpool(db.dealer_names, [dealer_id])
+        names = await _in_threadpool(get_crm_directory().dealer_names, [dealer_id])
         total = await _in_threadpool(
             _count, db,
             {"dealer_id": dealer_id, "date_from": date_from, "date_to": date_to, **narrow},
@@ -523,10 +566,11 @@ async def _breakdown(
     names: dict = {}
     if ids:
         try:
+            directory = get_crm_directory()
             names = await _in_threadpool(
-                db.dealer_names if kind == "user" else db.user_names, ids
+                directory.dealer_names if kind == "user" else directory.user_names, ids
             )
-        except VisitDatabaseError as exc:
+        except (VisitDatabaseError, RecordDatabaseError) as exc:
             # A rail without names is still a rail. The counts are the point.
             logger.warning("Could not name a breakdown's counterparts: %s", exc)
 
@@ -715,7 +759,7 @@ def _filters(
                 emp_id=int(post_user) if post_user else None,
                 dealer_id=dealer_id or None,
             )
-            names = db.dealer_names(visited) if visited else {}
+            names = get_crm_directory().dealer_names(visited) if visited else {}
             matched = [
                 number for number, name in names.items() if needle in str(name or "").lower()
             ]
@@ -774,8 +818,8 @@ def _decorate(db, visits, user_label: Optional[str]):
     names = {}
     if dealer_ids:
         try:
-            names = db.dealer_names(dealer_ids)
-        except VisitDatabaseError as exc:
+            names = get_crm_directory().dealer_names(dealer_ids)
+        except (VisitDatabaseError, RecordDatabaseError) as exc:
             # A missing name is a missing name; the visit is still the answer.
             logger.warning("Could not read the dealer names for a history: %s", exc)
 

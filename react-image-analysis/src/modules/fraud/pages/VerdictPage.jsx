@@ -15,6 +15,9 @@
  * so it is drawn only when there is no flag detail above it to repeat.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -98,6 +101,9 @@ function columns(render) {
  * the upload being reviewed. `flags` is the labels, because the table sorts and
  * builds its tooltip from the cell value; the objects ride along as `flag_list`.
  */
+// A rule's outcome as a badge tone: the two that flag are filled, a note is muted.
+const RULE_TONE = { fraud: "flagged", suspected: "near", note: "none" };
+
 function toRow(verdict) {
   const left = verdict.left_visit_date || "";
   const right = verdict.right_visit_date || "";
@@ -155,7 +161,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
             type="button"
             onClick={() => onOpen(row.comparison_id)}
             title={row.why || row.flags || ""}
-            className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+            className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
               overflow-hidden text-left cursor-pointer transition-colors
               hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
               focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -189,7 +195,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
                 )}
               </span>
               {row.similarity_pct != null && (
-                <span className="absolute top-1.5 right-1.5 inline-flex items-center h-4.5 px-1.5 rounded-sm bg-foreground/75 text-[10px] font-mono text-background">
+                <span className="absolute top-1.5 right-1.5 inline-flex items-center h-4.5 px-1.5 rounded-lg bg-foreground/75 text-[10px] font-mono text-background">
                   {row.similarity_pct}%
                 </span>
               )}
@@ -419,6 +425,19 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         </p>
       )}
 
+      {/* Which verdict rules fired on this upload -- the rule set's own names, so
+          a reviewer can find the rule on the Rules screen. A note never flags. */}
+      {(row.rules || []).length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1">
+            Rules that fired
+          </span>
+          {row.rules.map((one) => (
+            <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
+          ))}
+        </div>
+      )}
+
       {/* The pair beside the readings taken off it. Shared with the Workflow
           screen's verdict step, which grew its own version showing a confidence
           and no photographs at all -- see components/PairView.jsx. */}
@@ -576,15 +595,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     [baseUrl, live, offset, show, reason, dealerId, stateKey],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced: the dealer box fires this on every keystroke.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   async function remove(row) {
     if (removing) return;
@@ -842,9 +854,12 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           + "site objects to it being turned away, or when a pair is flagged."
         : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
 
-  // Before the first answer: the card, not the screen. Every tile here starts at
-  // zero, and "0 flagged" is a finding — it must not be shown until it is one.
-  // After every hook, so the hook order is the same down both branches.
+  // Before the first answer: not the screen, because every tile here starts at
+  // zero and "0 flagged" is a finding — it must not be shown until it is one.
+  // Nothing at all for a fast first load, and the screen's shape in shimmer for
+  // a slow one, the CRM panel's way. Hooks above the return, so the hook order
+  // is the same down both branches.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -854,13 +869,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading verdicts…"
-        detail="Reading what has been checked."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading verdicts" />
+    ) : null;
   }
 
   return (
@@ -954,12 +965,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             value={view}
             onChange={setView}
           />
-          {loading && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!live && (
@@ -980,15 +985,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           </div>
         )}
 
-        {/* Dimmed, not blanked, while the next page is out — the rows on screen
-            are the page you just left, and greying them says so without the
-            table collapsing and jumping the pager out from under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            loading ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={loading}
-        >
+        {/* Kept, not blanked or dimmed, while the next page is out — the CRM
+            panel's tables do the same. A load answers in about 50 ms, and fading
+            the rows for that long was a flicker, not a signal. */}
+        <div aria-busy={loading}>
           {view === "grid" ? (
             <div className="max-h-[60vh] overflow-y-auto scroll-thin">
               <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />

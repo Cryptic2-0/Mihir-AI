@@ -9,6 +9,9 @@
  * breakdown of work progress.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useListLoad } from "../lib/listLoad.js";
+import { useDelayed } from "../lib/useDelayed.js";
+import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, SubjectLabel } from "../components/Subject.jsx";
@@ -41,6 +44,20 @@ import {
   stageTone,
   stageWord,
 } from "../lib/stages.js";
+
+// The one thing said about a site with no progress over a long stretch. The
+// count behind it is kept on the server and deliberately not shown: a stalled
+// site is not a fraud, it is a site to visit less often. The two numbers are
+// the verdict rule set's settings -- see app/core/site_priority.py.
+const NOT_ON_PRIORITY_LIST = "not_on_priority_list";
+
+function PriorityLabel() {
+  return (
+    <Tip text="No progress at this site over a long stretch, so it is not on the priority list.">
+      <Badge word="none">Not on priority list</Badge>
+    </Tip>
+  );
+}
 
 const PAGE = 25;
 
@@ -79,7 +96,7 @@ function Thumb({ reading, height = 32 }) {
       alt=""
       loading="lazy"
       style={{ height: `${height}px` }}
-      className="w-auto max-w-20 rounded-sm border border-border bg-subtle object-cover"
+      className="w-auto max-w-20 rounded-lg border border-border bg-subtle object-cover"
     />
   );
 }
@@ -107,7 +124,7 @@ function StageGrid({ readings, onOpen, emptyMessage }) {
             type="button"
             onClick={() => onOpen(reading.image_id)}
             title={reading.note || reading.headline_stage}
-            className="group flex flex-col gap-1.5 p-0 rounded-lg border border-border bg-card
+            className="group flex flex-col gap-1.5 p-0 rounded-2xl border border-border bg-card
               overflow-hidden text-left cursor-pointer transition-colors
               hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
               focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -133,6 +150,11 @@ function StageGrid({ readings, onOpen, emptyMessage }) {
               {reading.beyond_estimate && (
                 <span className="absolute bottom-1.5 right-1.5">
                   <Badge word="flagged">Exceeds estimate</Badge>
+                </span>
+              )}
+              {reading.priority?.label === NOT_ON_PRIORITY_LIST && (
+                <span className="absolute bottom-1.5 left-1.5">
+                  <PriorityLabel />
                 </span>
               )}
             </div>
@@ -389,15 +411,8 @@ export default function StageDetectionPage({
     [baseUrl, live, offset, dealerId, stageKey],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // Debounced: the dealer box fires this on every keystroke.
-    const timer = window.setTimeout(() => load(controller.signal), 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revision]);
+  // At once when the screen opens; debounced after that, for the typing.
+  useListLoad(load, revision);
 
   async function runDetection() {
     if (running) return;
@@ -538,9 +553,16 @@ export default function StageDetectionPage({
         return `${obs ?? EMPTY} / ${r.floors_estimated ?? EMPTY}`;
       },
       status: (r) => {
-        if (r.beyond_estimate) return <Badge word="flagged">Exceeds estimate</Badge>;
-        if (isTerminalStage(r.headline_stage)) return <Badge word="clear">Complete</Badge>;
-        return <Badge word="near">In progress</Badge>;
+        let word = <Badge word="near">In progress</Badge>;
+        if (r.beyond_estimate) word = <Badge word="flagged">Exceeds estimate</Badge>;
+        else if (isTerminalStage(r.headline_stage)) word = <Badge word="clear">Complete</Badge>;
+        if (r.priority?.label !== NOT_ON_PRIORITY_LIST) return word;
+        return (
+          <span className="inline-flex items-center gap-1.5 flex-wrap">
+            {word}
+            <PriorityLabel />
+          </span>
+        );
       },
       tmt: (r) => {
         const tmt = r.tmt;
@@ -579,6 +601,8 @@ export default function StageDetectionPage({
   // Before the first answer: the card, not the screen. Every tile here starts at
   // zero, and "0 verdict-passed photos" is a finding — it must not be shown until
   // it is one. After every hook, so the hook order is the same down both branches.
+  // Nothing for a fast first load; the screen's shape in shimmer for a slow one.
+  const slowFirstLoad = useDelayed(!loaded && !error);
   if (!loaded) {
     return error ? (
       <PageState
@@ -588,13 +612,9 @@ export default function StageDetectionPage({
         action="Try again"
         onRetry={() => load()}
       />
-    ) : (
-      <PageState
-        kind="loading"
-        title="Loading stage detection readings…"
-        detail="Reading what has been through the verdict stage."
-      />
-    );
+    ) : slowFirstLoad ? (
+      <ScreenSkeleton label="Loading stage detection readings" />
+    ) : null;
   }
 
   return (
@@ -691,12 +711,6 @@ export default function StageDetectionPage({
             value={view}
             onChange={setView}
           />
-          {busy && (
-            <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Spinner />
-              Loading…
-            </span>
-          )}
         </div>
 
         {!live && (
@@ -717,15 +731,10 @@ export default function StageDetectionPage({
             </Notice>
           </div>
         )}
-        {/* Dimmed, not blanked, while the next page is out — the rows on screen
-            are the page just left, and greying them says so without the table
-            collapsing and jumping the pager out from under the cursor. */}
-        <div
-          className={`transition-opacity duration-150 motion-reduce:transition-none ${
-            busy ? "opacity-45" : "opacity-100"
-          }`}
-          aria-busy={busy}
-        >
+        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
+            panel's tables do. A load answers in about 50 ms; fading for that long
+            was a flicker, not a signal. */}
+        <div aria-busy={busy}>
           {view === "grid" ? (
             <div className="max-h-[60vh] overflow-y-auto scroll-thin">
               <StageGrid readings={readings} onOpen={openRow} emptyMessage={emptyMessage} />

@@ -5,7 +5,7 @@ from app.api.v1 import main_api
 from app.api.v1.endpoints import (
     area, auto, brands, compare, decoy, fraud, history, images, intake, match,
     pipeline, progress, review, rules, scenes, search, stage_detection, takeoff,
-    workflow,
+    verdict_rules, workflow,
 )
 
 api_router = APIRouter()
@@ -88,6 +88,9 @@ api_router.include_router(stage_detection.router, prefix="/progress")
 # Its own prefix rather than under /progress -- it writes CONFIGURATION, and every
 # other route in this service writes a record. See app/api/v1/endpoints/rules.py.
 api_router.include_router(rules.router, prefix="/rules")
+# The verdict rules: what decides fraud, versioned and tried before going live.
+# See app/api/v1/endpoints/verdict_rules.py and app/core/verdict_rules.py.
+api_router.include_router(verdict_rules.router, prefix="/rules/verdict")
 # One person's or one dealer's filing history. Read-only, and the only screen
 # that asks "what has THIS field employee been filing" rather than "what is in
 # this photograph". Both subjects are looked up on an indexed column -- see

@@ -21,6 +21,12 @@ class UsageReport(BaseModel):
         default=0, description="Billed at the output rate; separated so it can be seen"
     )
     image_embed_tokens: int = 0
+    tamper_input_tokens: int = Field(
+        default=0, description="The tamper check's prompt and image, priced at its own rates"
+    )
+    tamper_output_tokens: int = Field(
+        default=0, description="The tamper check's answer, thought tokens included"
+    )
     total_tokens: int = 0
     cost_usd: float = 0.0
     estimated: bool = True
@@ -108,6 +114,39 @@ class IntakeSummary(BaseModel):
     confidence: Optional[float] = None
 
 
+class TamperSummary(BaseModel):
+    """What the tamper check said about one photograph.
+
+    Four questions asked of a photograph the front door let through -- see
+    `app/core/tamper_check.py`. A finding only ever raises a head office review:
+    `flagged` false means nothing reached the bar, never that the photograph was
+    shown to be genuine.
+    """
+
+    flagged: bool = Field(
+        default=False,
+        description="Whether any check reached the bar that raises a head office review",
+    )
+    flags: List[str] = Field(
+        default_factory=list,
+        description="The checks that reached the bar: `recaptured`, `screenshot`, "
+                    "`stamp_edited`, `ai_made`",
+    )
+    labels: List[str] = Field(default_factory=list, description="The same checks, in words")
+    levels: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Every check's own answer -- `no`, `possible` or `clear` -- whether or "
+                    "not it reached the bar",
+    )
+    evidence: str = Field(default="", description="The model's sentence naming what it saw")
+    answered: bool = Field(
+        default=True,
+        description="False when the check could not be made, which is not the same as four `no`s",
+    )
+    checked_at: Optional[str] = None
+    model: str = ""
+
+
 class EmbedResult(BaseModel):
     image_id: str
     status: str = Field(
@@ -170,6 +209,11 @@ class EmbedResult(BaseModel):
                     "service keeps no copy of the bytes, so there is no other answer.",
     )
     scene: Optional[SceneReport] = None
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="What the tamper check said, when it ran: only on a photograph the "
+                    "front door let through, and only with TAMPER_CHECK_ENABLED on",
+    )
     usage: Optional[UsageReport] = Field(default=None, description="Tokens and cost for this image")
 
 
@@ -2272,9 +2316,29 @@ class ComparisonJudgement(BaseModel):
     by_identity: bool = Field(
         default=False,
         description="Whether this verdict was settled without a model call, because a "
-                    "candidate's image_id -- a hash of the bytes -- equals the upload's. "
-                    "That is one photograph filed twice, decided by identity, and it costs "
-                    "nothing.",
+                    "candidate is the upload: its image_id -- a hash of the bytes -- equals "
+                    "the upload's, or (see by_pixels) its pixels show it is the same "
+                    "exposure edited. One photograph filed twice, decided by identity, and "
+                    "it costs nothing.",
+    )
+    by_pixels: bool = Field(
+        default=False,
+        description="With by_identity: the candidate is not the same file but the same "
+                    "photograph edited -- recoloured, straightened, cropped, stickered, "
+                    "screenshotted or turned -- told by lining the two pictures up. See "
+                    "app/core/near_copy.py.",
+    )
+    rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Every verdict rule that fired, in rule order: id, name, family, "
+                    "outcome (fraud, suspected or note), kind, reason and whether it settles. "
+                    "The verdict is the worst outcome among them. See "
+                    "app/core/verdict_rules.py.",
+    )
+    rule_version: Optional[int] = Field(
+        default=None,
+        description="The published verdict rule set this was decided under. Null for the "
+                    "starting rules in code.",
     )
     total_tokens: int = 0
 
@@ -2282,7 +2346,7 @@ class ComparisonJudgement(BaseModel):
 class VerdictFlag(BaseModel):
     """One reason this row is on somebody's worklist.
 
-    There are exactly four of these in the whole service and
+    There are exactly two of these in the whole service and
     `app/core/verdict_model.FLAG_RULES` is the list. It is computed here rather
     than in the browser so the words in the verdict column, the SQL that narrows
     the log to the flagged rows and the counters above it cannot drift apart.
@@ -2295,9 +2359,10 @@ class VerdictFlag(BaseModel):
 
     key: str = Field(
         default="",
-        description="too_similar, too_different or not_progressing. Stable; safe to "
+        description="too_similar or too_different. Stable; safe to "
                     "switch on. too_similar is not raised between two photographs of one dealer "
-                    "unless they are the identical file. PPE "
+                    "unless they are one photograph -- the identical file, or one exposure "
+                    "edited, told by its pixels. PPE "
                     "was removed: a missing helmet is a safety observation, not a fraud, and "
                     "`ppe` is still read and stored without raising a flag.",
     )
@@ -2335,6 +2400,12 @@ class ComparisonVerdict(BaseModel):
     # First on the model because it is first on the screen. Everything below —
     # the verdict word, the band, the similarity, the whole judgement — explains
     # a flag rather than raising one.
+    rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The verdict rules that fired on this row's upload -- id, name, family "
+                    "and outcome -- off the newest entry in the verdict log. Empty for a "
+                    "verdict given before the rules, or one nothing fired on.",
+    )
     flags: List[VerdictFlag] = Field(
         default_factory=list,
         description="The reasons this row is work, worst first. Empty is the ordinary "
@@ -2787,6 +2858,13 @@ class WatcherStatus(BaseModel):
     )
     max_cost_per_upload: float = Field(
         default=1.0, description="The ceiling on one upload's whole pipeline. 0 means no ceiling."
+    )
+    max_session_usd: float = Field(
+        default=5.0,
+        description="The ceiling on this whole session, start to stop: running, what it was "
+                    "started with; stopped, what the next start uses if it sends none. Each "
+                    "upload's ceiling is narrowed to what is left of it, and the watcher stops "
+                    "itself once nothing is left -- `error` then says so.",
     )
 
     # --- what this session is set against -------------------------------------
@@ -3308,6 +3386,68 @@ class StageDraftDefinition(BaseModel):
         description="True when the stage is no longer live. The draft still describes it, "
                     "which is worth seeing before publishing that draft.",
     )
+
+class VerdictRuleVersion(BaseModel):
+    """One published verdict rule set."""
+
+    version: int
+    rule_set: Optional[Dict[str, Any]] = None
+    author: str = ""
+    note: str = ""
+    active: bool = False
+    published_at: Optional[str] = None
+
+
+class VerdictRulesResponse(BaseModel):
+    """The verdict rules in force, their history, and what a rule may say.
+
+    `facts`, `operators`, `outcomes` and `families` are the vocabulary a rule is
+    written in, so the console never hard-codes a list the service could change.
+    `starting` is the rule set shipped in code, for "back to the start".
+    """
+
+    rule_set: Dict[str, Any]
+    version: Optional[int] = Field(
+        default=None, description="The live version. Null when the starting rules are in force.")
+    starting: Dict[str, Any] = Field(default_factory=dict)
+    versions: List[VerdictRuleVersion] = Field(default_factory=list)
+    facts: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    operators: Dict[str, List[str]] = Field(default_factory=dict)
+    outcomes: List[str] = Field(default_factory=list)
+    families: List[str] = Field(default_factory=list)
+    switched_off: List[str] = Field(
+        default_factory=list,
+        description="Rules switched on here that an environment setting switches off "
+                    "(DEALER_MISMATCH_* at 0, SUSPECT_WITHOUT_CONSTRUCTION off).",
+    )
+    gap: str = Field(default="", description="Set when the stored rules could not be used.")
+    saving: bool = True
+    message: str = ""
+
+
+class VerdictRuleTryResponse(BaseModel):
+    """What a rule set would have changed, over verdicts already given. Costs nothing."""
+
+    checked: int = 0
+    changed: int = 0
+    needs_judge: int = Field(
+        default=0,
+        description="Copies settled without the judge that this set would put to the judge "
+                    "instead. Left as they were: what the judge would say was never asked.",
+    )
+    before: Dict[str, int] = Field(default_factory=dict)
+    after: Dict[str, int] = Field(default_factory=dict)
+    examples: List[Dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
+
+
+class VerdictLogResponse(BaseModel):
+    """The newest verdicts, each with its facts and the rules that fired."""
+
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+    counts: Dict[str, int] = Field(default_factory=dict)
+    saving: bool = True
+
 
 class StageRulesResponse(BaseModel):
     """What each rung means, where that came from, and what it used to mean."""
@@ -4174,6 +4314,11 @@ class ReviewItem(BaseModel):
                     "either way, but a reviewer asked to decide with no picture should be "
                     "told that is why.",
     )
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="The newest tamper check on this photograph, when one was made. It is "
+                    "what stands behind a `tamper` ground in `reason`.",
+    )
 
 
 class ReviewQueueResponse(BaseModel):
@@ -4362,6 +4507,10 @@ class PipelineItem(BaseModel):
                     "-- a cleared error that erased its own message is how a recurring "
                     "failure hides.",
     )
+    tamper: Optional[TamperSummary] = Field(
+        default=None,
+        description="The newest tamper check on this photograph, when one was made.",
+    )
 
 
 class PipelineResponse(BaseModel):
@@ -4487,6 +4636,23 @@ class TmtForecast(BaseModel):
     )
 
 
+class SitePriority(BaseModel):
+    """Whether a site is on the priority list. See `app/core/site_priority.py`."""
+
+    label: str = Field(
+        default="",
+        description="`not_on_priority_list` when the site has shown no progress over at "
+                    "least the rule set's `no_progress_visits` visits and `no_progress_days` "
+                    "days; blank otherwise.",
+    )
+    visits_at_stage: int = Field(
+        default=0, description="Visits read at the stage the site has reached, the one that "
+                               "reached it included.")
+    days_at_stage: int = Field(default=0, description="Days from that visit to the latest.")
+    stage_since: Optional[str] = None
+    stage: Optional[int] = Field(default=None, description="The furthest stage index reached.")
+
+
 class FloorReadingModel(BaseModel):
     """A per-floor construction stage reading for one image, resolved with CRM context."""
 
@@ -4603,6 +4769,11 @@ class FloorReadingModel(BaseModel):
     fraud: str = Field(
         default="",
         description="Fraud assessment level from the comparison",
+    )
+    priority: Optional[SitePriority] = Field(
+        default=None,
+        description="The site's priority label, over every reading of the account. Null "
+                    "when it could not be worked out.",
     )
     note: str = Field(default="", description="Explanatory notes on the resolution")
 

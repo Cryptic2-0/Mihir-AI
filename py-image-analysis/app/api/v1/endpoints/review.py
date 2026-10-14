@@ -47,14 +47,14 @@ been waiting longest for the row at the top. `IngestQueueStore.all` and
 to see whose site it is, what the fraud check concluded, how similar the pair
 scored, which door rule the objector says was wrong, and whether there is a
 picture to look at -- and forty follow-up requests to find that out is a screen
-nobody uses. So the joins happen here, server-side, in SIX batched queries for
+nobody uses. So the joins happen here, server-side, in SEVEN batched queries for
 the whole page and never one per row. That is not a preference:
 `app/core/workflow_build.py` exists because a screen doing this join in the
 browser kept stitching rows from four different photographs into one
 plausible-looking run, and every joined field on this response is looked up by
 the key it actually belongs to.
 
-**The joins are decoration and the review row is the subject.** All six are
+**The joins are decoration and the review row is the subject.** All seven are
 wrapped and swallowed: a CRM that cannot be reached, or a comparison table a
 deployment's login cannot see, must leave the queue readable with the names
 missing rather than turn it into a 502 over a column. A null joined field always
@@ -89,7 +89,8 @@ from app.core.pipeline_record import (
 )
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
 from app.core.review_record import MAX_NOTE_LENGTH, REASONS, get_review_store
-from app.models.schemas import ReviewDecision, ReviewItem, ReviewQueueResponse
+from app.core.tamper_record import get_tamper_record_store
+from app.models.schemas import ReviewDecision, ReviewItem, ReviewQueueResponse, TamperSummary
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ router = APIRouter()
 TAG = "4. Head office review"
 
 # The most rows one page hands back, however large a number is asked for. 200
-# rather than the 500 the intake log allows, because every row here carries six
+# rather than the 500 the intake log allows, because every row here carries seven
 # joined fields and a reviewer working a page of 200 is already in a queue nobody
 # is keeping up with -- the number worth reading in that case is `depth`, which
 # is counted over the whole table and is on every response.
@@ -107,9 +108,9 @@ MAX_PAGE = 200
 
 # --- the joins ----------------------------------------------------------------
 #
-# Six functions, one query each, every one of them taking the WHOLE page. None of
+# Seven functions, one query each, every one of them taking the WHOLE page. None of
 # them raises: see the module docstring on why a missing join is a blank column
-# and not a 502. They are six separate reads rather than one joined statement
+# and not a 502. They are seven separate reads rather than one joined statement
 # because the keys are genuinely different -- `image_id` for the pipeline row,
 # `comparison_id` for the verdict, `intake_id` for the door, the objection and
 # the thumbnail, and the dealer number for the name -- and a single statement
@@ -269,6 +270,42 @@ def _pipeline_rows(image_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         return {}
 
 
+def _tampers(image_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """The newest tamper check on each photograph of this page. ONE query.
+
+    What stands behind a `tamper` ground: which of the four checks reached the
+    bar, and the model's own sentence about what it saw. Read for every row and
+    not only the ones carrying the ground, because a photograph here for a fraud
+    finding may have a `possible` against it that never raised anything, and that
+    is worth a reviewer's eye.
+
+    Never raises, like every join on this page.
+    """
+    if not image_ids:
+        return {}
+    try:
+        return get_tamper_record_store().for_ids(image_ids)
+    except Exception as exc:  # noqa: BLE001 -- see `_verdicts`
+        logger.warning("Could not read the tamper checks for this review page: %s", exc)
+        return {}
+
+
+def _tamper_summary(row: Optional[Dict[str, Any]]) -> Optional[TamperSummary]:
+    """A stored tamper row as the response model, or None when there is none."""
+    if not row:
+        return None
+    return TamperSummary(
+        flagged=bool(row.get("flagged")),
+        flags=list(row.get("flags") or []),
+        labels=list(row.get("labels") or []),
+        levels=dict(row.get("levels") or {}),
+        evidence=row.get("evidence") or "",
+        answered=bool(row.get("answered")),
+        checked_at=row.get("checked_at"),
+        model=row.get("model") or "",
+    )
+
+
 def _photos(intake_ids: List[str]) -> set:
     """Which checks on this page kept a thumbnail. ONE query.
 
@@ -323,18 +360,18 @@ def _dealer_of(row: Dict[str, Any],
 
 
 def _dossier(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Every join for one page, gathered once. Six queries, whatever the page size.
+    """Every join for one page, gathered once. Seven queries, whatever the page size.
 
-    Called as ONE unit inside the threadpool rather than awaited six times over,
-    because all six are blocking database reads and the shape that matters is
-    "one page, one trip into the pool". Six `run_in_threadpool` calls would be six
+    Called as ONE unit inside the threadpool rather than awaited seven times over,
+    because all seven are blocking database reads and the shape that matters is
+    "one page, one trip into the pool". Seven `run_in_threadpool` calls would be seven
     context switches to draw one list.
 
     The dealer names are resolved LAST, off the numbers the earlier joins found,
     which is why they are not gathered alongside them: a review row carries no
     dealer of its own, and the number has to come off the pipeline row or the
     intake row before there is anything to look a name up by. That is the one
-    genuine dependency between the six, and it is the reason this is a sequence
+    genuine dependency between the seven, and it is the reason this is a sequence
     rather than a fan-out -- which it would not be allowed to be in any case, the
     rule in this codebase being that runs are sequential everywhere.
     """
@@ -342,7 +379,9 @@ def _dossier(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     intake_ids = _keys(rows, "intake_id")
     intakes = _intakes(intake_ids)
     objections = _objections(intake_ids)
-    pipeline = _pipeline_rows(_keys(rows, "image_id"))
+    image_ids = _keys(rows, "image_id")
+    pipeline = _pipeline_rows(image_ids)
+    tampers = _tampers(image_ids)
     photos = _photos(intake_ids)
     dealers = {_dealer_of(row, pipeline, intakes) for row in rows}
     return {
@@ -350,6 +389,7 @@ def _dossier(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "intakes": intakes,
         "objections": objections,
         "pipeline": pipeline,
+        "tampers": tampers,
         "photos": photos,
         "names": _dealer_names(dealers),
     }
@@ -403,6 +443,7 @@ def _item(row: Dict[str, Any], dossier: Dict[str, Any]) -> ReviewItem:
         cosine=verdict.get("cosine"),
         primary_reason=intake.get("primary_reason"),
         has_photo=bool(intake_id) and intake_id in dossier["photos"],
+        tamper=_tamper_summary((dossier.get("tampers") or {}).get(image_id)),
     )
 
 
@@ -528,7 +569,7 @@ async def list_reviews(
     **Every row arrives decidable.** The dealer and its name, the fraud verdict
     with its kind and its cosine where there is a pair, the door rule the objector
     says was wrong and the sentence they said it in, and whether a photograph can
-    be shown at all -- joined server-side in six batched queries for the page.
+    be shown at all -- joined server-side in seven batched queries for the page.
     See the module docstring, and `app/core/workflow_build.py` for what happens
     when that join is done in the browser instead.
 
@@ -577,7 +618,7 @@ async def list_reviews(
 async def get_review(image_id: str):
     """One photograph's review row, with everything joined onto it.
 
-    The same six joins the list does, run for a page of one. Written that way on
+    The same seven joins the list does, run for a page of one. Written that way on
     purpose rather than as a second and cheaper code path: a detail view that
     assembled its fields differently from the list view is how a screen ends up
     showing one thing in the table and another in the panel beside it, and the

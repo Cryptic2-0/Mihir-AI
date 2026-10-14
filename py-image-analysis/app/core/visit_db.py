@@ -36,19 +36,25 @@ names, which cannot be passed as query parameters, are matched against
 `_IDENTIFIER` before being interpolated -- so a name from configuration cannot
 carry SQL with it.
 
-The connection is opened per call and closed again. A run fetches its whole
-work list in one query at the start and then spends minutes in Gemini and the
-record database; a connection held open across that would be dropped by the
-server's `wait_timeout` long before it was next used.
+Connections come from a small pool and go back to it after each query. A new
+one costs a TCP handshake and a MySQL login, and a screen used to pay that four
+to nine times. A query borrows for its own duration only, so a run that spends
+minutes in Gemini between queries never holds one -- and a connection that sat
+idle is pinged before it is reused, and one that is old is replaced, so the
+server's `wait_timeout` cannot hand a caller a dead socket.
 """
 import logging
+import queue
 import re
+import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import get_settings
+from app.core import query_count
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +594,17 @@ class VisitDatabase:
         # link -> the visit, or None for "asked, and there is no row". Insertion
         # ordered, so eviction is oldest-first. See `details_for_urls`.
         self._cache: "OrderedDict[str, Optional[VisitDetail]]" = OrderedDict()
+        # The pool. LIFO, as in `record_db`: the connection used most recently
+        # is the one least likely to have been closed underneath us. Each entry
+        # is (connection, opened_at, last_used_at) on `_clock`.
+        size = max(1, int(getattr(self.settings, "visit_db_pool_size", 4) or 1))
+        self._pool: "queue.LifoQueue" = queue.LifoQueue(maxsize=size)
+        self._pool_size = size
+        # One permit per connection a caller may hold, given back by `_release`
+        # and by `_discard` alike -- see `record_db.RecordDatabase._borrow` for
+        # why a semaphore and not a counter.
+        self._slots = threading.Semaphore(size)
+        self._clock = time.monotonic
 
     # --- the window ----------------------------------------------------------
 
@@ -1822,6 +1839,81 @@ class VisitDatabase:
             params = params + (int(limit),)
         return self._details(self._select(sql, params))
 
+    # --- what the visit location index is built from --------------------------
+    #
+    # `visits_in_box` above is a scan of the whole table on every search --
+    # measured at 1.97 s over a warm connection on 2026-10-13 -- because the two
+    # coordinate columns are text and unindexed. `app/core/visit_index.py` keeps
+    # our own indexed copy of the visits that search may return, and these two
+    # reads are what fill it. They narrow exactly as `visits_in_box` does: a
+    # photograph link, the date floor and the account kind.
+
+    def _eligible(self) -> Tuple[str, List[Any]]:
+        floor_clauses, floor_params = self._floor()
+        kind_clauses, kind_params = self._kind()
+        where = (
+            f"`{self.url_column}` IS NOT NULL AND `{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses + kind_clauses)
+        )
+        return where, [*floor_params, *kind_params]
+
+    def eligible_bounds(self) -> Tuple[Optional[int], Optional[int]]:
+        """`(first eligible dh_id, newest dh_id in the table)`.
+
+        The range the index has to cover. The first is found by a scan -- about
+        five seconds, once per build -- and the second off the primary key.
+        """
+        where, params = self._eligible()
+        rows = self._select(
+            f"SELECT (SELECT MIN(`dh_id`) FROM `{self.table}` WHERE {where}), "
+            f"(SELECT MAX(`dh_id`) FROM `{self.table}`)",
+            tuple(params),
+        )
+        if not rows:
+            return None, None
+        return _to_int(rows[0][0]), _to_int(rows[0][1])
+
+    def newest_dh_id(self) -> Optional[int]:
+        """The newest `dh_id` in the table, off the primary key."""
+        rows = self._select(f"SELECT MAX(`dh_id`) FROM `{self.table}`", ())
+        return _to_int(rows[0][0]) if rows else None
+
+    def eligible_between(self, after_dh_id: int, upto_dh_id: int) -> List[VisitDetail]:
+        """The eligible visits with `after_dh_id < dh_id <= upto_dh_id`, in order.
+
+        A range read on the primary key, so a chunk costs what its rows cost and
+        never a scan. A visit with no usable position is left out: it can never
+        be inside a circle.
+        """
+        columns = (
+            self.url_column, self.date_column, self.order_column, self.lat_column,
+            self.lon_column, self.dealer_column, self.user_column, self.location_column,
+        )
+        selected = ", ".join(f"`{name}`" for name in columns)
+        where, params = self._eligible()
+        rows = self._select(
+            f"SELECT `dh_id`, {selected} FROM `{self.table}` "
+            f"WHERE `dh_id` > %s AND `dh_id` <= %s AND {where} ORDER BY `dh_id`",
+            (int(after_dh_id), int(upto_dh_id), *params),
+        )
+        found: List[VisitDetail] = []
+        for row in rows:
+            link = _to_text(row[1])
+            visit = VisitDetail(
+                source_url=link or "",
+                visit_date=_to_text(row[2]),
+                entry_timestamp=_to_text(row[3]),
+                latitude=_to_float(row[4]),
+                longitude=_to_float(row[5]),
+                dealer_id=_to_text(row[6]),
+                post_user=_to_text(row[7]),
+                location=_to_text(row[8]),
+                dh_id=_to_int(row[0]),
+            )
+            if link and visit.dh_id is not None and visit.has_fix:
+                found.append(visit)
+        return found
+
     # --- the visits of one site ----------------------------------------------
 
     def site_visits(
@@ -1990,14 +2082,20 @@ class VisitDatabase:
         wanted = max(0, int(uploads))
         if wanted <= 0:
             return self.latest_dh_id()
+        # Floored, like every read that selects visits: "N uploads ago" must not
+        # reach back past `DB_MIN_DATE`, or the watcher started from the answer
+        # would be pointed at visits it may not bring in.
+        floor_clauses, floor_params = self._floor()
         rows = self._select(
             f"SELECT `dh_id` FROM `{self.table}` "
-            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
-            f"ORDER BY `dh_id` DESC LIMIT 1 OFFSET %s",
-            (wanted,),
+            f"WHERE `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> ''"
+            + "".join(f" AND {clause}" for clause in floor_clauses)
+            + " ORDER BY `dh_id` DESC LIMIT 1 OFFSET %s",
+            (*floor_params, wanted),
         )
-        # Fewer photographs in the table than were asked for: the whole table is
-        # the backlog, and 0 is the watermark that says so.
+        # Fewer photographs since the floor than were asked for: everything since
+        # the floor is the backlog, and 0 is the watermark that says so --
+        # `new_since` applies the floor itself, so 0 cannot reach behind it.
         return _to_int(rows[0][0]) if rows else 0
 
     def new_since(self, dh_id: int, limit: int = 500) -> List["VisitDetail"]:
@@ -2009,9 +2107,12 @@ class VisitDatabase:
         module has to live with, which is what makes polling this cheap enough
         to run every few seconds.
 
-        Same twelve columns as `site_visits`. The `DB_MIN_DATE` floor is not
-        applied -- a row that just arrived cannot be behind it, and this walks
-        forward from a watermark rather than opening a window. Only rows
+        Same twelve columns as `site_visits`. The `DB_MIN_DATE` floor IS
+        applied. A row that just arrived cannot be behind it, but this walks
+        forward from a watermark, and a watermark set back -- by a refill, or
+        by starting the watcher from an old upload -- would otherwise hand the
+        watcher visits from before the floor, every one of which it ingests.
+        At the head of the table the extra clause costs nothing. Only rows
         carrying a selfie link count as an upload; a call or an
         account-created row with no photograph is not one.
         """
@@ -2030,15 +2131,20 @@ class VisitDatabase:
             "remarks",
         )
         selected = ", ".join(f"`{_identifier(name, 'column')}`" for name in columns)
+        # Floored. This is the auto watcher's feed -- every row it returns is
+        # ingested -- so a watermark set back past `DB_MIN_DATE`, by hand or by
+        # a refill, must not hand it visits from before the floor.
+        floor_clauses, floor_params = self._floor()
         sql = (
             f"SELECT {selected} FROM `{self.table}` "
             f"WHERE `dh_id` > %s "
             f"AND `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
-            f"ORDER BY `dh_id` ASC "
-            f"LIMIT %s"
+            + "".join(f"AND {clause} " for clause in floor_clauses)
+            + "ORDER BY `dh_id` ASC "
+            "LIMIT %s"
         )
         found: List[VisitDetail] = []
-        for row in self._select(sql, (int(dh_id), max(1, int(limit)))):
+        for row in self._select(sql, (int(dh_id), *floor_params, max(1, int(limit)))):
             found.append(
                 VisitDetail(
                     source_url=_to_text(row[0]) or "",
@@ -2567,18 +2673,84 @@ class VisitDatabase:
 
 
     def _select(self, sql: str, params) -> List[tuple]:
-        connection = self._connect()
+        connection, opened = self._borrow()
+        query_count.add("crm")
         try:
             with connection.cursor() as cursor:
                 cursor.execute(sql, params)
-                return list(cursor.fetchall())
-        except Exception as exc:
-            raise VisitDatabaseError(f"Query failed: {exc}") from exc
-        finally:
+                rows = list(cursor.fetchall())
+        except BaseException as exc:
+            # A connection whose statement failed is in an unknown state, so it
+            # is closed rather than handed to the next caller.
+            self._discard(connection)
+            if isinstance(exc, Exception):
+                raise VisitDatabaseError(f"Query failed: {exc}") from exc
+            raise
+        self._release(connection, opened)
+        return rows
+
+    # --- the pool ------------------------------------------------------------
+
+    def _borrow(self) -> Tuple[Any, float]:
+        """A live connection and when it was opened, plus the slot to hold it."""
+        timeout = max(1, int(self.settings.db_connect_timeout))
+        if not self._slots.acquire(timeout=timeout):
+            raise VisitDatabaseError(
+                f"No CRM connection came free within {timeout}s (pool size "
+                f"{self._pool_size}). Every connection is in use."
+            )
+        try:
+            now = self._clock()
             try:
-                connection.close()
-            except Exception:  # pragma: no cover - closing a dead socket
-                pass
+                connection, opened, used = self._pool.get_nowait()
+            except queue.Empty:
+                return self._connect(), now
+
+            max_age = float(getattr(self.settings, "visit_db_pool_max_age_s", 600.0))
+            if max_age > 0 and now - opened >= max_age:
+                self._close_quietly(connection)
+                return self._connect(), now
+            idle_ping = float(getattr(self.settings, "visit_db_pool_idle_ping_s", 30.0))
+            if now - used >= idle_ping:
+                try:
+                    connection.ping(reconnect=False)
+                except Exception:
+                    self._close_quietly(connection)
+                    return self._connect(), now
+            return connection, opened
+        except BaseException:
+            # Left empty-handed: the permit is not ours to keep, or a CRM that
+            # is down would use one up per attempt and never lend again.
+            self._slots.release()
+            raise
+
+    def _release(self, connection, opened: float) -> None:
+        try:
+            self._pool.put_nowait((connection, opened, self._clock()))
+        except queue.Full:  # pragma: no cover - only if the pool over-filled
+            self._close_quietly(connection)
+        finally:
+            self._slots.release()
+
+    def _discard(self, connection) -> None:
+        self._close_quietly(connection)
+        self._slots.release()
+
+    @staticmethod
+    def _close_quietly(connection) -> None:
+        try:
+            connection.close()
+        except Exception:  # pragma: no cover - closing a dead socket
+            pass
+
+    def close(self) -> None:
+        """Close every idle connection. On shutdown, and by tests."""
+        while True:
+            try:
+                connection, _, _ = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            self._close_quietly(connection)
 
 
 _visit_db: Optional[VisitDatabase] = None
@@ -2592,6 +2764,9 @@ def get_visit_db() -> VisitDatabase:
 
 
 def reset_visit_db() -> None:
-    """Drop the cached handle. Used by tests and on config change."""
+    """Drop the cached handle, closing its idle connections. Used by tests and
+    on config change."""
     global _visit_db
+    if _visit_db is not None:
+        _visit_db.close()
     _visit_db = None

@@ -439,6 +439,10 @@ CREATE INDEX IF NOT EXISTS image_comparisons_idx_compared_at ON image_comparison
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_verdict ON image_comparisons (verdict);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_dealer_id ON image_comparisons (dealer_id);
 CREATE INDEX IF NOT EXISTS image_comparisons_idx_fraud ON image_comparisons (fraud);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_image_id ON image_comparisons (left_image_id);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_url ON image_comparisons (left_url);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_post_user ON image_comparisons (left_post_user);
+CREATE INDEX IF NOT EXISTS image_comparisons_idx_left_dealer_id ON image_comparisons (left_dealer_id);
 
 -- --------------------------------------------------------------------------
 -- image_approvals -- a reviewer's own tick or cross, apart from the verdict
@@ -1590,3 +1594,232 @@ CREATE INDEX IF NOT EXISTS image_projects_idx_image ON image_projects (image_id)
 CREATE INDEX IF NOT EXISTS image_projects_idx_project ON image_projects (project_id);
 CREATE INDEX IF NOT EXISTS image_projects_idx_dealer ON image_projects (dealer_id);
 CREATE INDEX IF NOT EXISTS image_projects_idx_basis ON image_projects (basis);
+
+
+-- --------------------------------------------------------------------------
+-- The CRM directory: our copy of the dealers, employees and projects the
+-- screens name. Filled from the CRM by primary key, refreshed daily. See
+-- app/core/crm_directory.py, which carries the same statements.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS crm_dealers (
+  dealer_id       TEXT             NOT NULL,
+  dealer_name     TEXT             NULL,
+  dealer_code     TEXT             NULL,
+  account_type_id INTEGER          NULL,
+  account_title   TEXT             NULL,
+  dealer_type     TEXT             NULL,
+  latitude        DOUBLE PRECISION NULL,
+  longitude       DOUBLE PRECISION NULL,
+  location        TEXT             NULL,
+  area            TEXT             NULL,
+  city            TEXT             NULL,
+  pin_no          TEXT             NULL,
+  state_id        INTEGER          NULL,
+  region          INTEGER          NULL,
+  other_brand     TEXT             NULL,
+  steel_req       TEXT             NULL,
+  d_status        INTEGER          NULL,
+  project_id      TEXT             NULL,
+  project_count   INTEGER          NULL,
+  found           BOOLEAN          NOT NULL DEFAULT TRUE,
+  refreshed_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+  PRIMARY KEY (dealer_id)
+);
+CREATE INDEX IF NOT EXISTS crm_dealers_idx_state ON crm_dealers (state_id);
+
+CREATE TABLE IF NOT EXISTS crm_users (
+  emp_id       TEXT        NOT NULL,
+  name         TEXT        NULL,
+  found        BOOLEAN     NOT NULL DEFAULT TRUE,
+  refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (emp_id)
+);
+
+CREATE TABLE IF NOT EXISTS crm_projects (
+  project_id       TEXT             NOT NULL,
+  name             TEXT             NULL,
+  area_sqft        DOUBLE PRECISION NULL,
+  floors_estimated INTEGER          NULL,
+  total_floor_raw  INTEGER          NULL,
+  crm_steel_kg     DOUBLE PRECISION NULL,
+  found            BOOLEAN          NOT NULL DEFAULT TRUE,
+  refreshed_at     TIMESTAMPTZ      NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id)
+);
+
+
+-- --------------------------------------------------------------------------
+-- The visit location index: our own indexed copy of where every visit was
+-- filed, so the location search is a lookup and not a scan of the CRM's whole
+-- visit table. Filled by scripts/build_visit_index.py, kept current by the
+-- API. See app/core/visit_index.py, which carries the same statements.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS visit_points (
+  dh_id           BIGINT           NOT NULL,
+  source_url      TEXT             NOT NULL DEFAULT '',
+  visit_date      TEXT             NULL,
+  entry_timestamp TEXT             NULL,
+  latitude        DOUBLE PRECISION NOT NULL,
+  longitude       DOUBLE PRECISION NOT NULL,
+  dealer_id       TEXT             NOT NULL DEFAULT '',
+  post_user       TEXT             NOT NULL DEFAULT '',
+  location        TEXT             NULL,
+  PRIMARY KEY (dh_id)
+);
+CREATE INDEX IF NOT EXISTS visit_points_idx_lat_lon ON visit_points (latitude, longitude);
+CREATE INDEX IF NOT EXISTS visit_points_idx_dealer ON visit_points (dealer_id);
+
+CREATE TABLE IF NOT EXISTS visit_index_state (
+  name            TEXT        NOT NULL,
+  low_dh_id       BIGINT      NOT NULL,
+  high_dh_id      BIGINT      NOT NULL,
+  account_type_id INTEGER     NOT NULL DEFAULT 0,
+  min_date        TEXT        NOT NULL DEFAULT '',
+  row_count       BIGINT      NOT NULL DEFAULT 0,
+  synced_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (name)
+);
+
+-- --------------------------------------------------------------------------
+-- image_tamper_checks -- what the tamper check said about each photograph
+--
+-- One more question asked of a new photograph the front door has let through:
+-- is this a camera pointed at the scene, or a photo of a screen, a screenshot,
+-- an edited stamp, an AI picture. Four levels -- no, possible, clear -- and the
+-- model's own sentence. Append-only: a re-check under a new prompt_version is a
+-- new row and the newest is the one read.
+--
+-- flags is what reached the bar ON THE DAY (TAMPER_FLAG_LEVEL and the per-check
+-- switches), kept beside the four levels so "what the model saw" and "what the
+-- service acted on" are two columns. A flagged photograph reaches head office
+-- as a `tamper` ground on image_reviews, added by gate 3's worker.
+--
+-- answered = 0 is a check that could not be made, which is not four no's.
+--
+-- Written by app/core/tamper_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_tamper_checks (
+  check_id        CHAR(64)         NOT NULL,
+  image_id        VARCHAR(128)     NOT NULL DEFAULT '',
+  checked_at      TIMESTAMP        NULL,
+  source_url      TEXT             NOT NULL DEFAULT '',
+  model           TEXT             NOT NULL DEFAULT '',
+  prompt_version  TEXT             NOT NULL DEFAULT '',
+  recaptured      TEXT             NOT NULL DEFAULT '',
+  screenshot      TEXT             NOT NULL DEFAULT '',
+  stamp_edited    TEXT             NOT NULL DEFAULT '',
+  ai_made         TEXT             NOT NULL DEFAULT '',
+  evidence        TEXT             NOT NULL DEFAULT '',
+  shape           TEXT             NOT NULL DEFAULT '',
+  flags           TEXT             NOT NULL DEFAULT '',
+  asked           SMALLINT         NULL,
+  answered        SMALLINT         NULL,
+  error           TEXT             NOT NULL DEFAULT '',
+  prompt_tokens   BIGINT           NULL,
+  output_tokens   BIGINT           NULL,
+  thought_tokens  BIGINT           NULL,
+  cost_usd        DOUBLE PRECISION NULL,
+  PRIMARY KEY (check_id)
+);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_image_id ON image_tamper_checks (image_id, checked_at);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_checked_at ON image_tamper_checks (checked_at);
+CREATE INDEX IF NOT EXISTS image_tamper_checks_idx_flags ON image_tamper_checks (flags);
+-- shape is the image tool whose size the picture has the shape of, read off the
+-- file for nothing; asked is 0 on a row kept for the shape alone, the model
+-- never having been asked (TAMPER_ASK_MODEL off, which is the default).
+ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS shape TEXT NOT NULL DEFAULT '';
+ALTER TABLE image_tamper_checks ADD COLUMN IF NOT EXISTS asked SMALLINT NULL;
+
+-- --------------------------------------------------------------------------
+-- image_prints -- what the near-copy check keeps of every photograph
+--
+-- A 63-bit perceptual hash and a greyscale thumbnail (about 30 KB), written at
+-- ingest, so an upload can be lined up against a photograph filed before it
+-- without downloading that photograph again. A recoloured, straightened,
+-- cropped, screenshotted or turned copy has new bytes -- `image_id` misses it --
+-- and the same exposure, which the thumbnails show. See app/core/near_copy.py.
+--
+-- No index beyond the key. The hash search is a Hamming ball -- bit_count of an
+-- XOR -- and a B-tree cannot serve one; a scan of tens of thousands of BIGINTs
+-- is milliseconds.
+--
+-- Written by app/core/print_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_prints (
+  image_id    VARCHAR(128)    NOT NULL,
+  source_url  VARCHAR(2048)   NOT NULL DEFAULT '',
+  phash       BIGINT          NOT NULL,
+  width       INTEGER         NOT NULL,
+  height      INTEGER         NOT NULL,
+  thumb       BYTEA           NOT NULL,
+  created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (image_id)
+);
+
+-- --------------------------------------------------------------------------
+-- verdict_rule_versions -- the published verdict rule sets, one row a version
+--
+-- What decides a verdict is a rule set: named facts about an upload, and rules
+-- that are lists of conditions over them (app/core/verdict_rules.py). Each
+-- publish from the console is a row here, exactly one row is active, and a
+-- rollback is making an earlier row active again -- stage_prompt_versions over
+-- again. With no rows the starting rule set in code is in force.
+--
+-- body is the whole rule set as JSON. version is the caller's own counter and
+-- not a SERIAL, because it is shown to a person and written on every verdict.
+--
+-- Written by app/core/verdict_rule_store.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS verdict_rule_versions (
+  version       INTEGER       NOT NULL,
+  body          TEXT          NOT NULL DEFAULT '',
+  author        VARCHAR(64)   NOT NULL DEFAULT '',
+  note          VARCHAR(500)  NOT NULL DEFAULT '',
+  active        SMALLINT      NULL,
+  published_at  TIMESTAMP     NULL,
+  PRIMARY KEY (version)
+);
+CREATE INDEX IF NOT EXISTS verdict_rule_versions_idx_active ON verdict_rule_versions (active);
+
+-- --------------------------------------------------------------------------
+-- image_verdicts -- every verdict, with its facts and the rules that fired
+--
+-- image_comparisons holds a verdict as a row per PAIR. This holds it once per
+-- UPLOAD, append-only, with the two things no pair row has room for: facts, the
+-- whole input the rules were read against, and rules, every rule that fired
+-- with its reason. Because the facts are the rule engine's entire input, a
+-- changed rule set can be replayed over these rows before it is made live, at
+-- no cost.
+--
+-- verdict is blank when no verdict could be given. top_rule is the first rule
+-- that flagged. decided_by is identity, judge or rules. rule_version is NULL
+-- for the starting rules in code.
+--
+-- Written by app/core/verdict_record.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS image_verdicts (
+  verdict_id    CHAR(64)         NOT NULL,
+  image_id      VARCHAR(128)     NOT NULL DEFAULT '',
+  source_url    TEXT             NOT NULL DEFAULT '',
+  dealer_id     TEXT             NOT NULL DEFAULT '',
+  post_user     TEXT             NOT NULL DEFAULT '',
+  visit_date    TEXT             NOT NULL DEFAULT '',
+  judged_at     TIMESTAMP        NULL,
+  rule_version  INTEGER          NULL,
+  verdict       TEXT             NOT NULL DEFAULT '',
+  top_rule      TEXT             NOT NULL DEFAULT '',
+  rules         TEXT             NOT NULL DEFAULT '[]',
+  facts         TEXT             NOT NULL DEFAULT '{}',
+  decided_by    TEXT             NOT NULL DEFAULT '',
+  cost_usd      DOUBLE PRECISION NULL,
+  PRIMARY KEY (verdict_id)
+);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_image_id ON image_verdicts (image_id, judged_at);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_judged_at ON image_verdicts (judged_at);
+CREATE INDEX IF NOT EXISTS image_verdicts_idx_top_rule ON image_verdicts (top_rule);

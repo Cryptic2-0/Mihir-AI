@@ -8,6 +8,12 @@ import Signup from '@/modules/auth/pages/Signup';
 import Account from '@/modules/account/pages/Account';
 import FraudModule from '@/modules/fraud/FraudModule';
 
+// The app is served from a path, not a domain root (/image-analysis on the
+// console domain), so the router has to strip that prefix before matching —
+// without it every route is a miss and the SPA renders its catch-all. Read off
+// Vite's `base` rather than repeated here, and '/' in dev, where base is '/'.
+const BASENAME = import.meta.env.BASE_URL.replace(/\/+$/, '') || '/';
+
 function RequireAuth() {
   const { user } = useAuth();
   return user ? <Outlet /> : <Navigate to="/login" replace />;
@@ -24,7 +30,7 @@ function ConsoleShell() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <BrowserRouter basename={BASENAME}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />

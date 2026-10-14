@@ -212,8 +212,11 @@ export default function DecoyPage({
 
   useEffect(() => {
     if (!running || !live) return undefined;
-    const fast = window.setInterval(() => statusRef.current(), STATUS_EVERY_MS);
-    const slow = window.setInterval(() => rowsRef.current(), ROWS_EVERY_MS);
+    // Both skip a tick while the tab is hidden: the decoy keeps moving through the
+    // pipeline either way, and this screen catches up the moment it is looked at.
+    const onScreen = () => document.visibilityState !== "hidden";
+    const fast = window.setInterval(() => onScreen() && statusRef.current(), STATUS_EVERY_MS);
+    const slow = window.setInterval(() => onScreen() && rowsRef.current(), ROWS_EVERY_MS);
     return () => {
       window.clearInterval(fast);
       window.clearInterval(slow);
@@ -494,7 +497,7 @@ export default function DecoyPage({
                   if (chosen) setUrl("");
                 }}
                 className="block w-full text-[11px] text-muted-foreground
-                  file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-border
+                  file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border file:border-border
                   file:text-[11px] file:font-medium file:bg-card file:text-foreground
                   hover:file:bg-muted file:cursor-pointer cursor-pointer"
               />

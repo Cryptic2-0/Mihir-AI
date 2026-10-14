@@ -81,12 +81,13 @@ CONFIG_KEYS: Dict[str, str] = {
     "DB_USER": "dbUser",
     "DB_PASSWORD": "dbPassword",
     "DB_NAME": "dbName",
-    # Per-floor stage detection storage.
-    "STAGE_DB_HOST": "stageDbHost",
-    "STAGE_DB_PORT": "stageDbPort",
-    "STAGE_DB_USER": "stageDbUser",
-    "STAGE_DB_PASSWORD": "stageDbPassword",
-    "STAGE_DB_NAME": "stageDbName",
+    # NOT here: STAGE_DB_*, the per-floor stage readings. No environment has ever
+    # set them, so all five resolved to <missing> on every boot and the fallback in
+    # Settings (`_stage_db_fallback`) pointed stage readings at the record database
+    # -- which is where they are in fact stored. Five keys fetched across three
+    # scopes each is fifteen requests and five alarming log lines to arrive at the
+    # default. Give the stage readings a database of their own and they come back,
+    # as a row here and a line in global_config.sql.
 }
 
 _SENSITIVE_HINTS = (

@@ -43,6 +43,8 @@ app/core/ingest_queue.py for what the drainer takes off the queue.
 """
 import inspect
 import logging
+import threading
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Form, HTTPException, Query, status
@@ -188,6 +190,10 @@ def current_status(message: str = "") -> WatcherStatus:
         max_neighbours=int(settings.auto_watcher_max_neighbours),
         max_embeds=int(settings.auto_watcher_max_embeds),
         max_cost_per_upload=float(settings.auto_watcher_max_cost_per_upload),
+        max_session_usd=float(
+            watcher.max_session_usd if watcher.running and watcher.max_session_usd is not None
+            else settings.auto_watcher_max_session_usd
+        ),
         account_type_id=watcher._account_kind(),
         account_type_title=_kind_title(settings),
         judging=bool(settings.auto_watcher_judge) and judge_enabled(settings),
@@ -212,9 +218,31 @@ def _with_queue(sentence: str) -> str:
 # join on somebody else's production MySQL thirty times a minute for a label.
 _KIND_TITLES: Optional[Dict[int, str]] = None
 
+# When the read below was last STARTED, and how long before it may start again.
+# A failure is remembered exactly as a success is -- see `_kind_title`.
+_KIND_TITLES_ASKED_AT: Optional[float] = None
+KIND_TITLES_RETRY_S = 60.0
+
+
+def _read_kind_titles() -> None:
+    """Fill `_KIND_TITLES` off the visit database. Runs on a thread of its own.
+
+    Never raises: the thread has nobody to raise to. A warning rather than the
+    debug line this used to be, because it now happens once a minute at most and
+    it is the only trace a deployment leaves of a visit database it cannot reach.
+    """
+    global _KIND_TITLES
+    try:
+        _KIND_TITLES = {
+            kind.account_type_id: kind.account_title
+            for kind in get_visit_db().dealer_types()
+        }
+    except Exception as exc:  # noqa: BLE001 -- a label must not fail a status
+        logger.warning("Could not read the account kinds: %s", exc)
+
 
 def _kind_title(settings) -> Optional[str]:
-    """The configured account kind in words, or None if it cannot be read.
+    """The configured account kind in words, or None if it is not known yet.
 
     None rather than the id repeated as a string: a screen that cannot say
     "IHB OWNER" should say nothing rather than invent a name, and it already has
@@ -222,20 +250,36 @@ def _kind_title(settings) -> Optional[str]:
 
     Read off `dealer_types()`, which is itself narrowed to the configured kind --
     so the one row it returns is the one being asked about.
+
+    **Never read here.** `current_status` is built inside `async def` routes, so
+    whatever this function waits for the event loop waits for too -- and this
+    used to open a connection to the visit database. With that database
+    unreachable the connect held the loop for the whole DB_CONNECT_TIMEOUT,
+    twenty seconds in which nothing was answered, `/v1/health` included; a
+    failure was not remembered, so the next poll did it again; and the rail
+    light polls every three seconds from every open tab. Measured on a container
+    that could not reach the CRM: one `GET /auto/status` silenced `/v1/health`
+    for twenty seconds, and one open console tab failed three health checks in a
+    row -- which on ECS is a task being replaced, every six minutes, for a label.
+
+    So the read goes to a thread and this answers from what is already known.
+    The first status after a boot carries no title and the next one, two or
+    three seconds later, does. Stamped BEFORE the thread starts and whether or
+    not it succeeds, for the reason `AutoWatcher.refresh_source` is: one
+    attempt per KIND_TITLES_RETRY_S, whatever the attempt returned.
     """
-    global _KIND_TITLES
+    global _KIND_TITLES_ASKED_AT
     wanted = get_watcher()._account_kind()
     if wanted <= 0:
         return None
     if _KIND_TITLES is None:
-        try:
-            _KIND_TITLES = {
-                kind.account_type_id: kind.account_title
-                for kind in get_visit_db().dealer_types()
-            }
-        except Exception as exc:
-            logger.debug("Could not read the account kinds: %s", exc)
-            return None
+        now = time.monotonic()
+        if _KIND_TITLES_ASKED_AT is None or now - _KIND_TITLES_ASKED_AT >= KIND_TITLES_RETRY_S:
+            _KIND_TITLES_ASKED_AT = now
+            threading.Thread(
+                target=_read_kind_titles, name="account-kinds", daemon=True
+            ).start()
+        return None
     return _KIND_TITLES.get(wanted)
 
 
@@ -373,6 +417,15 @@ async def start_watching(
                     "that catches a reuse no geofence can see. Defaults to "
                     "CANDIDATE_NEAREST_MATCH (5).",
     ),
+    max_session_usd: Optional[float] = Form(
+        default=None,
+        gt=0,
+        description="The most this session may spend, in dollars, start to stop. Defaults to "
+                    "AUTO_WATCHER_MAX_SESSION_USD (5). Capped at "
+                    "AUTO_WATCHER_MAX_SESSION_USD_LIMIT (999). Each upload runs under whatever "
+                    "is left of it, so the session cannot pass it; once nothing is left the "
+                    "watcher stops itself, ingest drainer included, before the next upload.",
+    ),
     from_start: bool = Form(
         default=False,
         description="Walk the whole table from the beginning instead of watching from now on. "
@@ -418,6 +471,12 @@ async def start_watching(
         return current_status("Already watching; nothing changed.")
 
     settings = get_settings()
+    limit = float(settings.auto_watcher_max_session_usd_limit)
+    if max_session_usd is not None and max_session_usd > limit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_session_usd is at most ${limit:,.0f}; got ${max_session_usd:,.2f}.",
+        )
     # Both sources need it. `decoy` only replaces the *poll*: the circle, the
     # candidates and the visit row behind each of them still come from
     # `dealerhistory`, so a watcher started on the decoy with no DB_HOST would
@@ -442,6 +501,7 @@ async def start_watching(
             radius_m=radius_m,
             backlog=backlog,
             source=wanted,
+            max_session_usd=max_session_usd,
             # Omitted fields are absent rather than zero, so a start that sends
             # none of them runs on the deployment's own numbers.
             candidates={
@@ -463,7 +523,8 @@ async def start_watching(
     table = "the decoy table" if wanted == "decoy" else "the visit table"
     return current_status(
         f"Watching {table} from {where}. Each new upload is compared against everything the "
-        f"corpus holds within {get_watcher()._radius:.0f} m of it."
+        f"corpus holds within {get_watcher()._radius:.0f} m of it, and it stops itself at "
+        f"${get_watcher().max_session_usd:,.2f} spent."
     )
 
 
