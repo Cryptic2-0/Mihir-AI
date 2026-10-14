@@ -2346,7 +2346,7 @@ class ComparisonJudgement(BaseModel):
 class VerdictFlag(BaseModel):
     """One reason this row is on somebody's worklist.
 
-    There are exactly four of these in the whole service and
+    There are exactly two of these in the whole service and
     `app/core/verdict_model.FLAG_RULES` is the list. It is computed here rather
     than in the browser so the words in the verdict column, the SQL that narrows
     the log to the flagged rows and the counters above it cannot drift apart.
@@ -2359,7 +2359,7 @@ class VerdictFlag(BaseModel):
 
     key: str = Field(
         default="",
-        description="too_similar, too_different or not_progressing. Stable; safe to "
+        description="too_similar or too_different. Stable; safe to "
                     "switch on. too_similar is not raised between two photographs of one dealer "
                     "unless they are one photograph -- the identical file, or one exposure "
                     "edited, told by its pixels. PPE "
@@ -4567,6 +4567,23 @@ class TmtForecast(BaseModel):
     )
 
 
+class SitePriority(BaseModel):
+    """Whether a site is on the priority list. See `app/core/site_priority.py`."""
+
+    label: str = Field(
+        default="",
+        description="`not_on_priority_list` when the site has shown no progress over at "
+                    "least the rule set's `no_progress_visits` visits and `no_progress_days` "
+                    "days; blank otherwise.",
+    )
+    visits_at_stage: int = Field(
+        default=0, description="Visits read at the stage the site has reached, the one that "
+                               "reached it included.")
+    days_at_stage: int = Field(default=0, description="Days from that visit to the latest.")
+    stage_since: Optional[str] = None
+    stage: Optional[int] = Field(default=None, description="The furthest stage index reached.")
+
+
 class FloorReadingModel(BaseModel):
     """A per-floor construction stage reading for one image, resolved with CRM context."""
 
@@ -4683,6 +4700,11 @@ class FloorReadingModel(BaseModel):
     fraud: str = Field(
         default="",
         description="Fraud assessment level from the comparison",
+    )
+    priority: Optional[SitePriority] = Field(
+        default=None,
+        description="The site's priority label, over every reading of the account. Null "
+                    "when it could not be worked out.",
     )
     note: str = Field(default="", description="Explanatory notes on the resolution")
 

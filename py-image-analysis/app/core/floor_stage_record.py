@@ -669,6 +669,29 @@ class FloorReadingStore:
             )
         )
 
+    def stage_history(self, dealer_ids) -> Dict[str, List[Dict[str, Any]]]:
+        """Every reading's date and headline stage, per account, for many accounts.
+
+        One query. What the priority label is worked out from: a page of readings
+        shows a few photographs of each site, and the label needs all of them.
+        """
+        wanted = [text for text in dict.fromkeys(str(one or "").strip() for one in dealer_ids)
+                  if text]
+        if not wanted:
+            return {}
+        placeholders = ", ".join(["%s"] * len(wanted))
+        rows = self.db.select(
+            f"SELECT dealer_id, visit_date, headline_stage FROM {FLOOR_READINGS_TABLE} "
+            f"WHERE dealer_id IN ({placeholders})",
+            wanted,
+        )
+        found: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            found.setdefault(str(row.get("dealer_id") or ""), []).append(
+                {"visit_date": row.get("visit_date"), "headline_stage": row.get("headline_stage")}
+            )
+        return found
+
     # Alias for consistency with other stores
     list = all
 

@@ -600,8 +600,7 @@ async def list_verdicts(
     ),
     flag: Optional[str] = Query(
         None,
-        description="One reason only, by key: `too_similar`, `too_different` or "
-                    "`not_progressing` "
+        description="One reason only, by key: `too_similar` or `too_different` "
                     "-- the same keys `flag_mix` counts under, generated from "
                     "`verdict_model.FLAG_RULES`. Narrowed in SQL for the reason `flagged` "
                     "is: filtering the reasons down to one in the browser pages over the "

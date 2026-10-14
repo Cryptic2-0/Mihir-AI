@@ -144,10 +144,13 @@ def test_two_stages_and_no_dates_cannot_be_ordered():
     assert reading == "indeterminate"
 
 
-def test_a_stalled_site_raises_the_not_progressing_flag():
+def test_a_stalled_site_is_read_but_raises_no_flag():
+    """No progress is not a fraud. It is read, and counted on the Stage detection
+    screen as "not on the priority list" -- see `app/core/site_priority.py`."""
     out = derive(scene(), scene(), left_date="2025-06-01", right_date="2025-08-01")
 
-    assert "not_progressing" in [flag["key"] for flag in flags_for(out)]
+    assert out["progress"] == "no_change"
+    assert "not_progressing" not in [flag["key"] for flag in flags_for(out)]
 
 
 def test_no_earlier_photograph_raises_nothing():
@@ -175,9 +178,9 @@ def test_a_reference_from_another_district_is_not_an_earlier_photograph_of_this_
     assert "891 km" in note and "not a finding" in note
 
 
-def test_the_distance_does_not_reach_the_flag():
-    """The whole point: `not_progressing` stops firing on pairs that never shared
-    a site. It is the flag the reviewer sees, so it is the one pinned here."""
+def test_the_distance_decides_whether_there_is_an_earlier_photograph():
+    """The whole point: a pair that never shared a site is not read as no
+    progress. Neither raises a flag: no progress is no longer one."""
     far = derive(
         scene(), scene(), left_date="2025-06-01", right_date="2025-08-01",
         distance_m=891_145.7,
@@ -186,8 +189,10 @@ def test_the_distance_does_not_reach_the_flag():
         scene(), scene(), left_date="2025-06-01", right_date="2025-08-01", distance_m=12.0
     )
 
-    assert "not_progressing" not in [flag["key"] for flag in flags_for(far)]
-    assert "not_progressing" in [flag["key"] for flag in flags_for(near)]
+    assert far["progress"] == "no_earlier_photograph"
+    assert near["progress"] == "no_change"
+    for out in (far, near):
+        assert "not_progressing" not in [flag["key"] for flag in flags_for(out)]
 
 
 def test_a_pair_inside_the_radius_is_still_one_site():

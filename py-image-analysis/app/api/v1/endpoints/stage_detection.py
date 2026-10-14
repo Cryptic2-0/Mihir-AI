@@ -136,6 +136,30 @@ def _with_declared_stage(rows: list) -> list:
     return rows
 
 
+def _with_priority(store, rows: list) -> list:
+    """Each reading with its site's priority label. Call it through the threadpool.
+
+    The label is worked out over every reading of the account, not the page, with
+    the two numbers the live verdict rule set holds -- see
+    `app/core/site_priority.py`. Decoration, so never fatal: a failure leaves the
+    rows without it.
+    """
+    try:
+        from app.core.site_priority import points_from_readings, priority_of, settings_of
+        from app.core.verdict_rule_store import active_rule_set
+
+        bars = settings_of(active_rule_set()[0])
+        history = store.stage_history(row.get("dealer_id") for row in rows)
+        found = {dealer: priority_of(points_from_readings(readings), **bars)
+                 for dealer, readings in history.items()}
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("Could not work out the priority labels: %s", exc)
+        return rows
+    for row in rows:
+        row["priority"] = found.get(str(row.get("dealer_id") or "").strip())
+    return rows
+
+
 def _with_crm(rows: list) -> list:
     """Both CRM decorations for a page of readings. Call it through the threadpool.
 
@@ -309,6 +333,7 @@ async def list_floor_readings(
         # which is not the same as zero.
         unread = settled.get("missing")
         items = await run_in_threadpool(_with_crm, items)
+        items = await run_in_threadpool(_with_priority, store, items)
         return FloorReadingListResponse(
             total=total,
             items=[FloorReadingModel(**row) for row in items],

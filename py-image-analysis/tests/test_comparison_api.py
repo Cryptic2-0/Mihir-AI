@@ -578,10 +578,8 @@ JUDGED = {
     "same_site": "same_site",
     "pair": "same_place",
     "pair_reason": "the same frontage from two angles, three days apart",
-    # `progress` is deliberately absent. It is one of the four flags, so putting a
-    # `no_change` in the shared fixture would raise `not_progressing` on every row
-    # every other test in this file saves -- which is what the flag tests below
-    # are counting. The tests that care set it themselves.
+    # `progress` is deliberately absent. It raised a flag of its own until
+    # 2026-10-14; it no longer does, and the tests that care set it themselves.
     "structural_observations": ["reinforced concrete frame"],
     "safety_compliance": "gaps_visible",
     "safety_observations": ["no helmets on the slab"],
@@ -840,8 +838,6 @@ TRIGGERS = [
     ("too_similar", {"pair": "same_photo", "pair_reason": "one picture, two visits"}),
     ("too_different", {"dealer_match": "too_different",
                        "dealer_match_note": "the closest of 4 is 52% alike by image"}),
-    ("not_progressing", {"progress": "no_change", "progress_note": "the same bare frame"}),
-    ("not_progressing", {"progress": "regressed", "progress_note": "earlier than March"}),
 ]
 
 # `ppe` and `ppe_note` were fields of the verdict and are gone -- not merely
@@ -898,10 +894,10 @@ def test_the_reasons_are_worst_first(client, judging):
         progress="regressed",
         progress_note="earlier than March",
     )
-    # Three, and there is no fourth to raise: `blurry` and `ppe` were rules here
-    # and both are gone, along with the columns they read.
+    # Two, and there is no third to raise: `blurry`, `ppe` and `not_progressing`
+    # were rules here and are gone. A stalled site is read, not flagged.
     assert [flag["key"] for flag in save(client)["flags"]] == [
-        "too_similar", "too_different", "not_progressing",
+        "too_similar", "too_different",
     ]
 
 
@@ -982,7 +978,7 @@ def test_the_counters_carry_every_reason_including_the_zeroes(client, judging):
     assert all(one["label"] for one in body["flag_mix"])
     counted = {one["key"]: one["rows"] for one in body["flag_mix"]}
     assert counted["too_similar"] == 1
-    assert counted["not_progressing"] == 0
+    assert "not_progressing" not in counted
 
 
 def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judging):
@@ -997,13 +993,13 @@ def test_the_flagged_total_is_rows_and_not_the_sum_of_the_reasons(client, judgin
     _judged(
         judging,
         pair="same_photo", pair_reason="one picture twice",
-        progress="no_change", progress_note="the same bare frame",
+        dealer_match="too_different", dealer_match_note="the closest of 4 is 52% alike",
     )
     save(client)
 
     body = client.get("/api/v1/compare").json()
     raised = {one["key"]: one["rows"] for one in body["flag_mix"]}
-    assert raised == {"too_similar": 1, "too_different": 0, "not_progressing": 1}
+    assert raised == {"too_similar": 1, "too_different": 1}
     assert sum(raised.values()) == 2
     assert body["flagged_total"] == 1
 
@@ -1035,7 +1031,7 @@ def test_the_counters_do_not_move_with_the_filter(client, judging):
 # browser did.
 
 
-@pytest.mark.parametrize("key", ["too_similar", "too_different", "not_progressing"])
+@pytest.mark.parametrize("key", ["too_similar", "too_different"])
 def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, judging, key):
     """The load-bearing test again, per rule: `_flag_predicate(key)` in SQL has to
     pick the rows `flags_for` raises that key on, and no others."""
@@ -1066,21 +1062,23 @@ def test_the_reason_filter_picks_exactly_the_rows_that_one_rule_does(client, jud
 
 
 def test_a_row_raising_several_reasons_is_found_under_each_of_them(client, judging):
-    """One row, three reasons, and it is the answer to three different questions.
-    The reason filter is not a partition of the table and must not behave as one."""
+    """One row, two reasons, and it is the answer to two different questions.
+    The reason filter is not a partition of the table and must not behave as one.
+    A stalled site on the same row is read and raises nothing."""
     _judged(
         judging,
         pair="same_photo", pair_reason="one picture twice",
+        dealer_match="too_different", dealer_match_note="the closest of 4 is 52% alike",
         progress="no_change", progress_note="the same bare frame",
     )
     saved = save(client)
 
-    for key in ("too_similar", "not_progressing"):
+    for key in ("too_similar", "too_different"):
         found = client.get(f"/api/v1/compare?flag={key}").json()
         assert [row["comparison_id"] for row in found["verdicts"]] == [
             saved["comparison_id"]
         ]
-    assert client.get("/api/v1/compare?flag=too_different").json()["total"] == 0
+    assert client.get("/api/v1/compare?flag=not_progressing").status_code == 400
 
 
 def test_a_reason_nobody_defines_is_rejected_rather_than_ignored(client):
