@@ -1,0 +1,117 @@
+"""The fraud bench's pure parts: which cases it builds, how each is scored, the edits."""
+import importlib.util
+import io
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+_PATH = Path(__file__).resolve().parents[1] / "scripts" / "fraud_bench.py"
+_SPEC = importlib.util.spec_from_file_location("fraud_bench", _PATH)
+bench = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(bench)
+
+
+def _account(number):
+    dealer = f"D{number}"
+    return {"dealer_id": dealer, "visits": [
+        {"source_url": f"s3://{dealer}/{visit}.jpg", "dealer_id": dealer, "post_user": "U1",
+         "visit_date": f"2026-0{visit + 5}-01", "latitude": 22.5, "longitude": 88.3, "location": ""}
+        for visit in range(4)
+    ]}
+
+
+def _built():
+    accounts = [_account(number) for number in range(90)]
+    donors = [_account(number) for number in range(900, 912)]
+    return bench.build_cases(accounts, donors), accounts, donors
+
+
+def test_the_cases_come_in_the_numbers_asked_for():
+    cases, _, _ = _built()
+    counted = {}
+    for case in cases:
+        counted[case["kind"]] = counted.get(case["kind"], 0) + 1
+    assert counted == bench.COUNTS
+    assert len({case["key"] for case in cases}) == len(cases)
+
+
+def test_no_account_is_the_target_of_two_cases():
+    cases, _, _ = _built()
+    targets = [case["target"] for case in cases]
+    sources = [case["source"] for case in cases if case["source"]]
+    assert len(set(targets)) == len(targets)
+    assert not set(targets) & set(sources)
+
+
+def test_a_case_photograph_is_never_one_the_corpus_already_holds_by_accident():
+    """A kept-back fourth visit is only ever a control, and a donor's photograph
+    only ever a different building -- so nothing is in the corpus that should not be."""
+    cases, accounts, donors = _built()
+    seeded = {visit["source_url"] for account in accounts for visit in account["visits"][:3]}
+    for case in cases:
+        photo = case["link"] or case["base_url"]
+        if case["kind"] == "control":
+            assert photo not in seeded and photo.endswith("/3.jpg")
+        elif case["kind"] == "different_building":
+            assert photo not in seeded and case["source"].startswith("D9")
+        else:
+            assert photo in seeded
+
+
+def test_a_case_is_filed_as_its_target_accounts_kept_back_visit():
+    cases, accounts, _ = _built()
+    by_dealer = {account["dealer_id"]: account for account in accounts}
+    for case in cases:
+        assert case["filed_as"]["dealer_id"] == case["target"]
+        assert case["filed_as"]["visit_date"] == by_dealer[case["target"]]["visits"][3]["visit_date"]
+
+
+def test_every_edit_is_used():
+    cases, _, _ = _built()
+    assert {case["edit"] for case in cases if case["kind"] == "own_edited"} == set(bench.EDITS)
+
+
+def test_too_few_accounts_is_said_rather_than_half_built():
+    with pytest.raises(ValueError):
+        bench.build_cases([_account(1)], [])
+
+
+def _verdict(*fired):
+    return {"verdict": "suspected" if fired else "no_evidence",
+            "rules": [{"id": rule_id, "outcome": outcome} for rule_id, outcome in fired]}
+
+
+def test_scoring():
+    control = {"expect": None}
+    assert bench.score(control, _verdict(("nothing_to_compare", "note")))["passed"] is True
+    flagged = bench.score(control, _verdict(("different_building", "suspected")))
+    assert flagged["passed"] is False and "different_building" in flagged["why"]
+
+    copy = {"expect": "edited_copy_own_photo"}
+    assert bench.score(copy, _verdict(("edited_copy_own_photo", "suspected")))["passed"] is True
+    missed = bench.score(copy, _verdict(("different_building", "suspected")))
+    assert missed["passed"] is False and "fired: different_building" in missed["why"]
+    assert bench.score(copy, None) == {"passed": False, "why": "no verdict was logged"}
+
+
+def test_summarise_counts_passes_per_kind():
+    cases = [{"kind": "control", "result": {"passed": True}},
+             {"kind": "control", "result": {"passed": False}},
+             {"kind": "own_edited"}]
+    assert bench.summarise(cases) == {"control": {"run": 2, "passed": 1}}
+
+
+@pytest.mark.parametrize("kind", [None, *bench.EDITS])
+def test_each_edit_makes_new_bytes_of_a_readable_photograph(kind):
+    out = io.BytesIO()
+    Image.new("RGB", (640, 480), (40, 90, 160)).save(out, format="JPEG")
+    edited = bench.edit_photo(out.getvalue(), kind, seed=3)
+    picture = Image.open(io.BytesIO(edited))
+    assert picture.format == "JPEG"
+    if kind == "turn":
+        assert picture.size == (480, 640)
+    elif kind == "crop":
+        assert picture.size[0] < 640
+    else:
+        assert picture.size == (640, 480)
