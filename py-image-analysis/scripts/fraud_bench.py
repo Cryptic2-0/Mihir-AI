@@ -371,6 +371,17 @@ async def run(args) -> None:
         state["cases"] = build_cases(state["accounts"], state["donors"])
         save(state)
 
+    # A case to run again -- one that ran while the database was failing -- is
+    # filed afresh as a new decoy, so the watcher's range holds only the reruns.
+    for key in [one for one in (args.rerun or "").split(",") if one]:
+        case = next((one for one in state["cases"] if one["key"] == key), None)
+        if case is None:
+            raise SystemExit(f"no case called {key}")
+        case.setdefault("earlier", []).append({"dh_id": case.get("dh_id"), "result": case.get("result")})
+        for field in ("dh_id", "source_url", "ran", "image_id_guess", "result", "verdict"):
+            case.pop(field, None)
+    save(state)
+
     store = get_decoy_store()
     for case in state["cases"]:
         if case.get("dh_id"):
@@ -441,22 +452,26 @@ async def run(args) -> None:
 
 def report(args) -> None:
     from app.core.record_db import get_record_db
-    from app.core.url_record import get_url_record_store
-    from app.core.verdict_record import get_verdict_record_store
+    from app.core.verdict_record import normalise
 
     state = load()
     cases = [case for case in state["cases"] if case.get("dh_id")]
-    ids = get_url_record_store().image_ids_for_urls([case["source_url"] for case in cases])
-    for case in cases:
-        if not ids.get(case["source_url"]) and case.get("image_id_guess"):
-            ids[case["source_url"]] = case["image_id_guess"]
-    verdicts = get_verdict_record_store().for_ids([image_id for image_id in ids.values() if image_id])
+    # Each case's verdict by the link it was filed under: the verdict log keeps
+    # the upload's own link, and a control filed under a real CRM link need not
+    # have an `image_urls` row to be found by.
+    by_link = {}
+    for row in get_record_db().select(
+        "SELECT * FROM image_verdicts WHERE source_url = ANY(%s) ORDER BY judged_at DESC",
+        ([case["source_url"] for case in cases],),
+    ):
+        by_link.setdefault(row["source_url"], normalise(row))
+    ids = {link: verdict["image_id"] for link, verdict in by_link.items()}
     runs = {row["dh_id"]: row for row in get_record_db().select(
         "SELECT dh_id, status, message, cost_usd FROM auto_watcher_runs WHERE dh_id = ANY(%s)",
         ([case["dh_id"] for case in cases],))}
     for case in cases:
-        image_id = ids.get(case["source_url"])
-        verdict = verdicts.get(image_id) if image_id else None
+        image_id = ids.get(case["source_url"]) or case.get("image_id_guess")
+        verdict = by_link.get(case["source_url"])
         run_row = runs.get(case["dh_id"]) or {}
         case["image_id"] = image_id
         case["verdict"] = None if verdict is None else {
@@ -497,6 +512,8 @@ def main() -> None:
                      help="seed only the accounts the cases use, not the background ones")
     two = sub.add_parser("run")
     two.add_argument("--max-inr", type=float, default=140.0)
+    two.add_argument("--rerun", default="",
+                     help="comma-separated case keys to file and run again")
     sub.add_parser("report")
     args = parser.parse_args()
     # Before the settings are first read: each case embeds only itself, as the

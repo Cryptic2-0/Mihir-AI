@@ -131,4 +131,54 @@ corpus, files made-up frauds as decoy uploads on real accounts, runs the real
 auto watcher over them, and scores each verdict against the rule it must fire.
 The results are below.
 
-<!-- bench results -->
+### Results, 2026-10-14
+
+**Setup.** 81 IHB accounts with four or more visits (31 July to 3 October 2026).
+The three oldest visits of each went into the corpus, 243 photos, without the
+front door. 67 uploads were filed as decoys on real accounts and run through the
+real watcher on stage. AI-made pictures were left out, because that check is
+parked. Spend: ₹90.9 of the ₹140 approved.
+
+**The run was disturbed.** The stage database server ran out of disk at about
+13:10, and its CRM MySQL then answered a lookup by photo link in 56 to 107 s,
+against about 4 s normally. 12 cases that ran while it was failing were filed
+again and re-run once it was healthy. The figures below are after that re-run.
+
+**The front door first.** Gate 2 refused 22 of the 67 uploads, including **11 of
+the 25 honest controls**: 9 "not a photograph of construction work", 8 "a selfie",
+4 "nothing to read" and 1 blurred. A refused photo never reaches the verdict.
+
+**Verdicts on the 45 uploads the door let through:**
+
+| Case | Must fire | Result |
+|---|---|---|
+| Honest control (an account's own next visit) | nothing | 11 / 14 clean |
+| Own photo, identical file | `own_photo_repeated` | 8 / 8 |
+| Own photo, edited (recolour, crop, mirror, patch, turn) | `edited_copy_own_photo` | 8 / 8 |
+| Another account, identical file | `same_file_other_account` | 6 / 6 |
+| Another account, edited | `edited_copy_other_account` | 2 / 2 |
+| Different building (an unseen account's photo) | `different_building` | 0 / 7 |
+
+**What it says:**
+
+- **Re-uploads and edited copies are caught: 24 of 24** once a photo passes the
+  door. When the database was failing, the look-alike search returned nothing and
+  cross-account copies were missed; healthy, the original was found at 0.94.
+- **`different_building` never fires as shipped.** It needs similarity below 0.75
+  and answer agreement below 0.70. Different buildings scored 0.72 to 0.82 and
+  0.74 to 0.87; honest controls scored 0.79 to 0.93 and 0.74 to 1.00. Tried over
+  the logged verdicts, bars of 0.78 and 0.85 catch 4 of 7 with 0 of 14 controls
+  flagged, and 0.80 and 0.85 catch 5 of 7 but flag 3 of 14. These are small
+  samples: use Try before publishing a change.
+- **The AI judge's own calls (`judge_other`) flagged 3 of 14 clean controls**, all
+  as "wrong time".
+- **The front door is the largest problem found**: it sent back 44% of honest
+  visit photos.
+
+**Fixed because of it:** on the watcher route, a photo the door refused still
+went on to gate 3, was judged with no image id, and logged a meaningless "no
+evidence". It now stops at the door with status `held` and the door's reason.
+
+To run it again: `scripts/fraud_bench.py seed`, `run` and `report`; `run --rerun
+key1,key2` files chosen cases again. State and results live under
+`TAMPER_EVAL_DIR/fraud_bench`.
