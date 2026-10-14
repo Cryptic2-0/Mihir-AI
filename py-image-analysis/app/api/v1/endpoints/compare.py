@@ -316,11 +316,38 @@ def _orientations(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     }
 
 
+def _fired_rules(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """The rules that fired on each row's upload, off the verdict log. One query.
+
+    Decoration, so never fatal: a log that cannot be read leaves the rows without
+    their rule names rather than failing the page.
+    """
+    if not record_db_enabled():
+        return {}
+    try:
+        from app.core.verdict_record import get_verdict_record_store
+
+        found = get_verdict_record_store().for_ids(
+            [row.get("left_image_id") or "" for row in rows]
+        )
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("Could not read the verdict log for a page of verdicts: %s", exc)
+        return {}
+    return {
+        image_id: [
+            {key: one.get(key) for key in ("id", "name", "family", "outcome")}
+            for one in entry.get("rules") or []
+        ]
+        for image_id, entry in found.items()
+    }
+
+
 def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
               dealer_name: Optional[str] = None,
               dealer_place: Optional[str] = None,
               project=None,
-              orientations: Optional[Dict[str, Dict[str, Any]]] = None) -> ComparisonVerdict:
+              orientations: Optional[Dict[str, Dict[str, Any]]] = None,
+              rules: Optional[List[Dict[str, Any]]] = None) -> ComparisonVerdict:
     """A stored row as the response model.
 
     Built field by field rather than by spreading the row, and that is the point:
@@ -351,6 +378,7 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         compared_at=row.get("compared_at"),
         first_saved_at=row.get("first_saved_at"),
         saved=True,
+        rules=list(rules or []),
         flags=flags,
         flagged=bool(flags),
         verdict=verdict,
@@ -713,6 +741,7 @@ async def list_verdicts(
         # its site is not this row's subject.
         projects = await run_in_threadpool(_projects_for, rows)
         orientations = await run_in_threadpool(_orientations, rows)
+        fired = await run_in_threadpool(_fired_rules, rows)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -722,7 +751,8 @@ async def list_verdicts(
                       dealer_name=names.get(row.get("dealer_id") or ""),
                       dealer_place=places.get(row.get("dealer_id") or ""),
                       project=projects.get(row.get("left_url") or ""),
-                      orientations=orientations)
+                      orientations=orientations,
+                      rules=fired.get(row.get("left_image_id") or ""))
             for row in rows
         ],
         total=total,

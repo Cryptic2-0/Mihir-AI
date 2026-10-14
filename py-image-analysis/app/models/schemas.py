@@ -2400,6 +2400,12 @@ class ComparisonVerdict(BaseModel):
     # First on the model because it is first on the screen. Everything below —
     # the verdict word, the band, the similarity, the whole judgement — explains
     # a flag rather than raising one.
+    rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="The verdict rules that fired on this row's upload -- id, name, family "
+                    "and outcome -- off the newest entry in the verdict log. Empty for a "
+                    "verdict given before the rules, or one nothing fired on.",
+    )
     flags: List[VerdictFlag] = Field(
         default_factory=list,
         description="The reasons this row is work, worst first. Empty is the ordinary "
@@ -3311,6 +3317,68 @@ class StageDraftDefinition(BaseModel):
         description="True when the stage is no longer live. The draft still describes it, "
                     "which is worth seeing before publishing that draft.",
     )
+
+class VerdictRuleVersion(BaseModel):
+    """One published verdict rule set."""
+
+    version: int
+    rule_set: Optional[Dict[str, Any]] = None
+    author: str = ""
+    note: str = ""
+    active: bool = False
+    published_at: Optional[str] = None
+
+
+class VerdictRulesResponse(BaseModel):
+    """The verdict rules in force, their history, and what a rule may say.
+
+    `facts`, `operators`, `outcomes` and `families` are the vocabulary a rule is
+    written in, so the console never hard-codes a list the service could change.
+    `starting` is the rule set shipped in code, for "back to the start".
+    """
+
+    rule_set: Dict[str, Any]
+    version: Optional[int] = Field(
+        default=None, description="The live version. Null when the starting rules are in force.")
+    starting: Dict[str, Any] = Field(default_factory=dict)
+    versions: List[VerdictRuleVersion] = Field(default_factory=list)
+    facts: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    operators: Dict[str, List[str]] = Field(default_factory=dict)
+    outcomes: List[str] = Field(default_factory=list)
+    families: List[str] = Field(default_factory=list)
+    switched_off: List[str] = Field(
+        default_factory=list,
+        description="Rules switched on here that an environment setting switches off "
+                    "(DEALER_MISMATCH_* at 0, SUSPECT_WITHOUT_CONSTRUCTION off).",
+    )
+    gap: str = Field(default="", description="Set when the stored rules could not be used.")
+    saving: bool = True
+    message: str = ""
+
+
+class VerdictRuleTryResponse(BaseModel):
+    """What a rule set would have changed, over verdicts already given. Costs nothing."""
+
+    checked: int = 0
+    changed: int = 0
+    needs_judge: int = Field(
+        default=0,
+        description="Copies settled without the judge that this set would put to the judge "
+                    "instead. Left as they were: what the judge would say was never asked.",
+    )
+    before: Dict[str, int] = Field(default_factory=dict)
+    after: Dict[str, int] = Field(default_factory=dict)
+    examples: List[Dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
+
+
+class VerdictLogResponse(BaseModel):
+    """The newest verdicts, each with its facts and the rules that fired."""
+
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+    counts: Dict[str, int] = Field(default_factory=dict)
+    saving: bool = True
+
 
 class StageRulesResponse(BaseModel):
     """What each rung means, where that came from, and what it used to mean."""

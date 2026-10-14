@@ -89,6 +89,7 @@ __all__ = [
     "apply_rules",
     "build_brief",
     "flagging_rules",
+    "in_force",
     "get_judge_client",
     "judge_enabled",
     "judge_pair",
@@ -1011,7 +1012,7 @@ _RANK = {"fraud": 2, "suspected": 1}
 _KINDS = tuple(kind for kind in FRAUD_KINDS if kind and kind != "none")
 
 
-def _in_force(rule_set: Dict[str, Any], settings=None) -> Dict[str, Any]:
+def in_force(rule_set: Dict[str, Any], settings=None) -> Dict[str, Any]:
     """The rule set with the environment's two off switches applied.
 
     `DEALER_MISMATCH_SIMILARITY` or `DEALER_MISMATCH_SCENE_AGREEMENT` at 0, and
@@ -1047,7 +1048,7 @@ def _rules_of(brief: Brief, settings=None) -> Dict[str, Any]:
     """The rule set this brief is judged under. The starting rules when no caller set one."""
     if brief.rule_set is not None:
         return brief.rule_set
-    return _in_force(verdict_rules.STARTING_RULE_SET, settings)
+    return in_force(verdict_rules.STARTING_RULE_SET, settings)
 
 
 def _ai_shape(image_id: str, settings=None) -> bool:
@@ -1704,7 +1705,7 @@ async def judge_upload(
     # sentence. The sentence goes on the verdict and never into the brief,
     # whose wording is load-bearing.
     rule_set, version, store_gap = active_rule_set(settings)
-    brief.rule_set = _in_force(rule_set, settings)
+    brief.rule_set = in_force(rule_set, settings)
     brief.rule_version = version
     # Read only when a live rule asks: parked, the AI check costs no lookup.
     if _reads(brief.rule_set, "ai_shape"):

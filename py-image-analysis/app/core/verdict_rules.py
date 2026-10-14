@@ -45,6 +45,7 @@ __all__ = [
     "bar",
     "evaluate",
     "has_condition",
+    "replay",
     "rule",
     "validate",
     "worst",
@@ -394,3 +395,56 @@ def bar(rule_set: Dict[str, Any], rule_id: str, fact: str, default: Any) -> Any:
     """
     condition = _condition(rule_set, rule_id, fact)
     return default if condition is None else condition.get("value")
+
+
+# --- trying a rule set before it is live -------------------------------------------
+
+
+def _bucket(verdict: str) -> str:
+    return verdict if verdict in ("fraud", "suspected") else "clear"
+
+
+def replay(rule_set: Dict[str, Any], rows: List[Dict[str, Any]], *,
+           examples: int = 20) -> Dict[str, Any]:
+    """What a rule set would have said about verdicts already given. Costs nothing.
+
+    `rows` are verdict log rows (`verdict_record.normalise`). Each row's facts are
+    the whole input its verdict was reached on, so a rule set read over them
+    gives the verdict it would give -- with one thing it cannot know: a copy that
+    was settled without the judge, under a set that no longer settles it, would
+    now be put to the judge, and what the judge would say was never asked. Those
+    are counted in `needs_judge` and left as they were rather than guessed.
+
+    The judge facts were read after the two reuse guards, so a judge's reuse
+    call that a stricter bar struck reads no_evidence here whatever bar is tried.
+    """
+    before = {"fraud": 0, "suspected": 0, "clear": 0}
+    after = dict(before)
+    found: List[Dict[str, Any]] = []
+    checked = changed = needs_judge = 0
+    for row in rows:
+        facts = row.get("facts") or {}
+        if not facts:
+            continue
+        checked += 1
+        was = _bucket(str(row.get("verdict") or ""))
+        before[was] += 1
+        fired = evaluate(rule_set, facts)
+        now = _bucket(worst(fired))
+        if (row.get("decided_by") == "identity" and not facts.get("judge_asked")
+                and not any(one.get("settles") for one in fired)):
+            needs_judge += 1
+            now = was
+        after[now] += 1
+        if now != was:
+            changed += 1
+            if len(found) < examples:
+                found.append({
+                    "image_id": row.get("image_id") or "",
+                    "source_url": row.get("source_url") or "",
+                    "was": was,
+                    "now": now,
+                    "rules": [one.get("id") for one in fired if one.get("outcome") in ("fraud", "suspected")],
+                })
+    return {"checked": checked, "changed": changed, "needs_judge": needs_judge,
+            "before": before, "after": after, "examples": found}

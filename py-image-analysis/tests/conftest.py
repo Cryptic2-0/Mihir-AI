@@ -610,6 +610,8 @@ def no_live_clients(monkeypatch):
         "app.api.v1.endpoints.pipeline.get_tamper_record_store",
         "app.api.v1.endpoints.review.get_tamper_record_store",
         "app.core.ingest_worker.get_tamper_record_store",
+        "app.api.v1.endpoints.verdict_rules.get_verdict_rule_store",
+        "app.api.v1.endpoints.verdict_rules.get_verdict_record_store",
     ):
         try:
             monkeypatch.setattr(name, blocked)

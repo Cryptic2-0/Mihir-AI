@@ -10,6 +10,7 @@ from app.core.verdict_rules import (
     bar,
     evaluate,
     has_condition,
+    replay,
     rule,
     validate,
     worst,
@@ -221,3 +222,53 @@ def test_every_operator_names_the_kinds_it_reads():
     assert set(OPERATORS) == {"is", "is_not", "at_least", "at_most", "below", "above", "one_of"}
     for kinds in OPERATORS.values():
         assert set(kinds) <= {"flag", "number", "choice"}
+
+
+# --- trying a rule set over logged verdicts -----------------------------------
+
+
+def _logged(image_id, verdict, decided_by="judge", **known):
+    """A verdict log row as `VerdictRecordStore.recent` gives it back."""
+    facts = _facts(**known)
+    return {"image_id": image_id, "source_url": f"s3://{image_id}.jpg", "verdict": verdict,
+            "decided_by": decided_by, "facts": facts,
+            "rules": evaluate(STARTING_RULE_SET, facts)}
+
+
+def _three():
+    return [
+        _logged("reused", "fraud", judge_asked=True, judge_verdict="fraud",
+                judge_kind="reused_photograph", judge_says_reused=True,
+                judge_similarity=0.92, judge_same_account="no"),
+        _logged("clean", "no_evidence", judge_asked=True, judge_verdict="no_evidence"),
+        _logged("copy", "suspected", "identity", same_file_same_account=True),
+    ]
+
+
+def test_replaying_the_rules_in_force_changes_nothing():
+    found = replay(STARTING_RULE_SET, _three())
+    assert found["checked"] == 3 and found["changed"] == 0
+    assert found["before"] == found["after"] == {"fraud": 1, "suspected": 1, "clear": 1}
+
+
+def test_a_moved_bar_reports_the_verdict_it_would_change():
+    reused = copy.deepcopy(rule(STARTING_RULE_SET, "judge_reused")["when"])
+    reused[1]["value"] = 0.95
+    found = replay(_changed("judge_reused", when=reused), _three())
+    assert found["changed"] == 1
+    assert found["after"] == {"fraud": 0, "suspected": 1, "clear": 2}
+    example = found["examples"][0]
+    assert (example["image_id"], example["was"], example["now"]) == ("reused", "fraud", "clear")
+
+
+def test_a_settled_copy_whose_rule_is_off_needs_the_judge_and_is_not_guessed():
+    found = replay(_changed("own_photo_repeated", enabled=False), _three())
+    assert found["needs_judge"] == 1 and found["changed"] == 0
+    assert found["after"]["suspected"] == 1
+
+
+def test_a_rule_that_only_reads_the_photo_can_be_tried_on_old_verdicts():
+    rows = [_logged("shaped", "", "rules", ai_shape=True)]
+    found = replay(_changed("ai_picture_shape", enabled=True), rows)
+    assert found["changed"] == 1 and found["examples"][0]["now"] == "suspected"
+    assert found["examples"][0]["rules"] == ["ai_picture_shape"]
