@@ -837,6 +837,12 @@ def refresh_for_image(
     out["passed"] = bool(passed)
     out["read_failed"] = bool(gate_failures)
 
+    if not passed and out["read_failed"]:
+        # The gate could not be read: that is "we do not know", not "it does not
+        # pass", so nothing is removed.
+        out["message"] = "The verdict gate could not be read, so nothing was changed."
+        return out
+
     if not passed:
         # It does not pass any more -- crossed, or found fraudulent on some other
         # comparison of it. Whatever reading it has is now a stage read of a

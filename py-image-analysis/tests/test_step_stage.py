@@ -134,3 +134,22 @@ async def test_no_stage_database_is_cleared_with_a_note_and_not_retried(monkeypa
     assert result.pipeline_state == "cleared"
     assert "no stage database" in result.note
     assert marks == []
+
+
+async def test_an_unreadable_gate_leaves_an_existing_reading_alone(monkeypatch, marks):
+    db = gate_db([_row("img-1", "comp-1")])
+    real_select = db.select.side_effect
+
+    def broken(sql, params=None):
+        if "c.left_image_id IN (" in sql:
+            raise RecordDatabaseError("connection refused")
+        return real_select(sql, params)
+
+    db.select.side_effect = broken
+    keeper = FakeReadingStore(held=["img-1"])
+    _use(monkeypatch, record_db=db, reading_store=keeper)
+
+    with pytest.raises(StepFailure):
+        await step_stage.run_stage(_job())
+    assert "img-1" in keeper.rows
+    assert keeper.deleted == []
