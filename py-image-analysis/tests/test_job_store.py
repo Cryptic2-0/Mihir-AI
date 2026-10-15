@@ -226,6 +226,18 @@ def test_finish_and_fail_only_touch_a_running_job(store, clock):
     assert (job["state"], job["attempts"], job["cost_usd"]) == ("done", attempts, 0.0)
 
 
+def test_next_exists_sees_a_job_in_any_state_queued_since(store, clock):
+    first = store.add("verdict", subject="dh:1")
+    assert store.next_exists("verdict", "dh:1", first["queued_at"]) is True
+    assert store.next_exists("stage", "dh:1", first["queued_at"]) is False
+    assert store.next_exists("verdict", "dh:2", first["queued_at"]) is False
+    clock.advance(10)
+    assert store.next_exists("verdict", "dh:1", clock()) is False  # queued before `since`
+    store.claim("verdict")
+    store.finish(first["job_id"])
+    assert store.next_exists("verdict", "dh:1", first["queued_at"]) is True  # done still counts
+
+
 def test_spent_since_counts_a_steps_jobs_started_at_or_after(store, clock):
     a = store.add("verdict", subject="dh:1")
     store.claim("verdict")

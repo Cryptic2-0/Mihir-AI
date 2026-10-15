@@ -54,6 +54,9 @@ RUNNERS: Dict[str, Callable[..., Any]] = {
 }
 
 
+NEXT_STEP: Dict[str, Optional[str]] = {"intake": "verdict", "verdict": "stage", "stage": None}
+
+
 def midnight_ist_local(now: Optional[datetime] = None, local: Optional[tzinfo] = None) -> str:
     """Today's 00:00 in IST as a local naive 'YYYY-MM-DD HH:MM:SS'.
 
@@ -139,6 +142,17 @@ class QueueWorker:
 
     async def _work(self, job: Dict[str, Any]) -> str:
         job_id = job["job_id"]
+        following = NEXT_STEP.get(self.step)
+        if job["attempts"] > 0 and following and job["queued_at"]:
+            # A retry or a stale reclaim: an earlier run may have succeeded and queued
+            # the next job (it only does so after success), so do not run, or pay, again.
+            already = await asyncio.to_thread(
+                self.store.next_exists, following, job["subject"], job["queued_at"])
+            if already:
+                logger.warning("%s job %s: the %s job already exists, finishing without "
+                               "re-running", self.step, job_id, following)
+                await asyncio.to_thread(self.store.finish, job_id)
+                return "done"
         try:
             result = await self._run(job)
         except RateLimited as exc:

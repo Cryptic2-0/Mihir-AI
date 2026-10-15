@@ -181,6 +181,44 @@ def test_success_adds_the_next_steps_job(store):
         7, "http://x/a.jpg", "d1", "u1", {"k": 1})
 
 
+@pytest.mark.parametrize("claim_next", [False, True])
+def test_a_reclaimed_job_whose_next_job_exists_is_finished_without_running(store, clock, claim_next):
+    a = store.add("intake", subject="dh:3")
+    store.claim("intake")
+    clock.advance(901)
+    store.release_stale(900)  # attempts = 1, waiting again
+    clock.advance(1)
+    nxt = store.add("verdict", subject="dh:3")  # the first run's successor, queued after
+    if claim_next:
+        store.claim("verdict")
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult("verdict", "x", cost_usd=0.5)
+
+    assert go(make("intake", run, store).tick()) == "done"
+    assert calls == []
+    job = store.get(a["job_id"])
+    assert job["state"] == "done" and job["cost_usd"] == 0.0
+    assert store.jobs("verdict")[0]["job_id"] == nxt["job_id"] and len(store.jobs("verdict")) == 1
+
+
+def test_a_retried_job_with_no_next_job_runs_normally(store, clock):
+    a = store.add("intake", subject="dh:4")
+    store.claim("intake")
+    store.fail(a["job_id"], "boom")
+    clock.advance(RETRY_WAITS_S[0])
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult("verdict", "x", image_id="i")
+
+    assert go(make("intake", run, store).tick()) == "done"
+    assert len(calls) == 1 and store.claim("verdict")["subject"] == "dh:4"
+
+
 def test_no_next_step_adds_nothing(store):
     store.add("stage", subject="dh:7")
 

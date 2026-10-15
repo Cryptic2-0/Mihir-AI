@@ -478,6 +478,15 @@ class JobStore:
             )
         )
 
+    def next_exists(self, step: str, subject: str, since: str) -> bool:
+        """Is there a job of `step` for this subject, in any state, queued at or after `since`?"""
+        row = self.db.select_one(
+            f"SELECT 1 AS found FROM {TABLE} WHERE step = %s AND subject = %s "
+            "AND queued_at >= %s LIMIT 1",
+            (step, _text(subject), _as_timestamp(since)),
+        )
+        return row is not None
+
     def spent_since(self, step: str, since: str) -> float:
         """Dollars spent by a step's jobs whose latest attempt started at or after `since`."""
         return _as_float(
