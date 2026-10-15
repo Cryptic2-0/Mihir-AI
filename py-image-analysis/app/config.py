@@ -951,7 +951,8 @@ class Settings(BaseSettings):
     crm_refresh_hour_ist: int = 3
     # How often the stage-detection reconcile runs. It used to run inside the
     # Stage detection screen's GET, where it could cost a ~4 s CRM scan. 0 off.
-    stage_catchup_every_s: float = 600.0
+    # Hourly (was 10 min): the stage queue does the work, this is a safety net.
+    stage_catchup_every_s: float = 3600.0
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the
