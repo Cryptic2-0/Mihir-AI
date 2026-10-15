@@ -1,4 +1,5 @@
-"""The queue route compares against the circle round the visit, without buying anything."""
+"""The queue route compares against the circle round the visit, buying nothing
+without an embed allowance."""
 import pytest
 
 from app.config import get_settings
@@ -10,19 +11,25 @@ from app.core.judgement import unavailable
 
 
 class _Report:
-    """Stands in for an `AreaReport` naming one neighbour."""
+    """Stands in for an `AreaReport` naming one neighbour the corpus lacks."""
 
     neighbours = ["s3://next-door.jpg"]
+
+    def __init__(self):
+        self.missing_links = ["s3://never-read.jpg"]
+        self.in_radius = 2
+        self.embedded = 0
+        self.embed_skipped = 0
 
 
 @pytest.fixture
 def wired(monkeypatch):
     """`check_fraud` with every database and model call replaced; records what
     `plan_area` was asked and what `gather` was handed."""
-    seen = {"planned": [], "report": "never called"}
+    seen = {"planned": [], "report": "never called", "embedded": []}
 
-    async def fix_for(link):
-        return seen.get("fix", (22.5726, 88.3639))
+    async def embed_missing(report, max_cost, concurrency=1, budget=None):
+        seen["embedded"].append(list(report.missing_links))
 
     def plan_area(dealer, radius, top_k, **kwargs):
         seen["planned"].append(dict(dealer=dealer, radius=radius, **kwargs))
@@ -37,30 +44,36 @@ def wired(monkeypatch):
     async def judge_upload(found, settings=None):
         return unavailable("there is nothing to judge")
 
-    monkeypatch.setattr(ingest_worker, "_fix_for", fix_for)
     monkeypatch.setattr(ingest_worker, "plan_area", plan_area)
     monkeypatch.setattr(ingest_worker, "rank_area", lambda report: report)
     monkeypatch.setattr(ingest_worker, "gather", gather)
     monkeypatch.setattr(ingest_worker, "judge_upload", judge_upload)
     monkeypatch.setattr(ingest_worker, "record_db_enabled", lambda *_: False)
+    monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
+                        type("m", (), {"embed_missing": embed_missing}))
     return seen
 
 
 async def test_the_circle_round_the_visit_reaches_gather(wired):
-    await check_fraud("img_1", source_url="s3://visit.jpg", dealer_id="D1", settings=get_settings())
+    # Every kind of account, so the one neighbour the corpus lacks is eligible.
+    settings = get_settings().model_copy(update={"account_type_id": 0})
+    await check_fraud("img_1", source_url="s3://visit.jpg", dealer_id="D1",
+                      latitude=22.5726, longitude=88.3639, settings=settings)
     assert isinstance(wired["report"], _Report)
     planned = wired["planned"][0]
     assert planned["dealer"] == "D1" and planned["reference_url"] == "s3://visit.jpg"
-    # Free: the queue route never embeds what the circle is missing.
-    assert planned["allow_embed"] is False
+    # Free without an allowance: what the circle is missing is counted, not bought.
+    assert wired["embedded"] == []
+    assert wired["report"].embed_skipped == 1
     assert planned["latitude"] == 22.5726 and planned["sort_by"] == "distance"
 
 
 async def test_an_area_that_cannot_be_read_is_no_circle_not_a_failed_check(wired):
     wired["plan_error"] = AreaSearchError("the link is not one of this dealer's visits")
     found = await check_fraud("img_1", source_url="s3://visit.jpg", dealer_id="D1",
-                              settings=get_settings())
+                              latitude=22.5726, longitude=88.3639, settings=get_settings())
     assert wired["report"] is None and found.image_id == "img_1"
+    assert not found.read_errors
 
 
 @pytest.mark.parametrize("link, dealer, fix", [
@@ -69,6 +82,8 @@ async def test_an_area_that_cannot_be_read_is_no_circle_not_a_failed_check(wired
     ("", "D1", (22.5, 88.3)),
 ])
 async def test_nothing_to_centre_it_on_draws_no_circle(wired, link, dealer, fix):
-    wired["fix"] = fix
-    await check_fraud("img_1", source_url=link, dealer_id=dealer, settings=get_settings())
+    found = await check_fraud("img_1", source_url=link, dealer_id=dealer,
+                              latitude=fix[0], longitude=fix[1], settings=get_settings())
     assert wired["planned"] == [] and wired["report"] is None
+    # Thin evidence, named -- not a failure.
+    assert found.gaps and not found.read_errors

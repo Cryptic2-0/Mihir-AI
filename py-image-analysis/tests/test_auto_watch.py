@@ -115,6 +115,7 @@ def watcher(monkeypatch):
     arguments, so the arguments are the behaviour.
     """
     import app.core.auto_watch as module
+    import app.core.ingest_worker as circle
     from app.core.candidates import Candidate, CandidateSet
 
     seen = {
@@ -184,9 +185,11 @@ def watcher(monkeypatch):
             seen["recorded"].append(record)
             return record
 
-    monkeypatch.setattr(module, "plan_area", fake_plan)
-    monkeypatch.setattr(module, "score_candidates", lambda report: report)
-    monkeypatch.setattr(module, "rank_area", lambda report: report)
+    # The circle lives in `ingest_worker.look_nearby` now, shared with the
+    # verdict step, so its three collaborators are patched where it reads them.
+    monkeypatch.setattr(circle, "plan_area", fake_plan)
+    monkeypatch.setattr(circle, "score_candidates", lambda report: report)
+    monkeypatch.setattr(circle, "rank_area", lambda report: report)
     monkeypatch.setattr(module, "gather", fake_gather)
     monkeypatch.setattr(module, "compare_pair", fake_compare)
     monkeypatch.setattr(module, "judge_upload", fake_judge)
@@ -416,7 +419,7 @@ async def test_the_embed_allowance_bounds_how_long_one_upload_can_take(watcher, 
         report.matches = [candidate("s3://new.jpg", 0.0, reference=True)]
         return report
 
-    monkeypatch.setattr(module, "plan_area", circle_with_missing)
+    monkeypatch.setattr("app.core.ingest_worker.plan_area", circle_with_missing)
     monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
                         type("m", (), {"embed_missing": fake_embed}))
     watch, seen = watcher
@@ -514,7 +517,7 @@ async def test_the_embed_count_is_read_off_the_report_as_it_fills(watcher, monke
         report.matches = [candidate("s3://new.jpg", 0.0, reference=True)]
         return report
 
-    monkeypatch.setattr(module, "plan_area", circle_with_missing)
+    monkeypatch.setattr("app.core.ingest_worker.plan_area", circle_with_missing)
     monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
                         type("m", (), {"embed_missing": fake_embed}))
     watch, _ = watcher
@@ -718,7 +721,7 @@ async def test_an_upload_that_raises_is_recorded_as_failed(watcher, monkeypatch)
     def explode(*args, **kwargs):
         raise RuntimeError("the circle blew up")
 
-    monkeypatch.setattr(module, "plan_area", explode)
+    monkeypatch.setattr("app.core.ingest_worker.plan_area", explode)
     watch, seen = watcher
 
     await watch._handle(upload(110))
@@ -980,7 +983,7 @@ async def test_the_circle_does_not_pay_for_another_kinds_neighbours(watcher, mon
         def dealers_of_kind(self, dealer_ids, account_type_id):
             return {d for d in dealer_ids if d.startswith("IHB")}
 
-    monkeypatch.setattr(module, "plan_area", circle_with_missing)
+    monkeypatch.setattr("app.core.ingest_worker.plan_area", circle_with_missing)
     monkeypatch.setattr(module, "get_visit_db", lambda: CircleDb())
     monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
                         type("m", (), {"embed_missing": fake_embed}))
@@ -1287,9 +1290,9 @@ class _Links:
 
 
 def _refused_at_the_door(monkeypatch, row):
-    import app.core.auto_watch as module
+    import app.core.ingest_worker as circle
 
-    real_plan = module.plan_area
+    real_plan = circle.plan_area
 
     def plan(*args, **kwargs):
         report = real_plan(*args, **kwargs)
@@ -1297,7 +1300,7 @@ def _refused_at_the_door(monkeypatch, row):
         report.reference_image_id = None
         return report
 
-    monkeypatch.setattr(module, "plan_area", plan)
+    monkeypatch.setattr(circle, "plan_area", plan)
     monkeypatch.setattr("app.core.url_record.get_url_record_store", lambda: _Links(row))
 
 

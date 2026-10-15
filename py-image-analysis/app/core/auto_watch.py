@@ -92,7 +92,7 @@ from app.core.budget import Budget
 from app.core.candidates import gather
 from app.core.comparison import Comparison, ComparisonError, apply_judgement, compare_pair, save_comparison
 from app.core.comparison_record import comparison_id
-from app.core.dealer_area import AreaSearchError, plan_area, rank_area, score_candidates
+from app.core.dealer_area import AreaSearchError
 from app.core.judgement import flagging_rules, judge_enabled, judge_upload, worst_case_cost
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, VisitDetail, get_visit_db
@@ -830,64 +830,6 @@ class AutoWatcher:
             return override
         return int(getattr(self.settings, "account_type_id", 0) or 0)
 
-    async def _links_of_kind(self, links: List[str], record: Dict[str, Any]) -> List[str]:
-        """The circle's unread links, narrowed to accounts this check looks at.
-
-        **This is the one that saves money.** Every link left in this list is an
-        S3 download, an embedding and a vision probe -- $0.002828 each, measured
-        -- and a neighbour on a dealer's shop counter is paid for and then
-        dropped from the verdict by `candidates.gather`'s own filter. Two
-        cached reads of the visit table stop that.
-
-        A link with no visit row is dropped: its account cannot be established,
-        and the same argument `_of_kind` makes applies here with money attached.
-        Failure keeps the list, for the reason `_of_kind` gives.
-        """
-        wanted = self._account_kind()
-        if wanted <= 0 or not links:
-            return links
-        # A forced upload is compared against whatever is nearby, whoever it
-        # belongs to. Without this the upload runs and its circle comes back
-        # empty, which looks identical to the skip that `force` was pressed to
-        # get past -- the gate simply moves one step down the pipeline.
-        if self._forced:
-            logger.info("Forced upload: the circle's %d neighbour(s) were not filtered", len(links))
-            return links
-
-        loop = asyncio.get_running_loop()
-        try:
-            db = get_visit_db()
-            details = await loop.run_in_executor(None, lambda: db.details_for_urls(links))
-            allowed = await loop.run_in_executor(
-                None,
-                lambda: db.dealers_of_kind(
-                    [one.dealer_id for one in details.values() if one.dealer_id], wanted
-                ),
-            )
-        except Exception as exc:
-            logger.warning(
-                "Could not read the accounts behind the circle, so none were filtered: %s", exc
-            )
-            return links
-
-        kept = [
-            link for link in links
-            if (details.get(link) is not None
-                and details[link].dealer_id
-                and details[link].dealer_id in allowed)
-        ]
-        dropped = len(links) - len(kept)
-        if dropped:
-            # Onto the row, not only into the log. `embed_skipped` means "the
-            # ceiling would not pay for these"; this is a different reason and
-            # reading it as the ceiling would misprice the next session.
-            record["embed_wrong_kind"] = dropped
-            logger.info(
-                "Auto watcher left %d neighbour(s) unembedded: not account type %d",
-                dropped, wanted,
-            )
-        return kept
-
     async def _of_kind(self, rows: List[VisitDetail]):
         """Which of these uploads are on an account this check looks at.
 
@@ -915,7 +857,7 @@ class AutoWatcher:
         # and reports nothing -- which is the exact failure the decoy table was
         # built to cure.
         #
-        # The IHB rule still holds where it costs money: `_links_of_kind` filters
+        # The IHB rule still holds where it costs money: `links_of_kind` filters
         # the circle's neighbours and `candidates.gather` filters what the verdict
         # is set against, and both still run on a decoy upload. What is waived is
         # only the gate on the upload a person hand-picked.
@@ -1154,89 +1096,51 @@ class AutoWatcher:
         )
         self._say(visit, "looking at what is filed nearby", key="circle")
 
-        # --- 2. the circle, centred on this photograph ---------------------
+        # --- 2 and 3. the circle, centred on this photograph, filled in ----
+        #
+        # One copy, shared with the verdict step: `ingest_worker.look_nearby`.
+        # Imported here for the reason `_start_drainer` gives. The watcher
+        # passes no `skip_link`, so its upload is embedded here as it always
+        # was, and the door's answer is read below.
+        from app.core.ingest_worker import look_nearby
+
+        def adding(report) -> None:
+            if report is not None:
+                self._say(
+                    visit,
+                    f"adding {len(report.missing_links)} photo(s) nearby",
+                    key="adding",
+                    total=len(report.missing_links),
+                    report=report,
+                )
+                return
+            # The report keeps its counters after the embeds return, and the
+            # next steps have none of their own, so the reference is dropped --
+            # left in place it would keep reporting a finished step's count.
+            self.state.embed_report = None
+            self.state.spent_usd = self.state.settled_usd + budget.spent
+
         try:
-            report = await loop.run_in_executor(
-                None,
-                lambda: plan_area(
-                    visit.dealer_id,
-                    self._radius,
-                    # Every photograph in the circle, not a screenful. This only
-                    # decides how much of the ranking is kept for the *place*
-                    # bucket to choose from; what bounds the prompt is
-                    # `CANDIDATE_MAX`, and the number of calls is one.
-                    max(1, int(settings.auto_watcher_max_neighbours) * 4),
-                    latitude=visit.latitude,
-                    longitude=visit.longitude,
-                    reference_url=link,
-                    sort_by="distance",
-                    allow_embed=True,
-                    # A decoy's photograph is deliberately not one of this
-                    # dealer's visits -- that is what makes it a decoy. On the
-                    # live table it always is one, and a link that is not stays
-                    # the refusal it has always been.
-                    foreign_reference=(self.state.source or "live").strip().lower() == "decoy",
-                ),
+            report = await look_nearby(
+                link,
+                visit.dealer_id,
+                visit.latitude,
+                visit.longitude,
+                budget=budget,
+                allowance=int(settings.auto_watcher_max_embeds),
+                radius_m=self._radius,
+                settings=settings,
+                account_type_id=self._account_kind(),
+                forced=self._forced,
+                foreign_reference=(self.state.source or "live").strip().lower() == "decoy",
+                record=record,
+                get_visits=get_visit_db,
+                on_adding=adding,
             )
         except AreaSearchError as exc:
             record["status"] = "no_circle"
             record["message"] = str(exc)
             return
-
-        record["in_radius"] = report.in_radius
-        record["already_indexed"] = report.scored
-
-        # --- 3. fill in what the corpus is missing -------------------------
-        #
-        # Capped, and the cap is on *time* rather than on money -- see
-        # AUTO_WATCHER_MAX_EMBEDS. The circle round a busy dealer can hold
-        # hundreds of photographs the corpus has never read, each one an S3
-        # download and a vision probe that retries when the answer truncates, and
-        # a watcher that spends half an hour on its first upload has stopped
-        # being a watcher. What is left unread is reported rather than dropped:
-        # `embed_skipped` carries it onto the row.
-        # Before the allowance is counted, because this decides what is eligible
-        # to be paid for at all and the allowance only decides how much of the
-        # eligible list fits. Filtering after would spend the allowance on
-        # photographs that are then dropped from the verdict anyway.
-        report.missing_links = await self._links_of_kind(report.missing_links, record)
-        allowance = max(0, int(settings.auto_watcher_max_embeds))
-        wanted = len(report.missing_links)
-        if wanted and allowance:
-            from app.core.area_embed import embed_missing
-
-            over = report.missing_links[allowance:]
-            report.missing_links = report.missing_links[:allowance]
-            self._say(
-                visit,
-                f"adding {len(report.missing_links)} photo(s) nearby",
-                key="adding",
-                total=len(report.missing_links),
-                report=report,
-            )
-            await embed_missing(report, ceiling, concurrency=1, budget=budget)
-            # The report keeps its counters after this returns, and the next
-            # steps have none of their own, so the reference is dropped here --
-            # left in place it would keep reporting a finished step's count.
-            self.state.embed_report = None
-            # Put back what was never attempted, and count it. `embed_missing`
-            # works out `embed_skipped` from the list it was handed, so the ones
-            # held back before it ran are invisible to it -- without this the row
-            # would report a circle fully read when most of it was never opened.
-            report.missing_links = report.missing_links + over
-            report.embed_skipped = int(report.embed_skipped or 0) + len(over)
-            self.state.spent_usd = self.state.settled_usd + budget.spent
-            report = await loop.run_in_executor(None, score_candidates, report)
-        elif wanted:
-            # The allowance is zero: judge against what is already there. Not a
-            # failure and not silence -- the count still reaches the row.
-            report.embed_skipped = wanted
-
-        report = await loop.run_in_executor(None, rank_area, report)
-        record["embedded"] = report.embedded
-        record["embed_reused"] = report.embed_reused
-        record["embed_failed"] = report.embed_failed
-        record["embed_skipped"] = report.embed_skipped
         record["cost_usd"] = round(budget.spent, 8)
 
         # --- the front door said no ----------------------------------------

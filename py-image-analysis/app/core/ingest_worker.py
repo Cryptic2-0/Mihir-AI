@@ -53,42 +53,19 @@ off, an accepted photograph sits `waiting` and no verdict is ever reached about
 it. That is visible (`depth()` is non-zero while `running` is false) and it is
 recoverable (`drain()`), which is the trade that was accepted.
 
-**`check_fraud` is the one copy of the judging sequence, and it needs finishing.**
-`AutoWatcher._process` does this same sequence for a watched upload and has done
-since layer three landed. Two copies of "what does it mean to judge a
-photograph" is exactly how two screens come to disagree about one image, so this
-module does not add a second one: `check_fraud` below is written to be THE copy,
-and `_process`'s steps 4 to 7 should be re-pointed at it by whoever next owns
-`app/core/auto_watch.py`. It could not be done from here, in this pass, because
-that file belongs to another agent -- and it could not be done the other way
-round either, by calling `_process` from this worker, for three reasons worth
-recording so nobody tries:
+**`check_fraud` is the one copy of the judging sequence.** The verdict step
+(`app/core/step_verdict.py`) is built on it, and so is this worker until the step
+queues replace it. The watcher's circle -- the 300 m area round the visit, filled
+in with paid embeds up to an allowance -- moved here as `look_nearby`, and
+`AutoWatcher._process` calls it, so the two paths draw the circle one way. The
+watcher's own inline steps after the circle stay until it is retired.
 
-  * `_process` takes a `VisitDetail` and refuses one without a GPS fix, because
-    it starts by drawing a 300 m circle. A queue row carries no coordinates and
-    a released upload may have no visit row at all, so every such photograph
-    would come back `no_circle` and never be judged.
-  * `_process` starts with `plan_area` and `embed_missing`, which SPEND -- they
-    fill the corpus in around the upload. That is gate 1 work and the reorder
-    has already done it for this photograph. Running it again is money for an
-    answer already bought.
-  * `_process` writes the watcher's own status (`state.doing`, `state.step`, the
-    per-step bar) as it goes. Called from here it would drive the watcher's
-    screen from a second, unrelated worker running at the same time, and the two
-    would overwrite each other's progress bar.
-
-So the direction of the eventual merge is `_process` calling `check_fraud`, not
-the reverse. Until that happens the two do agree in substance -- same `gather`,
-same `compare_pair` per candidate, one `judge_upload` over the whole list, the
-judgement folded onto the named pair only -- and the differences are stated in
-`check_fraud`'s own docstring rather than left to be discovered.
-
-**What one item costs.** Nothing until the judge, and then $0.0009 to $0.0045 for
-one call over the whole dossier. The cosines and the candidate scan read vectors
-and questionnaires that were paid for at ingestion; `candidates.gather` is six
-queries whatever the candidate count. A drain of 100 photographs is therefore
-about a quarter of a dollar rather than the $0.28 the old embed-buying drain
-cost, and the route that offers a Drain button should say so.
+**What one item costs.** On this worker, nothing until the judge (it passes no
+embed allowance), and then $0.0009 to $0.0045 for one call over the whole
+dossier, plus the reads of up to CANDIDATE_READ_ON_DEMAND unread candidates. The
+cosines and the candidate scan read vectors and questionnaires that were paid
+for at ingestion; `candidates.gather` is six queries whatever the candidate
+count.
 """
 import asyncio
 import logging
@@ -97,6 +74,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import get_settings
+from app.core.budget import Budget
 from app.core.candidates import gather
 from app.core.comparison import (
     VERDICTS,
@@ -106,9 +84,15 @@ from app.core.comparison import (
     save_comparison,
 )
 from app.core.comparison_record import comparison_id
-from app.core.dealer_area import AreaSearchError, plan_area, rank_area
+from app.core.dealer_area import (
+    AreaReport,
+    AreaSearchError,
+    plan_area,
+    rank_area,
+    score_candidates,
+)
 from app.core.ingest_queue import STATE_DONE, STATE_ERROR, get_ingest_queue_store
-from app.core.judgement import flagging_rules, judge_enabled, judge_upload
+from app.core.judgement import flagging_rules, judge_enabled, judge_upload, worst_case_cost
 from app.core.pipeline_record import (
     STATE_CLEARED,
     STATE_IN_REVIEW,
@@ -129,6 +113,8 @@ __all__ = [
     "IngestQueueWorker",
     "check_fraud",
     "get_ingest_worker",
+    "links_of_kind",
+    "look_nearby",
     "reset_ingest_worker",
 ]
 
@@ -237,6 +223,16 @@ class FraudCheck:
     unavailable: str = ""
     cost_usd: float = 0.0
     message: str = ""
+    # The two ways the check could not be made, which a queue retries: a store
+    # that would not answer while the candidates were read (no judge is asked
+    # then), and a judge CALL that failed. `rate_limited_s` is set when that
+    # failure was a 429 -- how long to wait before asking again.
+    read_errors: List[str] = field(default_factory=list)
+    judge_failed: bool = False
+    rate_limited_s: Optional[float] = None
+    # Thin evidence, named: no position to draw the circle round, no circle to be
+    # had, the ceiling refusing the verdict. Never retried.
+    gaps: List[str] = field(default_factory=list)
 
     @property
     def flagged(self) -> bool:
@@ -251,54 +247,42 @@ async def check_fraud(
     dealer_id: str = "",
     post_user: str = "",
     visit_date: str = "",
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    embed_allowance: int = 0,
     note: str = "",
     settings=None,
 ) -> FraudCheck:
     """Gate 3 over one photograph the corpus already holds. THE copy of it.
 
-    Candidates, cosines, one verdict, and a row per pair in `image_comparisons`
-    -- the same four steps `AutoWatcher._process` takes for a watched upload, in
-    the same order, with the same modules. The module docstring says why this is
-    written to be the single copy and why the merge has to go in that direction.
+    In order:
 
-    **Nothing here buys a vector or a questionnaire.** `gather` is six queries
-    over stored rows, `compare_pair` is two vector reads and a dot product, and
-    the only spend is `judge_upload`'s single call over the whole dossier. A
-    candidate the corpus has never read is counted into `dropped_unread` and left
-    out rather than ingested to fill the list, which is `candidates.py`'s own
-    decision and the reason a queued fraud check costs $0.0009 to $0.0045 rather
-    than $0.002828 a head.
+      1. Look nearby: the 300 m circle round the visit's position, its missing
+         neighbours embedded up to `embed_allowance` (`look_nearby`) -- never the
+         upload's own link, which intake has already described. No position
+         draws no circle, and the gap is named.
+      2. Pick what to compare against (`gather`), and read up to
+         CANDIDATE_READ_ON_DEMAND candidates that have only a vector.
+      3. The cosines, free, one per candidate.
+      4. ONE `judge_upload` over the whole list: the copy checks, the building
+         check, the judge and the verdict rules.
+      5. A row per pair in `image_comparisons`, the judgement on the named one.
 
-    **The three ways this differs from `_process`, all forced by the caller.**
+    **One ceiling for the whole check**, `AUTO_WATCHER_MAX_COST_PER_UPLOAD`, as
+    the watcher keeps it: one `Budget` the embeds reserve against, the reads are
+    capped by, and the verdict is priced against before it is asked.
 
-      * A circle that buys nothing. `_process` plans the 300 m area round the
-        visit and embeds what the corpus is missing in it; this plans the same
-        area from the visit's own fix and ranks only what the corpus already
-        holds (`allow_embed=False`), which fills the `nearest_place` bucket for
-        free. With no fix, no dealer or no link there is no circle and that
-        bucket is empty; the other three ways of looking are unaffected.
-      * No `Budget`. `_process` prices the call against the watcher's
-        per-upload ceiling before making it, because it has already spent on
-        embeds out of the same allowance and a request in flight cannot be
-        recalled. Here nothing has been spent yet and there is exactly one call,
-        so `JUDGE_MAX_COST` -- which `judge_upload` checks itself -- is the whole
-        of the ceiling.
-      * A blank `source_url` is allowed. An upload arrives up a request and has
-        no link, and the challenge path releases exactly those. `gather` works
-        from the `image_id`, so the dossier and the verdict are unaffected; what
-        is lost is the saved pair rows, because `image_comparisons` is keyed on
-        two LINKS and there is only one. That is reported on `message` rather
-        than hidden, and it matters downstream: `floor_stage_source` admits a
-        photograph only if some comparison of it exists, so a linkless one cannot
-        reach a stage reading however clean its verdict.
+    **Two outcomes the caller must tell apart.** The check could not be made --
+    `read_errors` (a store failed while the circle or the candidates were read;
+    nothing is judged) or `judge_failed` (the judge call failed; nothing is
+    saved) -- and a queue retries it. Or it was made on thin evidence -- no
+    position, no circle, the ceiling refused the verdict -- which is done, with
+    `gaps` and `message` saying so. A failure of `gather` itself is not caught.
 
-    **Never raises for anything a photograph can do to it.** A candidate that
-    will not compare is logged and skipped, `judge_upload` returns `answered:
-    false` rather than throwing, and a comparison row that will not save is a
-    warning. What is NOT swallowed is a failure of `gather` itself, because that
-    is the difference between "the check ran and found little" and "the check did
-    not run", and the caller has to be able to tell those apart to decide whether
-    to retry.
+    A blank `source_url` is allowed: an upload that arrived up a request has no
+    link. `gather` works from the `image_id`, so the verdict is unaffected, but
+    `image_comparisons` is keyed on two LINKS, so no pair rows are saved and the
+    message says so.
     """
     if settings is None:
         settings = get_settings()
@@ -307,22 +291,24 @@ async def check_fraud(
     link = _text(source_url)
     dealer = _text(dealer_id)
     answer = FraudCheck(image_id=_text(image_id), source_url=link)
+    ceiling = float(getattr(settings, "auto_watcher_max_cost_per_upload", 0.0) or 0.0)
+    budget = Budget(
+        ceiling, settings, with_scene=bool(getattr(settings, "scene_analysis_enabled", True))
+    )
+    # The service-wide setting, not `AUTO_WATCHER_ACCOUNT_TYPE_ID`. That override
+    # exists only because the watcher had the setting first.
+    kind = int(getattr(settings, "account_type_id", 0) or 0)
 
-    # --- 1. where the photograph was taken, for the distances in the dossier --
-    #
-    # One cached lookup, and only for the upload's own link. `details_for_urls`
-    # is a full scan of 3.3M rows -- `selfieimage_s3` carries no index and the
-    # scan is about four seconds -- but it caches per link for the life of the
-    # process, and `gather` is about to ask it for every candidate anyway, so
-    # this costs the scan the check was going to pay for in any case. Without a
-    # fix the dossier simply carries no distances, which is a thinner brief and
-    # not a wrong one.
-    latitude, longitude = await _fix_for(link)
+    # --- 1. look nearby ---------------------------------------------------------
+    report = await _circle(
+        answer, link, dealer, latitude, longitude, embed_allowance, budget, kind, settings
+    )
+    answer.cost_usd = round(budget.spent, 8)
+    if answer.read_errors:
+        answer.message = _failed_message(answer)
+        return answer
 
-    # --- 2. the circle, from what is already held ---------------------------
-    report = await _circle(link, dealer, latitude, longitude, settings)
-
-    # --- 3. what to judge it against ----------------------------------------
+    # --- 2. what to judge it against --------------------------------------------
     found = await loop.run_in_executor(
         None,
         lambda: gather(
@@ -333,25 +319,44 @@ async def check_fraud(
             longitude=longitude,
             visit_date=_text(visit_date) or None,
             post_user=_text(post_user) or None,
-            # None when no circle could be drawn -- see the docstring.
+            # None when no circle could be drawn: the place bucket is then empty.
             report=report,
-            # The service-wide setting, not `AUTO_WATCHER_ACCOUNT_TYPE_ID`. That
-            # override exists only because the watcher had the setting first and
-            # its own docstring says nothing new should use it.
-            account_type_id=int(getattr(settings, "account_type_id", 0) or 0),
+            account_type_id=kind,
             settings=settings,
         ),
     )
     answer.candidates = len(found.candidates)
+    if found.read_errors:
+        # A list a store could not finish is the wrong evidence: judging it would
+        # pay for a verdict the retry then pays for again.
+        answer.read_errors.extend(found.read_errors)
+        answer.message = _failed_message(answer)
+        return answer
 
-    # The 59 answers for the best few candidates that have only a vector. The
-    # one spend here besides the judge, bounded by CANDIDATE_READ_ON_DEMAND.
-    from app.core.candidate_reads import read_unread
+    # The names every screen will want for this photo and what it was set
+    # against, fetched into our copy of the CRM in the background.
+    from app.core import crm_directory
 
-    read = await read_unread(found, settings=settings)
-    read_cost = read.cost_usd(settings)
+    crm_directory.enqueue(
+        dealers=[dealer] + [one.dealer_id for one in found.candidates],
+        users=[_text(post_user)] + [one.post_user for one in found.candidates],
+    )
 
-    # --- 4. the cosines. Free, and every pair gets one -----------------------
+    # The 59 answers for the best few candidates that have only a vector -- the
+    # backlog is stored vector-only. Under the ceiling, and each is bought once
+    # for every later check. NOT bought when the upload's own file or an edited
+    # copy of it is among the candidates: the copy rules settle that without the
+    # judge, so the reads would buy nothing this verdict reads.
+    unread = [one for one in found.candidates if not one.read]
+    copied = bool(found.duplicates or found.copies)
+    if unread and not copied and int(getattr(settings, "candidate_read_on_demand", 0) or 0) > 0:
+        from app.core.candidate_reads import read_unread
+
+        left = max(0.0, ceiling - budget.spent) if ceiling > 0 else 0.0
+        read = await read_unread(found, settings=settings, max_cost=left)
+        budget.spent_usage = budget.spent_usage + read
+
+    # --- 3. the cosines. Free, and every pair gets one --------------------------
     results = {}
     if link:
         for candidate in found.candidates:
@@ -364,10 +369,8 @@ async def check_fraud(
                 )
             except ComparisonError as exc:
                 # One pair that cannot be compared is one row not written, not a
-                # check that failed. The commonest cause is a candidate whose
-                # link has no `image_urls` row, which `gather` should already
-                # have dropped -- so this is the narrow race where it was dropped
-                # between the two reads.
+                # check that failed -- usually a candidate whose link lost its
+                # `image_urls` row between `gather` and here.
                 logger.warning(
                     "Could not compare %s with %s: %s", link, candidate.source_url, exc
                 )
@@ -377,34 +380,51 @@ async def check_fraud(
                     link, candidate.source_url, exc,
                 )
 
-    # --- 5. ONE judgement over the whole list --------------------------------
+    # --- 4. ONE judgement over the whole list, priced before it is asked --------
     #
-    # Called even when layer three is switched off, because `judge_upload` is
-    # what knows the difference between the reasons it cannot answer and says so
-    # in a sentence a person can read. `asked` is recorded separately: a
-    # deployment with JUDGE_ENABLED off has decided not to assess fraud, and
-    # retrying that photograph three times would be retrying a decision.
+    # Called even when layer three is switched off: `judge_upload` is what says
+    # why it cannot answer, in a sentence a person can read. `asked` is recorded
+    # apart, because a deployment with JUDGE_ENABLED off has decided not to
+    # assess fraud, and retrying that would be retrying a decision.
     answer.asked = judge_enabled(settings)
-    judgement = await judge_upload(found, settings=settings)
-    answer.answered = bool(judgement.answered)
-    answer.unavailable = _text(judgement.unavailable)
-    answer.cost_usd = round(float(judgement.cost_usd or 0.0) + read_cost, 8)
-    if judgement.answered:
-        answer.verdict = _text(judgement.pair)
-        answer.fraud = _text(judgement.fraud)
+    judgement = None
+    price = worst_case_cost(settings, candidates=len(found.candidates))
+    if answer.asked and ceiling > 0 and budget.committed + price > ceiling:
+        # A request in flight cannot be recalled, so the ceiling is checked
+        # before the call, as the watcher checks it. Thin evidence, not a failure.
+        answer.unavailable = (
+            f"the per-upload ceiling of ${ceiling:.4f} would not cover the verdict "
+            f"(up to ${price:.4f}) after ${budget.spent:.4f} spent, so it was not asked"
+        )
+    else:
+        judgement = await judge_upload(found, settings=settings)
+        # Recorded whatever the answer was: a call that failed still cost what it cost.
+        budget.spent_usage = budget.spent_usage + judgement.usage
+        answer.answered = bool(judgement.answered)
+        answer.unavailable = _text(judgement.unavailable)
+        answer.judge_failed = bool(getattr(judgement, "failed", False))
+        answer.rate_limited_s = getattr(judgement, "rate_limited_s", None)
+        if judgement.answered:
+            answer.verdict = _text(judgement.pair)
+            answer.fraud = _text(judgement.fraud)
+    answer.cost_usd = round(budget.spent, 8)
+    if answer.judge_failed:
+        # The call failed and a queue will make it again, so nothing is written
+        # for this run -- not even a verdict the rules reached without the judge.
+        answer.message = _failed_message(answer)
+        return answer
 
     # Which candidate the model was talking about, if any. One verdict per
-    # photograph means one pair carries it and the rest keep their band -- the
-    # same rule `_process` applies, and the same three-line lookup.
+    # photograph means one pair carries it and the rest keep their band.
     named = None
-    if judgement.answered and judgement.candidate is not None:
+    if judgement is not None and judgement.answered and judgement.candidate is not None:
         named = next(
             (one.source_url for one in found.candidates
              if one.index == judgement.candidate),
             None,
         )
 
-    # --- 6. write every pair, judge the one that was judged ------------------
+    # --- 5. write every pair, judge the one that was judged ---------------------
     worst: Optional[str] = None
     for candidate in found.candidates:
         result = results.get(candidate.source_url)
@@ -412,9 +432,7 @@ async def check_fraud(
             continue
         answer.compared += 1
         # Before the save, not after: the fraud word reaches `image_comparisons`
-        # through `judgement_row(result.judgement)`, and gate 5's veto reads that
-        # column. Saving first and folding after would leave the one row that
-        # matters carrying a cosine band and no finding.
+        # through the judgement, and gate 5's veto reads that column.
         if named is not None and candidate.source_url == named:
             apply_judgement(result, judgement)
             answer.named_comparison_id = comparison_id(result.left_url, result.right_url)
@@ -425,10 +443,8 @@ async def check_fraud(
                     None,
                     save_comparison,
                     result,
-                    # `auto`, the same word `_process` writes, because this is
-                    # the same kind of verdict: reached without a person. The
-                    # note is where the difference goes, so a screen filtering on
-                    # `reviewer` still shows both.
+                    # `auto`, the same word the watcher writes: reached without a
+                    # person. The note says which path reached it.
                     "auto",
                     note or f"gate 3, off the ingest queue, for {answer.image_id}",
                 )
@@ -444,12 +460,10 @@ async def check_fraud(
             answer.top_similarity = result.similarity
 
     if not answer.verdict and worst:
-        # The bands' answer, kept only when the model had none. Never overwrites
-        # a judged verdict -- that is `apply_judgement`'s rule and the reason
-        # `band` and `verdict` are two columns on the saved row.
+        # The bands' answer, kept only when the model had none.
         answer.verdict = worst
 
-    answer.message = _check_message(answer, found, judgement, bool(link))
+    answer.message = _check_message(answer, found, judgement, bool(link), report)
     return answer
 
 
@@ -487,40 +501,257 @@ async def _fix_for(link: str):
     return detail.latitude, detail.longitude
 
 
-async def _circle(link: str, dealer: str, latitude, longitude, settings):
-    """The circle round the visit, ranked from what the corpus holds. Never spends.
+async def _circle(answer: "FraudCheck", link, dealer, latitude, longitude, allowance,
+                  budget, kind, settings) -> Optional[AreaReport]:
+    """`check_fraud`'s circle, or None.
 
-    None when there is nothing to centre it on or the area cannot be read: a
-    thinner list of candidates, never a failed check.
+    No position, no link or no dealer is a named gap; an area that cannot be
+    searched is a gap too. A store that failed to answer is a read error, which
+    the caller retries.
     """
-    if not (link and dealer and latitude is not None and longitude is not None):
+    if latitude is None or longitude is None:
+        lacking = "position"
+    elif not link:
+        lacking = "link"
+    elif not dealer:
+        lacking = "dealer"
+    else:
+        lacking = ""
+    if lacking:
+        answer.gaps.append(f"the visit carries no {lacking}, so no circle was drawn round it")
         return None
-    loop = asyncio.get_running_loop()
     try:
-        report = await loop.run_in_executor(
-            None,
-            lambda: plan_area(
-                dealer,
-                float(getattr(settings, "auto_watcher_radius_m", 300.0)),
-                # Every photograph in the circle, not a screenful, as `_process`
-                # keeps it; `CANDIDATE_MAX` is what bounds the prompt.
-                max(1, int(getattr(settings, "auto_watcher_max_neighbours", 10)) * 4),
-                latitude=latitude,
-                longitude=longitude,
-                reference_url=link,
-                sort_by="distance",
-                allow_embed=False,
-            ),
+        return await look_nearby(
+            link,
+            dealer,
+            float(latitude),
+            float(longitude),
+            budget=budget,
+            allowance=allowance,
+            radius_m=float(getattr(settings, "auto_watcher_radius_m", 300.0) or 300.0),
+            settings=settings,
+            account_type_id=kind,
+            # The job says which account the photo was filed on, so the photo
+            # need not be one of that account's visit rows: a decoy, an upload.
+            foreign_reference=True,
+            skip_link=link,
         )
-        return await loop.run_in_executor(None, rank_area, report)
     except AreaSearchError as exc:
         logger.info("No circle round %s: %s", link, exc)
-    except Exception as exc:  # noqa: BLE001 -- a missing circle is not a failed check
-        logger.warning("Could not draw the circle round %s: %s", link, exc)
+        answer.gaps.append(f"no circle could be drawn round it: {exc}"[:300])
+    except Exception as exc:  # noqa: BLE001 -- sorted into failure or gap below
+        if _store_error(exc):
+            answer.read_errors.append(
+                f"The circle could not be read: {type(exc).__name__}: {exc}"[:300]
+            )
+        else:
+            logger.warning("Could not draw the circle round %s: %s", link, exc)
+            answer.gaps.append(f"the circle could not be drawn: {type(exc).__name__}")
     return None
 
 
-def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> str:
+async def look_nearby(
+    link: str,
+    dealer: str,
+    latitude: float,
+    longitude: float,
+    *,
+    budget: Budget,
+    allowance: int,
+    radius_m: float,
+    settings,
+    account_type_id: int = 0,
+    forced: bool = False,
+    foreign_reference: bool = False,
+    skip_link: str = "",
+    record: Optional[Dict[str, Any]] = None,
+    get_visits=None,
+    on_adding=None,
+) -> AreaReport:
+    """The circle round one photograph, filled in up to an allowance. THE copy.
+
+    `plan_area` centred on the photograph's own position with the photograph as
+    the reference, the missing neighbours of the wanted account kind embedded --
+    at most `allowance` of them, under `budget` -- then scored and ranked. Moved
+    here out of `AutoWatcher._process`, which calls it; `check_fraud` does too.
+
+    `skip_link` is never paid for: the verdict step passes the upload's own link,
+    which intake has already described, and the reference is then read back from
+    the corpus. The watcher passes nothing and embeds its upload here, as it
+    always has. `record`, when given, gets the counts the watcher's run row
+    keeps. `on_adding(report)` is called as the embeds start and
+    `on_adding(None)` when they end -- the watcher's progress bar.
+
+    Raises `AreaSearchError` when there is no area to search; anything else a
+    store raises comes through as raised.
+    """
+    loop = asyncio.get_running_loop()
+    report = await loop.run_in_executor(
+        None,
+        lambda: plan_area(
+            dealer,
+            radius_m,
+            # Every photograph in the circle, not a screenful. This only decides
+            # how much of the ranking is kept for the *place* bucket to choose
+            # from; `CANDIDATE_MAX` bounds the prompt.
+            max(1, int(settings.auto_watcher_max_neighbours) * 4),
+            latitude=latitude,
+            longitude=longitude,
+            reference_url=link,
+            sort_by="distance",
+            allow_embed=True,
+            # A decoy's photograph is deliberately not one of this dealer's
+            # visits -- that is what makes it a decoy. On the live table it always
+            # is one, and a link that is not stays the refusal it has always been.
+            foreign_reference=foreign_reference,
+        ),
+    )
+    if record is not None:
+        record["in_radius"] = report.in_radius
+        record["already_indexed"] = report.scored
+
+    # --- fill in what the corpus is missing --------------------------------------
+    #
+    # Capped, and the cap is on *time* rather than on money -- see
+    # AUTO_WATCHER_MAX_EMBEDS. The circle round a busy dealer can hold hundreds of
+    # photographs the corpus has never read, each one an S3 download and a vision
+    # probe that retries when the answer truncates. What is left unread is
+    # reported rather than dropped: `embed_skipped` carries it.
+    own = _text(skip_link)
+    held_back = bool(own) and any(_text(one) == own for one in report.missing_links)
+    if held_back:
+        report.missing_links = [one for one in report.missing_links if _text(one) != own]
+    # Before the allowance is counted, because this decides what is eligible to be
+    # paid for at all and the allowance only decides how much of the eligible
+    # list fits.
+    report.missing_links = await links_of_kind(
+        report.missing_links, account_type_id, forced=forced, record=record,
+        get_visits=get_visits,
+    )
+    allowance = max(0, int(allowance or 0))
+    wanted = len(report.missing_links)
+    if wanted and allowance:
+        from app.core.area_embed import embed_missing
+
+        over = report.missing_links[allowance:]
+        report.missing_links = report.missing_links[:allowance]
+        if on_adding is not None:
+            on_adding(report)
+        await embed_missing(report, budget.max_cost, concurrency=1, budget=budget)
+        if on_adding is not None:
+            on_adding(None)
+        # Put back what was never attempted, and count it. `embed_missing` works
+        # out `embed_skipped` from the list it was handed, so the ones held back
+        # before it ran are invisible to it.
+        report.missing_links = report.missing_links + over
+        report.embed_skipped = int(report.embed_skipped or 0) + len(over)
+        report = await loop.run_in_executor(None, score_candidates, report)
+    elif wanted:
+        # The allowance is zero: judge against what is already there. Not a
+        # failure and not silence -- the count still reaches the row.
+        report.embed_skipped = wanted
+    if held_back and report.reference_vector is None:
+        # The upload was not paid for because the corpus already holds it, so its
+        # vector is read back from there and the circle scored against it.
+        report = await loop.run_in_executor(None, score_candidates, report)
+
+    report = await loop.run_in_executor(None, rank_area, report)
+    if record is not None:
+        record["embedded"] = report.embedded
+        record["embed_reused"] = report.embed_reused
+        record["embed_failed"] = report.embed_failed
+        record["embed_skipped"] = report.embed_skipped
+    return report
+
+
+async def links_of_kind(
+    links: List[str],
+    account_type_id: int,
+    *,
+    forced: bool = False,
+    record: Optional[Dict[str, Any]] = None,
+    get_visits=None,
+) -> List[str]:
+    """The circle's unread links, narrowed to accounts this check looks at.
+
+    **This is the one that saves money.** Every link left in this list is an S3
+    download, an embedding and a vision probe -- $0.002828 each, measured -- and
+    a neighbour on a dealer's shop counter is paid for and then dropped from the
+    verdict by `candidates.gather`'s own filter. Two cached reads of the visit
+    table stop that.
+
+    A link with no visit row is dropped: its account cannot be established. A
+    lookup that fails keeps the list: a filter that silently stopped the check
+    whenever `dealer_master` was briefly unreachable would look like a quiet
+    circle. `forced` (a decoy filed with `force`) keeps everything: without it
+    the upload runs and its circle comes back empty, which looks identical to
+    the skip `force` was pressed to get past.
+
+    `get_visits` is the visit-database getter, for a caller that binds its own.
+    """
+    wanted = int(account_type_id or 0)
+    if wanted <= 0 or not links:
+        return links
+    if forced:
+        logger.info("Forced upload: the circle's %d neighbour(s) were not filtered", len(links))
+        return links
+
+    loop = asyncio.get_running_loop()
+    try:
+        if get_visits is None:
+            from app.core.visit_db import get_visit_db as get_visits
+        db = get_visits()
+        details = await loop.run_in_executor(None, lambda: db.details_for_urls(links))
+        allowed = await loop.run_in_executor(
+            None,
+            lambda: db.dealers_of_kind(
+                [one.dealer_id for one in details.values() if one.dealer_id], wanted
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning(
+            "Could not read the accounts behind the circle, so none were filtered: %s", exc
+        )
+        return links
+
+    kept = [
+        link for link in links
+        if (details.get(link) is not None
+            and details[link].dealer_id
+            and details[link].dealer_id in allowed)
+    ]
+    dropped = len(links) - len(kept)
+    if dropped:
+        # Onto the row, not only into the log. `embed_skipped` means "the
+        # allowance would not pay for these"; this is a different reason.
+        if record is not None:
+            record["embed_wrong_kind"] = dropped
+        logger.info("Left %d neighbour(s) unembedded: not account type %d", dropped, wanted)
+    return kept
+
+
+def _store_error(exc: BaseException) -> bool:
+    """Whether `exc` is a store failing to answer: work not done, not thin evidence.
+
+    The same three `candidates._read_error` counts.
+    """
+    from app.core.record_db import RecordDatabaseError
+    from app.core.vector_store import VectorStoreError
+    from app.core.visit_db import VisitDatabaseError
+
+    return isinstance(exc, (RecordDatabaseError, VisitDatabaseError, VectorStoreError))
+
+
+def _failed_message(answer: "FraudCheck") -> str:
+    """The one sentence for a check that could not be made."""
+    if answer.read_errors:
+        why = "; ".join(answer.read_errors)
+    else:
+        why = f"the judge did not answer: {answer.unavailable or 'no reason was given'}"
+    return f"The check could not be made, so it will be tried again: {why}".rstrip(".") + "."
+
+
+def _check_message(answer: "FraudCheck", found, judgement, has_link: bool, report=None) -> str:
     """One sentence saying what the check did, for the queue row and the log.
 
     Written for a person reading a queue screen, so it names counts and not
@@ -528,7 +759,14 @@ def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> st
     the commonest thing to want to know about a clean verdict is how much was
     actually set against the photograph before it was called clean.
     """
-    parts = [f"{answer.candidates} candidate(s) picked"]
+    parts = []
+    if report is not None:
+        parts.append(
+            f"{report.in_radius} visit(s) within the circle"
+            + (f"; {report.embedded} were added to the corpus for this check"
+               if report.embedded else "")
+        )
+    parts.append(f"{answer.candidates} candidate(s) picked")
     if found.dropped_unread:
         parts.append(
             f"{found.dropped_unread} more were picked out of the visit table but have "
@@ -565,7 +803,62 @@ def _check_message(answer: "FraudCheck", found, judgement, has_link: bool) -> st
         (f"it came back {answer.fraud}" + (f" on {named}" if named else ""))
         if answer.flagged else "nothing came back flagged"
     )
+    parts.extend(answer.gaps)
     return ". ".join(parts).replace("..", ".") + "."
+
+
+def _open_review(
+    image_id: str,
+    grounds: List[str],
+    found: "FraudCheck",
+    intake_id: str,
+    settings=None,
+) -> bool:
+    """Put one photograph in front of head office. True if the row is there.
+
+    Shared by the verdict step and `IngestQueueWorker`. Idempotent: `image_reviews`
+    is keyed on the photograph, and `ReviewStore.open` widens the reason on a row
+    already waiting and leaves a decided one alone, so a re-run opens nothing new.
+
+    **The one write here that is not simply swallowed.** A flagged photograph
+    with no review row is a photograph nobody will ever look at, so a failure is
+    still caught -- the caller must not stop -- but REPORTED by the return value,
+    and the caller holds the photograph at `in_review` regardless, so gate 5
+    takes no stage reading from it.
+
+    `REVIEW_QUEUE_ENABLED` off is treated the same way on purpose: no row is
+    opened, and the photograph is still held. A deployment that switched the head
+    office queue off has decided not to review anything, not decided that
+    flagged photographs may proceed.
+
+    `comparison_id` is the pair the judgement was about, blank when the model
+    named no candidate or the photograph has no link -- never the first pair that
+    happened to be saved.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "review_queue_enabled", True)):
+        logger.warning(
+            "REVIEW_QUEUE_ENABLED is off, so %s is held at in_review with no review "
+            "row: %s", image_id, "; ".join(grounds),
+        )
+        return False
+    if not record_db_enabled(settings):
+        logger.warning(
+            "No record database, so no review row for %s: %s",
+            image_id, "; ".join(grounds),
+        )
+        return False
+    try:
+        get_review_store().open({
+            "image_id": image_id,
+            "reason": grounds,
+            "comparison_id": found.named_comparison_id,
+            "intake_id": intake_id,
+        })
+        return True
+    except Exception as exc:  # noqa: BLE001 -- the caller must not stop for it
+        logger.warning("Could not open a head office review for %s: %s", image_id, exc)
+        return False
 
 
 class IngestQueueWorker:
@@ -965,16 +1258,24 @@ class IngestQueueWorker:
             # on why that alone sends it to head office.
             released = _text(item.get("released_by")).lower() == _RELEASED_BY_CHALLENGE
 
+            # A queue row carries no coordinates, so the circle is drawn round
+            # the visit row's own fix. No embed allowance: this worker never
+            # bought what the circle is missing.
+            latitude, longitude = await _fix_for(link)
             found = await check_fraud(
                 image_id,
                 source_url=link,
                 dealer_id=_text(meta.get("dealer_id")),
                 post_user=_text(meta.get("post_user")),
                 visit_date=_text(meta.get("visit_date")),
+                latitude=latitude,
+                longitude=longitude,
                 settings=settings,
             )
 
-            if found.asked and not found.answered and found.candidates:
+            if found.read_errors or found.judge_failed or (
+                found.asked and not found.answered and found.candidates
+            ):
                 # The check could not be MADE. Layer three is switched on in this
                 # deployment, there was a dossier to judge, and no answer came
                 # back -- a 429, a truncated ladder, an unreachable model. That is
@@ -989,7 +1290,11 @@ class IngestQueueWorker:
                 # wording of that sentence, which is a worse thing to depend on
                 # than three attempts that cost nothing -- every permanent case
                 # returns before a call is made.
-                why = _short(found.unavailable or "the judge did not answer")
+                why = _short(
+                    "; ".join(found.read_errors)
+                    or found.unavailable
+                    or "the judge did not answer"
+                )
                 if attempts >= ceiling:
                     # Said in the row, because the row is the only place a person
                     # looks. Without it a photograph that has quietly run out of
@@ -1015,7 +1320,7 @@ class IngestQueueWorker:
 
             note = found.message
             if grounds:
-                opened = self._open_review(image_id, grounds, found, intake_id)
+                opened = _open_review(image_id, grounds, found, intake_id, settings=settings)
                 if not opened:
                     # The review could not be written, and this is the one place
                     # in this file where a failed write changes the answer. The
@@ -1079,64 +1384,6 @@ class IngestQueueWorker:
             get_url_record_store().relink(link, image_id)
         except Exception as exc:  # noqa: BLE001 -- the check already ran
             logger.warning("Could not relink %s to %s: %s", link, image_id, exc)
-
-    def _open_review(
-        self,
-        image_id: str,
-        grounds: List[str],
-        found: "FraudCheck",
-        intake_id: str,
-    ) -> bool:
-        """Put one photograph in front of head office. True if the row is there.
-
-        **The one write in this file that is not simply swallowed.** The house
-        rule is that a failed log write is caught, logged at warning and
-        forgotten, because an answer that reached the caller is worth more than a
-        row. This row IS the answer: a flagged photograph with no review row is
-        not a photograph somebody will look at later, it is a photograph nobody
-        will ever look at, and gate 4 has no other queue to find it from. So the
-        failure is still swallowed -- the drain must not stop -- but it is
-        REPORTED, both by the return value, which puts a sentence in the queue
-        row, and by `_run_one` moving the photograph to `in_review` regardless so
-        that gate 5 will not take a stage reading from it.
-
-        `REVIEW_QUEUE_ENABLED` off is a different thing and is treated the same
-        way on purpose: no row is opened, and the photograph is still held. A
-        deployment that has switched the head office queue off has decided not to
-        review anything, not decided that flagged photographs may proceed.
-
-        `comparison_id` is the pair the judgement was actually about, and it is
-        blank when the model named no candidate or when the photograph has no
-        link and so has no saved pairs at all. Blank rather than the first pair
-        that happened to be saved: `image_reviews` is keyed on `image_id`
-        precisely because a photograph can reach head office with no comparison
-        behind it, and a reviewer opening a pair the finding was not about is
-        worse served than one shown no pair.
-        """
-        settings = self.settings
-        if not bool(getattr(settings, "review_queue_enabled", True)):
-            logger.warning(
-                "REVIEW_QUEUE_ENABLED is off, so %s is held at in_review with no review "
-                "row: %s", image_id, "; ".join(grounds),
-            )
-            return False
-        if not record_db_enabled(settings):
-            logger.warning(
-                "No record database, so no review row for %s: %s",
-                image_id, "; ".join(grounds),
-            )
-            return False
-        try:
-            get_review_store().open({
-                "image_id": image_id,
-                "reason": grounds,
-                "comparison_id": found.named_comparison_id,
-                "intake_id": intake_id,
-            })
-            return True
-        except Exception as exc:  # noqa: BLE001 -- the drain must not stop for it
-            logger.warning("Could not open a head office review for %s: %s", image_id, exc)
-            return False
 
     def _mark(
         self,

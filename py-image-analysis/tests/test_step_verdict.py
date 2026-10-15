@@ -1,0 +1,169 @@
+"""The verdict step: the failures it retries, and the one write it must not repeat.
+
+Gemini cannot be made to answer 500 or 429 on demand, so those two paths run the
+real check with a stand-in judge client. Everything a real answer decides is
+proved live, in tests_live/test_verdict_live.py.
+"""
+import pytest
+
+from app.config import get_settings
+from app.core import ingest_worker, step_verdict
+from app.core.candidates import Candidate, CandidateSet
+from app.core.comparison import Comparison
+from app.core.gemini_client import GeminiAPIError
+from app.core.ingest_worker import FraudCheck
+from app.core.pipeline_record import TABLE as PIPELINE_TABLE
+from app.core.pipeline_record import PipelineStore
+from app.core.review_record import TABLE as REVIEW_TABLE
+from app.core.review_record import ReviewStore
+from app.core.steps import RateLimited, StepFailure
+
+UPLOAD = "https://example.invalid/visit.jpg"
+EARLIER = "https://example.invalid/earlier.jpg"
+
+
+def _job(**meta):
+    return {
+        "job_id": 7, "step": "verdict", "subject": "dh:900000001", "image_id": "img-upload",
+        "dh_id": 900000001, "source_url": UPLOAD, "dealer_id": "D1", "post_user": "U1",
+        "state": "running", "attempts": 1,
+        "meta": {"visit_date": "2026-10-01", "latitude": None, "longitude": None,
+                 "source": "test", **meta},
+    }
+
+
+def _read(**fields):
+    return {"image_usable": True, "primary_subject": "building_under_construction", **fields}
+
+
+def _one_earlier_photo(link, image_id, **kwargs):
+    """What `gather` hands back: the upload and one earlier photo with its 59 answers."""
+    return CandidateSet(
+        upload=Candidate(index=0, source_url=link, image_id=image_id, dealer_id="D1",
+                         visit_date="2026-10-01", fields=_read()),
+        candidates=[Candidate(index=1, source_url=EARLIER, image_id="img-earlier",
+                              buckets=["same_dealer"], similarity=0.81, same_dealer=True,
+                              dealer_id="D1", visit_date="2026-09-01", fields=_read())],
+    )
+
+
+@pytest.fixture
+def writes(monkeypatch):
+    """Every write the step could make, recorded instead of made."""
+    seen = {"marks": [], "reviews": [], "saved": [], "judged": 0}
+
+    class Pipeline:
+        def mark(self, image_id, state, **fields):
+            seen["marks"].append((image_id, state))
+            return {}
+
+    class Reviews:
+        def open(self, record):
+            seen["reviews"].append(record)
+            return dict(record)
+
+    def compare(left, right, dealer_id=None, **kwargs):
+        return Comparison(left_url=left, right_url=right, similarity=0.81,
+                          verdict="close", band="close", dealer_id=dealer_id)
+
+    def save(result, reviewer=None, note=None):
+        seen["saved"].append(result.right_url)
+        return {}
+
+    monkeypatch.setattr(step_verdict, "get_pipeline_store", lambda: Pipeline())
+    monkeypatch.setattr(ingest_worker, "get_review_store", lambda: Reviews())
+    monkeypatch.setattr(ingest_worker, "compare_pair", compare)
+    monkeypatch.setattr(ingest_worker, "save_comparison", save)
+    # The judge's own lookups read the configured database; nothing here needs them.
+    monkeypatch.setattr("app.core.judgement._door_selfie", lambda *a, **k: False)
+    monkeypatch.setattr("app.core.judgement._ai_shape", lambda *a, **k: False)
+    return seen
+
+
+def _judge_failing_with(monkeypatch, status):
+    class Judge:
+        async def judge(self, brief):
+            raise GeminiAPIError(f"Gemini API returned {status}", status_code=status)
+
+    monkeypatch.setattr("app.core.judgement.get_judge_client", lambda: Judge())
+    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    return get_settings().model_copy(update={"judge_enabled": True, "gemini_api_key": "test-key"})
+
+
+async def test_a_read_error_is_retried(writes, monkeypatch):
+    def gather(link, image_id, **kwargs):
+        found = CandidateSet(upload=Candidate(index=0, source_url=link, image_id=image_id))
+        found.read_errors.append("The corpus-wide match search failed: VectorStoreError: down")
+        return found
+
+    async def judge(found, **kwargs):
+        writes["judged"] += 1
+        raise AssertionError("a check that could not read its candidates must not be judged")
+
+    monkeypatch.setattr(ingest_worker, "gather", gather)
+    monkeypatch.setattr(ingest_worker, "judge_upload", judge)
+
+    with pytest.raises(StepFailure, match="match search failed") as raised:
+        await step_verdict.run_verdict(_job())
+    assert not isinstance(raised.value, RateLimited)
+    assert writes["judged"] == 0
+    assert writes["marks"] == [] and writes["reviews"] == [] and writes["saved"] == []
+
+
+async def test_a_failed_judge_is_retried(writes, monkeypatch):
+    settings = _judge_failing_with(monkeypatch, 500)
+
+    with pytest.raises(StepFailure, match="500") as raised:
+        await step_verdict.run_verdict(_job(), settings=settings)
+    assert not isinstance(raised.value, RateLimited)
+    # Nothing is routed, opened or saved on a run that will be made again.
+    assert writes["marks"] == [] and writes["reviews"] == [] and writes["saved"] == []
+
+
+async def test_a_rate_limited_judge_waits(writes, monkeypatch):
+    settings = _judge_failing_with(monkeypatch, 429)
+
+    with pytest.raises(RateLimited) as raised:
+        await step_verdict.run_verdict(_job(), settings=settings)
+    assert raised.value.wait_s == 60.0
+    assert writes["marks"] == [] and writes["reviews"] == [] and writes["saved"] == []
+
+
+@pytest.fixture
+def head_office(record_tables, monkeypatch):
+    """The review queue and the pipeline cursor on the test schema."""
+    reviews = ReviewStore(record_tables)
+    reviews.db  # noqa: B018 -- creates the table, in production's own order
+    pipeline = PipelineStore(record_tables)
+    pipeline.db  # noqa: B018
+    for table in (REVIEW_TABLE, PIPELINE_TABLE):
+        record_tables.execute(f"DELETE FROM {table}")
+    monkeypatch.setattr(ingest_worker, "get_review_store", lambda: reviews)
+    monkeypatch.setattr(step_verdict, "get_pipeline_store", lambda: pipeline)
+    yield record_tables
+    for table in (REVIEW_TABLE, PIPELINE_TABLE):
+        record_tables.execute(f"DELETE FROM {table}")
+
+
+async def test_rerun_does_not_open_a_second_review(head_office, monkeypatch):
+    async def flagged(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, source_url=kwargs.get("source_url", ""),
+                          answered=True, fraud="fraud", cost_usd=0.0021,
+                          message="it came back fraud")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", flagged)
+    job = _job(released_by="challenge")
+
+    first = await step_verdict.run_verdict(job)
+    second = await step_verdict.run_verdict(job)
+
+    for result in (first, second):
+        assert (result.next_step, result.pipeline_state) == (None, "in_review")
+        assert result.image_id == "img-upload" and result.cost_usd == 0.0021
+    rows = head_office.select(f"SELECT image_id, reason FROM {REVIEW_TABLE}")
+    assert len(rows) == 1
+    assert set(rows[0]["reason"].split("; ")) == {"challenge", "fraud"}
+    cursor = head_office.select(f"SELECT state, dh_id, released FROM {PIPELINE_TABLE}")
+    assert [(row["state"], row["dh_id"], row["released"]) for row in cursor] == [
+        ("in_review", 900000001, 1)
+    ]
