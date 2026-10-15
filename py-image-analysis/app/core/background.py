@@ -117,8 +117,32 @@ def last_stage_catchup():
     return _last_stage_catchup
 
 
+_warned_opencv = False
+
+
+def _warn_if_opencv_missing(settings) -> None:
+    """One WARNING at start when the near-copy check is on but OpenCV is absent.
+
+    Candidate gathering records it as a gap on every verdict; saying it once
+    here keeps it from reading as a per-photo failure.
+    """
+    global _warned_opencv
+    if _warned_opencv or not bool(getattr(settings, "near_copy_enabled", False)):
+        return
+    _warned_opencv = True
+    try:
+        from app.core.near_copy import available
+
+        if not available():
+            logger.warning("NEAR_COPY_ENABLED is on but OpenCV is not installed; "
+                           "no edited-copy check will run")
+    except Exception:  # noqa: BLE001 -- a startup hint, never fatal
+        pass
+
+
 def start(settings) -> None:
     """Start every loop this deployment has the inputs for. Idempotent."""
+    _warn_if_opencv_missing(settings)
     if _tasks or not bool(getattr(settings, "background_tasks_enabled", True)):
         return
     from app.core import crm_directory

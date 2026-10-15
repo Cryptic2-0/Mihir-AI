@@ -649,6 +649,34 @@ async def test_a_gemini_failure_leaves_the_band_standing(judging):
     assert comparison.decided_by == "thresholds"
 
 
+async def test_a_judge_call_that_failed_is_marked_failed(judging):
+    judge = FakeJudge(error=GeminiAPIError("500 from 'fake-judge'", status_code=500))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.failed is True
+    assert result.rate_limited_s is None
+
+
+async def test_a_429_carries_its_wait(judging):
+    judge = FakeJudge(error=GeminiAPIError("429 slow down", status_code=429))
+    result = await judge_upload(found(), client=judge, settings=judging)
+
+    assert result.failed is True
+    assert result.rate_limited_s == 60.0
+
+
+async def test_a_declined_judgement_is_not_a_failure(judging):
+    judge = FakeJudge()
+    result = await judge_upload(
+        found(upload=upload_side(fields=scene(image_usable=False))),
+        client=judge, settings=judging,
+    )
+
+    assert result.answered is False
+    assert result.failed is False
+    assert result.rate_limited_s is None
+
+
 async def test_a_billed_failure_is_reported_as_billed(judging):
     """A refused call is often a billed call, and reporting it as free would make
     the failures look like the cheap outcome."""

@@ -538,6 +538,48 @@ def test_a_store_that_fails_is_a_named_gap_and_not_an_exception():
     assert any("could not be read" in gap for gap in found.gaps)
 
 
+def test_a_store_read_that_raises_is_a_read_error():
+    """A store that could not answer is work not done, and says so apart from the gaps."""
+    from app.core.record_db import RecordDatabaseError
+
+    class Down(FakeScenes):
+        def get_many(self, image_ids):
+            raise RecordDatabaseError("the record database is down")
+
+    found = run(
+        visit_db=FakeVisits([visit("s3://a.jpg")]),
+        url_store=FakeUrls({"s3://a.jpg": "img_a"}),
+        scene_store=Down(),
+    )
+
+    assert found.read_errors
+    assert any("questionnaires" in gap for gap in found.gaps)
+
+
+def test_no_visits_nearby_is_a_gap_not_a_read_error():
+    """Thin evidence is a verdict, not a failure to retry."""
+    from app.core.dealer_area import AreaSearchError
+
+    class NothingNearby(FakeVisits):
+        def site_visits(self, dealer_id, limit=0, **kwargs):
+            raise AreaSearchError("There are no visits nearby")
+
+    found = run(visit_db=NothingNearby())
+
+    assert found.gaps
+    assert found.read_errors == []
+
+
+def test_missing_opencv_is_not_a_read_error(monkeypatch):
+    """A missing install is a standing condition; retrying never fixes it."""
+    monkeypatch.setattr("app.core.near_copy.available", lambda: False)
+
+    found = run(settings=settings(near_copy_enabled=True))
+
+    assert any("OpenCV" in gap for gap in found.gaps)
+    assert found.read_errors == []
+
+
 # --- only one kind of account ------------------------------------------------------
 
 

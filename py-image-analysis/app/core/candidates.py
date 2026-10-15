@@ -179,6 +179,10 @@ class CandidateSet:
     # verdict reached without the questionnaire is weaker than one reached with
     # it, and a reviewer has to be able to tell.
     gaps: List[str] = field(default_factory=list)
+    # Store reads that RAISED a database/vector-store error: work not done, as
+    # opposed to a gap, which is thin evidence. Only RecordDatabaseError,
+    # VisitDatabaseError and VectorStoreError land here.
+    read_errors: List[str] = field(default_factory=list)
     timings_ms: Dict[str, float] = field(default_factory=dict)
 
     @property
@@ -193,6 +197,34 @@ class CandidateSet:
 
 
 # --- the selection ---------------------------------------------------------------
+
+
+class _Gaps(list):
+    """`gaps`, carrying the store failures seen while gathering.
+
+    The helpers all take `gaps`; riding the read errors on it saves threading a
+    second list through every one of them.
+    """
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.read_errors: List[str] = []
+
+
+def _read_error(gaps, what: str, exc: BaseException) -> None:
+    """Record `exc` as a read error when it is a store failing to answer.
+
+    Only the three store errors count. A no-visits-nearby `AreaSearchError`, a
+    missing OpenCV install and every other exception stay a gap alone.
+    """
+    from app.core.record_db import RecordDatabaseError
+    from app.core.vector_store import VectorStoreError
+    from app.core.visit_db import VisitDatabaseError
+
+    if isinstance(exc, (RecordDatabaseError, VisitDatabaseError, VectorStoreError)):
+        sink = getattr(gaps, "read_errors", None)
+        if sink is not None:
+            sink.append(f"{what}: {type(exc).__name__}: {exc}"[:300])
 
 
 def gather(
@@ -244,7 +276,7 @@ def gather(
 
     started = time.perf_counter()
     timings: Dict[str, float] = {}
-    gaps: List[str] = []
+    gaps = _Gaps()
 
     visit_db = visit_db if visit_db is not None else _visit_db(gaps)
     url_store = url_store if url_store is not None else _store("url", gaps)
@@ -320,7 +352,10 @@ def gather(
             "no other photograph the corpus holds was picked by any of the four ways of "
             "looking, so there was nothing to set this one against"
         )
-        return CandidateSet(upload=upload, gaps=gaps, timings_ms=_close(timings, started))
+        return CandidateSet(
+            upload=upload, gaps=list(gaps), read_errors=list(gaps.read_errors),
+            timings_ms=_close(timings, started),
+        )
 
     # --- resolve, drop what is unread, and read back what was bought --------
     clock = time.perf_counter()
@@ -401,7 +436,8 @@ def gather(
         upload=upload,
         candidates=candidates,
         dropped_unread=len(unread),
-        gaps=gaps,
+        gaps=list(gaps),
+        read_errors=list(gaps.read_errors),
         timings_ms=_close(timings, started),
     )
 
@@ -442,6 +478,7 @@ def _of_kind(candidates, account_type_id, visit_db, gaps: List[str]):
         )
     except Exception as exc:
         logger.warning("Could not read the candidates' account kinds: %s", exc)
+        _read_error(gaps, "Could not read the candidates' account kinds", exc)
         gaps.append(
             "the accounts behind the candidates could not be read, so they were not narrowed "
             "to one kind and may include others"
@@ -480,6 +517,7 @@ def _dealer_visits(visit_db, dealer_id: Optional[str], settings, gaps: List[str]
         return list(visit_db.site_visits(dealer_id, limit=max(50, want)) or [])
     except Exception as exc:
         logger.warning("Could not read the account's visits: %s", exc)
+        _read_error(gaps, "Could not read the account's visits", exc)
         gaps.append(
             "the account's own visits could not be read, so nothing was picked by account "
             "or by date"
@@ -564,6 +602,7 @@ def _by_match(
         vector = reader(upload_image_id)
     except Exception as exc:
         logger.warning("Could not read the upload's own vector: %s", exc)
+        _read_error(gaps, "Could not read the upload's own vector", exc)
         vector = None
     if not vector:
         gaps.append(
@@ -575,6 +614,7 @@ def _by_match(
         hits = vector_store.search(vector, top_k=max(1, limit) + 1) or []
     except Exception as exc:
         logger.warning("The corpus-wide match search failed: %s", exc)
+        _read_error(gaps, 'The corpus-wide match search failed', exc)
         gaps.append("the corpus-wide similarity search failed, so nothing was picked by it")
         return []
 
@@ -619,6 +659,7 @@ def _by_identity(
         rows = reader(upload.image_id) or []
     except Exception as exc:
         logger.warning("Could not read the other links onto the upload's bytes: %s", exc)
+        _read_error(gaps, 'Could not read the other links onto', exc)
         gaps.append(
             "the URL log could not be read for other filings of this same file, so an "
             "identical photograph under another link would not have been found"
@@ -701,6 +742,7 @@ def _resolve_ids(url_store, picks: Dict[str, Dict[str, Any]], gaps: List[str]) -
         found = url_store.image_ids_for_urls(unknown) or {}
     except Exception as exc:
         logger.warning("Could not resolve links to image ids: %s", exc)
+        _read_error(gaps, 'Could not resolve links to image ids', exc)
         gaps.append(
             "the URL log could not be read, so photographs picked out of the visit table "
             "could not be matched to what the corpus holds"
@@ -815,6 +857,7 @@ def _score(
         vectors = reader([upload.image_id, *{one.image_id for one in wanted}]) or {}
     except Exception as exc:
         logger.warning("Could not read the stored vectors: %s", exc)
+        _read_error(gaps, 'Could not read the stored vectors', exc)
         gaps.append("the stored vectors could not be read, so the pair similarities are missing")
         return
     reference = vectors.get(upload.image_id)
@@ -864,6 +907,7 @@ def _attach_visits(
             details.update(visit_db.details_for_urls(missing) or {})
         except Exception as exc:
             logger.warning("Could not read the candidates' visit rows: %s", exc)
+            _read_error(gaps, "Could not read the candidates' visit rows", exc)
             gaps.append("some candidates' visit rows could not be read")
 
     for candidate in candidates:
@@ -899,6 +943,7 @@ def _decoy_details(links: Sequence[str], gaps: List[str]) -> Dict[str, Any]:
         return found
     except Exception as exc:
         logger.warning("Could not read the decoy candidates' rows: %s", exc)
+        _read_error(gaps, "Could not read the decoy candidates' rows", exc)
         gaps.append("some decoy candidates' rows could not be read, so their account is unknown")
         return {}
 
@@ -924,6 +969,7 @@ def _attach_scenes(
         rows = scene_store.get_many(ids) or {}
     except Exception as exc:
         logger.warning("Could not read the stored questionnaires: %s", exc)
+        _read_error(gaps, 'Could not read the stored questionnaires', exc)
         gaps.append("the stored questionnaires could not be read")
         return
 
@@ -1069,6 +1115,7 @@ def _upload_print(print_store, upload: Candidate, settings, budget: List[int], g
         found = print_store.get_many([upload.image_id]).get(upload.image_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not read the upload's print: %s", exc)
+        _read_error(gaps, "Could not read the upload's print", exc)
         gaps.append("the stored prints could not be read, so no candidate was checked for an edited copy")
         return None
     if found is None and budget[0] > 0:
@@ -1098,6 +1145,7 @@ def _by_print(print_store, upload_print, upload: Candidate, settings, gaps: List
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("The print search failed: %s", exc)
+        _read_error(gaps, 'The print search failed', exc)
         gaps.append(
             "the stored prints could not be searched, so a copy none of the four ways of "
             "looking picked could not be looked for"
@@ -1122,6 +1170,7 @@ def _check_frames(
         prints = print_store.get_many([one.image_id for one in wanted]) if wanted else {}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not read the candidates' prints: %s", exc)
+        _read_error(gaps, "Could not read the candidates' prints", exc)
         gaps.append("the stored prints could not be read, so no candidate was checked for an edited copy")
         return candidates
     missing = [one for one in wanted if one.image_id not in prints]
@@ -1172,6 +1221,7 @@ def _visit_db(gaps: List[str]):
         return get_visit_db()
     except Exception as exc:
         logger.warning("No visit database: %s", exc)
+        _read_error(gaps, 'No visit database', exc)
         gaps.append("the visit table is not reachable from this install")
         return None
 
@@ -1203,5 +1253,6 @@ def _store(which: str, gaps: List[str]):
         return _vector_store()
     except Exception as exc:
         logger.warning("Could not open the %s store: %s", which, exc)
+        _read_error(gaps, f"Could not open the {which} store", exc)
         gaps.append(f"the {which} store could not be opened")
         return None

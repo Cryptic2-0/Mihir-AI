@@ -306,6 +306,9 @@ def _tri(value: Optional[bool]) -> str:
 
 # --- the judgement ---------------------------------------------------------------
 
+# How long a 429 waits when Gemini names no time (the error carries no Retry-After).
+RATE_LIMIT_DEFAULT_WAIT_S = 60.0
+
 
 @dataclass
 class Judgement:
@@ -352,6 +355,12 @@ class Judgement:
     rules: List[Dict[str, Any]] = field(default_factory=list)
     facts: Dict[str, Any] = field(default_factory=dict)
     rule_version: Optional[int] = None
+    # True only when the judge CALL failed (Gemini error or crash): the work was
+    # not done and a queue should retry it. A declined judgement -- unusable
+    # photo, nothing to compare, cost ceiling -- is thin evidence, never failed.
+    failed: bool = False
+    # Set when that failure was a 429: seconds to wait before asking again.
+    rate_limited_s: Optional[float] = None
 
     def get(self, name: str, default=None):
         return self.fields.get(name, default)
@@ -1264,6 +1273,7 @@ def _unasked(brief: Brief, reason: str, settings=None, *, failed: bool = False) 
     if not verdict_rules.worst(fired):
         found = unavailable(reason, brief)
         found.rules, found.facts, found.rule_version = fired, facts, brief.rule_version
+        found.failed = failed
         return found
 
     named = _named(brief, answer.get("candidate"))
@@ -1294,6 +1304,7 @@ def _unasked(brief: Brief, reason: str, settings=None, *, failed: bool = False) 
         rules=fired,
         facts=facts,
         rule_version=brief.rule_version,
+        failed=failed,
     )
     lead = "the AI judge did not answer" if failed else "the AI judge was not asked"
     judgement.gaps.append(f"{lead}: {reason.rstrip('.')}; this verdict is the rules' alone")
@@ -1865,6 +1876,9 @@ async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) 
         # most expensive thing this layer does.
         answer.usage = billed
         answer.cost_usd = billed.cost_usd(settings)
+        if getattr(exc, "status_code", None) == 429:
+            # GeminiAPIError carries no Retry-After, so the default wait.
+            answer.rate_limited_s = RATE_LIMIT_DEFAULT_WAIT_S
         return answer
     except Exception as exc:  # pragma: no cover - defensive
         logger.exception("The judge failed unexpectedly")
