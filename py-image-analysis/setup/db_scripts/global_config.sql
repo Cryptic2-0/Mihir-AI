@@ -62,6 +62,26 @@ VALUES ('py-image-analysis.v1.recordDbName', @group_id, '', 'uzi_image_analysis'
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.redisDb', @group_id, '', '4', 'Redis database number on the shared server', 1, NOW(), NOW());
 
+-- ─── Queue switches ──────────────────────────────────────────────────────────
+-- Read LIVE every ~30 s by the queue workers (app/core/queue_switches.py), not at
+-- boot. A switch is on for true/1/yes/on (any case); unset or anything else is
+-- off, so a fresh environment processes nothing until someone turns a queue on.
+-- The caps are rupees a day per queue (they reset at midnight IST); stage has none.
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueIntakeEnabled', @group_id, '', 'false', 'Intake queue on/off (read live)', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueVerdictEnabled', @group_id, '', 'false', 'Verdict queue on/off (read live)', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueStageEnabled', @group_id, '', 'false', 'Stage queue on/off (read live)', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueIntakeDailyCapInr', @group_id, '', '400', 'Intake queue daily spend cap, rupees', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueVerdictDailyCapInr', @group_id, '', '1000', 'Verdict queue daily spend cap, rupees', 1, NOW(), NOW());
+
 -- ─── NOT seeded here, on purpose: the stage database ─────────────────────────
 -- STAGE_DB_HOST / PORT / USER / PASSWORD / NAME were registered here and fetched
 -- on every boot, and no environment ever held a value for any of them: all five

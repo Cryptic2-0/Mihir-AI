@@ -142,6 +142,35 @@ def base_url() -> str:
     return PROD_URL if env in {"prod", "production"} else STAGE_URL
 
 
+def _fetch(client: httpx.Client, config_key: str) -> Optional[str]:
+    response = client.get("/v1/config/get-value", params={"key": config_key})
+    response.raise_for_status()
+    value = response.json().get("value")
+    return None if value is None else str(value)
+
+
+def _scopes(prefix: str, key: str) -> list:
+    return [prefix + "." + key, "global.v1." + key, "global." + key]
+
+
+def _lookup_scopes(client: httpx.Client, candidates: list) -> Tuple[Optional[str], Optional[str]]:
+    """First non-empty value among the scopes, with the scope that gave it."""
+    for candidate in candidates:
+        value = _fetch(client, candidate)
+        if value is not None and value != "":
+            return value, candidate
+    return None, None
+
+
+def lookup(key: str, *, client: httpx.Client, prefix: str = SERVICE_PREFIX) -> Optional[str]:
+    """One name across the three scopes, uncached. Raises on an HTTP failure.
+
+    None when no scope has a non-empty value. For callers that re-read on their
+    own schedule and do their own caching (the queue switches).
+    """
+    return _lookup_scopes(client, _scopes(prefix, key))[0]
+
+
 class KvStore:
     """Keys for one service prefix, cached with a fallback to the last known value."""
 
@@ -168,12 +197,6 @@ class KvStore:
     def url(self) -> str:
         return self._url or base_url()
 
-    def _fetch(self, client: httpx.Client, config_key: str) -> Optional[str]:
-        response = client.get("/v1/config/get-value", params={"key": config_key})
-        response.raise_for_status()
-        value = response.json().get("value")
-        return None if value is None else str(value)
-
     def _resolve(self, client: httpx.Client, key: str) -> Optional[str]:
         """One name, looked up across the three scopes. None if no scope has it."""
         full_key = self.service_prefix + "." + key
@@ -181,19 +204,18 @@ class KvStore:
         if cached is not None and (time.monotonic() - cached[0]) < CACHE_TTL_SECONDS:
             return cached[1]
 
-        candidates = [full_key, "global.v1." + key, "global." + key]
+        candidates = _scopes(self.service_prefix, key)
         try:
-            for candidate in candidates:
-                value = self._fetch(client, candidate)
-                if value is not None and value != "":
-                    # Which scope answered is worth a line of its own: a blank
-                    # service key silently served from `global.*` is otherwise
-                    # indistinguishable from a scoped one, and that difference is
-                    # the whole reason a lookup returns the wrong database.
-                    print("[kvstore]   %s = %s  (from %s)" % (key, _display(key, value), candidate))
-                    self._cache[full_key] = (time.monotonic(), value)
-                    self._stale[full_key] = value
-                    return value
+            value, candidate = _lookup_scopes(client, candidates)
+            if value is not None:
+                # Which scope answered is worth a line of its own: a blank
+                # service key silently served from `global.*` is otherwise
+                # indistinguishable from a scoped one, and that difference is
+                # the whole reason a lookup returns the wrong database.
+                print("[kvstore]   %s = %s  (from %s)" % (key, _display(key, value), candidate))
+                self._cache[full_key] = (time.monotonic(), value)
+                self._stale[full_key] = value
+                return value
             print("[kvstore]   %s = <missing>  (tried: %s)" % (key, ", ".join(candidates)))
             self._cache[full_key] = (time.monotonic(), None)
             return None
