@@ -31,8 +31,20 @@ DEFAULT_CAPS_INR: Dict[str, float] = {"intake": 400.0, "verdict": 1000.0}
 
 _ON = {"true", "1", "yes", "on"}
 
+# Short on purpose: a lookup tries up to three scopes, so a hung config-manager
+# costs at most 3 x (connect + read) per key, not 3 x the boot-time 5 s.
+REQUEST_TIMEOUT = httpx.Timeout(connect=1.0, read=2.0, write=2.0, pool=1.0)
+
 
 class QueueSwitches:
+    """Live switches and caps.
+
+    `enabled()`, `cap_inr()` and `state()` are synchronous and may block on a
+    network read for up to the bounded REQUEST_TIMEOUT (a few seconds, once per key
+    per TTL, worst case during an outage). From async code call them through
+    `asyncio.to_thread` (or `run_in_executor`), never directly on the event loop.
+    """
+
     def __init__(
         self,
         *,
@@ -60,24 +72,27 @@ class QueueSwitches:
         with self._lock:
             now = self._clock()
             hit = self._seen.get(key)
-            if hit is not None and now - hit[0] < self._ttl:
-                return hit[1], hit[2]
-            try:
-                with httpx.Client(
-                    base_url=self._url or config_manager.base_url(),
-                    timeout=config_manager.REQUEST_TIMEOUT_SECONDS,
-                    transport=self._transport,
-                ) as client:
-                    value = config_manager.lookup(key, client=client)
-                result = (now, value, "config-manager")
-            except Exception as exc:  # noqa: BLE001 -- a switch read reports, never raises
-                log.debug("queue switch %s: config-manager read failed (%s)", key, exc)
-                if hit is not None and hit[2] != "unreachable":
-                    result = (now, hit[1], "stale")
-                else:
-                    result = (now, None, "unreachable")
+        if hit is not None and now - hit[0] < self._ttl:
+            return hit[1], hit[2]
+        # The network call runs outside the lock: two threads may both refresh an
+        # expired key, which is harmless; one slow call must not queue the rest.
+        try:
+            with httpx.Client(
+                base_url=self._url or config_manager.base_url(),
+                timeout=REQUEST_TIMEOUT,
+                transport=self._transport,
+            ) as client:
+                value = config_manager.lookup(key, client=client)
+            result = (now, value, "config-manager")
+        except Exception as exc:  # noqa: BLE001 -- a switch read reports, never raises
+            log.debug("queue switch %s: config-manager read failed (%s)", key, exc)
+            if hit is not None and hit[2] != "unreachable":
+                result = (now, hit[1], "stale")
+            else:
+                result = (now, None, "unreachable")
+        with self._lock:
             self._seen[key] = result
-            return result[1], result[2]
+        return result[1], result[2]
 
     def enabled(self, step: str) -> bool:
         return self.state(step)["enabled"]

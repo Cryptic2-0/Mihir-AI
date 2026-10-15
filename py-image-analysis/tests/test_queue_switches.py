@@ -73,6 +73,26 @@ def test_value_is_read_again_after_30_seconds():
     assert sw.enabled("intake") is False
 
 
+def test_reads_use_a_short_timeout_and_do_not_hold_the_lock():
+    seen = []
+    sw_box = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        # The network call must run with the cache lock free.
+        assert sw_box[0]._lock.acquire(blocking=False)
+        sw_box[0]._lock.release()
+        return httpx.Response(200, json={"key": "k", "value": None})
+
+    sw = QueueSwitches(url="http://config-manager.test",
+                       transport=httpx.MockTransport(handler), clock=Clock())
+    sw_box.append(sw)
+    sw.enabled("intake")
+    assert seen
+    for t in seen:
+        assert t["connect"] <= 1.0 and t["read"] <= 2.0
+
+
 def test_caps_default_and_parse():
     sw = make({})
     assert sw.cap_inr("intake") == 400.0
