@@ -203,6 +203,29 @@ def test_cost_is_added_on_finish_and_on_failure(store, clock):
     assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.005)
 
 
+def test_finish_and_fail_only_touch_a_running_job(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    # waiting, never claimed
+    assert store.finish(a["job_id"], cost_usd=0.5) is False
+    assert store.fail(a["job_id"], "late") == "waiting"
+    job = store.get(a["job_id"])
+    assert (job["state"], job["attempts"], job["cost_usd"]) == ("waiting", 0, 0.0)
+    # released as stale, claimed again by another worker: a late first worker changes nothing
+    store.claim("verdict")
+    clock.advance(901)
+    store.release_stale(900)
+    again = store.claim("verdict")
+    assert again["job_id"] == a["job_id"]
+    attempts = store.get(a["job_id"])["attempts"]
+    # the late worker's finish lands on the re-claimed running row (same id): the guard is state, so
+    # settle it once, and a second late call finds it done and changes nothing
+    assert store.finish(a["job_id"]) is True
+    assert store.finish(a["job_id"], cost_usd=1.0) is False
+    assert store.fail(a["job_id"], "late") == "done"
+    job = store.get(a["job_id"])
+    assert (job["state"], job["attempts"], job["cost_usd"]) == ("done", attempts, 0.0)
+
+
 def test_spent_since_counts_a_steps_jobs_started_at_or_after(store, clock):
     a = store.add("verdict", subject="dh:1")
     store.claim("verdict")

@@ -314,7 +314,7 @@ class JobStore:
             self.db.execute(
                 f"UPDATE {TABLE} SET state = '{STATE_DONE}', finished_at = %s, "
                 "not_before = NULL, last_error = '', cost_usd = cost_usd + %s "
-                "WHERE job_id = %s",
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
                 (self._now(), max(0.0, _as_float(cost_usd)), job_id),
             )
         )
@@ -328,10 +328,16 @@ class JobStore:
         wait_s: Optional[float] = None,
         cost_usd: float = 0.0,
     ) -> str:
-        """Record a failed attempt. Returns the new state, `waiting` or `failed`."""
+        """Record a failed attempt. Returns the new state, `waiting` or `failed`.
+
+        Only a `running` job can fail: when it is no longer running (released as
+        stale and perhaps claimed again) its current state is returned unchanged.
+        """
         job = self.get(job_id)
         if job is None:
             return STATE_FAILED
+        if job["state"] != STATE_RUNNING:
+            return job["state"]
         now = self._now()
         attempts = job["attempts"] + (1 if count_attempt else 0)
         message = _text(error, MAX_ERROR_LENGTH)
@@ -340,7 +346,7 @@ class JobStore:
             self.db.execute(
                 f"UPDATE {TABLE} SET state = '{STATE_FAILED}', attempts = %s, "
                 "not_before = NULL, finished_at = %s, last_error = %s, "
-                "cost_usd = cost_usd + %s WHERE job_id = %s",
+                f"cost_usd = cost_usd + %s WHERE job_id = %s AND state = '{STATE_RUNNING}'",
                 (attempts, now, message, spent, job_id),
             )
             return STATE_FAILED
@@ -350,7 +356,7 @@ class JobStore:
         self.db.execute(
             f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = %s, "
             "not_before = %s, last_error = %s, cost_usd = cost_usd + %s "
-            "WHERE job_id = %s",
+            f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
             (attempts, _shift(now, wait_s), message, spent, job_id),
         )
         return STATE_WAITING

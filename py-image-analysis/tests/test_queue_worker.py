@@ -1,0 +1,253 @@
+"""The queue workers: switch, cap, routing of outcomes, and independence of steps."""
+import asyncio
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.core.job_store import JobStore, RETRY_WAITS_S
+from app.core.queue_worker import QueueWorker, midnight_ist_local
+from app.core.steps import RateLimited, StepFailure, StepResult
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 10, 15, 12, 0, 0)
+
+    def __call__(self):
+        return self.now.strftime("%Y-%m-%d %H:%M:%S")
+
+    def advance(self, seconds):
+        self.now += timedelta(seconds=seconds)
+
+
+class Switches:
+    def __init__(self, on=True, cap=None):
+        self.on = on
+        self.cap = cap
+
+    def enabled(self, step):
+        return self.on
+
+    def cap_inr(self, step):
+        return self.cap
+
+
+class Settings:
+    queue_idle_sleep_s = 0.01
+    queue_stale_after_s = 900
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(record_tables, clock):
+    return JobStore(db=record_tables, clock=clock)
+
+
+def make(step, run, store, switches=None, boundary="2000-01-01 00:00:00"):
+    return QueueWorker(
+        step, run, store=store, switches=switches or Switches(), settings=Settings(),
+        boundary=lambda: boundary,
+    )
+
+
+def go(coro):
+    return asyncio.run(coro)
+
+
+def test_an_off_switch_claims_nothing(store):
+    store.add("intake", subject="dh:1")
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult(None, "x")
+
+    worker = make("intake", run, store, Switches(on=False))
+    assert go(worker.tick()) == "off"
+    assert calls == [] and store.summary("intake")["waiting"] == 1
+
+
+def test_a_reached_cap_claims_nothing(store):
+    a = store.add("intake", subject="dh:1")
+    store.claim("intake")
+    store.finish(a["job_id"], cost_usd=400 / 88.0)  # exactly the cap
+    store.add("intake", subject="dh:2")
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult(None, "x")
+
+    worker = make("intake", run, store, Switches(cap=400.0))
+    assert go(worker.tick()) == "capped"
+    assert calls == [] and store.summary("intake")["waiting"] == 1
+
+
+def test_cap_reached_mid_job_pauses_the_next(store):
+    store.add("verdict", subject="dh:1")
+    store.add("verdict", subject="dh:2")
+
+    async def run(job):
+        return StepResult(None, "x", cost_usd=100 / 88.0)
+
+    worker = make("verdict", run, store, Switches(cap=100.0))
+    assert go(worker.tick()) == "done"      # the job in flight finishes and pays
+    assert go(worker.tick()) == "capped"    # the next one waits
+    assert store.summary("verdict")["waiting"] == 1
+
+
+def test_a_failure_waits_then_retries(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    outcomes = [StepFailure("store down"), StepResult(None, "x")]
+
+    async def run(job):
+        out = outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    worker = make("verdict", run, store)
+    assert go(worker.tick()) == "retry"
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 1 and "store down" in job["last_error"]
+    assert go(worker.tick()) == "idle"      # not ready yet
+    clock.advance(RETRY_WAITS_S[0])
+    assert go(worker.tick()) == "done"
+    assert store.get(a["job_id"])["state"] == "done"
+
+
+def test_an_unexpected_error_fails_and_the_third_is_final(store, clock):
+    a = store.add("verdict", subject="dh:1")
+
+    async def run(job):
+        raise ValueError("bug")
+
+    worker = make("verdict", run, store)
+    results = []
+    for _ in range(3):
+        results.append(go(worker.tick()))
+        clock.advance(RETRY_WAITS_S[-1])
+    assert results == ["retry", "retry", "failed"]
+    assert store.get(a["job_id"])["state"] == "failed"
+    assert worker.status()["last_error"] == "bug"
+
+
+def test_a_failed_attempts_cost_counts(store):
+    a = store.add("verdict", subject="dh:1")
+
+    async def run(job):
+        err = StepFailure("x")
+        err.cost_usd = 0.01
+        raise err
+
+    go(make("verdict", run, store).tick())
+    assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.01)
+
+
+def test_a_rate_limit_waits_without_an_attempt(store, clock):
+    a = store.add("verdict", subject="dh:1")
+
+    async def run(job):
+        raise RateLimited("slow down", wait_s=120)
+
+    worker = make("verdict", run, store)
+    assert go(worker.tick()) == "retry"
+    job = store.get(a["job_id"])
+    assert job["attempts"] == 0 and job["state"] == "waiting"
+    clock.advance(119)
+    assert go(worker.tick()) == "idle"
+
+
+def test_success_adds_the_next_steps_job(store):
+    a = store.add(
+        "intake", subject="dh:7", image_id="old", dh_id=7, source_url="http://x/a.jpg",
+        dealer_id="d1", post_user="u1", meta={"k": 1},
+    )
+
+    async def run(job):
+        return StepResult("verdict", "kept", image_id="new", cost_usd=0.002)
+
+    worker = make("intake", run, store)
+    assert go(worker.tick()) == "done"
+    done = store.get(a["job_id"])
+    assert done["state"] == "done" and done["cost_usd"] == pytest.approx(0.002)
+    nxt = store.claim("verdict")
+    assert nxt["subject"] == "dh:7" and nxt["image_id"] == "new"
+    assert (nxt["dh_id"], nxt["source_url"], nxt["dealer_id"], nxt["post_user"], nxt["meta"]) == (
+        7, "http://x/a.jpg", "d1", "u1", {"k": 1})
+
+
+def test_no_next_step_adds_nothing(store):
+    store.add("stage", subject="dh:7")
+
+    async def run(job):
+        return StepResult(None, "done")
+
+    assert go(make("stage", run, store).tick()) == "done"
+    assert store.claim("verdict") is None
+
+
+def test_status_reports_the_job_in_progress(store):
+    store.add("intake", subject="dh:9")
+    seen = {}
+
+    async def run(job):
+        seen.update(worker.status())
+        return StepResult(None, "x")
+
+    worker = make("intake", run, store)
+    go(worker.tick())
+    assert seen["current"]["subject"] == "dh:9" and seen["current"]["job_id"]
+    after = worker.status()
+    assert after["current"] is None and after["last_tick"] == "done" and after["ticks"] == 1
+    assert after["step"] == "intake" and after["running"] is False
+
+
+def test_midnight_ist_in_local_naive_time():
+    from zoneinfo import ZoneInfo
+
+    value = midnight_ist_local()
+    parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    ist_now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    back = parsed.astimezone(ZoneInfo("Asia/Kolkata"))
+    assert (back.hour, back.minute, back.second) == (0, 0, 0)
+    assert back.date() == ist_now.date()
+
+
+def test_a_slow_verdict_does_not_stop_intake(store):
+    for n in range(5):
+        store.add("intake", subject=f"dh:{n}")
+    for n in range(2):
+        store.add("verdict", subject=f"dh:{100 + n}")
+    stamps = {"intake": [], "verdict": []}
+
+    async def intake(job):
+        await asyncio.sleep(0.05)
+        stamps["intake"].append(asyncio.get_running_loop().time())
+        return StepResult(None, "x")
+
+    async def verdict(job):
+        await asyncio.sleep(2.0)
+        stamps["verdict"].append(asyncio.get_running_loop().time())
+        return StepResult(None, "x")
+
+    async def main():
+        workers = [make("intake", intake, store), make("verdict", verdict, store)]
+        for w in workers:
+            w.start()
+        try:
+            for _ in range(400):
+                if len(stamps["verdict"]) >= 2 and len(stamps["intake"]) >= 5:
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            for w in workers:
+                await w.stop()
+
+    go(main())
+    assert len(stamps["intake"]) == 5 and len(stamps["verdict"]) == 2
+    assert max(stamps["intake"]) < stamps["verdict"][1]

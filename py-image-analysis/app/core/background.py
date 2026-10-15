@@ -159,14 +159,28 @@ def start(settings) -> None:
         # reconcile while the first screens are opening.
         loops.append(_every("stage-catchup", float(settings.stage_catchup_every_s),
                             _stage_catchup, first_after=60.0))
+    # The step queues: always started; each step's switch decides whether it works.
+    from app.core import queue_worker
+
+    queue_worker.start_workers(settings)
+    loops.append(_daily("queue-purge", 4, lambda: _purge_done(settings)))
     for loop in loops:
         _tasks.append(asyncio.get_running_loop().create_task(loop))
     if loops:
         logger.info("Background tasks started: %d", len(loops))
 
 
+def _purge_done(settings) -> int:
+    from app.core.job_store import get_job_store
+
+    return get_job_store().purge_done(int(getattr(settings, "queue_purge_days", 30)))
+
+
 async def stop() -> None:
     """Cancel every loop and wait for them to finish cancelling."""
+    from app.core import queue_worker
+
+    await queue_worker.stop_workers()
     while _tasks:
         task = _tasks.pop()
         task.cancel()

@@ -953,6 +953,12 @@ class Settings(BaseSettings):
     # Stage detection screen's GET, where it could cost a ~4 s CRM scan. 0 off.
     # Hourly (was 10 min): the stage queue does the work, this is a safety net.
     stage_catchup_every_s: float = 3600.0
+    # The step queues (app/core/queue_worker.py): seconds an idle worker sleeps
+    # between looks, how long a job may run before it is taken back, and how many
+    # days a done job is kept.
+    queue_idle_sleep_s: float = 2.0
+    queue_stale_after_s: int = 900
+    queue_purge_days: int = 30
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the

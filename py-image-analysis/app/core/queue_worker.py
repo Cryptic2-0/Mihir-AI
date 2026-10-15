@@ -1,0 +1,250 @@
+"""One worker per pipeline step, each an asyncio task in the API process.
+
+A worker does ONE job at a time, so a slow verdict never stops intake. One `tick`:
+
+  1. the step's switch is off                      -> "off"
+  2. today's spend (since midnight IST) has reached
+     the step's daily cap                          -> "capped"
+  3. `release_stale` (at most once a minute), then `claim` -> "idle" when nothing is ready
+  4. run the step on the claimed job
+  5. success: `finish` and add the next step's job -> "done"
+     RateLimited: wait, no attempt used            -> "retry"
+     StepFailure / any other error: `fail`         -> "retry" or "failed"
+
+The switch, not the process, decides whether a worker works: the workers start at
+boot. The store and the switches are synchronous, so every call to them goes
+through `asyncio.to_thread`.
+"""
+import asyncio
+import logging
+import time
+from datetime import datetime
+from typing import Any, Callable, Dict, Optional
+from zoneinfo import ZoneInfo
+
+from app.core.job_store import STATE_FAILED, get_job_store
+from app.core.queue_switches import get_queue_switches
+from app.core.step_intake import run_intake
+from app.core.step_stage import run_stage
+from app.core.step_verdict import run_verdict
+from app.core.steps import RateLimited, StepFailure
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "INR_PER_USD",
+    "QueueWorker",
+    "RUNNERS",
+    "midnight_ist_local",
+    "start_workers",
+    "stop_workers",
+    "worker_status",
+]
+
+INR_PER_USD = 88.0
+IST = ZoneInfo("Asia/Kolkata")
+# A switch is re-read every 30 s, so polling it faster is pointless.
+PAUSED_SLEEP_S = 30.0
+STALE_CHECK_EVERY_S = 60.0
+
+RUNNERS: Dict[str, Callable[..., Any]] = {
+    "intake": run_intake,
+    "verdict": run_verdict,
+    "stage": run_stage,
+}
+
+
+def midnight_ist_local() -> str:
+    """Today's 00:00 in IST as a local naive 'YYYY-MM-DD HH:MM:SS'.
+
+    Job timestamps are local naive strings, and a stage container may run in UTC,
+    so the IST boundary is converted to this process's local time.
+    """
+    start = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+
+
+class QueueWorker:
+    def __init__(
+        self,
+        step: str,
+        run: Callable[..., Any],
+        *,
+        store=None,
+        switches=None,
+        settings=None,
+        boundary: Callable[[], str] = midnight_ist_local,
+    ):
+        self.step = step
+        self._run = run
+        self._store = store
+        self._switches = switches
+        self._boundary = boundary
+        self._settings = settings
+        self._idle_s = float(getattr(settings, "queue_idle_sleep_s", 2.0))
+        self._stale_after_s = int(getattr(settings, "queue_stale_after_s", 900))
+        self.paused_sleep_s = PAUSED_SLEEP_S
+        self._task: Optional[asyncio.Task] = None
+        self._last_stale_check = float("-inf")
+        self._last_tick = ""
+        self._last_error = ""
+        self._ticks = 0
+        self._current: Optional[Dict[str, Any]] = None
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = get_job_store()
+        return self._store
+
+    @property
+    def switches(self):
+        if self._switches is None:
+            self._switches = get_queue_switches()
+        return self._switches
+
+    # --- one pass -----------------------------------------------------------
+
+    async def tick(self) -> str:
+        result = await self._tick()
+        self._last_tick = result
+        self._ticks += 1
+        return result
+
+    async def _tick(self) -> str:
+        step = self.step
+        if not await asyncio.to_thread(self.switches.enabled, step):
+            return "off"
+        cap = await asyncio.to_thread(self.switches.cap_inr, step)
+        if cap is not None:
+            spent = await asyncio.to_thread(self.store.spent_since, step, self._boundary())
+            if spent * INR_PER_USD >= cap:
+                return "capped"
+        if time.monotonic() - self._last_stale_check >= STALE_CHECK_EVERY_S:
+            self._last_stale_check = time.monotonic()
+            await asyncio.to_thread(self.store.release_stale, self._stale_after_s)
+        job = await asyncio.to_thread(self.store.claim, step)
+        if job is None:
+            return "idle"
+        self._current = {
+            "job_id": job["job_id"],
+            "subject": job["subject"],
+            "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        try:
+            return await self._work(job)
+        finally:
+            self._current = None
+
+    async def _work(self, job: Dict[str, Any]) -> str:
+        job_id = job["job_id"]
+        try:
+            result = await self._run(job)
+        except RateLimited as exc:
+            self._last_error = str(exc) or "rate limited"
+            logger.warning("%s job %s rate limited, waiting %ss", self.step, job_id, exc.wait_s)
+            return await self._fail(
+                job_id, self._last_error, count_attempt=False, wait_s=exc.wait_s,
+                cost_usd=getattr(exc, "cost_usd", 0.0),
+            )
+        except StepFailure as exc:
+            self._last_error = str(exc) or type(exc).__name__
+            logger.warning("%s job %s failed: %s", self.step, job_id, self._last_error)
+            return await self._fail(
+                job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- any error fails the job, never the worker
+            self._last_error = str(exc) or type(exc).__name__
+            logger.exception("%s job %s raised", self.step, job_id)
+            return await self._fail(
+                job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+
+        finished = await asyncio.to_thread(
+            lambda: self.store.finish(job_id, cost_usd=result.cost_usd))
+        if not finished:
+            logger.warning("%s job %s was no longer running when it finished; "
+                           "left as it is", self.step, job_id)
+            return "done"
+        if result.next_step:
+            await asyncio.to_thread(
+                lambda: self.store.add(
+                    result.next_step,
+                    subject=job["subject"],
+                    image_id=result.image_id or job["image_id"],
+                    dh_id=job["dh_id"],
+                    source_url=job["source_url"],
+                    dealer_id=job["dealer_id"],
+                    post_user=job["post_user"],
+                    meta=job["meta"],
+                )
+            )
+        return "done"
+
+    async def _fail(self, job_id: int, error: str, **kwargs) -> str:
+        state = await asyncio.to_thread(lambda: self.store.fail(job_id, error, **kwargs))
+        return "failed" if state == STATE_FAILED else "retry"
+
+    # --- the loop -----------------------------------------------------------
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                result = await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- a worker that dies is worse than one that logs
+                self._last_error = str(exc) or type(exc).__name__
+                logger.exception("%s worker tick failed", self.step)
+                result = "idle"
+            if result in ("off", "capped"):
+                await asyncio.sleep(self.paused_sleep_s)
+            elif result == "idle":
+                await asyncio.sleep(self._idle_s)
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.get_running_loop().create_task(
+                self._loop(), name=f"queue-{self.step}")
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "step": self.step,
+            "running": self._task is not None and not self._task.done(),
+            "last_tick": self._last_tick,
+            "current": dict(self._current) if self._current else None,
+            "last_error": self._last_error,
+            "ticks": self._ticks,
+        }
+
+
+_workers: Dict[str, QueueWorker] = {}
+
+
+def start_workers(settings) -> None:
+    """Start the three workers. Idempotent."""
+    for step, run in RUNNERS.items():
+        if step not in _workers:
+            _workers[step] = QueueWorker(
+                step, lambda job, _run=run: _run(job, settings=settings), settings=settings)
+        _workers[step].start()
+
+
+async def stop_workers() -> None:
+    for worker in list(_workers.values()):
+        await worker.stop()
+    _workers.clear()
+
+
+def worker_status() -> Dict[str, dict]:
+    return {step: worker.status() for step, worker in _workers.items()}
