@@ -36,26 +36,58 @@ def pytest_collection_modifyitems(config, items):
 
 
 class Spend:
-    """What this run has spent, and what every run has."""
+    """What this run has spent, and what every run has.
+
+    Fails closed: a missing ledger is a first run (nothing spent), but one that
+    exists and cannot be read as `{"total_usd": <number>}` counts as spent out,
+    so a damaged file can never reopen the budget.
+    """
 
     def __init__(self, path: Path = LEDGER):
-        self.path = path
+        self.path = Path(path)
         self._run_usd = 0.0
+        self._halted = ""
 
     def _read(self) -> float:
         try:
-            return float(json.loads(self.path.read_text()).get("total_usd", 0.0))
-        except (OSError, ValueError):
+            text = self.path.read_text()
+        except FileNotFoundError:
             return 0.0
+        except OSError:
+            return float("inf")
+        try:
+            total = json.loads(text)["total_usd"]
+            if isinstance(total, bool) or not isinstance(total, (int, float)) or total < 0:
+                return float("inf")
+            return float(total)
+        except (ValueError, KeyError, TypeError):
+            return float("inf")
+
+    def _write(self, total_usd: float) -> None:
+        # Temp file then rename, so a kill mid-write leaves the old ledger whole.
+        temp = self.path.with_name(self.path.name + ".tmp")
+        temp.write_text(json.dumps({"total_usd": total_usd}))
+        os.replace(temp, self.path)
+
+    def check(self) -> None:
+        """Fail now if a cap has been reached; call before spending."""
+        if self._halted:
+            pytest.fail(self._halted)
+        if self._run_usd > RUN_CAP_USD:
+            self._halted = f"live run passed its Rs {RUN_CAP_INR:.0f} cap (Rs {self.total_inr():.2f})"
+        elif self._read() > LEDGER_CAP_USD:
+            self._halted = f"live ledger passed Rs {LEDGER_CAP_INR:.0f} (Rs {self.ledger_inr():.2f})"
+        if self._halted:
+            pytest.fail(self._halted)
 
     def charge(self, usd: float) -> None:
-        # Recorded first, so a charge that trips the cap is still on the ledger.
+        if not isinstance(usd, (int, float)) or usd < 0 or usd != usd:
+            pytest.fail(f"a charge must be a non-negative number; got {usd!r}")
+        self.check()
+        # Recorded before the verdict, so the charge that trips a cap is on the ledger.
         self._run_usd += usd
-        self.path.write_text(json.dumps({"total_usd": self._read() + usd}))
-        if self._run_usd > RUN_CAP_USD:
-            pytest.fail(f"live run passed its Rs {RUN_CAP_INR:.0f} cap (Rs {self.total_inr():.2f})")
-        if self._read() > LEDGER_CAP_USD:
-            pytest.fail(f"live ledger passed Rs {LEDGER_CAP_INR:.0f} (Rs {self.ledger_inr():.2f})")
+        self._write(self._read() + usd)
+        self.check()
 
     def total_inr(self) -> float:
         return self._run_usd * INR_PER_USD
@@ -79,7 +111,7 @@ def live_settings():
 @pytest.fixture(scope="session")
 def spend(live_settings):
     ledger = Spend()
-    if ledger.ledger_inr() >= LEDGER_CAP_INR:
+    if ledger.ledger_inr() >= LEDGER_CAP_INR:  # also true for an unreadable ledger
         pytest.skip(f"the live ledger is at Rs {ledger.ledger_inr():.2f} of Rs {LEDGER_CAP_INR:.0f}")
     return ledger
 
