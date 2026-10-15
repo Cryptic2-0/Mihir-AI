@@ -1,6 +1,6 @@
 """The queue workers: switch, cap, routing of outcomes, and independence of steps."""
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -208,14 +208,46 @@ def test_status_reports_the_job_in_progress(store):
 
 
 def test_midnight_ist_in_local_naive_time():
-    from zoneinfo import ZoneInfo
-
     value = midnight_ist_local()
-    parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
-    ist_now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    back = parsed.astimezone(ZoneInfo("Asia/Kolkata"))
-    assert (back.hour, back.minute, back.second) == (0, 0, 0)
-    assert back.date() == ist_now.date()
+    assert datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+
+
+def test_midnight_ist_for_a_utc_and_an_ist_process():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime(2026, 10, 15, 20, 0, tzinfo=timezone.utc)  # 01:30 on the 16th in IST
+    assert midnight_ist_local(now, timezone.utc) == "2026-10-15 18:30:00"
+    assert midnight_ist_local(now, ist) == "2026-10-16 00:00:00"
+    early = datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc)  # 23:30 on the 15th in IST
+    assert midnight_ist_local(early, timezone.utc) == "2026-10-14 18:30:00"
+
+
+def test_a_failed_add_of_the_next_job_retries_instead_of_losing_the_photo(store):
+    a = store.add("intake", subject="dh:5")
+    real_add = store.add
+    calls = {"n": 0}
+
+    def flaky_add(step, **kw):
+        if step == "verdict" and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("db blip")
+        return real_add(step, **kw)
+
+    store.add = flaky_add
+
+    async def run(job):
+        return StepResult("verdict", "kept", image_id="img", cost_usd=0.002)
+
+    worker = make("intake", run, store)
+    assert go(worker.tick()) == "retry"
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and "could not queue the next step" in job["last_error"]
+    assert job["cost_usd"] == pytest.approx(0.002)
+    assert store.claim("verdict") is None
+    # the retry (ready again) adds then finishes
+    store.db.execute("UPDATE pipeline_jobs SET not_before = NULL WHERE job_id = %s", (a["job_id"],))
+    assert go(worker.tick()) == "done"
+    assert store.get(a["job_id"])["state"] == "done"
+    assert store.claim("verdict")["subject"] == "dh:5"
 
 
 def test_a_slow_verdict_does_not_stop_intake(store):

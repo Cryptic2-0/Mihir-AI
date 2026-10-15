@@ -18,9 +18,8 @@ through `asyncio.to_thread`.
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Dict, Optional
-from zoneinfo import ZoneInfo
 
 from app.core.job_store import STATE_FAILED, get_job_store
 from app.core.queue_switches import get_queue_switches
@@ -42,7 +41,8 @@ __all__ = [
 ]
 
 INR_PER_USD = 88.0
-IST = ZoneInfo("Asia/Kolkata")
+# A fixed offset (India has no daylight saving), as in background.py: no tz database needed.
+IST = timezone(timedelta(hours=5, minutes=30))
 # A switch is re-read every 30 s, so polling it faster is pointless.
 PAUSED_SLEEP_S = 30.0
 STALE_CHECK_EVERY_S = 60.0
@@ -54,14 +54,15 @@ RUNNERS: Dict[str, Callable[..., Any]] = {
 }
 
 
-def midnight_ist_local() -> str:
+def midnight_ist_local(now: Optional[datetime] = None, local: Optional[tzinfo] = None) -> str:
     """Today's 00:00 in IST as a local naive 'YYYY-MM-DD HH:MM:SS'.
 
     Job timestamps are local naive strings, and a stage container may run in UTC,
     so the IST boundary is converted to this process's local time.
     """
-    start = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
-    return start.astimezone().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    start = (now or datetime.now(IST)).astimezone(IST).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(local).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 class QueueWorker:
@@ -160,25 +161,33 @@ class QueueWorker:
             return await self._fail(
                 job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
 
+        # The next job is added BEFORE finish: add is idempotent per pending
+        # (step, subject), so a re-run after a lost finish is a no-op, and a failed
+        # add retries this job instead of silently losing the photograph.
+        if result.next_step:
+            try:
+                await asyncio.to_thread(
+                    lambda: self.store.add(
+                        result.next_step,
+                        subject=job["subject"],
+                        image_id=result.image_id or job["image_id"],
+                        dh_id=job["dh_id"],
+                        source_url=job["source_url"],
+                        dealer_id=job["dealer_id"],
+                        post_user=job["post_user"],
+                        meta=job["meta"],
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._last_error = f"could not queue the next step: {exc}"
+                logger.exception("%s job %s could not queue %s", self.step, job_id,
+                                 result.next_step)
+                return await self._fail(job_id, self._last_error, cost_usd=result.cost_usd)
         finished = await asyncio.to_thread(
             lambda: self.store.finish(job_id, cost_usd=result.cost_usd))
         if not finished:
             logger.warning("%s job %s was no longer running when it finished; "
                            "left as it is", self.step, job_id)
-            return "done"
-        if result.next_step:
-            await asyncio.to_thread(
-                lambda: self.store.add(
-                    result.next_step,
-                    subject=job["subject"],
-                    image_id=result.image_id or job["image_id"],
-                    dh_id=job["dh_id"],
-                    source_url=job["source_url"],
-                    dealer_id=job["dealer_id"],
-                    post_user=job["post_user"],
-                    meta=job["meta"],
-                )
-            )
         return "done"
 
     async def _fail(self, job_id: int, error: str, **kwargs) -> str:
