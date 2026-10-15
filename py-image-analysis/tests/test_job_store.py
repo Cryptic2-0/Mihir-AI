@@ -1,0 +1,253 @@
+"""The pipeline_jobs store: arrival order, retries, one pending job per visit."""
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.core.job_store import JobStore, MAX_ATTEMPTS, RETRY_WAITS_S, visit_subject
+
+
+class Clock:
+    """A movable local clock, so a test never sleeps."""
+
+    def __init__(self):
+        self.now = datetime(2026, 10, 15, 12, 0, 0)
+
+    def __call__(self):
+        return self.now.strftime("%Y-%m-%d %H:%M:%S")
+
+    def advance(self, seconds):
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(record_tables, clock):
+    return JobStore(db=record_tables, clock=clock)
+
+
+def test_visit_subject_is_the_visit_not_the_photo():
+    assert visit_subject(42, "http://x/a.jpg") == "dh:42"
+    assert visit_subject(None, "http://x/a.jpg") == "url:http://x/a.jpg"
+
+
+def test_claim_takes_the_oldest_ready_job(store):
+    a = store.add("verdict", subject="dh:1")
+    store.add("verdict", subject="dh:2")
+    claimed = store.claim("verdict")
+    assert claimed["job_id"] == a["job_id"]
+    assert claimed["state"] == "running" and claimed["started_at"]
+
+
+def test_claim_only_takes_its_own_step(store):
+    store.add("intake", subject="dh:1")
+    assert store.claim("verdict") is None
+    assert store.claim("intake") is not None
+
+
+def test_a_job_waiting_for_its_retry_is_skipped_but_keeps_its_place(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    b = store.add("verdict", subject="dh:2")
+    store.claim("verdict")
+    assert store.fail(a["job_id"], "timeout") == "waiting"
+    assert store.claim("verdict")["job_id"] == b["job_id"]  # a not ready yet
+    c = store.add("verdict", subject="dh:3")
+    # once a's not_before has passed it is claimed before anything newer
+    clock.advance(RETRY_WAITS_S[0])
+    claimed = store.claim("verdict")
+    assert claimed["job_id"] == a["job_id"] != c["job_id"]
+    assert claimed["attempts"] == 1
+
+
+def test_adding_a_pending_subject_twice_is_a_no_op(store):
+    first = store.add("verdict", subject="dh:1", dealer_id="9")
+    second = store.add("verdict", subject="dh:1", dealer_id="other")
+    assert second == first
+    assert store.summary("verdict")["waiting"] == 1
+    store.claim("verdict")  # running still counts as pending
+    assert store.add("verdict", subject="dh:1")["job_id"] == first["job_id"]
+    assert store.summary("verdict")["waiting"] == 0
+
+
+def test_the_same_subject_may_wait_in_two_steps(store):
+    a = store.add("intake", subject="dh:1")
+    b = store.add("verdict", subject="dh:1")
+    assert a["job_id"] != b["job_id"]
+
+
+def test_a_finished_subject_can_be_added_again(store):
+    a = store.add("stage", subject="dh:1")
+    store.claim("stage")
+    assert store.finish(a["job_id"], cost_usd=0.01)
+    b = store.add("stage", subject="dh:1")
+    assert b["job_id"] != a["job_id"]
+
+
+def test_two_visits_of_one_file_are_both_queued(store):
+    store.add("verdict", subject="dh:1", image_id="img-x")
+    store.add("verdict", subject="dh:2", image_id="img-x")
+    assert store.summary("verdict")["waiting"] == 2
+
+
+def test_meta_and_fields_round_trip(store):
+    job = store.add(
+        "intake", subject="dh:7", image_id="i", dh_id=7, source_url="http://u",
+        dealer_id="d", post_user="p", meta={"visit_date": "2026-10-01", "n": 2},
+    )
+    assert job["meta"] == {"visit_date": "2026-10-01", "n": 2}
+    assert (job["dh_id"], job["dealer_id"], job["post_user"]) == (7, "d", "p")
+    assert store.get(job["job_id"]) == job
+    assert store.pending_for("intake", "dh:7") == job
+    assert store.pending_for("verdict", "dh:7") is None
+
+
+def test_stale_running_job_returns_and_counts_an_attempt(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    assert store.release_stale(900) == 0
+    clock.advance(901)
+    assert store.release_stale(900) == 1
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 1
+    assert store.claim("verdict")["job_id"] == a["job_id"]
+
+
+def test_a_stale_job_on_its_last_attempt_is_failed(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    for _ in range(MAX_ATTEMPTS):
+        store.claim("verdict")
+        clock.advance(901)
+        store.release_stale(900)
+    assert store.get(a["job_id"])["state"] == "failed"
+
+
+def test_third_failure_marks_the_job_failed(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    states = []
+    for attempt in range(MAX_ATTEMPTS):
+        store.claim("verdict")
+        states.append(store.fail(a["job_id"], f"boom {attempt}"))
+        clock.advance(RETRY_WAITS_S[-1])
+    assert states == ["waiting", "waiting", "failed"]
+    job = store.get(a["job_id"])
+    assert job["state"] == "failed" and job["attempts"] == 3 and "boom 2" in job["last_error"]
+    assert store.summary("verdict")["failed"] == 1
+
+
+def test_retry_waits_grow(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    store.fail(a["job_id"], "x")
+    clock.advance(RETRY_WAITS_S[0] - 1)
+    assert store.claim("verdict") is None
+    clock.advance(1)
+    store.claim("verdict")
+    store.fail(a["job_id"], "x")
+    clock.advance(RETRY_WAITS_S[1] - 1)
+    assert store.claim("verdict") is None
+    clock.advance(1)
+    assert store.claim("verdict") is not None
+
+
+def test_a_rate_limit_uses_no_attempt(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    assert store.fail(a["job_id"], "429", count_attempt=False, wait_s=60) == "waiting"
+    job = store.get(a["job_id"])
+    assert job["attempts"] == 0 and job["state"] == "waiting"
+    assert store.claim("verdict") is None
+    clock.advance(60)
+    assert store.claim("verdict")["job_id"] == a["job_id"]
+
+
+def test_requeue_keeps_the_place_and_resets_attempts(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    for _ in range(MAX_ATTEMPTS):
+        store.claim("verdict")
+        store.fail(a["job_id"], "x")
+        clock.advance(RETRY_WAITS_S[-1])
+    assert store.get(a["job_id"])["state"] == "failed"
+    b = store.add("verdict", subject="dh:2")
+    assert store.requeue(a["job_id"]) is True
+    job = store.get(a["job_id"])
+    assert (job["state"], job["attempts"], job["not_before"]) == ("waiting", 0, None)
+    assert store.claim("verdict")["job_id"] == a["job_id"] < b["job_id"]
+    assert store.requeue(b["job_id"]) is False  # only a failed job
+
+
+def test_done_jobs_older_than_30_days_are_purged(store, clock):
+    old = store.add("stage", subject="dh:1")
+    store.claim("stage")
+    store.finish(old["job_id"])
+    clock.advance(31 * 86400)
+    fresh = store.add("stage", subject="dh:2")
+    store.claim("stage")
+    store.finish(fresh["job_id"])
+    waiting = store.add("stage", subject="dh:3")
+    assert store.purge_done(30) == 1
+    assert store.get(old["job_id"]) is None
+    assert store.get(fresh["job_id"]) is not None
+    assert store.get(waiting["job_id"]) is not None
+
+
+def test_cost_is_added_on_finish_and_on_failure(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    store.fail(a["job_id"], "x", cost_usd=0.002)
+    clock.advance(RETRY_WAITS_S[0])
+    store.claim("verdict")
+    store.finish(a["job_id"], cost_usd=0.003)
+    assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.005)
+
+
+def test_spent_since_counts_a_steps_jobs_started_at_or_after(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    store.finish(a["job_id"], cost_usd=0.01)
+    since = clock()
+    clock.advance(10)
+    b = store.add("verdict", subject="dh:2")
+    store.claim("verdict")
+    store.finish(b["job_id"], cost_usd=0.02)
+    other = store.add("intake", subject="dh:3")
+    store.claim("intake")
+    store.finish(other["job_id"], cost_usd=5.0)
+    assert store.spent_since("verdict", since) == pytest.approx(0.03)
+    assert store.spent_since("verdict", "2026-10-15 12:00:05") == pytest.approx(0.02)
+    assert store.spent_since("stage", since) == 0.0
+
+
+def test_summary_ahead_and_jobs(store, clock):
+    assert store.summary("verdict") == {
+        "waiting": 0, "running": 0, "failed": 0, "oldest_queued_at": None, "current": None,
+    }
+    a = store.add("verdict", subject="dh:1")
+    clock.advance(5)
+    b = store.add("verdict", subject="dh:2")
+    c = store.add("verdict", subject="dh:3")
+    assert store.ahead("verdict", c["job_id"]) == 2
+    assert store.ahead("intake", c["job_id"]) == 0
+    store.claim("verdict")
+    summary = store.summary("verdict")
+    assert (summary["waiting"], summary["running"]) == (2, 1)
+    assert summary["current"]["job_id"] == a["job_id"]
+    assert summary["oldest_queued_at"] == b["queued_at"]
+    assert store.ahead("verdict", c["job_id"]) == 1
+    assert [j["job_id"] for j in store.jobs("verdict", state="waiting")] == [
+        b["job_id"], c["job_id"],
+    ]
+    assert [j["job_id"] for j in store.jobs("verdict")] == [
+        c["job_id"], b["job_id"], a["job_id"],
+    ]
+    assert len(store.jobs("verdict", limit=1, offset=1)) == 1
+    assert store.jobs("verdict", state="nonsense") == []
+
+
+def test_clear_empties_the_table(store):
+    store.add("intake", subject="dh:1")
+    store.add("stage", subject="dh:2")
+    assert store.clear() == 2
+    assert store.summary("intake")["waiting"] == 0

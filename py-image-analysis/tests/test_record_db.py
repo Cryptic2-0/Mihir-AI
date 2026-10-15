@@ -27,6 +27,8 @@ from app.core.ingest_queue import CREATE_TABLE_SQL as QUEUE_DDL
 from app.core.ingest_queue import QUEUE_COLUMNS
 from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
+from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
+from app.core.job_store import TABLE as JOB_TABLE
 from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
 from app.core.image_project import TABLE as IMAGE_PROJECT_TABLE
 from app.core.print_record import CREATE_TABLE_SQL as PRINT_DDL
@@ -165,11 +167,13 @@ def migration_sql():
         (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
         # The near-copy check's hash and thumbnail per photograph.
         (PRINT_TABLE, PRINT_DDL),
+        # The step queues' work list.
+        (JOB_TABLE, JOB_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
-         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE],
+         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)
@@ -219,15 +223,31 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
         # None beyond the key, in both copies: see the migration's note on why.
         (PRINT_TABLE, PRINT_DDL),
+        # The claim index; the partial unique index is compared on its own below,
+        # because `_indexes` reads plain CREATE INDEX statements only.
+        (JOB_TABLE, JOB_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE,
          REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
-         PRINT_TABLE],
+         PRINT_TABLE, JOB_TABLE],
 )
 def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""
     assert _indexes(migration_sql).get(table) == _indexes(module_ddl).get(table)
+
+
+def test_the_pending_job_index_is_the_same_in_both_copies(migration_sql):
+    """The partial unique index is what makes adding a pending visit a no-op."""
+
+    def pending(sql):
+        found = re.search(
+            r"CREATE UNIQUE INDEX IF NOT EXISTS\s+pipeline_jobs_pending\s+ON[^;]*;", sql
+        )
+        assert found, "pipeline_jobs_pending is missing"
+        return re.sub(r"\s+", " ", found.group(0))
+
+    assert pending(migration_sql) == pending(JOB_DDL)
 
 
 def test_every_index_name_carries_its_table(migration_sql):

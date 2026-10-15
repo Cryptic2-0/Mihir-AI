@@ -1,0 +1,499 @@
+"""The work list: one row per photograph per pipeline step, in arrival order.
+
+`pipeline_jobs` holds the jobs of three queues -- `intake`, `verdict` and `stage`.
+A worker claims the oldest *ready* job of its step: state `waiting` and
+`not_before` empty or past. Arrival order is `job_id` (BIGSERIAL), and a retried
+job keeps its id, so a job that failed and waits for its retry is skipped while it
+waits and goes ahead of everything newer once it is ready.
+
+**`subject` is the visit, not the photograph**: `dh:<dh_id>`, or `url:<source_url>`
+when there is no `dh_id` (see `visit_subject`). One pending job (`waiting` or
+`running`) per (`step`, `subject`) -- a partial unique index makes adding the same
+visit to a pending step a no-op. Two visits carrying the same file are both queued.
+
+Retries: a failed attempt waits 60, 300 and 900 s (`RETRY_WAITS_S`); the third
+counted failure marks the job `failed` (`MAX_ATTEMPTS`). A rate limit counts no
+attempt. A job `running` for 900 s is taken back by `release_stale` and counts one.
+
+Timestamps are local strings at one-second resolution, as in `ingest_queue`. The
+clock is injectable (`JobStore(clock=...)`) so a test can move time without
+sleeping. Money spent (`cost_usd`) is added up on every attempt, successful or not,
+so a daily cap sees it.
+"""
+import json
+import logging
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, List, Optional
+
+from app.core.record_db import RecordDatabaseError, get_record_db
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "CREATE_TABLE_SQL",
+    "JOB_COLUMNS",
+    "JobStore",
+    "MAX_ATTEMPTS",
+    "RETRY_WAITS_S",
+    "STATES",
+    "STATE_DONE",
+    "STATE_FAILED",
+    "STATE_RUNNING",
+    "STATE_WAITING",
+    "STEPS",
+    "TABLE",
+    "get_job_store",
+    "normalise",
+    "reset_job_store",
+    "visit_subject",
+]
+
+TABLE = "pipeline_jobs"
+
+STEPS = ("intake", "verdict", "stage")
+
+STATE_WAITING = "waiting"
+STATE_RUNNING = "running"
+STATE_DONE = "done"
+STATE_FAILED = "failed"
+STATES = (STATE_WAITING, STATE_RUNNING, STATE_DONE, STATE_FAILED)
+
+MAX_ATTEMPTS = 3
+RETRY_WAITS_S = (60, 300, 900)
+
+MAX_URL_LENGTH = 2048
+MAX_ERROR_LENGTH = 1000
+
+JOB_COLUMNS = [
+    "step",
+    "subject",
+    "image_id",
+    "dh_id",
+    "source_url",
+    "dealer_id",
+    "post_user",
+    "meta",
+    "state",
+    "attempts",
+    "not_before",
+    "queued_at",
+    "started_at",
+    "finished_at",
+    "last_error",
+    "cost_usd",
+]
+
+CREATE_TABLE_SQL = f"""\
+CREATE TABLE IF NOT EXISTS {TABLE} (
+  job_id       BIGSERIAL        NOT NULL,
+  step         TEXT             NOT NULL,
+  subject      TEXT             NOT NULL,
+  image_id     VARCHAR(128)     NOT NULL DEFAULT '',
+  dh_id        BIGINT           NULL,
+  source_url   TEXT             NOT NULL DEFAULT '',
+  dealer_id    TEXT             NOT NULL DEFAULT '',
+  post_user    TEXT             NOT NULL DEFAULT '',
+  meta         TEXT             NOT NULL DEFAULT '{{}}',
+  state        TEXT             NOT NULL DEFAULT 'waiting',
+  attempts     SMALLINT         NOT NULL DEFAULT 0,
+  not_before   TIMESTAMP        NULL,
+  queued_at    TIMESTAMP        NULL,
+  started_at   TIMESTAMP        NULL,
+  finished_at  TIMESTAMP        NULL,
+  last_error   TEXT             NOT NULL DEFAULT '',
+  cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_pending ON {TABLE} (step, subject) WHERE state IN ('waiting','running');
+CREATE INDEX IF NOT EXISTS {TABLE}_claim ON {TABLE} (step, state, job_id);"""
+
+_INSERT_SQL = (
+    f"INSERT INTO {TABLE} ({', '.join(JOB_COLUMNS)}) "
+    f"VALUES ({', '.join(['%s'] * len(JOB_COLUMNS))}) "
+    f"ON CONFLICT (step, subject) WHERE state IN ('waiting','running') DO NOTHING "
+    "RETURNING *"
+)
+
+_CLAIM_SQL = (
+    f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
+    f"WHERE job_id = (SELECT job_id FROM {TABLE} "
+    f"WHERE step = %s AND state = '{STATE_WAITING}' "
+    "AND (not_before IS NULL OR not_before <= %s) "
+    "ORDER BY job_id LIMIT 1 FOR UPDATE SKIP LOCKED) "
+    "RETURNING *"
+)
+
+
+def _text(value: Any, limit: Optional[int] = None) -> str:
+    if value is None:
+        return ""
+    out = " ".join(str(value).split()).strip()
+    if limit is not None and len(out) > limit:
+        out = out[:limit]
+    return out
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _as_timestamp(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d 00:00:00")
+    text = _text(value)
+    if not text:
+        return None
+    return text.replace("T", " ")[:19]
+
+
+def _now() -> str:
+    """This machine's clock as a local string. Never UTC: see `ingest_queue._now`."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _shift(stamp: str, seconds: float) -> str:
+    """A timestamp string moved by some seconds."""
+    moved = datetime.strptime(stamp[:19], "%Y-%m-%d %H:%M:%S") + timedelta(seconds=seconds)
+    return moved.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def visit_subject(dh_id: Optional[int], source_url: str) -> str:
+    """The identity of a visit: `dh:<dh_id>`, else `url:<source_url>`."""
+    number = _as_int(dh_id)
+    if number is not None:
+        return f"dh:{number}"
+    return f"url:{_text(source_url, MAX_URL_LENGTH)}"
+
+
+def _meta_to_json(value: Any) -> str:
+    if value is None:
+        return "{}"
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else {}
+        except (json.JSONDecodeError, TypeError):
+            return "{}"
+    if not isinstance(value, dict):
+        return "{}"
+    try:
+        return json.dumps(value, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        logger.warning("Could not store the job metadata as JSON")
+        return "{}"
+
+
+def _meta_from_json(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    text = _text(value)
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("Unreadable %s.meta, treating it as empty", TABLE)
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One stored row as a dict a worker or a screen can use."""
+    state = _text(row.get("state")).lower()
+    return {
+        "job_id": _as_int(row.get("job_id")),
+        "step": _text(row.get("step")),
+        "subject": _text(row.get("subject")),
+        "image_id": _text(row.get("image_id")),
+        "dh_id": _as_int(row.get("dh_id")),
+        "source_url": _text(row.get("source_url"), MAX_URL_LENGTH),
+        "dealer_id": _text(row.get("dealer_id")),
+        "post_user": _text(row.get("post_user")),
+        "meta": _meta_from_json(row.get("meta")),
+        "state": state if state in STATES else STATE_WAITING,
+        "attempts": max(0, _as_int(row.get("attempts")) or 0),
+        "not_before": _as_timestamp(row.get("not_before")),
+        "queued_at": _as_timestamp(row.get("queued_at")),
+        "started_at": _as_timestamp(row.get("started_at")),
+        "finished_at": _as_timestamp(row.get("finished_at")),
+        "last_error": _text(row.get("last_error"), MAX_ERROR_LENGTH),
+        "cost_usd": _as_float(row.get("cost_usd")),
+    }
+
+
+class JobStore:
+    """The `pipeline_jobs` table. See the module docstring for the rules."""
+
+    def __init__(self, db=None, clock: Optional[Callable[[], str]] = None):
+        self._db = db
+        self._clock = clock or _now
+
+    @property
+    def db(self):
+        if self._db is None:
+            self._db = get_record_db()
+        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
+        return self._db
+
+    def _now(self) -> str:
+        return self._clock()
+
+    # --- writing ------------------------------------------------------------
+
+    def add(
+        self,
+        step: str,
+        *,
+        subject: str,
+        image_id: str = "",
+        dh_id: Optional[int] = None,
+        source_url: str = "",
+        dealer_id: str = "",
+        post_user: str = "",
+        meta: Any = None,
+    ) -> Dict[str, Any]:
+        """Queue a job, or return the pending one unchanged."""
+        if step not in STEPS:
+            raise ValueError(f"Unknown step {step!r}")
+        key = _text(subject)
+        if not key:
+            raise ValueError("A job needs a subject")
+        values = {
+            "step": step,
+            "subject": key,
+            "image_id": _text(image_id, 128),
+            "dh_id": _as_int(dh_id),
+            "source_url": _text(source_url, MAX_URL_LENGTH),
+            "dealer_id": _text(dealer_id),
+            "post_user": _text(post_user),
+            "meta": _meta_to_json(meta),
+            "state": STATE_WAITING,
+            "attempts": 0,
+            "not_before": None,
+            "queued_at": self._now(),
+            "started_at": None,
+            "finished_at": None,
+            "last_error": "",
+            "cost_usd": 0.0,
+        }
+        written = self.db.select(_INSERT_SQL, [values[c] for c in JOB_COLUMNS])
+        if written:
+            return normalise(written[0])
+        existing = self.pending_for(step, key)
+        if existing is None:
+            # The pending job finished between the two statements: add again.
+            written = self.db.select(_INSERT_SQL, [values[c] for c in JOB_COLUMNS])
+            if written:
+                return normalise(written[0])
+            raise RecordDatabaseError(f"Could not queue {step} job for {key}")
+        return existing
+
+    def claim(self, step: str) -> Optional[Dict[str, Any]]:
+        """The oldest ready job of a step, atomically marked `running`."""
+        now = self._now()
+        claimed = self.db.select(_CLAIM_SQL, (now, step, now))
+        return normalise(claimed[0]) if claimed else None
+
+    def finish(self, job_id: int, *, cost_usd: float = 0.0) -> bool:
+        return bool(
+            self.db.execute(
+                f"UPDATE {TABLE} SET state = '{STATE_DONE}', finished_at = %s, "
+                "not_before = NULL, last_error = '', cost_usd = cost_usd + %s "
+                "WHERE job_id = %s",
+                (self._now(), max(0.0, _as_float(cost_usd)), job_id),
+            )
+        )
+
+    def fail(
+        self,
+        job_id: int,
+        error: str,
+        *,
+        count_attempt: bool = True,
+        wait_s: Optional[float] = None,
+        cost_usd: float = 0.0,
+    ) -> str:
+        """Record a failed attempt. Returns the new state, `waiting` or `failed`."""
+        job = self.get(job_id)
+        if job is None:
+            return STATE_FAILED
+        now = self._now()
+        attempts = job["attempts"] + (1 if count_attempt else 0)
+        message = _text(error, MAX_ERROR_LENGTH)
+        spent = max(0.0, _as_float(cost_usd))
+        if count_attempt and attempts >= MAX_ATTEMPTS:
+            self.db.execute(
+                f"UPDATE {TABLE} SET state = '{STATE_FAILED}', attempts = %s, "
+                "not_before = NULL, finished_at = %s, last_error = %s, "
+                "cost_usd = cost_usd + %s WHERE job_id = %s",
+                (attempts, now, message, spent, job_id),
+            )
+            return STATE_FAILED
+        if wait_s is None:
+            index = min(max(attempts, 1), len(RETRY_WAITS_S)) - 1
+            wait_s = RETRY_WAITS_S[index]
+        self.db.execute(
+            f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = %s, "
+            "not_before = %s, last_error = %s, cost_usd = cost_usd + %s "
+            "WHERE job_id = %s",
+            (attempts, _shift(now, wait_s), message, spent, job_id),
+        )
+        return STATE_WAITING
+
+    def requeue(self, job_id: int) -> bool:
+        """A `failed` job back to `waiting`, keeping its place. Nothing else."""
+        try:
+            return bool(
+                self.db.execute(
+                    f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = 0, "
+                    "not_before = NULL, finished_at = NULL "
+                    f"WHERE job_id = %s AND state = '{STATE_FAILED}'",
+                    (job_id,),
+                )
+            )
+        except RecordDatabaseError:
+            # The same visit was queued again meanwhile: one pending job per subject.
+            return False
+
+    def release_stale(self, older_than_s: int = 900) -> int:
+        """Running jobs older than that go back to `waiting`, one attempt counted."""
+        now = self._now()
+        cutoff = _shift(now, -max(1, int(older_than_s or 0)))
+        released = self.db.execute(
+            f"UPDATE {TABLE} SET attempts = attempts + 1, not_before = NULL, "
+            f"state = CASE WHEN attempts + 1 >= {MAX_ATTEMPTS} "
+            f"THEN '{STATE_FAILED}' ELSE '{STATE_WAITING}' END, "
+            f"finished_at = CASE WHEN attempts + 1 >= {MAX_ATTEMPTS} "
+            "THEN %s::timestamp ELSE NULL END, "
+            "last_error = 'abandoned while running' "
+            f"WHERE state = '{STATE_RUNNING}' "
+            "AND (started_at IS NULL OR started_at < %s)",
+            (now, cutoff),
+        )
+        if released:
+            logger.warning("Released %s stale job(s) running for over %ss", released, older_than_s)
+        return int(released)
+
+    def purge_done(self, older_than_days: int = 30) -> int:
+        cutoff = _shift(self._now(), -86400 * max(0, int(older_than_days)))
+        return int(
+            self.db.execute(
+                f"DELETE FROM {TABLE} WHERE state = '{STATE_DONE}' AND finished_at < %s",
+                (cutoff,),
+            )
+        )
+
+    def clear(self) -> int:
+        return int(self.db.execute(f"DELETE FROM {TABLE}"))
+
+    # --- reading ------------------------------------------------------------
+
+    def get(self, job_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.select_one(f"SELECT * FROM {TABLE} WHERE job_id = %s", (job_id,))
+        return normalise(row) if row is not None else None
+
+    def pending_for(self, step: str, subject: str) -> Optional[Dict[str, Any]]:
+        row = self.db.select_one(
+            f"SELECT * FROM {TABLE} WHERE step = %s AND subject = %s "
+            f"AND state IN ('{STATE_WAITING}', '{STATE_RUNNING}')",
+            (step, _text(subject)),
+        )
+        return normalise(row) if row is not None else None
+
+    def jobs(
+        self,
+        step: str,
+        state: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """A page of a step's jobs: oldest first when waiting, newest first otherwise."""
+        wanted = _text(state).lower()
+        clause = "WHERE step = %s"
+        params: List[Any] = [step]
+        if wanted:
+            if wanted not in STATES:
+                return []
+            clause += " AND state = %s"
+            params.append(wanted)
+        order = "ORDER BY job_id ASC" if wanted == STATE_WAITING else "ORDER BY job_id DESC"
+        params += [max(0, int(limit)), max(0, int(offset))]
+        rows = self.db.select(
+            f"SELECT * FROM {TABLE} {clause} {order} LIMIT %s OFFSET %s", params
+        )
+        return [normalise(row) for row in rows]
+
+    def summary(self, step: str) -> Dict[str, Any]:
+        row = self.db.select_one(
+            "SELECT "
+            f"COUNT(*) FILTER (WHERE state = '{STATE_WAITING}') AS waiting, "
+            f"COUNT(*) FILTER (WHERE state = '{STATE_RUNNING}') AS running, "
+            f"COUNT(*) FILTER (WHERE state = '{STATE_FAILED}') AS failed, "
+            f"MIN(queued_at) FILTER (WHERE state = '{STATE_WAITING}') AS oldest "
+            f"FROM {TABLE} WHERE step = %s",
+            (step,),
+        ) or {}
+        current = self.db.select_one(
+            f"SELECT * FROM {TABLE} WHERE step = %s AND state = '{STATE_RUNNING}' "
+            "ORDER BY started_at, job_id LIMIT 1",
+            (step,),
+        )
+        return {
+            "waiting": max(0, _as_int(row.get("waiting")) or 0),
+            "running": max(0, _as_int(row.get("running")) or 0),
+            "failed": max(0, _as_int(row.get("failed")) or 0),
+            "oldest_queued_at": _as_timestamp(row.get("oldest")),
+            "current": normalise(current) if current is not None else None,
+        }
+
+    def ahead(self, step: str, job_id: int) -> int:
+        """Waiting jobs of the step that arrived before this one, ready or not."""
+        return int(
+            self.db.scalar(
+                f"SELECT COUNT(*) FROM {TABLE} WHERE step = %s "
+                f"AND state = '{STATE_WAITING}' AND job_id < %s",
+                (step, job_id),
+                0,
+            )
+        )
+
+    def spent_since(self, step: str, since: str) -> float:
+        """Dollars spent by a step's jobs whose latest attempt started at or after `since`."""
+        return _as_float(
+            self.db.scalar(
+                f"SELECT SUM(cost_usd) FROM {TABLE} WHERE step = %s AND started_at >= %s",
+                (step, _as_timestamp(since)),
+                0.0,
+            )
+        )
+
+
+_job_store: Optional[JobStore] = None
+
+
+def get_job_store() -> JobStore:
+    global _job_store
+    if _job_store is None:
+        _job_store = JobStore()
+    return _job_store
+
+
+def reset_job_store() -> None:
+    """Drop the cached store. Used by tests and on config change."""
+    global _job_store
+    _job_store = None

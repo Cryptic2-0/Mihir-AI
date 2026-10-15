@@ -1829,3 +1829,35 @@ CREATE TABLE IF NOT EXISTS image_verdicts (
 CREATE INDEX IF NOT EXISTS image_verdicts_idx_image_id ON image_verdicts (image_id, judged_at);
 CREATE INDEX IF NOT EXISTS image_verdicts_idx_judged_at ON image_verdicts (judged_at);
 CREATE INDEX IF NOT EXISTS image_verdicts_idx_top_rule ON image_verdicts (top_rule);
+
+-- --------------------------------------------------------------------------
+-- pipeline_jobs -- the work list of the three step queues (intake, verdict,
+-- stage). One row per visit per step, in arrival order (job_id). `subject` is
+-- the visit: 'dh:<dh_id>', or 'url:<source_url>' when there is no dh_id. One
+-- pending (waiting or running) job per (step, subject).
+--
+-- Written by app/core/job_store.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS pipeline_jobs (
+  job_id       BIGSERIAL        NOT NULL,
+  step         TEXT             NOT NULL,
+  subject      TEXT             NOT NULL,
+  image_id     VARCHAR(128)     NOT NULL DEFAULT '',
+  dh_id        BIGINT           NULL,
+  source_url   TEXT             NOT NULL DEFAULT '',
+  dealer_id    TEXT             NOT NULL DEFAULT '',
+  post_user    TEXT             NOT NULL DEFAULT '',
+  meta         TEXT             NOT NULL DEFAULT '{}',
+  state        TEXT             NOT NULL DEFAULT 'waiting',
+  attempts     SMALLINT         NOT NULL DEFAULT 0,
+  not_before   TIMESTAMP        NULL,
+  queued_at    TIMESTAMP        NULL,
+  started_at   TIMESTAMP        NULL,
+  finished_at  TIMESTAMP        NULL,
+  last_error   TEXT             NOT NULL DEFAULT '',
+  cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pipeline_jobs_pending ON pipeline_jobs (step, subject) WHERE state IN ('waiting','running');
+CREATE INDEX IF NOT EXISTS pipeline_jobs_claim ON pipeline_jobs (step, state, job_id);
