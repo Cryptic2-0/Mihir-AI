@@ -1,0 +1,270 @@
+"""The feeder: how CRM visits enter the pipeline.
+
+It only ADDS `intake` jobs -- a CRM read and a row, no Gemini -- so it runs
+whenever the service runs, whatever the queue switches say. Switching intake off
+stops the spending, not the noticing: the visits wait in the queue, and none is
+skipped across a restart.
+
+It keeps its place in `pipeline_feed`, one row per source (`crm`, `decoy`): the
+newest `dh_id` it has dealt with. On its first run for a source it starts from
+`latest_dh_id()` -- "from now" -- and adds nothing. After that it reads
+`new_since(position)` in batches, and per visit, in `dh_id` order: adds the job,
+then moves the position. A visit of another account type, or without a link,
+moves the position without a job. When an add fails the batch stops there and the
+position stays, so the visit is tried again on the next poll.
+
+A batch that came back full is followed at once; otherwise the loop sleeps the
+poll interval. A source that fails is logged and recorded in `status()` and does
+not stop the other source: only cancellation ends the loop.
+"""
+import asyncio
+import logging
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from app.core.job_store import get_job_store, visit_subject
+from app.core.record_db import get_record_db
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["CREATE_TABLE_SQL", "FEED_TABLE", "FeedStore", "Feeder", "get_feeder",
+           "reset_feeder", "visits_of_kind"]
+
+FEED_TABLE = "pipeline_feed"
+
+CREATE_TABLE_SQL = f"""\
+CREATE TABLE IF NOT EXISTS {FEED_TABLE} (
+  source      TEXT      NOT NULL,
+  position    BIGINT    NULL,
+  updated_at  TIMESTAMP NULL,
+  PRIMARY KEY (source)
+);"""
+
+
+def _now() -> str:
+    """This machine's clock as a local string. Never UTC: see `job_store._now`."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def visits_of_kind(db, rows: List[Any], account_type_id: int) -> Tuple[Set[int], int]:
+    """Which of these uploads are on an account this check looks at.
+
+    Returns the `dh_id`s to process and how many were dropped. One indexed
+    lookup for the whole poll rather than one per upload -- see
+    `VisitDatabase.dealers_of_kind`. Synchronous: call it from a thread.
+
+    **A lookup that fails keeps everything.** The alternative is a filter that
+    silently stops the intake whenever `dealer_master` is briefly unreachable,
+    which from the outside is indistinguishable from a quiet table. Better to
+    check a photograph that was not this check's business than to stop checking.
+    """
+    every = {row.dh_id for row in rows}
+    if account_type_id <= 0 or not rows:
+        return every, 0
+    try:
+        allowed = db.dealers_of_kind(
+            [row.dealer_id for row in rows if row.dealer_id], account_type_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Could not read the accounts behind this poll, so nothing was filtered: %s", exc)
+        return every, 0
+    keep = {row.dh_id for row in rows if row.dealer_id and row.dealer_id in allowed}
+    return keep, len(every) - len(keep)
+
+
+class FeedStore:
+    """The `pipeline_feed` table: the place the feeder has reached, per source."""
+
+    def __init__(self, db=None):
+        self._db = db
+
+    @property
+    def db(self):
+        if self._db is None:
+            self._db = get_record_db()
+        self._db.ensure_table(FEED_TABLE, CREATE_TABLE_SQL)
+        return self._db
+
+    def position(self, source: str) -> Optional[int]:
+        value = self.db.scalar(
+            f"SELECT position FROM {FEED_TABLE} WHERE source = %s", (source,), None)
+        return None if value is None else int(value)
+
+    def advance(self, source: str, dh_id: int) -> None:
+        self.db.execute(
+            f"INSERT INTO {FEED_TABLE} (source, position, updated_at) VALUES (%s, %s, %s) "
+            "ON CONFLICT (source) DO UPDATE SET position = EXCLUDED.position, "
+            "updated_at = EXCLUDED.updated_at",
+            (source, int(dh_id), _now()),
+        )
+
+
+def _default_sources() -> Dict[str, Callable[[], Any]]:
+    from app.core.decoy_db import get_decoy_store
+    from app.core.visit_db import get_visit_db
+
+    return {"crm": get_visit_db, "decoy": get_decoy_store}
+
+
+class Feeder:
+    def __init__(self, *, store: Optional[FeedStore] = None, jobs=None, settings=None,
+                 sources: Optional[Dict[str, Callable[[], Any]]] = None):
+        self._store = store
+        self._jobs = jobs
+        self._settings = settings
+        self._sources = sources
+        self._tasks: List[asyncio.Task] = []
+        self._sleep = asyncio.sleep
+        self._last_batch: Dict[str, int] = {}
+        self._status: Dict[str, Dict[str, Any]] = {}
+
+    # --- collaborators, resolved late so import costs nothing -----------------
+
+    @property
+    def store(self) -> FeedStore:
+        if self._store is None:
+            self._store = FeedStore()
+        return self._store
+
+    @property
+    def jobs(self):
+        if self._jobs is None:
+            self._jobs = get_job_store()
+        return self._jobs
+
+    @property
+    def settings(self):
+        if self._settings is None:
+            from app.config import get_settings
+
+            self._settings = get_settings()
+        return self._settings
+
+    @property
+    def sources(self) -> Dict[str, Callable[[], Any]]:
+        if self._sources is None:
+            self._sources = _default_sources()
+        return self._sources
+
+    def _account_kind(self) -> int:
+        override = int(getattr(self.settings, "auto_watcher_account_type_id", 0) or 0)
+        if override > 0:
+            return override
+        return int(getattr(self.settings, "account_type_id", 0) or 0)
+
+    def _entry(self, source: str) -> Dict[str, Any]:
+        return self._status.setdefault(source, {
+            "position": None, "last_poll_at": None, "last_added": 0, "last_error": None})
+
+    # --- one poll -------------------------------------------------------------
+
+    async def poll_once(self, source: str) -> int:
+        """Read one batch of `source` and queue its visits. Returns jobs added.
+
+        Raises when the source cannot be read or a job cannot be added; the
+        position is then exactly where the last finished visit left it.
+        """
+        entry = self._entry(source)
+        self._last_batch[source] = 0
+        try:
+            added = await asyncio.to_thread(self._poll_sync, source, entry)
+        except Exception as exc:  # noqa: BLE001 -- recorded, then re-raised to the loop
+            entry["last_error"] = str(exc) or type(exc).__name__
+            raise
+        finally:
+            entry["last_poll_at"] = _now()
+        entry["last_error"] = None
+        entry["last_added"] = added
+        return added
+
+    def _poll_sync(self, source: str, entry: Dict[str, Any]) -> int:
+        db = self.sources[source]()
+        position = self.store.position(source)
+        if position is None:
+            latest = db.latest_dh_id()
+            if latest is not None:
+                self.store.advance(source, latest)
+                entry["position"] = latest
+            return 0
+        entry["position"] = position
+        batch = max(1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
+        rows = db.new_since(position, batch)
+        self._last_batch[source] = len(rows)
+        if not rows:
+            return 0
+        # The decoy table is never filtered: a row there was filed on purpose
+        # (see `AutoWatcher._of_kind`).
+        if source == "decoy":
+            keep = {row.dh_id for row in rows}
+        else:
+            keep, _dropped = visits_of_kind(db, rows, self._account_kind())
+        added = 0
+        for v in rows:
+            if v.dh_id in keep and (v.source_url or "").strip():
+                self.jobs.add(
+                    "intake",
+                    subject=visit_subject(v.dh_id, v.source_url),
+                    dh_id=v.dh_id,
+                    source_url=v.source_url,
+                    dealer_id=v.dealer_id or "",
+                    post_user=v.post_user or "",
+                    meta={"visit_date": v.visit_date, "latitude": v.latitude,
+                          "longitude": v.longitude, "location": v.location,
+                          "source": source},
+                )
+                added += 1
+            self.store.advance(source, v.dh_id)
+            entry["position"] = v.dh_id
+        return added
+
+    # --- the loop -------------------------------------------------------------
+
+    async def _poll_source(self, source: str) -> None:
+        while True:
+            try:
+                await self.poll_once(source)
+                full = self._last_batch.get(source, 0) >= max(
+                    1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- a loop that dies is worse than one that logs
+                logger.exception("Feeder: polling %s failed; trying again", source)
+                full = False
+            if not full:
+                await self._sleep(float(
+                    getattr(self.settings, "auto_watcher_poll_interval_s", 5.0) or 5.0))
+
+    def start(self) -> None:
+        if any(not t.done() for t in self._tasks):
+            return
+        loop = asyncio.get_running_loop()
+        self._tasks = [loop.create_task(self._poll_source(name), name=f"feeder-{name}")
+                       for name in self.sources]
+
+    async def stop(self) -> None:
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+    def status(self) -> Dict[str, Any]:
+        return {name: dict(self._entry(name)) for name in self.sources}
+
+
+_feeder: Optional[Feeder] = None
+
+
+def get_feeder() -> Feeder:
+    global _feeder
+    if _feeder is None:
+        _feeder = Feeder()
+    return _feeder
+
+
+def reset_feeder() -> None:
+    global _feeder
+    _feeder = None

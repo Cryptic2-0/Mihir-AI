@@ -134,6 +134,8 @@ from app.core.verdict_rule_store import CREATE_TABLE_SQL as VERDICT_RULES_DDL  #
 from app.core.verdict_rule_store import TABLE as VERDICT_RULES_TABLE  # noqa: E402
 from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL  # noqa: E402
 from app.core.job_store import TABLE as JOB_TABLE  # noqa: E402
+from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL  # noqa: E402
+from app.core.feeder import FEED_TABLE  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
 from app.core.vision_client import SceneAnalysis  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -259,6 +261,7 @@ def record_db():
             database.ensure_table(VERDICT_TABLE, VERDICT_DDL)
             database.ensure_table(VERDICT_RULES_TABLE, VERDICT_RULES_DDL)
             database.ensure_table(JOB_TABLE, JOB_DDL)
+            database.ensure_table(FEED_TABLE, FEED_DDL)
         except RecordDatabaseError:
             if database is not None:
                 database.close()
@@ -293,6 +296,7 @@ def clean_record_tables(record_db):
     record_db.execute(f"DELETE FROM {SCENE_TABLE}")
     record_db.execute(f"DELETE FROM {INTAKE_TABLE}")
     record_db.execute(f"DELETE FROM {JOB_TABLE}")
+    record_db.execute(f"DELETE FROM {FEED_TABLE}")
 
 
 @pytest.fixture

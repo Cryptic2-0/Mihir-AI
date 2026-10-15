@@ -163,6 +163,10 @@ def start(settings) -> None:
     from app.core import queue_worker
 
     queue_worker.start_workers(settings)
+    # The feeder only adds intake jobs, so it runs whatever the switches say.
+    from app.core.feeder import get_feeder
+
+    get_feeder().start()
     loops.append(_daily("queue-purge", 4, lambda: _purge_done(settings)))
     for loop in loops:
         _tasks.append(asyncio.get_running_loop().create_task(loop))
@@ -180,6 +184,9 @@ async def stop() -> None:
     """Cancel every loop and wait for them to finish cancelling."""
     from app.core import queue_worker
 
+    from app.core.feeder import get_feeder
+
+    await get_feeder().stop()
     await queue_worker.stop_workers()
     while _tasks:
         task = _tasks.pop()

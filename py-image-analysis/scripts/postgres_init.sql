@@ -1861,3 +1861,18 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_jobs_pending ON pipeline_jobs (step, subject) WHERE state IN ('waiting','running');
 CREATE INDEX IF NOT EXISTS pipeline_jobs_claim ON pipeline_jobs (step, state, job_id);
+
+-- --------------------------------------------------------------------------
+-- pipeline_feed -- the feeder's place in each source (crm, decoy): the newest
+-- dh_id it has dealt with. Lets it resume across a restart without skipping a
+-- visit or adding one twice.
+--
+-- Written by app/core/feeder.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS pipeline_feed (
+  source      TEXT      NOT NULL,
+  position    BIGINT    NULL,
+  updated_at  TIMESTAMP NULL,
+  PRIMARY KEY (source)
+);

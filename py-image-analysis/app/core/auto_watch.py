@@ -93,6 +93,7 @@ from app.core.candidates import gather
 from app.core.comparison import Comparison, ComparisonError, apply_judgement, compare_pair, save_comparison
 from app.core.comparison_record import comparison_id
 from app.core.dealer_area import AreaSearchError
+from app.core.feeder import visits_of_kind
 from app.core.judgement import flagging_rules, judge_enabled, judge_upload, worst_case_cost
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, VisitDetail, get_visit_db
@@ -864,21 +865,9 @@ class AutoWatcher:
         if (self.state.source or "live").strip().lower() == "decoy":
             return every, 0
 
-        try:
-            allowed = await asyncio.get_running_loop().run_in_executor(
-                None,
-                lambda: get_visit_db().dealers_of_kind(
-                    [row.dealer_id for row in rows if row.dealer_id], wanted
-                ),
-            )
-        except Exception as exc:
-            logger.warning(
-                "Could not read the accounts behind this poll, so nothing was filtered: %s", exc
-            )
-            return every, 0
-
-        keep = {row.dh_id for row in rows if row.dealer_id and row.dealer_id in allowed}
-        return keep, len(every) - len(keep)
+        # The one copy of the rule lives in `feeder.visits_of_kind`.
+        return await asyncio.get_running_loop().run_in_executor(
+            None, lambda: visits_of_kind(get_visit_db(), rows, wanted))
 
     # --- one upload ----------------------------------------------------------
 
