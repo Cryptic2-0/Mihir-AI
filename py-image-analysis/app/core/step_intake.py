@@ -50,12 +50,18 @@ async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> Ste
         service = EmbeddingService()
 
     meta = job.get("meta") or {}
+    metadata = _metadata(job, image_bytes)
     result = await service.ingest_image(
         image_bytes=image_bytes,
         mime_type=mime_type,
-        metadata=_metadata(job, image_bytes),
+        metadata=metadata,
         with_intake=not meta.get("door_answered"),
     )
+    result.source_url = link
+    # Whatever the outcome, the link is logged so it resolves to its image and no
+    # feeder or fill treats it as new. A failed download writes nothing (above).
+    await service.record_url(link, result, size_bytes=len(image_bytes),
+                             mime_type=mime_type, metadata=metadata)
     cost = float(getattr(result.usage, "cost_usd", 0.0) or 0.0) if result.usage else 0.0
 
     if result.status == "refused":
