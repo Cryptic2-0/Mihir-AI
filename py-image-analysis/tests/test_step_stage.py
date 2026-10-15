@@ -78,3 +78,59 @@ async def test_a_database_error_is_retried(monkeypatch, marks):
     with pytest.raises(StepFailure):
         await step_stage.run_stage(_job())
     assert marks == []
+
+
+async def test_an_unreadable_gate_is_retried_and_not_cleared(monkeypatch, marks):
+    db = gate_db([_row("img-1", "comp-1")])
+    real_select = db.select.side_effect
+
+    def broken(sql, params=None):
+        if "c.left_image_id IN (" in sql:
+            raise RecordDatabaseError("connection refused")
+        return real_select(sql, params)
+
+    db.select.side_effect = broken
+    _use(monkeypatch, record_db=db, reading_store=FakeReadingStore())
+
+    with pytest.raises(StepFailure):
+        await step_stage.run_stage(_job())
+    assert marks == []
+
+
+async def test_a_reading_that_cannot_be_written_is_retried(monkeypatch, marks):
+    db = gate_db([_row("img-1", "comp-1", fraud="suspected", approved=1, reviewer="head office")])
+    keeper = FakeReadingStore()
+
+    def refuse(record):
+        raise RuntimeError("stage database down")
+
+    keeper.put = refuse
+    scenes = MagicMock()
+    scenes.get_many.return_value = {
+        "img-1": {"construction_present": True, "construction_stage": "structural_frame"}}
+    monkeypatch.setattr("app.core.floor_stage_source.read_floors", lambda *a, **k: {}, raising=False)
+    monkeypatch.setattr("app.core.project_floors.read_floors", lambda *a, **k: {}, raising=False)
+    _use(monkeypatch, record_db=db, scene_store=scenes, reading_store=keeper,
+         visit_db=MagicMock(details_for_urls=MagicMock(return_value={})))
+
+    with pytest.raises(StepFailure):
+        await step_stage.run_stage(_job())
+    assert marks == []
+
+
+async def test_no_stage_database_is_cleared_with_a_note_and_not_retried(monkeypatch, marks):
+    db = gate_db([_row("img-1", "comp-1", fraud="suspected", approved=1, reviewer="head office")])
+    scenes = MagicMock()
+    scenes.get_many.return_value = {
+        "img-1": {"construction_present": True, "construction_stage": "structural_frame"}}
+    monkeypatch.setattr("app.core.floor_stage_source.read_floors", lambda *a, **k: {}, raising=False)
+    monkeypatch.setattr("app.core.project_floors.read_floors", lambda *a, **k: {}, raising=False)
+    monkeypatch.setattr("app.core.floor_stage_record.stage_db_enabled", lambda: False)
+    _use(monkeypatch, record_db=db, scene_store=scenes, reading_store=FakeReadingStore(),
+         visit_db=MagicMock(details_for_urls=MagicMock(return_value={})))
+
+    result = await step_stage.run_stage(_job())
+
+    assert result.pipeline_state == "cleared"
+    assert "no stage database" in result.note
+    assert marks == []

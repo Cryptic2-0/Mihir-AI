@@ -217,6 +217,9 @@ class RunReport:
     dropped: Dict[str, int] = field(default_factory=dict)
     readings: List[Dict[str, Any]] = field(default_factory=list)
     message: str = ""
+    # Structured, for a caller that must tell a failed read or write from a refusal.
+    read_failed: bool = False
+    write_failed: bool = False
 
     def drop(self, reason: str) -> None:
         self.dropped[reason] = self.dropped.get(reason, 0) + 1
@@ -238,6 +241,7 @@ def candidates(
     since: Optional[str] = None,
     image_ids: Optional[Iterable[str]] = None,
     db=None,
+    failures: Optional[list] = None,
 ) -> List[Candidate]:
     """Every upload that passed the verdict gate, newest first.
 
@@ -250,6 +254,9 @@ def candidates(
     `image_ids` narrows to named photographs. That is what a reviewer pressing
     the tick needs: the gate's answer about THAT upload, asked and acted on while
     they are still looking at it, rather than at the next whole-corpus run.
+
+    `failures`, when given, collects one entry for every database read that failed
+    and was swallowed, so a caller can tell an unreadable gate from a refusing one.
     """
     from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -259,6 +266,8 @@ def candidates(
         database = db or get_record_db()
     except RecordDatabaseError as exc:
         logger.warning("The verdict gate could not be read: %s", exc)
+        if failures is not None:
+            failures.append(str(exc))
         return []
 
     # `image_reviews` is created lazily, by its own store, the first time
@@ -301,13 +310,15 @@ def candidates(
         rows = database.select(sql, params)
     except RecordDatabaseError as exc:
         logger.warning("The verdict gate could not be read: %s", exc)
+        if failures is not None:
+            failures.append(str(exc))
         return []
 
     # The veto, as one indexed query rather than a correlated NOT EXISTS.
     # `image_comparisons` has no index on `left_image_id`, so a subquery
     # correlated on it would scan the table once per candidate row;
     # `image_approvals_idx_approved` makes this one cheap.
-    vetoed = _disapproved_images(database)
+    vetoed = _disapproved_images(database, failures)
     # A fraud finding on ANY comparison of a photograph vetoes the photograph --
     # UNLESS a reviewer has ticked it. That subtraction is not a softening of the
     # veto, it is the reviewer tick continuing to work: this gate's stated rule is
@@ -323,7 +334,7 @@ def candidates(
     # A cross still wins over a tick -- see `vetoed`, applied after this and not
     # subtracted from. Two reviewers disagreeing about one photograph resolves the
     # safe way round.
-    ticked = _approved_images(database)
+    ticked = _approved_images(database, failures)
     if reviews_ready:
         # Gate 4's approvals, which live in `image_reviews` and are keyed on the
         # PHOTOGRAPH. They join the same set the `image_approvals` ticks are in
@@ -337,9 +348,9 @@ def candidates(
         # reviewer's name where both tables know about the photograph. Neither
         # name is more right than the other; picking one and saying which is
         # better than a name that changes with the row order.
-        for approved_id, approved_by in _review_approved_images(database).items():
+        for approved_id, approved_by in _review_approved_images(database, failures).items():
             ticked.setdefault(approved_id, approved_by)
-    fraudulent = _fraudulent_images(database) - set(ticked)
+    fraudulent = _fraudulent_images(database, failures) - set(ticked)
 
     found: Dict[str, Candidate] = {}
     for row in rows:
@@ -405,7 +416,7 @@ def candidates(
     return list(found.values())
 
 
-def _fraudulent_images(database) -> set:
+def _fraudulent_images(database, failures: Optional[list] = None) -> set:
     """Every `left_image_id` any comparison of which carries a fraud finding.
 
     Per PHOTOGRAPH and not per comparison, for the reason the disapproval veto is:
@@ -431,11 +442,13 @@ def _fraudulent_images(database) -> set:
         )
     except RecordDatabaseError as exc:
         logger.warning("Fraud findings could not be read, so none are vetoed: %s", exc)
+        if failures is not None:
+            failures.append(str(exc))
         return set()
     return {str(row.get("left_image_id") or "").strip() for row in rows}
 
 
-def _approved_images(database) -> Dict[str, Optional[str]]:
+def _approved_images(database, failures: Optional[list] = None) -> Dict[str, Optional[str]]:
     """Every `left_image_id` a reviewer has ticked, on any comparison of it.
 
     Per photograph for the reason the two vetoes are: a tick is a statement about
@@ -460,6 +473,8 @@ def _approved_images(database) -> Dict[str, Optional[str]]:
         )
     except RecordDatabaseError as exc:
         logger.warning("Approvals could not be read, so the fraud veto stands: %s", exc)
+        if failures is not None:
+            failures.append(str(exc))
         return {}
     return {
         str(row.get("left_image_id") or "").strip(): (
@@ -469,7 +484,7 @@ def _approved_images(database) -> Dict[str, Optional[str]]:
     }
 
 
-def _disapproved_images(database) -> set:
+def _disapproved_images(database, failures: Optional[list] = None) -> set:
     """Every `left_image_id` a reviewer has crossed, on any comparison of it.
 
     A disapproval is a statement about the photograph and not about the pair it
@@ -494,6 +509,8 @@ def _disapproved_images(database) -> set:
         )
     except RecordDatabaseError as exc:
         logger.warning("Disapprovals could not be read, so none are vetoed: %s", exc)
+        if failures is not None:
+            failures.append(str(exc))
         return set()
     return {str(row.get("left_image_id") or "").strip() for row in rows}
 
@@ -533,7 +550,7 @@ def _ensure_reviews(database) -> bool:
     return True
 
 
-def _review_approved_images(database) -> Dict[str, Optional[str]]:
+def _review_approved_images(database, failures: Optional[list] = None) -> Dict[str, Optional[str]]:
     """Every photograph HEAD OFFICE has approved, off the gate 4 queue.
 
     The `image_reviews` half of the tick, read exactly as `_approved_images`
@@ -575,6 +592,8 @@ def _review_approved_images(database) -> Dict[str, Optional[str]]:
         logger.warning(
             "Head office approvals could not be read, so the fraud veto stands: %s", exc
         )
+        if failures is not None:
+            failures.append(str(exc))
         return {}
     return {
         str(row.get("image_id") or "").strip(): (str(row.get("reviewer") or "") or None)
@@ -617,9 +636,12 @@ def run(
     for reason in ("no_scene_record", "no_stage_on_file", "not_construction", "not_written"):
         report.dropped.setdefault(reason, 0)
 
+    gate_failures: list = []
     wanted = candidates(
-        limit, dealer_id=dealer_id, since=since, image_ids=image_ids, db=record_db
+        limit, dealer_id=dealer_id, since=since, image_ids=image_ids, db=record_db,
+        failures=gate_failures,
     )
+    report.read_failed = bool(gate_failures)
     report.candidates = len(wanted)
     if not wanted:
         report.message = (
@@ -637,6 +659,7 @@ def run(
         )
     except Exception as exc:
         report.message = f"The stored questionnaires could not be read: {exc}"
+        report.read_failed = True
         return report
 
     # Where each visit was logged, so `project_floors.choose` can match a site to
@@ -760,6 +783,7 @@ def run(
         except Exception as exc:
             logger.warning("Floor readings could not be written: %s", exc)
             report.dropped["not_written"] = len(readings)
+            report.write_failed = True
             report.message = f"The readings were produced and could not be written: {exc}"
 
     return report
@@ -802,13 +826,16 @@ def refresh_for_image(
     key = str(image_id or "").strip()
     out: Dict[str, Any] = {
         "image_id": key, "passed": False, "written": 0, "removed": False, "message": "",
+        "read_failed": False, "write_failed": False,
     }
     if not key:
         out["message"] = "No image id, so there is nothing to refresh."
         return out
 
-    passed = candidates(image_ids=[key], db=record_db)
+    gate_failures: list = []
+    passed = candidates(image_ids=[key], db=record_db, failures=gate_failures)
     out["passed"] = bool(passed)
+    out["read_failed"] = bool(gate_failures)
 
     if not passed:
         # It does not pass any more -- crossed, or found fraudulent on some other
@@ -825,6 +852,7 @@ def refresh_for_image(
         except Exception as exc:  # noqa: BLE001 -- a press must not fail on this
             logger.warning("The reading for %s could not be removed: %s", key, exc)
             out["message"] = f"The reading could not be removed: {exc}"
+            out["read_failed"] = True
             return out
         out["message"] = (
             "This photograph does not pass the verdict gate, so its stage reading "
@@ -843,6 +871,8 @@ def refresh_for_image(
         reading_store=reading_store,
     )
     out["written"] = report.written
+    out["read_failed"] = out["read_failed"] or report.read_failed
+    out["write_failed"] = report.write_failed
     out["message"] = report.message or ""
     if not report.written and not out["message"]:
         # It passed the gate and still produced nothing. That is one of `run`'s
