@@ -1783,6 +1783,40 @@ async def judge_upload(
     return judgement
 
 
+def judge_free(found: CandidateSet, *, settings=None) -> Optional[Judgement]:
+    """Only the free answer: what the copy rules settle, with no model call at all.
+
+    For a caller whose cost ceiling refuses the paid verdict. `_decide` settles
+    identity before any ceiling and so does this; the rest of `_decide` (the
+    building check, the judge) is never reached. None when no copy settles it.
+    Never raises.
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    try:
+        brief = build_brief(found, settings)
+        rule_set, version, store_gap = active_rule_set(settings)
+        brief.rule_set = in_force(rule_set, settings)
+        brief.rule_version = version
+        if _reads(brief.rule_set, "ai_shape"):
+            brief.ai_shape = _ai_shape(brief.upload.image_id, settings)
+        if _reads(brief.rule_set, "door_selfie"):
+            brief.door_selfie = _door_selfie(brief.upload.image_id, settings)
+        settled = by_identity(brief, settings, rule_set=brief.rule_set)
+        if settled is None:
+            return None
+        settled.rule_version = version
+        if store_gap:
+            settled.gaps.append(store_gap)
+        _log(settled, brief, settings)
+        return settled
+    except Exception as exc:  # noqa: BLE001 -- the free path must not end the check
+        logger.warning("The free copy check failed: %s", exc)
+        return None
+
+
 async def _ask_same_building(brief: Brief, settings) -> None:
     """Gemini's word on the building, when a rule switched on reads it. Never raises."""
     if not _reads(_rules_of(brief, settings), "gemini_same_building"):

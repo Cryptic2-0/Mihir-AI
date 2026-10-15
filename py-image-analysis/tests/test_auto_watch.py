@@ -732,6 +732,21 @@ async def test_an_upload_that_raises_is_recorded_as_failed(watcher, monkeypatch)
     assert watch.state.failed == 1
 
 
+async def test_a_circle_read_error_is_still_recorded_as_no_circle(watcher, monkeypatch):
+    """`AreaReadError` is an `AreaSearchError`, so the watcher's own handling holds."""
+    from app.core.dealer_area import AreaReadError
+
+    def unreadable(*args, **kwargs):
+        raise AreaReadError("CRM down")
+
+    monkeypatch.setattr("app.core.ingest_worker.plan_area", unreadable)
+    watch, seen = watcher
+
+    await watch._handle(upload(111))
+
+    assert seen["recorded"][0]["status"] == "no_circle"
+
+
 # --- the endpoints ----------------------------------------------------------------
 
 

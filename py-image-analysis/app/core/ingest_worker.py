@@ -85,6 +85,7 @@ from app.core.comparison import (
 )
 from app.core.comparison_record import comparison_id
 from app.core.dealer_area import (
+    AreaReadError,
     AreaReport,
     AreaSearchError,
     plan_area,
@@ -92,7 +93,13 @@ from app.core.dealer_area import (
     score_candidates,
 )
 from app.core.ingest_queue import STATE_DONE, STATE_ERROR, get_ingest_queue_store
-from app.core.judgement import flagging_rules, judge_enabled, judge_upload, worst_case_cost
+from app.core.judgement import (
+    flagging_rules,
+    judge_enabled,
+    judge_free,
+    judge_upload,
+    worst_case_cost,
+)
 from app.core.pipeline_record import (
     STATE_CLEARED,
     STATE_IN_REVIEW,
@@ -233,6 +240,9 @@ class FraudCheck:
     # Thin evidence, named: no position to draw the circle round, no circle to be
     # had, the ceiling refusing the verdict. Never retried.
     gaps: List[str] = field(default_factory=list)
+    # The per-upload ceiling refused the paid verdict and no free copy rule settled
+    # it: unjudged, so a caller must send it to head office, never clear it.
+    ceiling_refused: bool = False
 
     @property
     def flagged(self) -> bool:
@@ -396,6 +406,18 @@ async def check_fraud(
             f"the per-upload ceiling of ${ceiling:.4f} would not cover the verdict "
             f"(up to ${price:.4f}) after ${budget.spent:.4f} spent, so it was not asked"
         )
+        # The free copy rules still run: a finding that costs nothing is not
+        # refused by a cost ceiling. No paid call is made on this path.
+        settled = await loop.run_in_executor(
+            None, lambda: judge_free(found, settings=settings)
+        )
+        if settled is not None:
+            judgement = settled
+            answer.answered = bool(settled.answered)
+            answer.verdict = _text(settled.pair)
+            answer.fraud = _text(settled.fraud)
+        else:
+            answer.ceiling_refused = True
     else:
         judgement = await judge_upload(found, settings=settings)
         # Recorded whatever the answer was: a call that failed still cost what it cost.
@@ -536,17 +558,17 @@ async def _circle(answer: "FraudCheck", link, dealer, latitude, longitude, allow
             foreign_reference=True,
             skip_link=link,
         )
+    except AreaReadError as exc:
+        # The CRM would not answer: a failure the queue retries, not a gap.
+        answer.read_errors.append(f"The circle could not be read: {exc}"[:300])
     except AreaSearchError as exc:
         logger.info("No circle round %s: %s", link, exc)
         answer.gaps.append(f"no circle could be drawn round it: {exc}"[:300])
-    except Exception as exc:  # noqa: BLE001 -- sorted into failure or gap below
-        if _store_error(exc):
-            answer.read_errors.append(
-                f"The circle could not be read: {type(exc).__name__}: {exc}"[:300]
-            )
-        else:
-            logger.warning("Could not draw the circle round %s: %s", link, exc)
-            answer.gaps.append(f"the circle could not be drawn: {type(exc).__name__}")
+    except Exception as exc:  # noqa: BLE001 -- unexpected: retried, never a silent gap
+        logger.warning("Could not draw the circle round %s: %s", link, exc)
+        answer.read_errors.append(
+            f"The circle could not be read: {type(exc).__name__}: {exc}"[:300]
+        )
     return None
 
 

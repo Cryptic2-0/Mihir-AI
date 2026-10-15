@@ -166,6 +166,10 @@ class AreaSearchError(RuntimeError):
     """The area search could not be answered. Carries a reason for the caller."""
 
 
+class AreaReadError(AreaSearchError):
+    """The CRM could not be READ while the circle was drawn: a failure to retry, not a gap."""
+
+
 @dataclass
 class AreaCandidate:
     """One visit inside the circle, and what is known about its photograph."""
@@ -350,7 +354,7 @@ def plan_area(
     try:
         dealer_visits = visits.fixes_for_dealer(report.dealer_id)
     except VisitDatabaseError as exc:
-        raise AreaSearchError(str(exc)) from None
+        raise AreaReadError(str(exc)) from None
     timings["dealer_scan"] = _ms(started)
 
     if not dealer_visits:
@@ -473,7 +477,7 @@ def plan_area(
             visits, min_lat, max_lat, min_lon, max_lon, limit=int(settings.area_box_max_rows)
         )
     except VisitDatabaseError as exc:
-        raise AreaSearchError(str(exc)) from None
+        raise AreaReadError(str(exc)) from None
     timings["box_scan"] = _ms(started)
     report.in_box = len(boxed)
 

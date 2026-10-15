@@ -32,6 +32,9 @@ __all__ = ["run_verdict"]
 # `meta.released_by` on a photo a person challenged through the front door.
 RELEASED_BY_CHALLENGE = "challenge"
 
+# The note on a photo the cost ceiling kept from being judged.
+CEILING_NOTE = "the per-upload cost ceiling refused the judge"
+
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
@@ -83,7 +86,8 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         raise _failure(StepFailure(found.message), found.cost_usd)
 
     challenged = _text(meta.get("released_by")).lower() == RELEASED_BY_CHALLENGE
-    if not (found.flagged or challenged):
+    refused = bool(found.ceiling_refused) and not found.flagged
+    if not (found.flagged or challenged or refused):
         _mark(image_id, STATE_CLEARED, job, challenged, settings)
         return StepResult("stage", STATE_CLEARED, image_id=image_id,
                           cost_usd=found.cost_usd, note=found.message)
@@ -91,9 +95,12 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
     # A challenge is a person overruling the door, so it is reviewed by somebody
     # else even when the verdict is clean. Both grounds go on one row.
     grounds = [REASON_CHALLENGE] if challenged else []
-    if found.flagged:
+    if found.flagged or refused:
         grounds.append(REASON_FRAUD)
     note = found.message
+    if refused:
+        # Unjudged: head office looks, the photo is never cleared unseen.
+        note = f"{CEILING_NOTE}. {note}".strip()
     if not _open_review(image_id, grounds, found, _text(meta.get("intake_id")),
                         settings=settings):
         # Failing closed: held visibly at `in_review`, and said where a person looks.

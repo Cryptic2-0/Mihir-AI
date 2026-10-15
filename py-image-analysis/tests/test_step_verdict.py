@@ -167,3 +167,104 @@ async def test_rerun_does_not_open_a_second_review(head_office, monkeypatch):
     assert [(row["state"], row["dh_id"], row["released"]) for row in cursor] == [
         ("in_review", 900000001, 1)
     ]
+
+
+# --- the ceiling refusing the paid verdict -----------------------------------------
+
+
+def _ceiling_settings():
+    # A ceiling the verdict's worst case can never fit under.
+    return get_settings().model_copy(update={
+        "judge_enabled": True, "gemini_api_key": "test-key",
+        "auto_watcher_max_cost_per_upload": 0.0000001,
+    })
+
+
+def _no_paid_call(monkeypatch, writes):
+    async def judge(found, **kwargs):
+        writes["judged"] += 1
+        raise AssertionError("the ceiling refused the judge; no paid call may be made")
+
+    def client():
+        writes["judged"] += 1
+        raise AssertionError("no paid call may be made")
+
+    monkeypatch.setattr(ingest_worker, "judge_upload", judge)
+    monkeypatch.setattr("app.core.judgement.get_judge_client", client)
+
+
+async def test_a_ceiling_refusal_still_catches_a_copy_from_another_account(
+        writes, monkeypatch):
+    def gather(link, image_id, **kwargs):
+        found = _one_earlier_photo(link, image_id)
+        found.candidates[0].same_image = True
+        found.candidates[0].dealer_id = "D2"
+        found.candidates[0].same_dealer = False
+        return found
+
+    monkeypatch.setattr(ingest_worker, "gather", gather)
+    _no_paid_call(monkeypatch, writes)
+
+    result = await step_verdict.run_verdict(_job(), settings=_ceiling_settings())
+
+    assert (result.next_step, result.pipeline_state) == (None, "in_review")
+    # Settled by the copy rule, not by the refusal fallback.
+    assert "cost ceiling refused" not in result.note
+    assert writes["judged"] == 0
+    assert writes["marks"] == [("img-upload", "in_review")]
+    assert len(writes["reviews"]) == 1
+
+
+async def test_a_ceiling_refusal_with_no_copy_goes_to_head_office_never_cleared(
+        writes, monkeypatch):
+    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    _no_paid_call(monkeypatch, writes)
+
+    result = await step_verdict.run_verdict(_job(), settings=_ceiling_settings())
+
+    assert (result.next_step, result.pipeline_state) == (None, "in_review")
+    assert "the per-upload cost ceiling refused the judge" in result.note
+    assert writes["judged"] == 0
+    assert writes["marks"] == [("img-upload", "in_review")]
+    assert len(writes["reviews"]) == 1
+
+
+# --- the circle: a failed read retries, thin evidence is done ------------------------
+
+
+def _circle_raises(monkeypatch, error):
+    def plan_area(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(ingest_worker, "plan_area", plan_area)
+    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+
+
+_AT = {"latitude": 22.5726, "longitude": 88.3639}
+
+
+async def test_a_circle_read_error_is_retried(writes, monkeypatch):
+    from app.core.dealer_area import AreaReadError
+
+    _circle_raises(monkeypatch, AreaReadError("CRM down"))
+    with pytest.raises(StepFailure, match="circle could not be read"):
+        await step_verdict.run_verdict(_job(**_AT), settings=get_settings())
+    assert writes["marks"] == [] and writes["reviews"] == []
+
+
+async def test_an_unexpected_circle_failure_is_retried(writes, monkeypatch):
+    _circle_raises(monkeypatch, ValueError("bug in the scoring"))
+    with pytest.raises(StepFailure, match="ValueError"):
+        await step_verdict.run_verdict(_job(**_AT), settings=get_settings())
+    assert writes["marks"] == []
+
+
+async def test_a_plain_area_search_error_is_thin_evidence_not_a_failure(
+        writes, monkeypatch):
+    from app.core.dealer_area import AreaSearchError
+
+    _circle_raises(monkeypatch, AreaSearchError("no visits nearby"))
+    settings = get_settings().model_copy(update={"judge_enabled": False})
+    result = await step_verdict.run_verdict(_job(**_AT), settings=settings)
+    assert result.pipeline_state == "cleared"
+    assert "no circle could be drawn" in result.note
