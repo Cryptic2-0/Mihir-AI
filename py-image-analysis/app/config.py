@@ -674,6 +674,9 @@ class Settings(BaseSettings):
     record_db_user: Optional[str] = None
     record_db_password: Optional[str] = None
     record_db_name: str = "uzi_image_analysis"
+    # Blank: the connection's default search_path. Set, every table lives in that
+    # schema instead -- the free test suite uses `uzi_test` in the real database.
+    record_db_schema: str = ""
 
     # How to negotiate TLS to the record database. Blank leaves libpq's own
     # default (`prefer`), which is right for the container on localhost: it tries

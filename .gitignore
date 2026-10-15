@@ -95,3 +95,6 @@ backups/
 # Local tool config
 .caveman/
 .claude/
+
+# Live-test spend ledger
+py-image-analysis/tests_live/.spend.json

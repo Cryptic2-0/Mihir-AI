@@ -214,6 +214,10 @@ class RecordDatabase:
         sslmode = (getattr(settings, "record_db_sslmode", None) or "").strip()
         if sslmode:
             extra["sslmode"] = sslmode
+        options = f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}"
+        schema = (getattr(settings, "record_db_schema", None) or "").strip()
+        if schema:
+            options += f" -c search_path={schema}"
         try:
             return psycopg.connect(
                 host=settings.record_db_host,
@@ -226,7 +230,7 @@ class RecordDatabase:
                 # libpq has no read timeout, so the equivalent is asked of the
                 # server: a statement that runs longer than this is cancelled
                 # there rather than leaving the client blocked on a socket.
-                options=f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}",
+                options=options,
                 row_factory=dict_row,
                 # Every statement stands alone. The one place that needs more
                 # than that -- writing all the rows of one check -- takes the

@@ -126,6 +126,12 @@ from app.core.scene_record import SceneRecordStore  # noqa: E402
 from app.core.url_record import CREATE_TABLE_SQL as URL_DDL  # noqa: E402
 from app.core.url_record import TABLE as URL_TABLE  # noqa: E402
 from app.core.url_record import UrlRecordStore  # noqa: E402
+from app.core.vector_store_pg import CREATE_TABLE_SQL as VECTOR_DDL  # noqa: E402
+from app.core.vector_store_pg import TABLE as VECTOR_TABLE  # noqa: E402
+from app.core.verdict_record import CREATE_TABLE_SQL as VERDICT_DDL  # noqa: E402
+from app.core.verdict_record import TABLE as VERDICT_TABLE  # noqa: E402
+from app.core.verdict_rule_store import CREATE_TABLE_SQL as VERDICT_RULES_DDL  # noqa: E402
+from app.core.verdict_rule_store import TABLE as VERDICT_RULES_TABLE  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
 from app.core.vision_client import SceneAnalysis  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -135,7 +141,7 @@ EMBED_DIM = 8
 
 # --- the record database -----------------------------------------------------
 #
-# Its own database, never the configured one. Every record test starts from an
+# Its own database or its own schema, never the live tables. Every record test starts from an
 # empty table, which means DELETE, and a suite that can be pointed at production
 # by an unset environment variable will eventually be pointed at production.
 # The name must end in `_test` and that is not negotiable in code.
@@ -152,9 +158,10 @@ def _test_settings():
     and then runs a bare `pytest` would otherwise see every record test skip
     while believing they had been covered.
 
-    Never the application's `RECORD_DB_NAME`, though. The database is always the
-    `_test` one, whatever the application is pointed at, because every record
-    test empties every table it touches.
+    Never the live tables, though. Either the database is a `_test` one
+    (`TEST_RECORD_DB_NAME`), or it is the configured database with every table
+    in a `_test` schema (`TEST_RECORD_DB_SCHEMA`, default `uzi_test`), because
+    every record test empties every table it touches.
     """
     configured = get_settings()
     host = (
@@ -164,12 +171,26 @@ def _test_settings():
     )
     if not host or host == NO_RECORD_DB:
         return None
-    name = os.environ.get("TEST_RECORD_DB_NAME", "uzi_image_analysis_test")
-    if not name.endswith(TEST_DB_SUFFIX):
-        raise RuntimeError(
-            f"TEST_RECORD_DB_NAME must end in {TEST_DB_SUFFIX!r}; got {name!r}. "
-            "The record tests empty every table they touch."
-        )
+    # Two ways to be safe, and one of them is required: a database whose name
+    # ends in `_test`, or the configured database with a schema that does. The
+    # second is the default, because the application login can create a schema
+    # but not a database.
+    name = os.environ.get("TEST_RECORD_DB_NAME")
+    schema = ""
+    if name:
+        if not name.endswith(TEST_DB_SUFFIX):
+            raise RuntimeError(
+                f"TEST_RECORD_DB_NAME must end in {TEST_DB_SUFFIX!r}; got {name!r}. "
+                "The record tests empty every table they touch."
+            )
+    else:
+        name = configured.record_db_name
+        schema = os.environ.get("TEST_RECORD_DB_SCHEMA", "uzi_test")
+        if not schema.endswith(TEST_DB_SUFFIX):
+            raise RuntimeError(
+                f"TEST_RECORD_DB_SCHEMA must end in {TEST_DB_SUFFIX!r}; got {schema!r}. "
+                "The record tests empty every table they touch."
+            )
     return configured.model_copy(
         update={
             "record_db_host": host,
@@ -185,6 +206,7 @@ def _test_settings():
             or os.environ.get("RECORD_DB_PASSWORD")
             or configured.record_db_password,
             "record_db_name": name,
+            "record_db_schema": schema,
             "record_db_pool_size": 2,
         }
     )
@@ -209,6 +231,14 @@ def record_db():
     database = None
     if settings is not None:
         try:
+            if settings.record_db_schema:
+                # The schema has to exist before a connection can search it, so
+                # this one is opened without it.
+                bootstrap = RecordDatabase(settings.model_copy(update={"record_db_schema": ""}))
+                try:
+                    bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {settings.record_db_schema}")
+                finally:
+                    bootstrap.close()
             database = RecordDatabase(settings)
             # `RecordDatabase.__init__` opens no socket -- it validates the
             # settings and builds an empty pool. So the unreachable-server case
@@ -221,6 +251,11 @@ def record_db():
             database.ensure_table(MATCH_TABLE, MATCH_DDL)
             database.ensure_table(SCENE_TABLE, SCENE_DDL)
             database.ensure_table(INTAKE_TABLE, INTAKE_DDL)
+            # Tests that used to skip for want of a database, now that there is
+            # one: each finds its table here rather than building it first.
+            database.ensure_table(VECTOR_TABLE, VECTOR_DDL)
+            database.ensure_table(VERDICT_TABLE, VERDICT_DDL)
+            database.ensure_table(VERDICT_RULES_TABLE, VERDICT_RULES_DDL)
         except RecordDatabaseError:
             if database is not None:
                 database.close()

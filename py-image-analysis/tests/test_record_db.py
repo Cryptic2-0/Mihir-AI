@@ -650,3 +650,36 @@ def test_the_new_names_win_over_the_old_ones(monkeypatch):
     monkeypatch.setenv("URL_CSV_ENABLED", "false")
     monkeypatch.setenv("URL_LOG_ENABLED", "true")
     assert Settings().url_log_enabled is True
+
+
+# --- a schema keeps the suite out of the live tables -------------------------
+
+
+def test_a_schema_setting_puts_tables_in_that_schema(record_db):
+    """`record_db_schema` is a search_path on the connection, nothing more.
+
+    The free suite empties every table it touches, so it runs in `uzi_test`
+    inside the real database. If the option were ignored, `CREATE TABLE` would
+    land in `public` beside the live tables -- which is what this pins.
+    """
+    if record_db is None:
+        pytest.skip("No record database server configured.")
+    table = "schema_probe_test"
+    probe_ddl = f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY)"
+    # A fresh handle: the suite's own is already pointed at the test schema, and
+    # this has to show the setting alone is what decides.
+    database = RecordDatabase(record_db.settings.model_copy(update={"record_db_schema": "uzi_test"}))
+    try:
+        database.execute("CREATE SCHEMA IF NOT EXISTS uzi_test")
+        database.ensure_table(table, probe_ddl)
+        found = [
+            row["table_schema"]
+            for row in database.select(
+                "SELECT table_schema FROM information_schema.tables WHERE table_name = %s", (table,)
+            )
+        ]
+        assert found == ["uzi_test"]
+    finally:
+        database.execute(f"DROP TABLE IF EXISTS uzi_test.{table}")
+        database.execute(f"DROP TABLE IF EXISTS public.{table}")
+        database.close()
