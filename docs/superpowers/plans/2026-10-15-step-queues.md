@@ -65,9 +65,20 @@ pytest; React + Vite + vitest for the console.
 
 **Tests**
 - Queue mechanics run on the test database, which is free.
+- **Free tests run in the real stage database** (`uzi_image_analysis`) but inside their
+  own schema, `uzi_test` (Soumya, 2026-10-15: "use the real database, we can delete after
+  tests done"). The suite empties every table it touches before each test, so it must
+  never see the live `public` tables. The guard in `tests/conftest.py` refuses to run
+  unless the database name or the schema ends in `_test`. The schema is dropped at the
+  end (Task 14).
 - Anything whose behaviour is a Gemini answer is tested **live**: `pytest tests_live
   -m live` with `LIVE_TESTS=1`. Those tests use real fresh CRM visits filed under decoy
-  ids of 900,000,000 and up, with a hard **₹40 cap per run** and cleanup afterwards.
+  ids of 900,000,000 and up, against the live tables, with cleanup afterwards.
+- **Money:** a hard **₹40 cap per live run**, and **₹100 for the whole
+  implementation** (Soumya, 2026-10-15). The harness keeps a cumulative ledger in
+  `py-image-analysis/tests_live/.spend.json` (gitignored) and refuses to start a run
+  once the ledger reaches ₹100. Run each live test file once, after its code passes the
+  free tests; do not loop live runs.
 - Error paths a real API cannot produce on demand (500, 429) keep the suite's existing
   stand-in clients.
 
@@ -97,19 +108,32 @@ Decisions made while planning, for Soumya's review:
 
 ---
 
-### Task 0: Test database and live-test harness
+### Task 0: Test schema in the real database, and the live-test harness
 
 **Files:**
 - Create: `py-image-analysis/tests_live/__init__.py`, `py-image-analysis/tests_live/conftest.py`,
   `py-image-analysis/tests_live/test_harness_live.py`
-- Modify: `py-image-analysis/pytest.ini` (add marker `live: real Gemini and real CRM photos; costs money`)
+- Modify:
+  - `py-image-analysis/app/config.py`: `record_db_schema: str = ""`.
+  - `py-image-analysis/app/core/record_db.py`: in `_connect`, when `record_db_schema` is
+    set, append ` -c search_path=<schema>` to `options`.
+  - `py-image-analysis/tests/conftest.py`: `_test_settings` uses `TEST_RECORD_DB_NAME`
+    when set (it must end in `_test`, as now). Otherwise it uses the configured
+    `RECORD_DB_NAME` with `record_db_schema = os.environ.get("TEST_RECORD_DB_SCHEMA",
+    "uzi_test")`, which must end in `_test`. The `record_db` fixture first runs
+    `CREATE SCHEMA IF NOT EXISTS <schema>` on a connection without the schema.
+  - `py-image-analysis/pytest.ini`: add marker `live: real Gemini and real CRM photos; costs money`.
+  - `.gitignore`: add `py-image-analysis/tests_live/.spend.json`.
 
 **Interfaces — Produces** (fixtures in `tests_live/conftest.py`):
 - `live_settings` (session) is the real `app.config.get_settings()`, with config-manager
   enabled and the stage record database.
 - `spend` (session) is a `Spend` object:
-  - `charge(usd: float) -> None` fails the test when the run's total passes $0.4545 (₹40);
-  - `total_inr() -> float`.
+  - `charge(usd: float) -> None` fails the test when the run's total passes $0.4545
+    (₹40), or the ledger's total passes $1.1364 (₹100). Each charge is added to
+    `tests_live/.spend.json`.
+  - `total_inr() -> float`, `ledger_inr() -> float`.
+  - At session start, the session is skipped when `ledger_inr() >= 100`.
 - `fresh_visits(n: int) -> List[dict]` returns the newest `visit_points` rows whose link
   is not in `image_urls`, with keys `source_url, dealer_id, post_user, visit_date,
   latitude, longitude`.
@@ -118,13 +142,17 @@ Decisions made while planning, for Soumya's review:
   `image_reviews` and `decoy_uploads` rows. The append-only logs are left in place.
 - The whole directory is skipped unless `LIVE_TESTS=1`.
 
-- [ ] **Step 1: Prerequisite, done by an admin.** The app login cannot create databases
-  (checked: `rolcreatedb = false`). Ask Soumya to have an admin run, on
-  `db.prv.stage.buildyn.com:5432`:
-  `CREATE DATABASE uzi_image_analysis_test OWNER uzi_app;`
-- [ ] **Step 2: Verify.** Run `venv/Scripts/python.exe -m pytest tests/test_record_db.py -q`.
-  Expected: `test_a_configured_server_is_the_one_the_suite_used` passes and the skip
-  count of the full suite drops from ~390.
+- [ ] **Step 1: Write the failing test.** `tests/test_record_db.py::test_a_schema_setting_puts_tables_in_that_schema`:
+  with `record_db_schema="uzi_test"`, `ensure_table` creates the table in `uzi_test`
+  (`SELECT table_schema FROM information_schema.tables WHERE table_name = ...` gives
+  `uzi_test`), and `public` is untouched.
+- [ ] **Step 2: Implement** the setting, the `_connect` option and the conftest guard.
+  Run `venv/Scripts/python.exe -m pytest tests/test_record_db.py -q`. Expected: PASS, and
+  the full suite's skip count drops from ~390 to roughly the tests that need other
+  services.
+- [ ] **Step 2b: Prove the live tables are safe.** Before and after one full suite run,
+  record `SELECT count(*) FROM public.image_urls` and `public.image_verdicts`. The
+  counts must not drop.
 - [ ] **Step 3: Write the harness test.** `test_harness_picks_fresh_visits_and_cleans_up`
   asserts that `fresh_visits(2)` returns 2 rows with https links not in `image_urls`,
   and that `decoy_ids(2)` returns ids ≥ 900,000,000.
@@ -624,6 +652,8 @@ is the default and prints the counts of each change.
 ### Task 14: Rollout, stage check, retire the watcher
 
 - [ ] **Step 1: Soumya adds the five keys in config-manager,** with all switches `false`.
+- [ ] **Step 1b: Drop the test schema** once the suite is no longer needed against it:
+  `DROP SCHEMA uzi_test CASCADE;` as `uzi_app`, after Soumya confirms.
 - [ ] **Step 2: Dry run on stage.** `venv/Scripts/python.exe scripts/migrate_step_queues.py`.
   Show the counts to Soumya, then run it again with `--apply`.
 - [ ] **Step 3: Soumya deploys `dev`.** Check that `GET /api/v1/queues` reports every
