@@ -84,6 +84,23 @@ def test_failed_jobs_are_listed_and_requeued(client, jobs):
     assert client.post("/api/v1/queues/jobs/999999999/requeue").status_code == 404
 
 
+def test_the_worker_says_when_it_last_ticked_and_jobs_carry_their_outcome(
+        client, jobs, monkeypatch):
+    workers = {"intake": {"running": True, "last_tick": "running",
+                          "last_tick_at": "2026-10-16 10:00:00", "last_error": ""}}
+    monkeypatch.setattr("app.api.v1.endpoints.queues.worker_status", lambda: workers)
+
+    worker = client.get("/api/v1/queues").json()["queues"]["intake"]["worker"]
+    assert worker["last_tick"] == "running"
+    assert worker["last_tick_at"] == "2026-10-16 10:00:00"
+
+    a = jobs.add("stage", subject="dh:1", image_id="img-1")
+    jobs.claim("stage")
+    jobs.finish(a["job_id"], outcome="staged")
+    listed = client.get("/api/v1/queues/stage/jobs").json()["jobs"]
+    assert listed[0]["outcome"] == "staged"
+
+
 def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeypatch):
     from app.core.record_db import RecordDatabaseError
 

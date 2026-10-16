@@ -1837,6 +1837,13 @@ CREATE INDEX IF NOT EXISTS image_verdicts_idx_top_rule ON image_verdicts (top_ru
 -- pending (waiting or running) job per (step, subject).
 --
 -- Written by app/core/job_store.py, whose CREATE_TABLE_SQL this copies.
+--
+-- `outcome` was added after the table shipped. JobStore._ensure_columns adds it
+-- to an older table on first access; by hand, on a database created from an
+-- earlier copy of this file (a metadata-only change on PostgreSQL 11+, existing
+-- rows read ''):
+--
+--   ALTER TABLE pipeline_jobs ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
 -- --------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS pipeline_jobs (
@@ -1857,6 +1864,7 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (
   finished_at  TIMESTAMP        NULL,
   last_error   TEXT             NOT NULL DEFAULT '',
   cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
+  outcome      TEXT             NOT NULL DEFAULT '',
   PRIMARY KEY (job_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_jobs_pending ON pipeline_jobs (step, subject) WHERE state IN ('waiting','running');

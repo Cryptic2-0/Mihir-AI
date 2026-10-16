@@ -84,7 +84,16 @@ JOB_COLUMNS = [
     "finished_at",
     "last_error",
     "cost_usd",
+    # What the step answered when the job finished: the photo's pipeline state
+    # (`held`, `queued_fraud`, `cleared`, `in_review`, `staged`...). '' until then.
+    "outcome",
 ]
+
+# Added after the table shipped. CREATE TABLE IF NOT EXISTS does not reshape a
+# table that is already there, so `JobStore._ensure_columns` adds these.
+_ADDED_COLUMNS = (
+    ("outcome", "TEXT NOT NULL DEFAULT ''"),
+)
 
 CREATE_TABLE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {TABLE} (
@@ -105,6 +114,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   finished_at  TIMESTAMP        NULL,
   last_error   TEXT             NOT NULL DEFAULT '',
   cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
+  outcome      TEXT             NOT NULL DEFAULT '',
   PRIMARY KEY (job_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_pending ON {TABLE} (step, subject) WHERE state IN ('waiting','running');
@@ -247,6 +257,7 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
         "finished_at": _as_timestamp(row.get("finished_at")),
         "last_error": _text(row.get("last_error"), MAX_ERROR_LENGTH),
         "cost_usd": _as_float(row.get("cost_usd")),
+        "outcome": _text(row.get("outcome")),
     }
 
 
@@ -261,8 +272,39 @@ class JobStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
+        # Columns first, as `comparison_record` does: on a table that already
+        # exists the CREATE is a no-op and nothing else would add them.
+        self._ensure_columns(self._db)
         self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
+
+    @staticmethod
+    def _ensure_columns(db) -> None:
+        """Add the later columns to a table that predates them. Once per process.
+
+        Probed with `LIMIT 0` first, so the ALTER (and its brief exclusive lock)
+        is only issued when the column is really missing. `IF NOT EXISTS` makes
+        two processes racing to add it harmless. A failure is logged, not raised.
+        """
+        if getattr(db, "_pipeline_jobs_columns_ensured", False):
+            return
+        try:
+            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            # No table yet: `ensure_table` creates it with every column. Not
+            # memoised, so the next access checks again.
+            return
+        for column, kind in _ADDED_COLUMNS:
+            try:
+                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
+            except RecordDatabaseError:
+                try:
+                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {column} {kind}")
+                    logger.info("Added %s.%s to an older table", TABLE, column)
+                except RecordDatabaseError as exc:
+                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
+        # Set only after the whole loop: a run that died halfway must probe again.
+        db._pipeline_jobs_columns_ensured = True
 
     def _now(self) -> str:
         return self._clock()
@@ -304,6 +346,7 @@ class JobStore:
             "finished_at": None,
             "last_error": "",
             "cost_usd": 0.0,
+            "outcome": "",
         }
         written = self.db.select(_INSERT_SQL, [values[c] for c in JOB_COLUMNS])
         if written:
@@ -323,13 +366,26 @@ class JobStore:
         claimed = self.db.select(_CLAIM_SQL, (now, step, now))
         return normalise(claimed[0]) if claimed else None
 
-    def finish(self, job_id: int, *, cost_usd: float = 0.0) -> bool:
+    def finish(
+        self,
+        job_id: int,
+        *,
+        cost_usd: float = 0.0,
+        image_id: str = "",
+        outcome: str = "",
+    ) -> bool:
+        """A `running` job done. `image_id` fills the row's only when it is empty
+        (intake jobs are queued before the photo is known); `outcome` is what the
+        step answered."""
         return bool(
             self.db.execute(
                 f"UPDATE {TABLE} SET state = '{STATE_DONE}', finished_at = %s, "
-                "not_before = NULL, last_error = '', cost_usd = cost_usd + %s "
+                "not_before = NULL, last_error = '', cost_usd = cost_usd + %s, "
+                "image_id = CASE WHEN image_id = '' THEN %s ELSE image_id END, "
+                "outcome = %s "
                 f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
-                (self._now(), max(0.0, _as_float(cost_usd)), job_id),
+                (self._now(), max(0.0, _as_float(cost_usd)), _text(image_id, 128),
+                 _text(outcome), job_id),
             )
         )
 

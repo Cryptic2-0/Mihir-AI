@@ -194,6 +194,9 @@ def test_requeue_declines_a_visit_queued_again_and_raises_on_a_real_failure(stor
         def ensure_table(self, *args):
             pass
 
+        def select(self, *args):
+            raise RecordDatabaseError("Statement failed: connection refused")
+
         def execute(self, *args):
             raise RecordDatabaseError("Statement failed: connection refused")
 
@@ -367,3 +370,50 @@ def test_dropping_a_job_takes_only_a_waiting_one(store):
     assert store.get(first["job_id"])["state"] == "running"
     assert store.drop(second["job_id"]) is True
     assert store.get(second["job_id"]) is None
+
+
+# --- what a finished job says about the photo ----------------------------------
+
+
+def test_finish_keeps_the_outcome_and_fills_a_missing_image_id(store):
+    """Intake jobs are queued with no image id: the photo is only known once it is
+    fetched, so the row stayed blank and said nothing about what happened."""
+    a = store.add("intake", subject="dh:1")
+    assert a["image_id"] == "" and a["outcome"] == ""
+    store.claim("intake")
+
+    assert store.finish(a["job_id"], image_id="img-1", outcome="queued_fraud") is True
+
+    job = store.get(a["job_id"])
+    assert (job["state"], job["image_id"], job["outcome"]) == ("done", "img-1", "queued_fraud")
+
+
+def test_finish_never_replaces_an_image_id_the_job_already_has(store):
+    a = store.add("verdict", subject="dh:2", image_id="img-2")
+    store.claim("verdict")
+    store.finish(a["job_id"], image_id="something-else", outcome="cleared")
+    job = store.get(a["job_id"])
+    assert (job["image_id"], job["outcome"]) == ("img-2", "cleared")
+
+
+def test_the_jobs_listing_carries_the_outcome(store):
+    a = store.add("stage", subject="dh:3", image_id="img-3")
+    store.claim("stage")
+    store.finish(a["job_id"], outcome="staged")
+    assert store.jobs("stage")[0]["outcome"] == "staged"
+
+
+def test_a_table_from_before_the_outcome_column_gains_it(store, record_tables):
+    """The live table already has rows and no `outcome`; CREATE TABLE IF NOT EXISTS
+    reshapes nothing, so the store adds the column, and the old rows read ''."""
+    record_tables.execute("ALTER TABLE pipeline_jobs DROP COLUMN IF EXISTS outcome")
+    record_tables.execute(
+        "INSERT INTO pipeline_jobs (step, subject, state) VALUES ('stage', 'dh:90', 'done')")
+    record_tables._pipeline_jobs_columns_ensured = False
+
+    old = store.jobs("stage")[0]
+    assert old["subject"] == "dh:90" and old["outcome"] == ""
+    a = store.add("stage", subject="dh:91")
+    store.claim("stage")
+    assert store.finish(a["job_id"], outcome="staged") is True
+    assert store.get(a["job_id"])["outcome"] == "staged"

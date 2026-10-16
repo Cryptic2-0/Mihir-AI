@@ -93,6 +93,7 @@ class QueueWorker:
         self._task: Optional[asyncio.Task] = None
         self._last_stale_check = float("-inf")
         self._last_tick = ""
+        self._last_tick_at = ""
         self._last_error = ""
         self._ticks = 0
         self._current: Optional[Dict[str, Any]] = None
@@ -115,9 +116,14 @@ class QueueWorker:
 
     async def tick(self) -> str:
         result = await self._tick()
-        self._last_tick = result
+        self._mark_tick(result)
         self._ticks += 1
         return result
+
+    def _mark_tick(self, word: str) -> None:
+        """What the worker is doing or last did, and when (local time)."""
+        self._last_tick = word
+        self._last_tick_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     async def _tick(self) -> str:
         step = self.step
@@ -139,6 +145,8 @@ class QueueWorker:
             "subject": job["subject"],
             "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
+        # Not "idle" for the whole of a long job: the pass's own word lands when it ends.
+        self._mark_tick("running")
         try:
             return await self._work(job)
         finally:
@@ -156,6 +164,7 @@ class QueueWorker:
                 logger.warning("%s job %s: the %s job already exists, finishing without "
                                "re-running", self.step, job_id, following)
                 await asyncio.to_thread(self.store.finish, job_id)
+                self._last_error = ""
                 return "done"
         try:
             result = await self._run(job)
@@ -202,10 +211,15 @@ class QueueWorker:
                                  result.next_step)
                 return await self._fail(job_id, self._last_error, cost_usd=result.cost_usd)
         finished = await asyncio.to_thread(
-            lambda: self.store.finish(job_id, cost_usd=result.cost_usd))
+            lambda: self.store.finish(
+                job_id, cost_usd=result.cost_usd, image_id=result.image_id or "",
+                outcome=result.pipeline_state or "",
+            ))
         if not finished:
             logger.warning("%s job %s was no longer running when it finished; "
                            "left as it is", self.step, job_id)
+        # The last error described a pass that has since gone through.
+        self._last_error = ""
         return "done"
 
     async def _fail(self, job_id: int, error: str, **kwargs) -> str:
@@ -254,6 +268,7 @@ class QueueWorker:
             "step": self.step,
             "running": self._task is not None and not self._task.done(),
             "last_tick": self._last_tick,
+            "last_tick_at": self._last_tick_at,
             "current": dict(self._current) if self._current else None,
             "last_error": self._last_error,
             "ticks": self._ticks,

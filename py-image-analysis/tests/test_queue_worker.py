@@ -245,6 +245,58 @@ def test_status_reports_the_job_in_progress(store):
     assert after["step"] == "intake" and after["running"] is False
 
 
+def test_status_says_running_while_a_job_is_in_hand_and_when_it_last_ticked(store):
+    """`last_tick` was set only after the pass returned, so a worker deep in a long
+    job read "idle" for the whole of it."""
+    store.add("verdict", subject="dh:9")
+    seen = {}
+
+    async def run(job):
+        seen.update(worker.status())
+        return StepResult(None, "cleared")
+
+    worker = make("verdict", run, store)
+    assert worker.status()["last_tick_at"] == ""
+    go(worker.tick())
+
+    assert seen["last_tick"] == "running"
+    assert datetime.strptime(seen["last_tick_at"], "%Y-%m-%d %H:%M:%S")
+    after = worker.status()
+    assert after["last_tick"] == "done"
+    assert datetime.strptime(after["last_tick_at"], "%Y-%m-%d %H:%M:%S")
+
+
+def test_a_success_clears_the_last_error(store, clock):
+    store.add("verdict", subject="dh:1")
+    outcomes = [StepFailure("store down"), StepResult(None, "cleared")]
+
+    async def run(job):
+        out = outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    worker = make("verdict", run, store)
+    assert go(worker.tick()) == "retry"
+    assert worker.status()["last_error"] == "store down"
+    clock.advance(RETRY_WAITS_S[0])
+    assert go(worker.tick()) == "done"
+    assert worker.status()["last_error"] == ""
+
+
+def test_the_job_row_keeps_the_photo_and_what_the_step_answered(store):
+    """An intake job is queued with no image id, and the StepResult's photo and
+    state were thrown away at finish, so the row said nothing about the outcome."""
+    a = store.add("intake", subject="dh:7", source_url="http://x/a.jpg")
+
+    async def run(job):
+        return StepResult(None, "held", image_id="img-7")
+
+    assert go(make("intake", run, store).tick()) == "done"
+    done = store.get(a["job_id"])
+    assert (done["state"], done["image_id"], done["outcome"]) == ("done", "img-7", "held")
+
+
 def test_midnight_ist_in_local_naive_time():
     value = midnight_ist_local()
     assert datetime.strptime(value, "%Y-%m-%d %H:%M:%S")

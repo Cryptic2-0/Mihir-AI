@@ -50,7 +50,7 @@ def queues_snapshot() -> Dict[str, Any]:
             "current": counts["current"],
             "worker": {
                 key: (workers.get(step) or {}).get(key)
-                for key in ("running", "last_tick", "last_error")
+                for key in ("running", "last_tick", "last_tick_at", "last_error")
             },
         }
     return {"feeder": get_feeder().status(), "queues": queues}
