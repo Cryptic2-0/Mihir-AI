@@ -36,6 +36,12 @@ _WORST_READ_USD = 0.004
 
 _UNREAD_GAP = "have a vector but no questionnaire on file"
 
+# Slots of the `CANDIDATE_READ_ON_DEMAND` kept for the dealer's own photos. The
+# candidates stand look-alikes from any account first, deliberately, and on a full
+# corpus ten of those pushed the dealer's only other photo out of the reads, so
+# the dealer reading had no questionnaire to compare (job 75: `indeterminate`).
+SAME_DEALER_SLOTS = 2
+
 
 def _usage(result) -> Usage:
     from app.services.embedding_service import _usage_from_report
@@ -44,6 +50,22 @@ def _usage(result) -> Usage:
         return _usage_from_report(getattr(result, "usage", None))
     except Exception:  # noqa: BLE001 -- a usage block that will not parse costs nothing here
         return Usage(estimated=False)
+
+
+def _picked(wanted: List[Any], limit: int) -> List[Any]:
+    """`limit` of `wanted`, at most `SAME_DEALER_SLOTS` of them kept for the dealer.
+
+    The first same-dealer candidates are taken, then the rest fill up in the order
+    they stand; what is read keeps that order. The total is still `limit`, so the
+    spend does not change.
+    """
+    own = [one for one in wanted if one.same_dealer is True][:min(SAME_DEALER_SLOTS, limit)]
+    kept = {id(one) for one in own}
+    for one in wanted:
+        if len(kept) >= limit:
+            break
+        kept.add(id(one))
+    return [one for one in wanted if id(one) in kept]
 
 
 def _restate_gap(found) -> None:
@@ -88,7 +110,7 @@ async def read_unread(
         service = get_embedding_service()
 
     bought: List[Any] = []
-    for candidate in wanted[:limit]:
+    for candidate in _picked(wanted, limit):
         if max_cost > 0 and spent.cost_usd(settings) + _WORST_READ_USD > max_cost:
             logger.info("Stopped reading candidates at the ceiling: $%.4f spent", spent.cost_usd(settings))
             break

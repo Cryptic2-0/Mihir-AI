@@ -90,6 +90,38 @@ async def test_a_ceiling_stops_reading_before_it_is_passed():
     assert service.read == []
 
 
+async def test_the_dealers_own_photo_is_read_behind_ten_look_alikes():
+    """Job 75: the dealer's only other photo stood 11th behind look-alikes from other
+    accounts and was never read, so the questionnaire-based dealer reading came out
+    indeterminate. Two of the slots are kept for the dealer's own photos; the spend
+    is the same."""
+    names = [f"other{n}" for n in range(10)] + ["own"]
+    found = _found(*names)
+    for one in found.candidates:
+        one.same_dealer = one.image_id == "img_own"
+    service = _Service()
+
+    await read_unread(found, settings=_settings(reads=5), service=service, scene_store=_Scenes())
+
+    assert len(service.read) == 5
+    assert "s3://own.jpg" in service.read
+    # The rest in the order they stand.
+    assert [link for link in service.read if link != "s3://own.jpg"] == [
+        "s3://other0.jpg", "s3://other1.jpg", "s3://other2.jpg", "s3://other3.jpg"]
+
+
+async def test_at_most_two_slots_are_kept_for_the_dealer():
+    names = ["x0", "x1", "x2", "own0", "own1", "own2", "own3"]
+    found = _found(*names)
+    for one in found.candidates:
+        one.same_dealer = one.image_id.startswith("img_own")
+    service = _Service()
+
+    await read_unread(found, settings=_settings(reads=4), service=service, scene_store=_Scenes())
+
+    assert service.read == ["s3://x0.jpg", "s3://x1.jpg", "s3://own0.jpg", "s3://own1.jpg"]
+
+
 async def test_a_candidate_that_cannot_be_read_stays_as_it_was():
     found = _found("a", "b")
     service = _Service(fail={"s3://a.jpg"})
