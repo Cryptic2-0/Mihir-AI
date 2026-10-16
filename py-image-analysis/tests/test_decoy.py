@@ -40,7 +40,7 @@ from app.core.decoy_db import (
 # rebuilt on purpose: what these tests claim is that a decoy behaves
 # *identically* to a real upload, and a second fixture that drifted from that one
 # would stop being able to say so.
-from tests.test_auto_watch import watcher  # noqa: F401
+from tests.test_auto_watch import quiet_queues, watcher  # noqa: F401
 
 LINK = "https://s3.example.com/image/visit-1.jpg"
 
@@ -577,21 +577,10 @@ def test_without_a_record_database_there_is_nowhere_to_file(client, monkeypatch)
     assert "RECORD_DB_HOST" in response.json()["detail"]
 
 
-def test_the_status_says_which_table_is_being_watched(client):
+def test_the_status_says_which_table_is_being_watched(client, quiet_queues):
     """A screen that could not tell a decoy session from a live one would report
     a demonstration as production surveillance."""
     body = client.get("/api/v1/auto/status").json()
     assert body["source"] == "live"
 
 
-def test_starting_on_a_decoy_needs_a_record_database(client, monkeypatch):
-    from app.config import get_settings
-    import app.api.v1.endpoints.auto as module
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "db_host", "mysql.example.com")
-    monkeypatch.setattr(module, "record_db_enabled", lambda s=None: False)
-
-    response = client.post("/api/v1/auto/start", data={"source": "decoy"})
-    assert response.status_code == 400
-    assert "RECORD_DB_HOST" in response.json()["detail"]

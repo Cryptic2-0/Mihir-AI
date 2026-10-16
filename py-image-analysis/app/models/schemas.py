@@ -3805,6 +3805,12 @@ class IntakeCheck(BaseModel):
                     "by this check, so two checks of the same bytes report the same state, which "
                     "is correct: there is one queue row per photograph, ever.",
     )
+    verdict_ahead: Optional[int] = Field(
+        default=None,
+        description="For a challenged photograph with a pending job in the step queues: how "
+                    "many jobs of that step are waiting ahead of it. Null when it is not "
+                    "challenged or has no pending job.",
+    )
 
     # --- what happened to it after the door ---------------------------------
     #

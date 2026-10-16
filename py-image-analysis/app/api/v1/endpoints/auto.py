@@ -1,70 +1,36 @@
-"""The auto watcher, started and stopped by request -- and the ingest drainer with it.
+"""The auto watcher's old routes, now answered from the step queues.
 
-    POST /auto/start    begin watching `dealerhistory` for new uploads
-    POST /auto/stop     stop, letting the upload in flight finish
-    GET  /auto/status   what it is doing right now
-    GET  /auto/runs     what became of each upload it picked up
+    POST /auto/start    409: the queues are switched in config-manager
+    POST /auto/stop     409: the same
+    GET  /auto/status   the queues, in the shape the console already reads
+    GET  /auto/runs     what became of each upload the old watcher picked up
 
-    GET  /auto/queue                    the ingest queue: the page, the depth,
-                                        and whether anything is draining it
-    POST /auto/queue/drain              work a bounded number of rows off by
-                                        hand, for when the watcher is off
-    POST /auto/queue/{image_id}/requeue one errored row back into the line
+The three switch keys are `py-image-analysis.v1.queueIntakeEnabled`,
+`queueVerdictEnabled` and `queueStageEnabled`. Starting and stopping used to run
+the inline watcher; it no longer starts from here, so it cannot run beside the
+feeder. `GET /queues` is the full queue status and the job lists live there too,
+as do requeue and drain of failed jobs (the old `/auto/queue` routes are gone).
 
-**The last three are here because the drainer's lifetime is the watcher's.**
-`POST /main/ingest` now answers as soon as the intake gate has decided and leaves
-the embed and the fifty-eight-field probe to `image_ingest_queue`, drained by one
-sequential background worker -- and that worker starts and stops with this
-watcher rather than on a switch of its own. Two independent start buttons over
-one rate-limited Gemini account is two ways to have half a pipeline running while
-a screen says it is on, so there is one button and its controls sit together. See
-INGEST_DEFER and INGEST_QUEUE_ENABLED in `app/config.py` for the split, and
-`app/core/ingest_queue.py` for the table.
-
-This is the one part of the service that spends money with nobody watching, and
-the whole design of these routes follows from that:
-
-* **It is never started at boot.** There is no `AUTO_WATCHER_ENABLED` that comes
-  up running -- a deployment restarting itself into an unattended spend is
-  exactly the failure this shape avoids. It runs because somebody pressed a
-  button, and it stops when they press it again or when the process ends.
-* **`GET /auto/status` is free and says the price.** The ceilings, the circle,
-  and whether the model is being asked at all are all on the status, so a screen
-  can show what a session will cost before it starts one.
-* **The verdicts are not here.** Every pair the watcher judges is written to
-  `image_comparisons` -- the same table, through the same function, that a
-  reviewer pressing the button on Side by side writes to -- and comes back
-  through `GET /compare`. What `GET /auto/runs` returns is the account of each
-  *upload*: the circle round it, what filling that circle cost, and the
-  `comparison_id`s to fetch its verdicts by.
-
-See app/core/auto_watch.py for what one upload actually goes through, and
-app/core/ingest_queue.py for what the drainer takes off the queue.
+`GET /auto/runs` is history and is unchanged: every verdict the old watcher
+reached is a row of `image_comparisons` and comes back through `GET /compare`.
 """
-import inspect
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
-from fastapi import APIRouter, Form, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.api.v1.endpoints.queues import queues_snapshot
 from app.config import get_settings
 from app.core.auto_watch import get_watcher
 from app.core.auto_watch_record import get_auto_run_store
-from app.core.ingest_queue import (
-    STATE_RUNNING,
-    STATE_WAITING,
-    get_ingest_queue_store,
-)
 from app.core.judgement import judge_enabled
+from app.core.queue_worker import INR_PER_USD, worker_status
 from app.core.record_db import RecordDatabaseError, record_db_enabled
-from app.core.visit_db import VisitDatabaseError, get_visit_db
+from app.core.visit_db import get_visit_db
 from app.models.schemas import (
-    IngestQueueDrained,
-    IngestQueueItem,
-    IngestQueueResponse,
     WatcherRun,
     WatcherRunsResponse,
     WatcherStatus,
@@ -73,21 +39,6 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# What one queued photograph costs when the drainer gets to it: the embed plus
-# the fifty-eight-field probe, measured at $0.002828 an image on live traffic,
-# of which the vision output is about two thirds. Quoted in the drain route's
-# description because that is where somebody reads a number before pressing a
-# button, and a drain of 100 is therefore about $0.28 rather than free.
-COST_PER_IMAGE_USD = 0.002828
-
-# The most rows one hand-driven drain will take, however large a number is sent.
-# 200 is about $0.57 at the figure above, and it is capped in the route for the
-# same reason `start_watching` caps `backlog` at 500: an unbounded number in a
-# form field is an unbounded bill, and a person who wants more can press it
-# again and watch what the first one cost.
-MAX_DRAIN = 200
-
 
 def _worker():
     """The one drainer, or None when there is not one to talk to.
@@ -350,217 +301,111 @@ def count_behind(behind: int) -> str:
     return f"up to {int(behind):,} upload(s)"
 
 
-@router.post(
-    "/start",
-    response_model=WatcherStatus,
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
+SWITCH_KEYS = (
+    "py-image-analysis.v1.queueIntakeEnabled",
+    "py-image-analysis.v1.queueVerdictEnabled",
+    "py-image-analysis.v1.queueStageEnabled",
 )
-async def start_watching(
-    radius_m: Optional[float] = Form(
-        default=None,
-        gt=0,
-        description="The circle drawn round each new upload, in metres. Defaults to "
-                    "AUTO_WATCHER_RADIUS_M (300). It is fixed for the whole session: a circle "
-                    "that changed size halfway through would make two rows of one table mean "
-                    "different things.",
-    ),
-    backlog: int = Form(
-        default=0,
-        ge=0,
-        le=500,
-        description="Start this many uploads BEHIND the newest one, so the watcher has work in "
-                    "hand immediately instead of waiting for the next photograph to be filed. "
-                    "This is what to send when the table has been quiet -- watching from now on "
-                    "a silent table looks identical to a watcher that does not work. It is also "
-                    "how a watcher restarted after an outage picks up what was filed while it "
-                    "was off. **Each of these is a full upload at up to "
-                    "`max_cost_per_upload`**, so 500 is not a small request; the ceiling is per "
-                    "upload, not per session.",
-    ),
-    source: str = Form(
-        default="live",
-        description="Which table to poll for new uploads. `live` is the CRM's `dealerhistory`. "
-                    "`decoy` is `decoy_uploads` -- the table this service owns and a person can "
-                    "file a photograph into, which is the only way to make an upload arrive on "
-                    "demand and therefore the only way to see this working on a quiet day. It "
-                    "changes the poll and nothing else: the circle, the neighbours and every "
-                    "visit row read for them still come from the real table.",
-    ),
-    candidate_same_dealer: Optional[int] = Form(
-        default=None,
-        ge=0,
-        le=50,
-        description="How many of this dealer's own recent visits one upload is judged against. "
-                    "Defaults to CANDIDATE_SAME_DEALER (10).",
-    ),
-    candidate_nearest_date: Optional[int] = Form(
-        default=None,
-        ge=0,
-        le=50,
-        description="How many photographs filed closest in time to the upload it is judged "
-                    "against. Defaults to CANDIDATE_NEAREST_DATE (10).",
-    ),
-    candidate_nearest_place: Optional[int] = Form(
-        default=None,
-        ge=0,
-        le=50,
-        description="How many of the circle's nearest photographs it is judged against. "
-                    "Defaults to CANDIDATE_NEAREST_PLACE (10).",
-    ),
-    candidate_nearest_match: Optional[int] = Form(
-        default=None,
-        ge=0,
-        le=50,
-        description="How many photographs that merely LOOK like it -- nearest by vector, "
-                    "wherever they were filed -- it is judged against. This is the bucket "
-                    "that catches a reuse no geofence can see. Defaults to "
-                    "CANDIDATE_NEAREST_MATCH (5).",
-    ),
-    max_session_usd: Optional[float] = Form(
-        default=None,
-        gt=0,
-        description="The most this session may spend, in dollars, start to stop. Defaults to "
-                    "AUTO_WATCHER_MAX_SESSION_USD (5). Capped at "
-                    "AUTO_WATCHER_MAX_SESSION_USD_LIMIT (999). Each upload runs under whatever "
-                    "is left of it, so the session cannot pass it; once nothing is left the "
-                    "watcher stops itself, ingest drainer included, before the next upload.",
-    ),
-    from_start: bool = Form(
-        default=False,
-        description="Walk the whole table from the beginning instead of watching from now on. "
-                    "**Consider what this asks for before sending it true:** `dealerhistory` "
-                    "holds millions of rows and every one carrying a link is a circle to fill "
-                    "in and judge. It overrides `backlog`. Watching from now on is the normal "
-                    "use, and `backlog` is the answer to a quiet table.",
-    ),
-):
-    """Begin watching, and start the ingest drainer with it. Idempotent.
 
-    Starting a running watcher changes nothing.
 
-    From the moment this returns, every visit selfie filed in `dealerhistory` is
-    detected within one poll interval and run through the same four steps a
-    reviewer runs by hand on Side by side: the circle round the photograph, an
-    ingest of whatever the corpus is missing from it, a comparison against each
-    neighbour, and a model judgement on each pair.
-
-    **It also starts the one worker that drains `image_ingest_queue`**, which is
-    the second half of every deferred `POST /main/ingest` -- the embed and the
-    fifty-eight-field probe for photographs whose caller has already been
-    answered and gone. That is a deliberate coupling and not a convenience:
-    both loops spend money in the background against one rate-limited Gemini
-    account, and two start switches would be two ways to have half the pipeline
-    running while a screen says it is on. So this button turns both on, and the
-    queue's own numbers are on `GET /auto/queue`.
-
-    **This spends money without further confirmation**, which is why the ceilings
-    are on the response: `max_cost_per_upload` bounds one upload's whole
-    pipeline, and `max_neighbours` bounds how many judgements one upload can
-    turn into. Nothing is spent on the watching until an upload actually arrives
-    -- but the drainer starting with a backlog behind it spends about $0.002828 a
-    photograph working through it, and that spending begins immediately. `depth`
-    on `GET /auto/queue` is what to look at before pressing this after an outage.
-
-    The watermark is taken here rather than inside the loop, so "from now on"
-    means the moment of the request and not the moment the first poll happened
-    to run.
-    """
-    watcher = get_watcher()
-    if watcher.running:
-        return current_status("Already watching; nothing changed.")
-
-    settings = get_settings()
-    limit = float(settings.auto_watcher_max_session_usd_limit)
-    if max_session_usd is not None and max_session_usd > limit:
-        raise HTTPException(
-            status_code=400,
-            detail=f"max_session_usd is at most ${limit:,.0f}; got ${max_session_usd:,.2f}.",
-        )
-    # Both sources need it. `decoy` only replaces the *poll*: the circle, the
-    # candidates and the visit row behind each of them still come from
-    # `dealerhistory`, so a watcher started on the decoy with no DB_HOST would
-    # pick uploads up and record `no_circle` for every one of them.
-    if not settings.db_host:
-        raise HTTPException(
-            status_code=400,
-            detail="DB_HOST is not set, so there is no visit database to watch. "
-                   "Set DB_HOST/DB_USER/DB_PASSWORD/DB_NAME in .env.",
-        )
-    wanted = (source or "live").strip().lower()
-    if wanted == "decoy" and not record_db_enabled(settings):
-        raise HTTPException(
-            status_code=400,
-            detail="RECORD_DB_HOST is not set, so there is no decoy table to watch. "
-                   "It lives in uzi_image_analysis alongside the other records.",
-        )
-
-    try:
-        await watcher.start(
-            from_start=from_start,
-            radius_m=radius_m,
-            backlog=backlog,
-            source=wanted,
-            max_session_usd=max_session_usd,
-            # Omitted fields are absent rather than zero, so a start that sends
-            # none of them runs on the deployment's own numbers.
-            candidates={
-                "candidate_same_dealer": candidate_same_dealer,
-                "candidate_nearest_date": candidate_nearest_date,
-                "candidate_nearest_place": candidate_nearest_place,
-                "candidate_nearest_match": candidate_nearest_match,
-            },
-        )
-    except (VisitDatabaseError, RecordDatabaseError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-
-    if from_start:
-        where = "the beginning of the table"
-    elif backlog:
-        where = f"{backlog} upload(s) back"
-    else:
-        where = "now"
-    table = "the decoy table" if wanted == "decoy" else "the visit table"
-    return current_status(
-        f"Watching {table} from {where}. Each new upload is compared against everything the "
-        f"corpus holds within {get_watcher()._radius:.0f} m of it, and it stops itself at "
-        f"${get_watcher().max_session_usd:,.2f} spent."
+def _switches_in_config_manager() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            "The watcher is no longer started or stopped from here. The three step queues "
+            "are switched in config-manager: " + ", ".join(SWITCH_KEYS) + ". "
+            "Set a key to true to run that queue and anything else to stop it; "
+            "GET /api/v1/queues says where each one stands."
+        ),
     )
 
 
-@router.post(
-    "/stop",
-    response_model=WatcherStatus,
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
-)
-async def stop_watching():
-    """Stop watching, and stop the ingest drainer, letting both finish what they hold.
+@router.post("/start", status_code=status.HTTP_409_CONFLICT, tags=["Auto watch"])
+async def start_watching():
+    """Refused. The queues are switched in config-manager; the old watcher is gone.
 
-    Not a cancel. An upload halfway through has already paid for its embeddings,
-    and stopping between those and the judgements would spend money and record
-    nothing -- the one outcome worse than either finishing or never starting. So
-    this waits for the current upload, up to two minutes, and only then gives up
-    on it.
-
-    **The drainer stops here too, and the queue does not go anywhere.** A row
-    already claimed is left to finish, and every row still `waiting` stays
-    exactly where it is, in `queued_at` order, until something drains it -- the
-    next start, or `POST /auto/queue/drain` by hand. Nothing in the queue is lost
-    or reset by stopping, which is the whole reason the work lives in a table
-    rather than in a list in memory. A row whose worker was killed mid-photograph
-    rather than stopped politely is a `running` row with nobody holding it, and
-    the drainer releases those on its next start once they are older than
-    INGEST_QUEUE_STALE_AFTER_S.
-
-    Stopping does not undo anything. Every verdict reached is saved, and starting
-    again picks up from the upload after the last one accounted for.
+    Answers 409 naming the three switch keys. It no longer starts anything, so the
+    old inline watcher cannot run beside the feeder.
     """
-    watcher = get_watcher()
-    if not watcher.running:
-        return current_status("It was not watching.")
-    await watcher.stop()
-    return current_status("Stopped. Everything it found is saved.")
+    raise _switches_in_config_manager()
+
+
+@router.post("/stop", status_code=status.HTTP_409_CONFLICT, tags=["Auto watch"])
+async def stop_watching():
+    """Refused for the same reason as `/start`: the switches live in config-manager."""
+    raise _switches_in_config_manager()
+
+
+def queue_watcher_status() -> WatcherStatus:
+    """`WatcherStatus` filled from the queues. Synchronous: call it from a thread.
+
+    The console still reads this shape, so it is kept and mapped from the job
+    store, the feeder and the workers. The mapping:
+
+    * `running`         any queue switch is on
+    * `source`          always `live`
+    * `watermark`       the live feeder's position (`dh_id`)
+    * `polls`           ticks summed over the three workers
+    * `detected`        jobs outstanding: waiting + running + failed
+    * `behind`          jobs waiting
+    * `failed`          failed jobs
+    * `spent_usd`       spent today (IST) across the three queues
+    * `current_dh_id`   the `dh_id` of the job in hand, first queue that has one
+    * `last_poll_at`    the feeder's latest poll
+    * `error`           the first feeder or worker error, else empty
+    * `doing`/`message` one line saying which queues are on and how deep they are
+    * `processed`, `flagged`, `skipped`, `step*`, `started_at`, `stopped_at`,
+      `last_upload_at`, `source_*`  neutral (0, null or empty): they have no meaning now
+
+    The settings fields (radius, ceilings, buckets) keep the deployment's values.
+    """
+    base = current_status()
+    snapshot = queues_snapshot()
+    queues = snapshot["queues"]
+    feeder = snapshot["feeder"]
+    workers = worker_status()
+
+    enabled = [step for step, one in queues.items() if one["switch"]["enabled"]]
+    waiting = sum(one["waiting"] for one in queues.values())
+    running = sum(one["running"] for one in queues.values())
+    failed = sum(one["failed"] for one in queues.values())
+    spent = sum(one["spent_today_inr"] for one in queues.values()) / INR_PER_USD
+    current = next((one["current"] for one in queues.values() if one["current"]), None)
+
+    live = feeder.get("live") or next(iter(feeder.values()), {})
+    polls = [one.get("last_poll_at") for one in feeder.values() if one.get("last_poll_at")]
+    errors = [one.get("last_error") for one in feeder.values() if one.get("last_error")]
+    errors += [one.get("last_error") for one in workers.values() if one.get("last_error")]
+
+    if enabled:
+        doing = (
+            f"Queues on: {', '.join(enabled)}. {waiting} waiting, {running} running, "
+            f"{failed} failed."
+        )
+    else:
+        doing = "All three queues are off. Switch them on in config-manager."
+    return base.model_copy(update={
+        "running": bool(enabled),
+        "source": "live",
+        "watermark": live.get("position"),
+        "polls": sum(int(one.get("ticks") or 0) for one in workers.values()),
+        "detected": waiting + running + failed,
+        "processed": 0,
+        "flagged": 0,
+        "skipped": 0,
+        "failed": failed,
+        "behind": waiting,
+        "spent_usd": round(spent, 4),
+        "doing": doing,
+        "step": "",
+        "step_done": 0,
+        "step_total": 0,
+        "step_share": None,
+        "current_dh_id": (current or {}).get("dh_id"),
+        "last_poll_at": max(polls) if polls else None,
+        "error": str(errors[0]) if errors else "",
+        "message": doing,
+    })
 
 
 @router.get(
@@ -570,22 +415,15 @@ async def stop_watching():
     tags=["Auto watch"],
 )
 async def watcher_status():
-    """What the watcher is doing right now, and what it would cost to leave it on.
+    """The queues in the shape the console already reads. Free to poll.
 
-    Free, and safe to poll. While a watcher is running this is process state and
-    settings only. While one is stopped it also reads, at most every thirty
-    seconds, when the CRM last filed a photograph -- one row off the primary key
-    -- because that is the fact somebody needs *before* starting: on a table
-    that has been quiet all day, watching from now on will sit and find nothing,
-    and there is no way to tell that from a broken watcher by looking at zeroes.
-
-    The ingest queue gets a clause on `message` when the drainer already knows
-    its depth, and no query is added here to find out otherwise: `GET
-    /auto/queue` is the route that counts the table, and it is asked for when
-    somebody opens the queue rather than on every poll of this one.
+    See `queue_watcher_status` for what each field now means. A queue the job store
+    cannot read answers 502 rather than a status that looks idle.
     """
-    await get_watcher().refresh_source()
-    return current_status()
+    try:
+        return await run_in_threadpool(queue_watcher_status)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 @router.get(
@@ -665,296 +503,3 @@ async def watcher_runs(
         saving=True,
         watcher=current_status(),
     )
-# --- the ingest queue ---------------------------------------------------------
-#
-# **Declaration order is load-bearing below.** FastAPI matches routes in the
-# order they are declared, so `/queue/drain` must be declared BEFORE
-# `/queue/{image_id}/requeue` -- they are both two-segment POSTs under `/queue`
-# and a path parameter declared first would swallow the literal, leaving a drain
-# request trying to requeue a photograph called "drain". Nothing else in this
-# module takes a path parameter, so the four older routes are unaffected either
-# way; do not reorder these three.
-
-
-@router.get(
-    "/queue",
-    response_model=IngestQueueResponse,
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
-)
-async def ingest_queue(
-    limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    state: Optional[str] = Query(
-        default=None,
-        description="`waiting` for the line as the drainer will take it, oldest first. "
-                    "`running`, `done` and `error` are a log and come back newest first -- "
-                    "`error` being the one worth opening, since those are the photographs "
-                    "nothing could ingest. Omit it for everything, newest first.",
-    ),
-):
-    """The second phase of an ingest: what is waiting, and whether anything is draining it.
-
-    `POST /main/ingest` answers as soon as the intake gate has decided -- one
-    small model call, $0.000776 -- and the embed and the fifty-eight-field probe
-    happen afterwards off this table. So this is the list of photographs whose
-    caller has already been told `queued` and gone, and it is the only place the
-    difference between "answered" and "in the corpus" is visible.
-
-    **Read `depth`, `oldest` and `running` before the page.** The page is
-    fifty rows of detail; those three are whether the thing is working. `depth`
-    is waiting plus running across the WHOLE table, so no filter or small limit
-    can make a backlog look shallow. `oldest` is when the longest-waiting
-    photograph joined the line -- a depth of two hundred is fine if the oldest
-    arrived ninety seconds ago and is a broken service if it arrived on Tuesday.
-    And `running` false with a non-zero depth is the failure these numbers exist
-    for: rows arriving and nothing taking them, which from the table alone is
-    indistinguishable from a queue that is merely busy. The drainer starts and
-    stops with the watcher, so that is usually the answer.
-
-    With no record database configured this answers `saving: false` and an empty
-    list rather than a 503 -- there is no queue table at all, which is a
-    different fact from a queue with nothing in it, and INGEST_DEFER has nowhere
-    to defer to.
-    """
-    settings = get_settings()
-    # Process state, not a query: safe to read whether or not the record
-    # database is there, and the honest answer on the empty response below.
-    # False covers both "stopped" and "no drainer in this build", because the
-    # field means "is anything draining this" and the answer to both is no.
-    running = bool(_worker_running())
-    if not record_db_enabled(settings):
-        return IngestQueueResponse(
-            limit=limit, offset=offset, state=state, running=running, saving=False,
-        )
-
-    try:
-        store = get_ingest_queue_store()
-        rows = await run_in_threadpool(store.all, limit, offset, state)
-        counted = await run_in_threadpool(store.counts)
-        oldest = await run_in_threadpool(store.oldest)
-        total = await run_in_threadpool(store.count, state)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-    # Waiting PLUS running, which is not what `store.depth()` returns -- that
-    # counts only `waiting`, because it is a health number and a row being worked
-    # on is not a backlog. Here the question is "how much is still to do", and a
-    # photograph in the drainer's hands has not been done yet. Taken off `counts`
-    # rather than asked for separately: it is the same two numbers one query has
-    # already brought back.
-    depth = int(counted.get(STATE_WAITING, 0)) + int(counted.get(STATE_RUNNING, 0))
-    return IngestQueueResponse(
-        items=[IngestQueueItem(**row) for row in rows],
-        total=total,
-        counts=counted,
-        depth=depth,
-        oldest=oldest,
-        limit=limit,
-        offset=offset,
-        state=state,
-        running=running,
-        saving=True,
-    )
-
-
-@router.post(
-    "/queue/drain",
-    response_model=IngestQueueDrained,
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
-)
-async def drain_queue(
-    limit: int = Form(
-        default=10,
-        ge=1,
-        le=MAX_DRAIN,
-        description="How many photographs to work off, at most. **Each one is a full ingest "
-                    "at about $0.002828** -- an embed plus the fifty-eight-field probe -- so "
-                    "10 is about $0.03, 100 is about $0.28 and the ceiling of 200 is about "
-                    "$0.57. Sequential, one image at a time, 20 to 60 seconds each on the "
-                    "signage this corpus is full of, so a drain of 100 is also twenty minutes "
-                    "of request. Press it again rather than sending a larger number.",
-    ),
-):
-    """Work a bounded number of queued photographs off by hand.
-
-    The drainer normally does this on its own and nobody asks. This is the answer
-    when somebody asks anyway: after a restart left rows behind, or to watch one
-    photograph go all the way through while the watcher is off, or because the
-    queue has a backlog and starting the whole watcher is more than is wanted.
-
-    **It spends money in the same request, and the number is on `limit` above.**
-    About $0.002828 a photograph, so this is the one route here where the caller
-    is billed for the wait as well as waiting for it. Nothing else in this
-    service charges by the form field, which is why the cost is repeated in the
-    field's own description rather than only here.
-
-    Sequential and one at a time, like everything else: the drainer claims the
-    oldest waiting row, fetches the bytes from its link or from the original kept
-    in `image_intake_photos`, ingests them with the intake gate SKIPPED -- asking
-    the door again would refuse a challenge-released photograph the moment it
-    arrived -- and marks the row done or errored before claiming the next.
-
-    **Meant for a drainer that is stopped.** It is safe to press while one is
-    running -- `claim_next` locks the row it takes, so the two cannot be handed
-    the same photograph -- but it is not sequential WITH it, and two ingests in
-    flight against one rate-limited Gemini account is the thing the whole module
-    exists not to do. `running` on `GET /auto/queue` is what to look at first; a
-    429 is what it costs to ignore.
-
-    `skipped` is not a failure and nothing was spent on it: a row past
-    INGEST_QUEUE_MAX_ATTEMPTS, or one with neither a link nor a kept original to
-    read bytes from. `failed` rows that have attempts left are still claimable,
-    so a failure now is not necessarily a failure for good.
-    """
-    settings = get_settings()
-    if not record_db_enabled(settings):
-        raise HTTPException(
-            status_code=400,
-            detail="RECORD_DB_HOST is not set, so there is no ingest queue to drain. "
-                   "It lives in uzi_image_analysis alongside the other records.",
-        )
-    if not settings.ingest_queue_enabled:
-        # Said plainly rather than answered with a mysterious zero. Rows can be
-        # sitting in the table from before the switch was turned off, and this is
-        # the one route that could work them off -- but a deployment that has
-        # said the second phase does not exist should not have it half running
-        # from a button, and turning the switch back on is the honest fix.
-        raise HTTPException(
-            status_code=400,
-            detail="INGEST_QUEUE_ENABLED is off, so the second phase of an ingest is switched "
-                   "off entirely. Turn it on to drain what is queued.",
-        )
-
-    worker = _worker()
-    drain = getattr(worker, "drain", None) if worker is not None else None
-    if not callable(drain):
-        raise HTTPException(
-            status_code=503,
-            detail="There is no ingest drainer in this build, so nothing can work the queue "
-                   "off. GET /auto/queue still shows what is waiting.",
-        )
-
-    try:
-        # `IngestQueueWorker.drain` is `async def` today and this awaits it. The
-        # other branch is not decoration: a drain of 200 is twenty minutes of
-        # sequential embedding, and if that method ever becomes a blocking one it
-        # must go to the threadpool rather than onto the event loop, where it
-        # would hold every other request in the process for the duration. The
-        # branch costs one `iscoroutinefunction` and removes the way this fails.
-        if inspect.iscoroutinefunction(drain):
-            drained = await drain(limit)
-        else:
-            drained = await run_in_threadpool(drain, limit)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-    return _as_drained(drained, limit)
-
-
-def _as_drained(result: Any, limit: int) -> IngestQueueDrained:
-    """Whatever the drainer returned, as the five counters and a sentence.
-
-    A dict of the counters, or an object carrying them as attributes, or an
-    `IngestQueueDrained` already -- all three are read the same way. The
-    alternative is this route knowing the drainer's exact return type, which
-    would make a change in that module a 500 here rather than a missing number.
-
-    A drainer that returns nothing at all is reported as a drain of nothing with
-    a message saying so, which is true and is better than a response full of
-    zeroes that reads like a queue with nothing in it.
-    """
-    if isinstance(result, IngestQueueDrained):
-        return result
-    if result is None:
-        return IngestQueueDrained(
-            message="The drainer answered nothing, so what it did is not known. "
-                    "GET /auto/queue is the table itself.",
-        )
-
-    def _read(field: str) -> Any:
-        if isinstance(result, dict):
-            return result.get(field)
-        return getattr(result, field, None)
-
-    counters = {}
-    for field in ("drained", "succeeded", "failed", "skipped", "remaining"):
-        value = _read(field)
-        try:
-            counters[field] = max(0, int(value))
-        except (TypeError, ValueError):
-            counters[field] = 0
-    message = str(_read("message") or "").strip()
-    if not message:
-        spent = counters["succeeded"] * COST_PER_IMAGE_USD
-        message = (
-            f"Worked {counters['drained']} of up to {limit} photograph(s) off the queue: "
-            f"{counters['succeeded']} ingested for about ${spent:.4f}, "
-            f"{counters['failed']} failed, {counters['skipped']} passed over. "
-            f"{counters['remaining']} still to do."
-        )
-    return IngestQueueDrained(message=message, **counters)
-
-
-@router.post(
-    "/queue/{image_id}/requeue",
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
-)
-async def requeue_one(image_id: str):
-    """One finished row back into the line, at the back of it.
-
-    For the two cases a person asks for by hand: a photograph whose ingest
-    errored and is worth another go now that whatever broke has been fixed, and
-    one marked `done` whose vector has since gone -- an emptied `image_vectors`, a
-    wiped local mirror.
-
-    **The back of the line and not the front.** `queued_at` moves to now, so a
-    retry cannot jump the photographs that arrived while it was failing; those
-    have a caller who was told `queued` and is still waiting to be right.
-    `attempts` is deliberately kept, so the count of tries survives the retry and
-    a drain can still give up on a photograph that will never work.
-
-    A `waiting` row is already in the line and a `running` one is being worked on
-    right now, so both are declined rather than reset under whoever holds them --
-    the answer says `requeued: false` and `state` says which it found. Requeueing
-    costs nothing by itself; the $0.002828 is spent when the drainer reaches it.
-    """
-    settings = get_settings()
-    if not record_db_enabled(settings):
-        raise HTTPException(
-            status_code=400,
-            detail="RECORD_DB_HOST is not set, so there is no ingest queue.",
-        )
-    key = str(image_id or "").strip()
-    try:
-        store = get_ingest_queue_store()
-        before = await run_in_threadpool(store.get, key)
-        if before is None:
-            raise HTTPException(
-                status_code=404, detail="Nothing is queued under that image_id."
-            )
-        requeued = await run_in_threadpool(store.requeue, key)
-        after = await run_in_threadpool(store.get, key)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-    found = (before or {}).get("state")
-    if requeued:
-        message = ("Back in the line, at the back of it. It was "
-                   f"{found} and is waiting again.")
-    elif found == STATE_RUNNING:
-        message = "It is being ingested right now, so it was left alone."
-    elif found == STATE_WAITING:
-        message = "It is already waiting in the line, so nothing was changed."
-    else:
-        message = f"Nothing was changed; it is {found}."
-    return {
-        "requeued": bool(requeued),
-        "image_id": key,
-        "was": found,
-        "state": (after or {}).get("state"),
-        "attempts": (after or {}).get("attempts"),
-        "message": message,
-    }

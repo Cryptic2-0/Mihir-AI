@@ -1,0 +1,133 @@
+"""The queues routes: status, job lists, requeue, and the old /auto routes retired."""
+import pytest
+
+from app.core.job_store import JobStore
+
+# Fixtures and the intake-row helper of the challenge tests, used as they are.
+from tests.test_intake_challenge import _seed_check, challenges, wired  # noqa: F401
+
+
+class FakeSwitches:
+    """Fixed switch answers: no config-manager call is made in tests."""
+
+    STATES = {
+        "intake": {"enabled": True, "source": "config-manager", "cap_inr": 400.0},
+        "verdict": {"enabled": False, "source": "unset", "cap_inr": 1000.0},
+        "stage": {"enabled": True, "source": "stale", "cap_inr": None},
+    }
+
+    def state(self, step):
+        return dict(self.STATES[step])
+
+
+@pytest.fixture
+def jobs(record_tables, monkeypatch):
+    store = JobStore(record_tables)
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_job_store", lambda: store)
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_queue_switches", lambda: FakeSwitches())
+    return store
+
+
+def test_queues_report_switch_depth_and_spend(client, jobs):
+    jobs.add("intake", subject="dh:1")
+    jobs.add("intake", subject="dh:2")
+    jobs.add("intake", subject="dh:3")
+    jobs.claim("intake")  # dh:1 is running
+    jobs.claim("intake")  # dh:2 is running
+    jobs.finish(jobs.claim("intake")["job_id"], cost_usd=0.5)
+    jobs.add("intake", subject="dh:4")
+    jobs.add("verdict", subject="dh:9")
+
+    response = client.get("/api/v1/queues")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) >= {"feeder", "queues"}
+    assert set(body["queues"]) == {"intake", "verdict", "stage"}
+    intake = body["queues"]["intake"]
+    assert intake["switch"] == {"enabled": True, "source": "config-manager"}
+    assert intake["cap_inr"] == 400.0
+    assert intake["spent_today_inr"] == 44.0  # $0.50 at 88 a dollar
+    assert (intake["waiting"], intake["running"], intake["failed"]) == (1, 2, 0)
+    assert intake["oldest_queued_at"]
+    assert intake["current"]["step"] == "intake"
+    verdict = body["queues"]["verdict"]
+    assert verdict["switch"] == {"enabled": False, "source": "unset"}
+    assert verdict["waiting"] == 1 and verdict["current"] is None
+    assert body["queues"]["stage"]["cap_inr"] is None
+    assert body["queues"]["stage"]["spent_today_inr"] == 0.0
+
+
+def test_failed_jobs_are_listed_and_requeued(client, jobs):
+    jobs.add("verdict", subject="dh:1")
+    first = jobs.claim("verdict")
+    for _ in range(3):  # three attempts, no waiting between them
+        jobs.fail(first["job_id"], "boom", wait_s=0)
+        jobs.claim("verdict")
+    jobs.add("verdict", subject="dh:2")
+
+    listed = client.get("/api/v1/queues/verdict/jobs?state=failed")
+    assert listed.status_code == 200
+    rows = listed.json()["jobs"]
+    assert [row["job_id"] for row in rows] == [first["job_id"]]
+    assert rows[0]["last_error"] == "boom"
+
+    assert client.get("/api/v1/queues/nope/jobs").status_code == 404
+    assert client.get("/api/v1/queues/verdict/jobs?state=nope").status_code == 422
+    assert client.get("/api/v1/queues/verdict/jobs?limit=501").status_code == 422
+
+    answer = client.post(f"/api/v1/queues/jobs/{first['job_id']}/requeue")
+    assert answer.status_code == 200
+    assert answer.json()["job"]["state"] == "waiting"
+    # No longer failed: a second press, a waiting job and a missing one are all 404.
+    assert client.post(f"/api/v1/queues/jobs/{first['job_id']}/requeue").status_code == 404
+    assert client.post("/api/v1/queues/jobs/999999999/requeue").status_code == 404
+
+
+def test_start_and_stop_name_the_config_keys(client):
+    for route in ("/api/v1/auto/start", "/api/v1/auto/stop"):
+        response = client.post(route)
+        assert response.status_code == 409
+        detail = response.json()["detail"]
+        for key in ("queueIntakeEnabled", "queueVerdictEnabled", "queueStageEnabled"):
+            assert f"py-image-analysis.v1.{key}" in detail
+        assert "config-manager" in detail
+
+
+def test_the_old_queue_routes_are_gone(client):
+    assert client.get("/api/v1/auto/queue").status_code in (404, 405)
+    assert client.post("/api/v1/auto/queue/drain").status_code in (404, 405)
+    assert client.post("/api/v1/auto/queue/x/requeue").status_code in (404, 405)
+
+
+def test_the_auto_status_is_filled_from_the_queues(client, jobs):
+    jobs.add("verdict", subject="dh:5")
+    body = client.get("/api/v1/auto/status").json()
+    assert body["running"] is True  # intake and stage are on
+    assert body["behind"] == 1
+    assert body["detected"] == 1
+    assert "intake" in body["doing"] and "stage" in body["doing"]
+
+
+def test_a_challenged_photo_shows_how_many_are_ahead(wired, challenges, jobs, monkeypatch):  # noqa: F811
+    import app.api.v1.endpoints.intake as module
+
+    client, intake_records = wired
+    monkeypatch.setattr(module, "get_job_store", lambda: jobs)
+    intake_id = _seed_check(intake_records)
+    jobs.add("verdict", subject="dh:1")
+    jobs.add("verdict", subject="dh:2")
+    jobs.add("verdict", subject="img:img-challenge-1", image_id="img-challenge-1")
+
+    before = client.get("/api/v1/intake").json()["checks"][0]
+    assert before["verdict_ahead"] is None  # not challenged
+
+    challenges.put({"intake_id": intake_id, "challenged": True, "challenger": "fe",
+                    "reason": "the whole plot is in frame"})
+    after = client.get("/api/v1/intake").json()["checks"][0]
+    assert after["intake_id"] == intake_id
+    assert after["verdict_ahead"] == 2
+
+    jobs.claim("verdict")  # dh:1 starts: one fewer ahead
+    assert client.get("/api/v1/intake").json()["checks"][0]["verdict_ahead"] == 1
+

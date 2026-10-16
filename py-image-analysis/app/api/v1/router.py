@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from app.api.v1 import main_api
 from app.api.v1.endpoints import (
     area, auto, brands, compare, decoy, fraud, history, images, intake, match,
-    pipeline, progress, review, rules, scenes, search, stage_detection, takeoff,
+    pipeline, progress, queues, review, rules, scenes, search, stage_detection, takeoff,
     verdict_rules, workflow,
 )
 
@@ -69,6 +69,8 @@ api_router.include_router(review.router, prefix="/review")
 # outlives the request -- and the only ones that spend money with nobody
 # watching, which is why they are started by hand and never at boot.
 api_router.include_router(auto.router, prefix="/auto")
+# The step queues: switch, cap, spend and depth per step, the jobs, and requeue.
+api_router.include_router(queues.router, prefix="/queues")
 # The decoy visit table. The watcher above can only be shown working when an
 # upload arrives, and uploads arrive when a field user logs a visit -- which this
 # service cannot make happen, holding SELECT on somebody else's table. These

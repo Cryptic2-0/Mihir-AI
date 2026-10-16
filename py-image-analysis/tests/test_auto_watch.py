@@ -750,7 +750,28 @@ async def test_a_circle_read_error_is_still_recorded_as_no_circle(watcher, monke
 # --- the endpoints ----------------------------------------------------------------
 
 
-def test_the_status_is_free_and_says_the_price(client):
+class _IdleSwitches:
+    def state(self, step):
+        return {"enabled": False, "source": "unset", "cap_inr": None}
+
+
+class _EmptyJobs:
+    def summary(self, step):
+        return {"waiting": 0, "running": 0, "failed": 0, "oldest_queued_at": None, "current": None}
+
+    def spent_since(self, step, since):
+        return 0.0
+
+
+@pytest.fixture
+def quiet_queues(monkeypatch):
+    """`/auto/status` is read off the queues; give it all-off switches and empty queues
+    so a route test touches neither config-manager nor the record database."""
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_queue_switches", lambda: _IdleSwitches())
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_job_store", lambda: _EmptyJobs())
+
+
+def test_the_status_is_free_and_says_the_price(client, quiet_queues):
     """It reads process state and settings and touches nothing, so a screen can
     poll it -- and it carries the ceilings, because "running" without them is
     half of what a person needs to decide whether to leave it on."""
@@ -851,22 +872,18 @@ def test_the_account_kind_label_is_on_the_poll_after_the_read(monkeypatch):
     assert len(asked) == 1
 
 
-def test_stopping_a_watcher_that_never_started_is_not_an_error(client):
-    body = client.post("/api/v1/auto/stop").json()
-    assert body["running"] is False
-    assert "not watching" in body["message"].lower()
+def test_stop_is_refused_and_points_at_the_switches(client):
+    """The queues are switched in config-manager; /stop no longer stops a watcher."""
+    response = client.post("/api/v1/auto/stop")
+    assert response.status_code == 409
+    assert "py-image-analysis.v1.queueIntakeEnabled" in response.json()["detail"]
 
 
-def test_starting_without_a_visit_database_says_so(client, monkeypatch):
-    """A stated reason rather than a 500: DB_HOST is something to go and set."""
-    from app.config import get_settings
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "db_host", "")
-
-    response = client.post("/api/v1/auto/start")
-    assert response.status_code == 400
-    assert "DB_HOST" in response.json()["detail"]
+def test_start_is_refused_whatever_it_is_sent(client):
+    """It used to answer 400 for a missing DB_HOST; it now never starts the old watcher."""
+    response = client.post("/api/v1/auto/start", data={"source": "decoy"})
+    assert response.status_code == 409
+    assert "config-manager" in response.json()["detail"]
 
 
 # --- only one kind of account ------------------------------------------------------
@@ -1279,18 +1296,9 @@ async def test_each_upload_runs_under_what_is_left_of_the_session(watcher, monke
     assert seen["recorded"][0]["status"] == "stopped"
 
 
-def test_the_status_says_the_session_limit(client):
+def test_the_status_says_the_session_limit(client, quiet_queues):
     body = client.get("/api/v1/auto/status").json()
     assert body["max_session_usd"] == 5.0
-
-
-def test_a_session_limit_past_999_is_refused(client, monkeypatch):
-    from app.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "db_host", "visit-db.local")
-    response = client.post("/api/v1/auto/start", data={"max_session_usd": "1000"})
-    assert response.status_code == 400
-    assert "at most $999" in response.json()["detail"]
 
 
 # --- the front door said no -------------------------------------------------------

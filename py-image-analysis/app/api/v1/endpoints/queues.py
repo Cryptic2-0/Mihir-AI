@@ -1,0 +1,103 @@
+"""The step queues, as the console reads them.
+
+    GET  /queues                          the feeder and the three queues: switch,
+                                          cap, spend today, depth, oldest, current
+    GET  /queues/{step}/jobs              a page of one queue's jobs
+    POST /queues/jobs/{job_id}/requeue    a failed job back into the line
+
+**Live status, so it is never cached.** The job store writes straight to the
+database and bypasses the cache invalidation the other list screens rely on.
+
+The switches are read from config-manager and `QueueSwitches.state` is
+synchronous and may block for a bounded timeout, so everything here that touches
+it or the job store runs on a thread, never on the event loop.
+"""
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException, Query, status
+from starlette.concurrency import run_in_threadpool
+
+from app.core.feeder import get_feeder
+from app.core.job_store import STATES, STEPS, get_job_store
+from app.core.queue_switches import get_queue_switches
+from app.core.record_db import RecordDatabaseError
+from app.core.queue_worker import INR_PER_USD, midnight_ist_local, worker_status
+
+router = APIRouter()
+
+TAG = "Queues"
+
+
+def queues_snapshot() -> Dict[str, Any]:
+    """The feeder and the three queues. Synchronous: call it from a thread."""
+    store = get_job_store()
+    switches = get_queue_switches()
+    since = midnight_ist_local()
+    workers = worker_status()
+    queues: Dict[str, Any] = {}
+    for step in STEPS:
+        state = switches.state(step)
+        counts = store.summary(step)
+        spent_usd = store.spent_since(step, since)
+        queues[step] = {
+            "switch": {"enabled": bool(state.get("enabled")), "source": state.get("source")},
+            "cap_inr": state.get("cap_inr"),
+            "spent_today_inr": round(spent_usd * INR_PER_USD, 2),
+            "waiting": counts["waiting"],
+            "running": counts["running"],
+            "failed": counts["failed"],
+            "oldest_queued_at": counts["oldest_queued_at"],
+            "current": counts["current"],
+            "worker": {
+                key: (workers.get(step) or {}).get(key)
+                for key in ("running", "last_tick", "last_error")
+            },
+        }
+    return {"feeder": get_feeder().status(), "queues": queues}
+
+
+@router.get("", status_code=status.HTTP_200_OK, tags=[TAG])
+async def list_queues():
+    """Switch, cap, spend so far today (IST), depth and the job in hand, per step."""
+    try:
+        return await run_in_threadpool(queues_snapshot)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.get("/{step}/jobs", status_code=status.HTTP_200_OK, tags=[TAG])
+async def list_jobs(
+    step: str,
+    state: Optional[str] = Query(default=None, description="waiting, running, done or failed"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """A page of one queue's jobs: oldest first when waiting, newest first otherwise."""
+    if step not in STEPS:
+        raise HTTPException(status_code=404, detail=f"No such queue: {step}. Steps are {', '.join(STEPS)}.")
+    wanted = (state or "").strip().lower() or None
+    if wanted is not None and wanted not in STATES:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown state: {state}. States are {', '.join(STATES)}."
+        )
+    try:
+        jobs = await run_in_threadpool(get_job_store().jobs, step, wanted, limit, offset)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return {"step": step, "state": wanted, "limit": limit, "offset": offset, "jobs": jobs}
+
+
+@router.post("/jobs/{job_id}/requeue", status_code=status.HTTP_200_OK, tags=[TAG])
+async def requeue_job(job_id: int):
+    """A failed job back into the line, with its attempts forgiven. 404 if it is not failed."""
+    store = get_job_store()
+    try:
+        requeued = await run_in_threadpool(store.requeue, job_id)
+        job = await run_in_threadpool(store.get, job_id) if requeued else None
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if not requeued:
+        raise HTTPException(
+            status_code=404, detail="There is no failed job with that id, so nothing was requeued."
+        )
+    return {"requeued": True, "job": job}

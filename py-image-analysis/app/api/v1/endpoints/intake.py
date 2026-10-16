@@ -482,6 +482,7 @@ async def list_checks(
         queued = await run_in_threadpool(
             _queue_states, [row.get("image_id") or "" for row in rows]
         )
+        aheads = await run_in_threadpool(_verdict_aheads, rows, challenges)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -492,6 +493,7 @@ async def list_checks(
                         dealer_name=names.get(row.get("dealer_id") or ""),
                         dealer_place=places.get(row.get("dealer_id") or ""),
                         queue_state=queued.get(row.get("image_id") or ""),
+                        verdict_ahead=aheads.get(row["intake_id"]),
                         **_challenge_fields(challenges.get(row["intake_id"])))
             for row in rows
         ],
@@ -634,6 +636,39 @@ def _queue_states(image_ids: List[str]) -> dict:
         logger.warning("Could not read the ingest queue for this page: %s", exc)
         return {}
     return {key: row.get("state") for key, row in rows.items() if row.get("state")}
+
+
+def _verdict_ahead(row: dict) -> Optional[int]:
+    """How many jobs wait ahead of a challenged photograph's pending job, or None.
+
+    The release queues the verdict job, so that is asked first, then intake. A
+    photograph with neither pending has nothing ahead of it to report. Never
+    raises: this is a column on a list, not its subject.
+    """
+    try:
+        subject = visit_subject(row.get("dh_id"), row.get("source_url") or "",
+                                row.get("image_id") or "")
+    except ValueError:
+        return None
+    try:
+        store = get_job_store()
+        for step in ("verdict", "intake"):
+            job = store.pending_for(step, subject)
+            if job is not None:
+                return store.ahead(step, job["job_id"]) if job["state"] == "waiting" else 0
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read the job queue for %s: %s", subject, exc)
+    return None
+
+
+def _verdict_aheads(rows: List[dict], challenges: dict) -> dict:
+    """`{intake_id: ahead}` for the challenged rows of a page: a few lookups, not one per row."""
+    return {
+        row["intake_id"]: ahead
+        for row in rows
+        if (challenges.get(row["intake_id"]) or {}).get("challenged")
+        and (ahead := _verdict_ahead(row)) is not None
+    }
 
 
 def _queue_state(image_id: str) -> Optional[str]:
