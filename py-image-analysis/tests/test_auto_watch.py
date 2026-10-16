@@ -754,6 +754,9 @@ class _IdleSwitches:
     def state(self, step):
         return {"enabled": False, "source": "unset", "cap_inr": None}
 
+    def peek(self, step):
+        return self.state(step)
+
 
 class _EmptyJobs:
     def summary(self, step):

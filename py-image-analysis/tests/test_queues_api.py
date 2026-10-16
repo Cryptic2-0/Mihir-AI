@@ -19,6 +19,9 @@ class FakeSwitches:
     def state(self, step):
         return dict(self.STATES[step])
 
+    def peek(self, step):
+        return dict(self.STATES[step])
+
 
 @pytest.fixture
 def jobs(record_tables, monkeypatch):
@@ -99,6 +102,21 @@ def test_the_worker_says_when_it_last_ticked_and_jobs_carry_their_outcome(
     jobs.finish(a["job_id"], outcome="staged")
     listed = client.get("/api/v1/queues/stage/jobs").json()["jobs"]
     assert listed[0]["outcome"] == "staged"
+
+
+def test_the_status_screens_never_wait_on_config_manager(client, jobs, monkeypatch):
+    """`/queues` and `/auto/status` read what the workers last read, never a live switch."""
+
+    class PeekOnly(FakeSwitches):
+        def state(self, step):
+            raise AssertionError("a live switch read on a status screen")
+
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_queue_switches", lambda: PeekOnly())
+
+    response = client.get("/api/v1/queues")
+    assert response.status_code == 200, response.text
+    assert response.json()["queues"]["intake"]["switch"]["enabled"] is True
+    assert client.get("/api/v1/auto/status").json()["running"] is True
 
 
 def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeypatch):

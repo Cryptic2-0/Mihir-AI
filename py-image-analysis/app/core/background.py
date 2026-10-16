@@ -16,6 +16,8 @@ gives: a second worker would run a second copy of every loop here.
     stage-catchup   every STAGE_CATCHUP_EVERY_S: the safety net that adds a stage
                     job for any photo that passes the gate and has no reading
                     (`floor_stage_source.queue_missing`)
+    loop-lag        every second: a WARNING when the event loop was held for
+                    more than a second, with how long
 
 Each loop logs and carries on when its work fails; none of them can take the
 API down. `BACKGROUND_TASKS_ENABLED=false` turns all of them off -- the test
@@ -23,6 +25,7 @@ suite does, since `TestClient` runs the lifespan.
 """
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, List, Optional
 
@@ -54,6 +57,27 @@ async def _every(name: str, seconds: float, work: Callable[[], object], first_af
         except Exception:  # noqa: BLE001 -- a loop that dies is worse than one that logs
             logger.exception("Background task %s failed; trying again in %.0fs", name, seconds)
         await asyncio.sleep(max(1.0, seconds))
+
+
+# The loop-lag watchdog: a 1 s sleep that wakes more than 1 s late means something
+# held the event loop that long, and nothing else would record it.
+LAG_TICK_S = 1.0
+LAG_WARN_S = 1.0
+
+
+async def _watch_loop_lag(
+    tick_s: float = LAG_TICK_S,
+    warn_s: float = LAG_WARN_S,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable] = asyncio.sleep,
+) -> None:
+    while True:
+        started = clock()
+        await sleep(tick_s)
+        lag = clock() - started - tick_s
+        if lag > warn_s:
+            logger.warning("Event loop lag: a %.0f s sleep woke %.1f s late", tick_s, lag)
 
 
 async def _daily(name: str, hour: int, work: Callable[[], object]) -> None:
@@ -174,6 +198,7 @@ def start(settings) -> None:
 
     get_feeder().start()
     loops.append(_daily("queue-purge", 4, lambda: _purge_done(settings)))
+    loops.append(_watch_loop_lag())
     for loop in loops:
         _tasks.append(asyncio.get_running_loop().create_task(loop))
     if loops:

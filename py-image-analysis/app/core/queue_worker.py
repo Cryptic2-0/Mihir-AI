@@ -34,6 +34,7 @@ __all__ = [
     "INR_PER_USD",
     "QueueWorker",
     "RUNNERS",
+    "keep_switches_warm",
     "midnight_ist_local",
     "start_workers",
     "stop_workers",
@@ -276,21 +277,53 @@ class QueueWorker:
 
 
 _workers: Dict[str, QueueWorker] = {}
+_warmer: Optional[asyncio.Task] = None
+
+
+async def keep_switches_warm(switches=None, *, every_s: float = PAUSED_SLEEP_S,
+                             sleep: Callable[[float], Any] = asyncio.sleep) -> None:
+    """Re-read every step's switch and cap every 30 s, off the event loop.
+
+    A worker re-reads its own on every tick, but not while a long job holds it;
+    `/queues` only peeks at what was read, so this keeps it fresh regardless.
+    """
+    while True:
+        target = switches or get_queue_switches()
+        for step in RUNNERS:
+            try:
+                await asyncio.to_thread(target.state, step)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- a switch read reports, never raises
+                logger.debug("Could not refresh the %s switch", step, exc_info=True)
+        await sleep(every_s)
 
 
 def start_workers(settings) -> None:
-    """Start the three workers. Idempotent."""
+    """Start the three workers and the switch warmer. Idempotent."""
+    global _warmer
     for step, run in RUNNERS.items():
         if step not in _workers:
             _workers[step] = QueueWorker(
                 step, lambda job, _run=run: _run(job, settings=settings), settings=settings)
         _workers[step].start()
+    if _warmer is None or _warmer.done():
+        _warmer = asyncio.get_running_loop().create_task(
+            keep_switches_warm(), name="queue-switches")
 
 
 async def stop_workers() -> None:
+    global _warmer
     for worker in list(_workers.values()):
         await worker.stop()
     _workers.clear()
+    task, _warmer = _warmer, None
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
 
 
 def worker_status() -> Dict[str, dict]:

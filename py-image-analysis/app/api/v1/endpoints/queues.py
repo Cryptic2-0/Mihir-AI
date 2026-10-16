@@ -8,9 +8,10 @@
 **Live status, so it is never cached.** The job store writes straight to the
 database and bypasses the cache invalidation the other list screens rely on.
 
-The switches are read from config-manager and `QueueSwitches.state` is
-synchronous and may block for a bounded timeout, so everything here that touches
-it or the job store runs on a thread, never on the event loop.
+The switches are what the workers last read from config-manager
+(`QueueSwitches.peek`), so a slow config-manager never holds this screen; only a
+switch never read at all is read live. Everything here that touches the switches
+or the job store still runs on a thread, never on the event loop.
 """
 from typing import Any, Dict, Optional
 
@@ -36,7 +37,9 @@ def queues_snapshot() -> Dict[str, Any]:
     workers = worker_status()
     queues: Dict[str, Any] = {}
     for step in STEPS:
-        state = switches.state(step)
+        # What the workers last read, never a live read (each could block for ~9 s
+        # on a slow config-manager, five in series).
+        state = switches.peek(step)
         counts = store.summary(step)
         spent_usd = store.spent_since(step, since)
         queues[step] = {

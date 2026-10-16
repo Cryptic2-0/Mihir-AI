@@ -34,6 +34,11 @@ _ON = {"true", "1", "yes", "on"}
 # Short on purpose: a lookup tries up to three scopes, so a hung config-manager
 # costs at most 3 x (connect + read) per key, not 3 x the boot-time 5 s.
 REQUEST_TIMEOUT = httpx.Timeout(connect=1.0, read=2.0, write=2.0, pool=1.0)
+# A read slower than this is logged: nothing else records a slow config-manager.
+SLOW_READ_S = 1.0
+# `peek` calls a value older than this many TTLs `stale`: the workers re-read every
+# TTL, so a value that old is one nothing has refreshed.
+PEEK_STALE_TTLS = 2
 
 
 class QueueSwitches:
@@ -43,6 +48,8 @@ class QueueSwitches:
     network read for up to the bounded REQUEST_TIMEOUT (a few seconds, once per key
     per TTL, worst case during an outage). From async code call them through
     `asyncio.to_thread` (or `run_in_executor`), never directly on the event loop.
+    `peek()` is the status screen's read: it returns what was last read and only
+    blocks for a key that has never been read.
     """
 
     def __init__(
@@ -90,30 +97,66 @@ class QueueSwitches:
                 result = (now, hit[1], "stale")
             else:
                 result = (now, None, "unreachable")
+        took = self._clock() - now
+        if took > SLOW_READ_S:
+            log.warning("queue switch %s: config-manager read took %.1f s (%s)",
+                        key, took, result[2])
         with self._lock:
             self._seen[key] = result
         return result[1], result[2]
 
+    def _peek(self, key: str) -> Tuple[Optional[str], str]:
+        """The last value read for one key. No network call once there is one.
+
+        Only a key never read at all goes to `_read`. A value older than
+        `PEEK_STALE_TTLS` x TTL is reported `stale`.
+        """
+        if self._offline():
+            return None, "unset"
+        with self._lock:
+            now = self._clock()
+            hit = self._seen.get(key)
+        if hit is None:
+            return self._read(key)
+        at, value, source = hit
+        if source == "config-manager" and now - at >= PEEK_STALE_TTLS * self._ttl:
+            source = "stale"
+        return value, source
+
     def enabled(self, step: str) -> bool:
         return self.state(step)["enabled"]
 
-    def cap_inr(self, step: str) -> Optional[float]:
+    def _cap(self, step: str, read: Callable[[str], Tuple[Optional[str], str]]) -> Optional[float]:
         cap_key = KEYS[step][1]
         if cap_key is None:
             return None
-        raw, _ = self._read(cap_key)
+        raw, _ = read(cap_key)
         try:
             cap = float(raw) if raw is not None else None
         except ValueError:
             cap = None
         return cap if cap is not None and cap >= 0 else DEFAULT_CAPS_INR[step]
 
-    def state(self, step: str) -> dict:
-        raw, source = self._read(KEYS[step][0])
+    def cap_inr(self, step: str) -> Optional[float]:
+        return self._cap(step, self._read)
+
+    def _state(self, step: str, read: Callable[[str], Tuple[Optional[str], str]]) -> dict:
+        raw, source = read(KEYS[step][0])
         if source == "config-manager" and raw is None:
             source = "unset"
         on = raw is not None and raw.strip().lower() in _ON
-        return {"enabled": on, "source": source, "cap_inr": self.cap_inr(step)}
+        return {"enabled": on, "source": source, "cap_inr": self._cap(step, read)}
+
+    def state(self, step: str) -> dict:
+        return self._state(step, self._read)
+
+    def peek(self, step: str) -> dict:
+        """`state` for a status screen: what was last read, never waiting on the network.
+
+        The workers keep the values fresh (every tick, and `keep_switches_warm`
+        every 30 s). Only a key never read at all is read live.
+        """
+        return self._state(step, self._peek)
 
 
 _switches: Optional[QueueSwitches] = None

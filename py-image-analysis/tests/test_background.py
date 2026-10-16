@@ -18,6 +18,33 @@ def test_after_the_hour_waits_until_it_tomorrow():
 
 
 @pytest.mark.asyncio
+async def test_the_loop_lag_watchdog_warns_when_a_sleep_wakes_late(caplog):
+    """Nothing recorded a stall: a 1 s sleep that wakes 2.5 s late says the loop was held."""
+    import asyncio
+    import logging
+
+    now = [0.0]
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            now[0] += seconds + 2.5  # something held the loop
+        elif len(sleeps) == 2:
+            now[0] += seconds + 0.2  # on time, near enough
+        else:
+            raise asyncio.CancelledError
+
+    with caplog.at_level(logging.WARNING, logger="app.core.background"):
+        with pytest.raises(asyncio.CancelledError):
+            await background._watch_loop_lag(clock=lambda: now[0], sleep=sleep)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert sleeps == [1.0, 1.0, 1.0]
+    assert len(warnings) == 1 and "2.5" in warnings[0]
+
+
+@pytest.mark.asyncio
 async def test_switched_off_starts_nothing():
     class Off:
         background_tasks_enabled = False

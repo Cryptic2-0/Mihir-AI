@@ -554,6 +554,52 @@ def test_a_dead_connection_whose_replacement_also_fails_frees_its_slot(monkeypat
         assert not recovered.closed
 
 
+class _SlowSlots:
+    """The pool's semaphore, with a wait of `seconds` on a fake clock per acquire."""
+
+    def __init__(self, real, now, seconds):
+        self.real, self.now, self.seconds = real, now, seconds
+
+    def acquire(self, timeout=None):
+        self.now[0] += self.seconds
+        return self.real.acquire(timeout=timeout)
+
+    def release(self):
+        self.real.release()
+
+
+def test_a_long_wait_for_a_pooled_connection_is_logged(monkeypatch, caplog):
+    """Nothing recorded a stall: a borrow that waited over a second says the pool is short."""
+    import logging
+
+    database = _pooled(monkeypatch, size=1)
+    now = [100.0]
+    database._clock = lambda: now[0]
+    database._slots = _SlowSlots(database._slots, now, 1.5)
+
+    with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
+        with database.connection():
+            pass
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "1.5" in warnings[0]
+
+
+def test_a_quick_borrow_is_not_logged(monkeypatch, caplog):
+    import logging
+
+    database = _pooled(monkeypatch, size=1)
+    now = [100.0]
+    database._clock = lambda: now[0]
+    database._slots = _SlowSlots(database._slots, now, 0.2)
+
+    with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
+        with database.connection():
+            pass
+
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
 def test_an_exhausted_pool_raises_rather_than_blocking_forever(monkeypatch):
     """An untimed wait parks a threadpool worker for the life of the process."""
     import threading

@@ -102,3 +102,87 @@ def test_caps_default_and_parse():
     assert sw.cap_inr("intake") == 250.0
     assert make({P + "queueIntakeDailyCapInr": "junk"}).cap_inr("intake") == 400.0
     assert make({}).state("intake")["cap_inr"] == 400.0
+
+
+# --- the status screen's read: never waits on config-manager ----------------------
+#
+# `/queues` made about five switch reads in series, each able to block for ~9 s on
+# a slow config-manager. `peek` hands back what the workers last read.
+
+
+def counting(values, clock):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.params.get("key")
+        calls.append(key)
+        return httpx.Response(200, json={"key": key, "value": values.get(key)})
+
+    sw = QueueSwitches(url="http://config-manager.test",
+                       transport=httpx.MockTransport(handler), clock=clock)
+    return sw, calls
+
+
+def test_peek_never_calls_config_manager_once_a_value_is_held():
+    clock = Clock()
+    sw, calls = counting({P + "queueIntakeEnabled": "true",
+                          P + "queueIntakeDailyCapInr": "250"}, clock)
+    sw.state("intake")  # what a worker's tick reads
+    held = len(calls)
+    clock.now += 45  # past the TTL: `state` would go out again, `peek` must not
+
+    st = sw.peek("intake")
+
+    assert len(calls) == held
+    assert st == {"enabled": True, "source": "config-manager", "cap_inr": 250.0}
+
+
+def test_peek_reads_live_only_when_nothing_was_ever_read():
+    sw, calls = counting({P + "queueVerdictEnabled": "on"}, Clock())
+
+    st = sw.peek("verdict")
+
+    assert calls[0] == P + "queueVerdictEnabled" and P + "queueVerdictDailyCapInr" in calls
+    assert st["enabled"] is True and st["cap_inr"] == 1000.0
+    asked = len(calls)
+    assert sw.peek("verdict") == st and len(calls) == asked  # held now
+
+
+def test_peek_marks_a_value_nobody_refreshed_as_stale():
+    """The workers re-read every 30 s; a value twice that old was not refreshed."""
+    clock = Clock()
+    sw, calls = counting({P + "queueStageEnabled": "true"}, clock)
+    sw.state("stage")
+    clock.now += 61
+
+    st = sw.peek("stage")
+
+    assert len(calls) == 1
+    assert (st["enabled"], st["source"]) == (True, "stale")
+
+
+def test_a_slow_switch_read_is_logged(caplog):
+    import logging
+
+    clock = Clock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        clock.now += 1.5  # config-manager took a second and a half
+        return httpx.Response(200, json={"key": "k", "value": "true"})
+
+    sw = QueueSwitches(url="http://config-manager.test",
+                       transport=httpx.MockTransport(handler), clock=clock)
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_switches"):
+        sw.state("stage")
+
+    slow = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(slow) == 1
+    assert "queueStageEnabled" in slow[0] and "1.5" in slow[0]
+
+
+def test_a_quick_switch_read_is_not_logged(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_switches"):
+        make({P + "queueStageEnabled": "true"}).state("stage")
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]

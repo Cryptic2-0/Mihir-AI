@@ -297,6 +297,29 @@ def test_the_job_row_keeps_the_photo_and_what_the_step_answered(store):
     assert (done["state"], done["image_id"], done["outcome"]) == ("done", "img-7", "held")
 
 
+def test_the_switches_are_kept_warm_even_while_every_worker_is_busy():
+    """`/queues` only peeks, so something must re-read the switches every 30 s even
+    when a long job holds a worker's own tick."""
+    from app.core.queue_worker import keep_switches_warm
+
+    read = []
+
+    class Sw:
+        def state(self, step):
+            read.append(step)
+            return {"enabled": True, "source": "config-manager", "cap_inr": None}
+
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        raise asyncio.CancelledError  # one round is enough
+
+    with pytest.raises(asyncio.CancelledError):
+        go(keep_switches_warm(Sw(), sleep=sleep))
+    assert read == ["intake", "verdict", "stage"] and waits == [30.0]
+
+
 def test_midnight_ist_in_local_naive_time():
     value = midnight_ist_local()
     assert datetime.strptime(value, "%Y-%m-%d %H:%M:%S")

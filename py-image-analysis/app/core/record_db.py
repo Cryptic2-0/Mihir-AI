@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 # before it is handed out. One used more recently is not: the probe on every
 # borrow doubled the round trips of every query.
 _IDLE_PROBE_S = 30.0
+# A borrow that waits longer than this for a free connection is logged.
+_SLOW_BORROW_S = 1.0
 
 
 # --- what a write touched, for the cache ---------------------------------------
@@ -285,12 +287,18 @@ class RecordDatabase:
         the process.
         """
         timeout = max(1, int(self.settings.record_db_connect_timeout))
+        asked = self._clock()
         if not self._slots.acquire(timeout=timeout):
             raise RecordDatabaseError(
                 f"No record database connection came free within {timeout}s "
                 f"(pool size {self._size}). Every connection is in use, or a "
                 "caller is holding one without giving it back."
             )
+        waited = self._clock() - asked
+        if waited > _SLOW_BORROW_S:
+            # Nothing else records a pool running short until it runs out.
+            logger.warning("Waited %.1f s for a record database connection (pool size %s)",
+                           waited, self._size)
         try:
             try:
                 connection, used = self._pool.get_nowait()
