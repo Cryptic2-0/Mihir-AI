@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ageText, queueTone, spendText } from "./queues.js";
+import { ageText, decoyStatus, queueTone, spendText } from "./queues.js";
 
 const queue = (over = {}) => ({
   switch: { enabled: true, source: "config-manager", ...(over.switch || {}) },
@@ -72,5 +72,40 @@ describe("spendText", () => {
   it("shows spend against the cap, or no cap", () => {
     expect(spendText({ cap_inr: 400, spent_today_inr: 12.5 })).toBe("₹12.50 of ₹400");
     expect(spendText({ cap_inr: null, spent_today_inr: 3 })).toBe("₹3.00 · no cap");
+  });
+});
+
+describe("decoyStatus", () => {
+  const data = (intake, decoy) => ({ feeder: { crm: {}, ...(decoy ? { decoy } : {}) }, queues: { intake } });
+
+  it("names the intake switch and where switches live", () => {
+    const { text, tone } = decoyStatus(data(queue({ switch: { enabled: false } })));
+    expect(text).toBe(
+      "Filed decoys are picked up by the intake queue. Intake: off. Switches are in config-manager.",
+    );
+    expect(tone).toBe("warn");
+  });
+
+  it("never words an unreadable switch as plain on or off", () => {
+    const { text } = decoyStatus(
+      data(queue({ switch: { enabled: false, source: "unreachable" } })),
+    );
+    expect(text).toContain("Intake: unreachable.");
+    expect(decoyStatus(data(queue({ switch: { enabled: true, source: "stale" } }))).text).toContain(
+      "Intake: on (stale).",
+    );
+  });
+
+  it("adds the decoy feeder's place when /queues has one", () => {
+    const { text, tone } = decoyStatus(
+      data(queue(), { position: 900000012, last_poll_at: "2026-10-15 09:00:00" }),
+    );
+    expect(text).toContain("Intake: on.");
+    expect(text).toContain("last visit 900000012");
+    expect(tone).toBe("ok");
+  });
+
+  it("says so before the first answer", () => {
+    expect(decoyStatus(null).text).toBe("Reading the queue status…");
   });
 });

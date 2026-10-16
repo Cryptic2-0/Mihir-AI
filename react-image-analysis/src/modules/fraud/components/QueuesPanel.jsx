@@ -109,16 +109,25 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
   const [jobs, setJobs] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(0);
+  // Cleared on unmount so a Re-queue that outlives the panel sets no state.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const load = useCallback(
     (signal) =>
       getQueueJobs(baseUrl, step, { state: "failed", limit: 20 }, signal)
         .then((body) => {
+          if (!mounted.current) return;
           setJobs(body.jobs || []);
           setError("");
         })
         .catch((exc) => {
-          if (exc.name !== "AbortError") setError(exc.message);
+          if (exc.name !== "AbortError" && mounted.current) setError(exc.message);
         }),
     [baseUrl, step],
   );
@@ -140,9 +149,9 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
       await load();
       onRequeued?.();
     } catch (exc) {
-      setError(exc.message);
+      if (mounted.current) setError(exc.message);
     } finally {
-      setBusy(0);
+      if (mounted.current) setBusy(0);
     }
   }
 

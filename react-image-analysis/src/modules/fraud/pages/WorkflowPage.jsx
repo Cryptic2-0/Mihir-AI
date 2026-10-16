@@ -835,7 +835,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       setWriteNote(
         body?.notes?.length
           ? `Filed. ${body.notes[0]}`
-          : "Filed. The watcher picks it up on its next poll.",
+          : "Filed. The intake queue picks it up when the intake switch is on.",
       );
       // A new photograph is a new run. `play()` bumps the token, so whatever the
       // last run was waiting on is abandoned, and it re-reads `gatesRef` -- which

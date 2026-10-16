@@ -42,6 +42,7 @@ function toMs(value) {
 }
 
 /** How long ago `isoLocal` was, as of `now` (default: the present). "" if unknown. */
+// Server timestamps are zone-less IST strings; the age assumes the browser is in IST.
 export function ageText(isoLocal, now = new Date()) {
   if (!isoLocal) return "";
   const then = toMs(isoLocal);
@@ -85,4 +86,26 @@ export function feederText(name, feeder) {
   const where = feeder.position ?? "—";
   const age = ageText(feeder.last_poll_at);
   return `Feeder: up to date with ${source}, last visit ${where}, ${age ? `${age} ago` : "no poll yet"}`;
+}
+
+/**
+ * The one honest status line on the Decoy screen, built from `GET /queues`.
+ *
+ * A filed decoy is carried onto the intake queue by the feeder, so what matters is
+ * the intake switch -- worded by `switchText`, which never draws `unreachable`,
+ * `stale` or `unset` as a plain on or off -- and, where `/queues` has one, how far
+ * the decoy feeder has read. `tone` is a Notice tone: `ok` only when intake is on
+ * and readable, `warn` otherwise.
+ */
+export function decoyStatus(data) {
+  const intake = data?.queues?.intake;
+  if (!intake) return { text: "Reading the queue status…", tone: "ok" };
+  const decoy = data.feeder?.decoy;
+  const text =
+    "Filed decoys are picked up by the intake queue. " +
+    `Intake: ${switchText(intake)}. ` +
+    (decoy ? `${feederText("decoy", decoy)}. ` : "") +
+    "Switches are in config-manager.";
+  const live = intake.switch?.source === "config-manager" && intake.switch?.enabled;
+  return { text, tone: live ? "ok" : "warn" };
 }

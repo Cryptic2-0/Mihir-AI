@@ -34,7 +34,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   Badge,
-  Chip,
   Field,
   GhostButton,
   Notice,
@@ -46,18 +45,17 @@ import {
   fieldClass,
 } from "../components/ui.jsx";
 import DataTable, { nextSort } from "../components/DataTable.jsx";
+import { useQueues } from "../components/QueuesPanel.jsx";
+import { decoyStatus } from "../lib/queues.js";
 import { DealerName } from "../components/Subject.jsx";
 import {
   clearDecoyUploads,
   deleteDecoyUpload,
   fileDecoyUpload,
   getDecoyUploads,
-  getWatcherStatus,
 } from "../api.js";
-import { EMPTY, count, shortDate, shortUrl } from "../lib/format.js";
+import { EMPTY, count, shortUrl } from "../lib/format.js";
 
-/** How often to ask what the watcher is doing while it is on the decoy table. */
-const STATUS_EVERY_MS = 2000;
 
 /** And how often to re-read the filed rows. A database query, so slower. */
 const ROWS_EVERY_MS = 4000;
@@ -115,7 +113,8 @@ export default function DecoyPage({
   onReturn,
   onNavigate,
 }) {
-  const [status, setStatus] = useState(null);
+  // The queues, read-only: the intake switch and the decoy feeder's place.
+  const queues = useQueues(baseUrl, live);
   const [uploads, setUploads] = useState([]);
   const [total, setTotal] = useState(0);
   const [pending, setPending] = useState(0);
@@ -149,9 +148,6 @@ export default function DecoyPage({
 
   const [sort, setSort] = useState({ key: null, dir: "desc" });
 
-  const running = Boolean(status?.running);
-  const onDecoy = running && status?.source === "decoy";
-
   const loadUploads = useCallback(
     (signal) => {
       if (!live) return;
@@ -163,23 +159,6 @@ export default function DecoyPage({
           setEnabled(body.enabled !== false);
           setSaving(body.saving !== false);
           setListMessage(body.message || "");
-          // The list carries the live status, so one poll keeps both current.
-          if (body.watcher) setStatus(body.watcher);
-          setError("");
-        })
-        .catch((exc) => {
-          if (exc.name !== "AbortError") setError(exc.message);
-        });
-    },
-    [baseUrl, live],
-  );
-
-  const loadStatus = useCallback(
-    (signal) => {
-      if (!live) return;
-      getWatcherStatus(baseUrl, signal)
-        .then((body) => {
-          setStatus(body);
           setError("");
         })
         .catch((exc) => {
@@ -195,30 +174,19 @@ export default function DecoyPage({
     return () => controller.abort();
   }, [loadUploads, revision]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    loadStatus(controller.signal);
-    return () => controller.abort();
-  }, [loadStatus]);
-
-  // ── The two clocks, and they only tick while something is being watched ────
-  const statusRef = useRef(loadStatus);
+  // Re-read the filed rows while any is still waiting for its run; a settled list
+  // is one fixed answer and polling it is asking the same question forever.
   const rowsRef = useRef(loadUploads);
-  statusRef.current = loadStatus;
   rowsRef.current = loadUploads;
-
   useEffect(() => {
-    if (!running || !live) return undefined;
-    // Both skip a tick while the tab is hidden: the decoy keeps moving through the
-    // pipeline either way, and this screen catches up the moment it is looked at.
-    const onScreen = () => document.visibilityState !== "hidden";
-    const fast = window.setInterval(() => onScreen() && statusRef.current(), STATUS_EVERY_MS);
-    const slow = window.setInterval(() => onScreen() && rowsRef.current(), ROWS_EVERY_MS);
-    return () => {
-      window.clearInterval(fast);
-      window.clearInterval(slow);
-    };
-  }, [running, live]);
+    if (!pending || !live) return undefined;
+    // Skips a tick while the tab is hidden; it catches up when looked at.
+    const timer = window.setInterval(
+      () => document.visibilityState !== "hidden" && rowsRef.current(),
+      ROWS_EVERY_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [pending, live]);
 
   async function send() {
     if (busy || (!url.trim() && !file)) return;
@@ -242,7 +210,6 @@ export default function DecoyPage({
         longitude: overriding && longitude !== "" ? longitude : undefined,
         note: note.trim() || undefined,
       });
-      setStatus(body.watcher);
       setSaid(body.message || "");
       setUrl("");
       loadUploads();
@@ -283,31 +250,9 @@ export default function DecoyPage({
     }
   }
 
+  const queueLine = decoyStatus(queues.data);
   const rows = uploads.map(toRow);
   const checked = total - pending;
-
-  /**
-   * A row with no run is one of TWO things, and calling both "waiting" is a lie.
-   *
-   * The watcher starts *from now* by default: the watermark is set to the newest
-   * upload, so only photographs filed after that moment are ever looked at (see
-   * `auto_watch.py` — "from now (the default)"). It then advances the watermark
-   * past every row it sees, processed or skipped. So a row whose `dh_id` is at or
-   * below the watermark has been passed over permanently — the watcher is not
-   * going to come back for it, and telling somebody it is "waiting to be picked
-   * up" leaves them watching a queue that will never move.
-   *
-   * Null watermark means the watcher has not said yet, and then "waiting" is the
-   * honest answer rather than a claim in either direction.
-   */
-  const watermark = status?.watermark ?? null;
-  const passedOver = (row) =>
-    onDecoy && watermark !== null && row.dh_id !== null && row.dh_id !== undefined
-      && Number(row.dh_id) <= Number(watermark);
-  // What the watcher genuinely still has to do, as opposed to what merely has no
-  // run row. `status.behind` is the watcher's own count of the same thing.
-  const stillComing = rows.filter((row) => !row.run_status && !passedOver(row)).length;
-  const strandedCount = rows.filter((row) => !row.run_status && passedOver(row)).length;
 
   // The first column carries the link and the remove control; the rest is what
   // the watcher made of the row.
@@ -361,21 +306,9 @@ export default function DecoyPage({
       "Outcome",
       (row) => {
         if (!row.run_status) {
-          if (passedOver(row)) {
-            return (
-              <span
-                className="text-[11px] text-muted-foreground"
-                title={`The watcher is past this one — its watermark is ${watermark}. `
-                  + "It starts from the newest upload, so anything filed before it "
-                  + "started is never looked at. Re-file it to have it checked."}
-              >
-                passed over
-              </span>
-            );
-          }
           return (
             <span className="text-[11px] text-muted-foreground">
-              {onDecoy ? "waiting to be picked up" : "not checked yet"}
+              not checked yet
             </span>
           );
         }
@@ -427,15 +360,6 @@ export default function DecoyPage({
     <div className="flex flex-col gap-6">
       {/* Said before they fill the form, not after they are moved: a screen that
           navigates away without warning reads as having lost the page. */}
-      {strandedCount > 0 && (
-        <Notice tone="warn">
-          {count(strandedCount)} upload{strandedCount === 1 ? "" : "s"} on the list below
-          {strandedCount === 1 ? " was" : " were"} filed before the watcher started, so it
-          never looked at {strandedCount === 1 ? "it" : "them"} and never will — its watermark
-          is {watermark}. They are marked <em>passed over</em>, not waiting. File the photo
-          again to have it checked, or remove the row.
-        </Notice>
-      )}
       {returnTo && (
         <Notice tone="warn">
           Filing one from here goes back to the workflow screen, so the photograph can be
@@ -446,13 +370,6 @@ export default function DecoyPage({
         {/* ── The form ─────────────────────────────────────────────────────── */}
         <Section
           title="Make a photo arrive"
-          aside={
-            onDecoy ? (
-              <Badge word="near">watching this</Badge>
-            ) : (
-              <span className="text-xs text-muted-foreground">not watching</span>
-            )
-          }
         >
           {/* A photograph off this machine. First, because it is the one that
               needs nothing else filled in: forced, it borrows a real dealer and
@@ -584,10 +501,6 @@ export default function DecoyPage({
             </p>
           )}
 
-          <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-            Filing only files it. The queues pick it up when their switches are on
-            (config-manager: queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled).
-          </p>
           {!enabled && (
             <Notice tone="warn">
               Switched off. Set <strong>DECOY_ENABLED</strong>.
@@ -613,59 +526,16 @@ export default function DecoyPage({
             />
             <Stat
               label="Waiting"
-              // `stillComing`, not `pending`. `pending` is every row with no run
-              // row, which counts the ones the watcher has already gone past --
-              // so it read 9 while the watcher's own `behind` said 2.
-              value={count(onDecoy ? stillComing : pending)}
-              note={onDecoy ? "the watcher still has these" : "nothing watching them"}
-              tone={pending > 0 && !onDecoy ? "muted" : "default"}
+              value={count(pending)}
+              note="filed, no run yet"
+              tone={pending > 0 ? "muted" : "default"}
             />
           </StatRow>
 
-          <Section
-            title="What the watcher is doing"
-            aside={
-              running ? (
-                <span className="text-xs text-muted-foreground">
-                  checked {shortDate(status?.last_poll_at) || EMPTY}
-                </span>
-              ) : null
-            }
-          >
-            {running ? (
-              <>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="text-sm font-semibold text-foreground/85">
-                    {status?.doing === "idle"
-                      ? onDecoy
-                        ? "Waiting for the next photo to be filed"
-                        : "Waiting for the next upload"
-                      : status?.doing || "Starting up"}
-                  </span>
-                  {status?.current_dh_id && <Chip label="photo">{status.current_dh_id}</Chip>}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <Chip label="watching">
-                    {onDecoy ? "this list" : "the real CRM table"}
-                  </Chip>
-                  <Chip label="checked">{count(status?.polls || 0)} times</Chip>
-                  <Chip label="flagged">{count(status?.flagged || 0)}</Chip>
-                  {status?.judging ? (
-                    <Chip label="deciding">the model</Chip>
-                  ) : (
-                    <Chip label="deciding">the fixed bars</Chip>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="m-0 text-xs text-muted-foreground">Nothing is watching.</p>
-                {pending > 0 && (
-                  <Notice tone="warn">{count(pending)} photo(s) filed and never checked.</Notice>
-                )}
-              </>
-            )}
-            {status?.error && <Notice tone="bad">{status.error}</Notice>}
+          {/* What picks the rows up: the intake queue, read from /queues. */}
+          <Section title="Queue status">
+            <Notice tone={queueLine.tone}>{queueLine.text}</Notice>
+            {queues.error && <Notice tone="bad">{queues.error}</Notice>}
           </Section>
         </div>
       </div>
