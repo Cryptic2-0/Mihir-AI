@@ -422,7 +422,8 @@ async def test_the_pair_drops_to_the_word_its_own_cosine_supports(judging):
 
     assert result.get("pair") == "close"
     assert result.get("pair_reason").startswith("These are not one photograph filed twice")
-    assert "The model said:" in result.get("pair_reason")
+    # Struck, so the model's sentence is marked as overruled and not read as true.
+    assert "The model said (overruled):" in result.get("pair_reason")
 
 
 async def test_the_finding_this_service_exists_for_is_untouched(judging):
@@ -894,6 +895,8 @@ def test_no_construction_raises_the_pair_to_suspected():
     # The reason names the reading a reviewer can go and check.
     assert "no building work" in answer["reason"]
     assert "dealer_shop_interior" in answer["reason"]
+    # The model's clean sentence no longer describes the call on the row.
+    assert "The model said (overruled): Nothing here says fraud." in answer["reason"]
     # A finding, not an absence -- so it does not land in `gaps`.
     assert gaps == []
 
@@ -962,6 +965,88 @@ def test_the_rule_can_be_switched_off():
         answer, _brief_reading(construction_present=False), _off()
     ) == []
     assert answer["fraud"] == "no_evidence"
+
+
+# --- the stored reason: cut whole, and an overruled sentence says so ---------------
+#
+# Job 75: a plain `[:300]` cut the model's sentence at "2026-10-", and the sentence
+# a guard had just overruled read on the screen as though it were the finding.
+
+
+def test_a_long_reason_is_cut_at_a_sentence_end_and_says_it_was_cut():
+    from app.core.judgement import _clip_reason
+
+    text = "The house matches. It was seen on 2026-10-14 from the gate, and again later on"
+    out = _clip_reason(text, 40)
+    assert out == "The house matches. …"
+    assert len(out) <= 40
+
+
+def test_with_no_sentence_end_it_cuts_at_a_word():
+    from app.core.judgement import _clip_reason
+
+    out = _clip_reason("one two three four five six seven", 16)
+    assert out == "one two three…"
+    assert len(out) <= 16
+
+
+def test_a_reason_that_fits_is_left_alone():
+    from app.core.judgement import _clip_reason
+
+    assert _clip_reason("Short. Fine.", 300) == "Short. Fine."
+    assert _clip_reason("", 300) == ""
+
+
+def _long_model_sentence():
+    """Long enough that a 300-character cut lands inside it, dated throughout."""
+    return " ".join(
+        f"Visit {n} shows the same blue door and the same stair on 2026-10-{n:02d}."
+        for n in range(1, 12)
+    )
+
+
+def test_an_overruled_model_sentence_is_labelled_and_never_cut_mid_date():
+    import re
+
+    from app.core.judgement import _spare_same_dealer
+
+    answer = {"pair": "same_photo", "fraud": "fraud", "fraud_kind": "reused_photograph",
+              "fraud_confidence": 0.9, "reason": _long_model_sentence()}
+    named = Candidate(index=1, source_url="s3://c.jpg", image_id="img-c",
+                      similarity=0.96, same_dealer=True, dealer_id="D1")
+
+    _spare_same_dealer(answer, named, _brief_reading())
+
+    reason = answer["reason"]
+    assert reason.startswith("Candidate 1 is another photograph of this same dealer")
+    assert "The model said (overruled): Visit 1 shows" in reason
+    assert len(reason) <= 300 and reason.endswith("…")
+    # Every date that is shown is whole.
+    assert not re.search(r"\d{4}-\d{2}-(?!\d{2})", reason)
+
+
+def test_a_struck_call_labels_the_model_sentence_overruled():
+    from app.core.judgement import _strike_unaccepted
+
+    answer = {"fraud": "suspected", "fraud_kind": "wrong_time", "fraud_confidence": 0.6,
+              "reason": "The dates do not line up."}
+    _strike_unaccepted(answer, {"rules": []}, [])
+
+    assert answer["fraud"] == "no_evidence"
+    assert answer["reason"] == ("No rule in force takes the model's call. "
+                                "The model said (overruled): The dates do not line up.")
+
+
+def test_a_flag_a_rule_only_raised_keeps_the_models_sentence_unlabelled():
+    """The model flagged it on its own and the rule agreed: nothing was overruled."""
+    from app.core.judgement import _raise_without_construction
+
+    answer = {"pair": "close", "fraud": "suspected", "fraud_kind": "wrong_time",
+              "fraud_confidence": 0.7, "reason": "The dates do not line up."}
+    _raise_without_construction(answer, _brief_reading(construction_present=False), _on())
+
+    assert "(overruled)" not in answer["reason"]
+    assert answer["reason"].endswith("The dates do not line up.")
 
 
 # --- one dealer: resemblance is expected, difference is the finding ----------------

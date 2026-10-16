@@ -758,6 +758,56 @@ def _note_pixels(
     ]
 
 
+# --- the stored reason -----------------------------------------------------------
+#
+# Only the text kept on the row and shown on the screen. Nothing here reaches the
+# prompt, which is load-bearing and stays as it is.
+
+# The longest reason kept on a row.
+_REASON_LIMIT = 300
+# How the model's own sentence is introduced once a rule or guard has overruled
+# it, so it is not read as the finding.
+_OVERRULED = "The model said (overruled):"
+
+
+def _clip_reason(text: Any, limit: int = _REASON_LIMIT) -> str:
+    """`text` within `limit` characters, cut where a reader can see it was cut.
+
+    A plain slice cut job 75's reason at "2026-10-". This cuts after the last
+    sentence end (". ") that fits, else at the last space, and ends with an
+    ellipsis whenever it cut anything.
+    """
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text
+    head = text[: max(0, limit - 1)]
+    stop = head.rfind(". ")
+    if stop > 0:
+        return head[: stop + 1] + " …"
+    space = head.rfind(" ")
+    if space > 0:
+        return head[:space].rstrip() + "…"
+    return head + "…"
+
+
+def _with_model(lead: str, was: Any, *, overruled: bool, limit: int = _REASON_LIMIT) -> str:
+    """Our sentence, then the model's, within `limit`.
+
+    `overruled` labels the model's sentence as such: once a rule or guard has
+    changed the call, that sentence no longer describes the row. The model's text
+    is the part that is cut; when there is no room left for it, it is left out.
+    """
+    lead = str(lead or "").strip()
+    was = str(was or "").strip()
+    if not was:
+        return _clip_reason(lead, limit)
+    head = " ".join(part for part in (lead, _OVERRULED if overruled else "") if part)
+    room = limit - len(head) - 1
+    if room < 20:
+        return _clip_reason(lead, limit)
+    return f"{head} {_clip_reason(was, room)}"
+
+
 def _raise_without_construction(
     answer: Dict[str, Any], brief: Brief, settings=None
 ) -> List[str]:
@@ -807,7 +857,8 @@ def _raise_without_construction(
 
     # Raised, not set: `fraud` outranks `suspected` and the model may have got
     # there on stronger evidence than this.
-    if str(answer.get("fraud") or "") not in ("fraud", "suspected"):
+    raised = str(answer.get("fraud") or "") not in ("fraud", "suspected")
+    if raised:
         answer["fraud"] = "suspected"
         if not str(answer.get("fraud_kind") or "").strip() or answer.get("fraud_kind") == "none":
             # The nearest of the kinds the schema offers: the photograph is not of
@@ -828,7 +879,8 @@ def _raise_without_construction(
         f"(primary_subject: {subject}), and the visit is filed against a house being built."
     )
     was = str(answer.get("reason") or "").strip()
-    answer["reason"] = f"{note} {was}".strip()[:300]
+    # A clean call the rule raised was overruled; a flag the model raised itself was not.
+    answer["reason"] = _with_model(note, was, overruled=raised)
     return []
 
 
@@ -880,9 +932,8 @@ def _bound_identity(
             f"no_evidence here, which is not a finding that the visit was sound"
         )
     if notes:
-        overruled = f"These are not one photograph filed twice: {seen}."
-        was = str(answer.get("reason") or "").strip()
-        answer["reason"] = f"{overruled} The model said: {was}" if was else overruled
+        lead = f"These are not one photograph filed twice: {seen}."
+        answer["reason"] = _with_model(lead, answer.get("reason"), overruled=True)
     return notes
 
 
@@ -930,12 +981,11 @@ def _spare_same_dealer(
             f"file is reuse between one dealer's photographs, so the fraud call reads "
             f"no_evidence here, which is not a finding that the visit was sound"
         )
-        was = str(answer.get("reason") or "").strip()
         spared = (
             f"Candidate {named.index} is another photograph of this same dealer, and looking "
             f"like it is expected."
         )
-        answer["reason"] = f"{spared} The model said: {was}"[:300] if was else spared
+        answer["reason"] = _with_model(spared, answer.get("reason"), overruled=True)
     return notes
 
 
@@ -990,10 +1040,10 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
             found.closest = said.compared[0]
         shown = len(said.compared) or said.photos
         reason = str(said.reason or "").strip()
-        found.note = (
+        found.note = _clip_reason(
             f"Gemini set it beside this account's {shown} most recent photo(s) and says it "
             f"shows a different building" + (f": {reason}" if reason else ".")
-        )[:300]
+        )
     return found
 
 
@@ -1029,7 +1079,7 @@ def _raise_too_different(
     was = str(answer.get("reason") or "").strip()
     # The model's own sentence said nothing was wrong, and it no longer describes
     # the call on the row; one it wrote about a finding of its own is kept.
-    answer["reason"] = (note if raised else f"{note} {was}").strip()[:300]
+    answer["reason"] = _clip_reason(note) if raised else _with_model(note, was, overruled=False)
     return []
 
 
@@ -1160,9 +1210,8 @@ def _strike_unaccepted(
     answer["fraud"] = "no_evidence"
     answer["fraud_kind"] = "none"
     answer["fraud_confidence"] = 0.0
-    was = str(answer.get("reason") or "").strip()
     struck = "No rule in force takes the model's call."
-    answer["reason"] = f"{struck} The model said: {was}"[:300] if was else struck
+    answer["reason"] = _with_model(struck, answer.get("reason"), overruled=True)
     return [
         f"the model answered {said} ({kind}), and no rule in force takes that call; the fraud "
         f"call reads no_evidence here, which is not a finding that the visit was sound"
@@ -1197,7 +1246,8 @@ def _raise_for(answer: Dict[str, Any], brief: Brief, one: Dict[str, Any],
     note = str(one.get("reason") or "").strip()
     was = str(answer.get("reason") or "").strip()
     # A clean call's own sentence no longer describes the row; a flag's does.
-    answer["reason"] = (f"{note} {was}" if was_flagged else note).strip()[:300]
+    answer["reason"] = (_with_model(note, was, overruled=False) if was_flagged
+                        else _clip_reason(note))
 
 
 def apply_rules(
