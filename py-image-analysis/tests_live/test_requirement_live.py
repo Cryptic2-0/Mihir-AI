@@ -21,21 +21,23 @@ from app.core.step_verdict import run_verdict
 VISITS = 10
 # One intake at a time, each a fetch, a describe and an embed: ten take minutes, not seconds.
 INTAKE_WITHIN_S = 300
-FINISH_WITHIN_S = 420
+FINISH_WITHIN_S = 900  # verdicts run one at a time, then stage; it exits early when settled
 MAX_VERDICTS_WHILE_HELD = 3
 POLL_S = 2.0
 
 
 class AllOn(QueueSwitches):
-    """Every queue on, caps at their defaults; nothing read from config-manager."""
+    """Every queue on, nothing read from config-manager.
+
+    The daily caps are out of reach, so earlier spend today can never report
+    "capped" mid-test; the Rs 40 run limit is `spend.charge`'s.
+    """
 
     def enabled(self, step):
         return True
 
     def cap_inr(self, step):
-        from app.core.queue_switches import DEFAULT_CAPS_INR
-
-        return DEFAULT_CAPS_INR.get(step)
+        return None if step == "stage" else 1_000_000.0
 
     def state(self, step):
         return {"enabled": True, "source": "test", "cap_inr": self.cap_inr(step)}
@@ -49,6 +51,7 @@ def _rows(subjects):
     try:
         return get_record_db().select(sql, (subjects,))
     except RecordDatabaseError:  # a pooled connection the server dropped while workers ran
+        time.sleep(2.0)
         return get_record_db().select(sql, (subjects,))
 
 
@@ -56,8 +59,6 @@ def _rows(subjects):
 def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_visits, decoy_ids):
     from app.core.record_db import get_record_db
 
-    visits = fresh_visits(VISITS)
-    assert len(visits) == VISITS, "not enough fresh visits"
     ids = decoy_ids(VISITS)
     subjects = [f"dh:{i}" for i in ids]
 
@@ -67,6 +68,8 @@ def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_
         "AND NOT (subject = ANY(%s))", (subjects,), 0)
     if foreign:
         pytest.skip(f"{foreign} pending job(s) in pipeline_jobs belong to someone else")
+    visits = fresh_visits(VISITS)
+    assert len(visits) == VISITS, "not enough fresh visits"
 
     loop = asyncio.new_event_loop()
     settings = live_settings.model_copy(update={
@@ -145,7 +148,8 @@ def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_
 
         # 2. Release the verdict: everything downstream finishes.
         release.set()
-        finish_by = time.monotonic() + FINISH_WITHIN_S
+        released = time.monotonic()
+        finish_by = released + FINISH_WITHIN_S
         while time.monotonic() < finish_by:
             pump(POLL_S)
             charge_new()
@@ -155,7 +159,7 @@ def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_
         pump(POLL_S)
         charge_new()
         rows, by = counts()
-        print(f"  settled: intake {by('intake', 'done')}, verdict {by('verdict', 'done')}, "
+        print(f"  settled {time.monotonic() - released:.0f}s after release: intake {by('intake', 'done')}, verdict {by('verdict', 'done')}, "
               f"stage {by('stage', 'done')}, failed "
               f"{sum(1 for r in rows if r['state'] == 'failed')}; "
               f"spent Rs {spend.total_inr():.2f}")
@@ -165,6 +169,11 @@ def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_
         failed = [(r["step"], r["subject"], r["last_error"]) for r in rows if r["state"] == "failed"]
         assert not failed, failed
         assert by("verdict", "done") == verdicts_queued
+        # A stage job exists only because a verdict passed its photo on, so every stage
+        # job the verdicts queued must be done (the exact count the data can give).
+        stage_all = by("stage", "waiting", "running", "done", "failed")
+        print(f"  stage jobs done {by('stage', 'done')} of {stage_all} queued by the verdicts")
+        assert by("stage", "done") == stage_all
         assert spend.total_inr() <= 40
     finally:
         release.set()
