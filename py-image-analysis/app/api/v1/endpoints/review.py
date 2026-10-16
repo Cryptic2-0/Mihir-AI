@@ -788,7 +788,7 @@ def _add_stage_job(image_id: str) -> None:
         dh_id = row.get("dh_id")
         get_job_store().add(
             "stage",
-            subject=visit_subject(dh_id, link),
+            subject=visit_subject(dh_id, link, image_id),
             image_id=image_id,
             dh_id=dh_id,
             source_url=link,

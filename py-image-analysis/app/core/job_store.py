@@ -173,12 +173,23 @@ def _shift(stamp: str, seconds: float) -> str:
     return moved.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def visit_subject(dh_id: Optional[int], source_url: str) -> str:
-    """The identity of a visit: `dh:<dh_id>`, else `url:<source_url>`."""
+def visit_subject(dh_id: Optional[int], source_url: str, image_id: str = "") -> str:
+    """The identity of a visit: `dh:<dh_id>`, else `url:<link>`, else `img:<image_id>`.
+
+    An empty link must not collapse every link-less photo into one subject (the queue
+    keeps one pending job per step and subject), hence the image id as a last resort.
+    Raises ValueError when there is none of the three.
+    """
     number = _as_int(dh_id)
     if number is not None:
         return f"dh:{number}"
-    return f"url:{_text(source_url, MAX_URL_LENGTH)}"
+    link = _text(source_url, MAX_URL_LENGTH)
+    if link:
+        return f"url:{link}"
+    key = _text(image_id)
+    if key:
+        return f"img:{key}"
+    raise ValueError("a visit needs a dh_id, a link or an image id")
 
 
 def _meta_to_json(value: Any) -> str:

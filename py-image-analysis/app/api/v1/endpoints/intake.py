@@ -1031,7 +1031,7 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
         described = get_scene_record_store().get(image_id) is not None
         dh_id = row.get("dh_id")
         fields = dict(
-            subject=visit_subject(dh_id, source_url),
+            subject=visit_subject(dh_id, source_url, image_id),
             image_id=image_id,
             dh_id=dh_id,
             source_url=source_url,

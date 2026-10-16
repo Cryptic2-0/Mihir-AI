@@ -286,3 +286,11 @@ def test_clear_empties_the_table(store):
     store.add("stage", subject="dh:2")
     assert store.clear() == 2
     assert store.summary("intake")["waiting"] == 0
+
+
+def test_visit_subject_falls_back_to_the_image_id_and_then_refuses():
+    assert visit_subject(42, "http://x/a.jpg", "img-1") == "dh:42"
+    assert visit_subject(None, "http://x/a.jpg", "img-1") == "url:http://x/a.jpg"
+    assert visit_subject(None, "", "img-1") == "img:img-1"
+    with pytest.raises(ValueError):
+        visit_subject(None, "", "")

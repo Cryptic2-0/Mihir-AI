@@ -363,6 +363,20 @@ def test_approval_adds_a_stage_job(wired, client, record_tables):
         "released_by": "review"}
 
 
+def test_two_approvals_of_linkless_photos_are_two_stage_jobs(wired, client, record_tables):
+    """No dh_id and no link: the image id keeps their subjects apart."""
+    _, reviews, pipeline, _ = wired
+    for key in ("img-a", "img-b"):
+        reviews.open({"image_id": key, "reason": REASON_FRAUD, "comparison_id": A_PAIR})
+        pipeline.mark(key, STATE_IN_REVIEW, dealer_id="D-9001")
+        done = client.post(f"/api/v1/review/{key}", json={
+            "approved": True, "reviewer": "ho.desk", "note": "Ruled on the evidence."})
+        assert done.status_code == 200
+    rows = record_tables.select("SELECT step, subject FROM pipeline_jobs ORDER BY job_id", [])
+    assert [(r["step"], r["subject"]) for r in rows] == [
+        ("stage", "img:img-a"), ("stage", "img:img-b")]
+
+
 def test_a_review_carries_its_verdict(wired, client, record_tables):
     """The rules that fired, the judge's reason and the comparison, on every route."""
     import json

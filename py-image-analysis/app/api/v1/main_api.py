@@ -432,7 +432,7 @@ async def _ingest_at_the_door(
         row = await run_in_threadpool(
             lambda: get_job_store().add(
                 "intake",
-                subject=visit_subject(dh_id, url),
+                subject=visit_subject(dh_id, url, resolved_id),
                 image_id=resolved_id,
                 dh_id=dh_id,
                 source_url=url,
