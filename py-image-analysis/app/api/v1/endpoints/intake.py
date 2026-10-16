@@ -106,19 +106,20 @@ from app.config import get_settings
 from app.core import cache
 from app.core.image_fetch import ImageFetchError, fetch_image
 from app.core.image_id import content_id
-from app.core.ingest_queue import (
-    STATE_DONE,
-    STATE_ERROR,
-    STATE_RUNNING,
-    STATE_WAITING,
-    get_ingest_queue_store,
-)
+from app.core.ingest_queue import get_ingest_queue_store
 from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_gate import STAGE_LOCAL, IntakeResult, check_intake
 from app.core.intake_model import rule_catalogue
 from app.core.intake_record import get_intake_record_store, normalise, to_row
 from app.core.intake_photo import get_intake_photo_store
-from app.core.job_store import get_job_store, visit_subject
+from app.core.job_store import (
+    STATE_DONE as JOB_DONE,
+    STATE_FAILED as JOB_FAILED,
+    STATE_RUNNING as JOB_RUNNING,
+    STATE_WAITING as JOB_WAITING,
+    get_job_store,
+    visit_subject,
+)
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
@@ -378,12 +379,11 @@ async def list_checks(
     `verdict=reupload` is the filter this screen opens on.
 
     **`released` and `queue_state` are what became of a refusal that was objected
-    to.** An objection now puts the photograph into `image_ingest_queue` in spite
-    of the refusal, and those two columns are how far it has got: `released` says
-    the objection did it, `queue_state` says what the drainer has made of it --
-    waiting, running, done or error. Null on `queue_state` means there is no
-    queue row at all, which is the ordinary answer for every refusal nobody has
-    objected to and must not draw as `waiting`. `verdict` beside them is
+    to.** An objection puts the photograph onto the step queues in spite of the
+    refusal, and `released` says the objection did it. `queue_state` still reads
+    the retired `image_ingest_queue`, so it only describes releases made before
+    the step queues; for a newer one it is null, and `GET /api/v1/queues` shows
+    the job. Null must not draw as `waiting` either way. `verdict` beside them is
     untouched in every case and still says what the gate decided; that is the
     point of keeping them apart.
 
@@ -1319,20 +1319,20 @@ async def withdraw_challenge(intake_id: str):
     Not the same as agreeing with the gate: unchallenged is the absence of a row
     in `image_intake_challenges`, and this is how an objector gets back to it.
 
-    **It undoes the release too, as far as a release can be undone.** The queue
-    row is deleted, and `IngestQueueStore.delete` only removes one that is still
-    `waiting` -- so what this can withdraw is work that has not started. A row a
-    worker is holding is not withdrawable, because the worker would then finish
-    into nothing; a row already `done` is not withdrawable either, because
-    deleting it is not undoing it -- the vector is in the corpus whatever this
-    table says, and a queue that forgot about it would queue and pay for the same
-    photograph again on its next arrival.
+    **It undoes the release too, as far as a release can be undone.** The job the
+    release added to the step queues (found by its `released_by='challenge'` meta
+    and this check's `intake_id`, so the visit's own jobs stay) is deleted, and
+    only while it is still `waiting` -- so what this can withdraw is work that has
+    not started. A job a worker is holding is not withdrawable, because the worker
+    would then finish into nothing; a job already `done` is not withdrawable
+    either, because deleting it is not undoing it -- the photograph has been
+    checked whatever the table says.
 
     So the answer reports what actually happened rather than claiming a
-    withdrawal that did not take effect: `dequeued` says whether the queue row
-    was removed, and `queue_state` is the state it was found in -- `running` or
-    `done` where the photograph has gone too far to call back, null where there
-    was never a row to begin with, which is the ordinary case for an objection
+    withdrawal that did not take effect: `dequeued` says whether the job was
+    removed, and `queue_state` is the state it was found in -- `running`, `done`
+    or `failed` where the photograph has gone too far to call back, null where
+    the objection released nothing, which is the ordinary case for an objection
     filed while `INTAKE_CHALLENGE_RELEASES` was off. The objection itself is
     withdrawn in every one of those cases; only the second phase is not.
 
@@ -1360,19 +1360,15 @@ async def withdraw_challenge(intake_id: str):
         raise HTTPException(status_code=404, detail="No objection recorded for that id.")
 
     image_id = str((raw or {}).get("image_id") or "").strip()
-    found = await run_in_threadpool(_queue_state, image_id)
-    dequeued = False
-    if found == STATE_WAITING:
-        # Never fatal, and the objection is already gone: a queue row that could
-        # not be deleted is a photograph that gets ingested after all, which is
-        # a cost and not a corruption.
-        try:
-            dequeued = await run_in_threadpool(
-                get_ingest_queue_store().delete, image_id
-            )
-        except Exception as exc:  # noqa: BLE001 -- the withdrawal already stands
-            logger.warning("Withdrew %s but could not dequeue %s: %s",
-                           intake_id, image_id, exc)
+    # Never fatal, and the objection is already gone: a job that could not be
+    # found or deleted is a photograph that gets judged after all, which is a
+    # cost and not a corruption.
+    found, dequeued = None, False
+    try:
+        found, dequeued = await run_in_threadpool(_withdraw_job, raw or {}, intake_id)
+    except Exception as exc:  # noqa: BLE001 -- the withdrawal already stands
+        logger.warning("Withdrew %s but could not take its job off the queues: %s",
+                       intake_id, exc)
 
     # The review the objection created comes off with it. `_close_challenge_review`
     # is careful about which ones it may take: a row head office has already ruled
@@ -1388,7 +1384,7 @@ async def withdraw_challenge(intake_id: str):
             intake_id, image_id,
         )
     # And the cursor goes back to what it was before anybody objected -- but ONLY
-    # from `released`. A photograph the drainer has already carried on to
+    # from `released`. A photograph the verdict step has already carried on to
     # `in_review`, `cleared` or `staged` has been through gate 3 since the
     # objection was filed, and moving it back to `held` here would rewrite it
     # backwards past work that actually happened: the funnel would show a
@@ -1415,22 +1411,44 @@ async def withdraw_challenge(intake_id: str):
     }
 
 
+def _withdraw_job(raw: dict, intake_id: str) -> tuple:
+    """Take the job this objection released off the step queues, if it can be.
+
+    `(state, dequeued)`: the state the job was found in, or None when the
+    objection released nothing, and whether it was deleted. Only a `waiting` job
+    goes. Found by the meta the release wrote, so the visit's own jobs stay.
+    """
+    try:
+        subject = visit_subject(raw.get("dh_id"), str(raw.get("source_url") or "").strip(),
+                                str(raw.get("image_id") or "").strip())
+    except ValueError:  # no visit, link or photo: nothing could have been released
+        return None, False
+    jobs = get_job_store()
+    job = jobs.released_by_challenge(subject, intake_id)
+    if job is None:
+        return None, False
+    if job["state"] != JOB_WAITING:
+        return job["state"], False
+    return JOB_WAITING, jobs.drop(job["job_id"])
+
+
 def _withdrawal_message(state: Optional[str], dequeued: bool) -> str:
-    """What a withdrawal did to the second phase, in the words a person would use."""
+    """What a withdrawal did to the released job, in the words a person would use."""
     if dequeued:
-        return "The objection is withdrawn and the photograph is out of the ingest queue."
-    if state == STATE_WAITING:
-        return ("The objection is withdrawn, but the queue row could not be removed and the "
-                "photograph will still be ingested. See GET /api/v1/queues.")
-    if state == STATE_RUNNING:
-        return ("The objection is withdrawn. The photograph is being ingested right now and "
+        return ("The objection is withdrawn and the photograph's queued check is cancelled; "
+                "it will not be judged on the objection's account.")
+    if state == JOB_WAITING:
+        return ("The objection is withdrawn, but its queued job could not be removed and the "
+                "photograph will still be checked. See GET /api/v1/queues.")
+    if state == JOB_RUNNING:
+        return ("The objection is withdrawn. The photograph is being checked right now and "
                 "cannot be called back; it will finish.")
-    if state == STATE_DONE:
-        return ("The objection is withdrawn. The photograph was already ingested and is in the "
-                "corpus; withdrawing the objection does not remove it.")
-    if state == STATE_ERROR:
-        return ("The objection is withdrawn. The photograph was queued and its ingest failed, "
-                "and the failed row is kept so somebody can see why.")
+    if state == JOB_DONE:
+        return ("The objection is withdrawn. The photograph was already checked; withdrawing "
+                "the objection does not undo that.")
+    if state == JOB_FAILED:
+        return ("The objection is withdrawn. The photograph's queued check failed, and the "
+                "failed job is kept so somebody can see why.")
     return "The objection is withdrawn. Nothing was queued for this photograph."
 
 

@@ -437,6 +437,16 @@ class JobStore:
             )
         )
 
+    def drop(self, job_id: int) -> bool:
+        """Delete one job if it is still `waiting`. A running job is left to finish
+        and a finished one is history, so neither goes. True when it went."""
+        return int(
+            self.db.execute(
+                f"DELETE FROM {TABLE} WHERE job_id = %s AND state = '{STATE_WAITING}'",
+                (int(job_id),),
+            )
+        ) > 0
+
     def clear(self) -> int:
         return int(self.db.execute(f"DELETE FROM {TABLE}"))
 
@@ -462,6 +472,29 @@ class JobStore:
             (step, _text(subject)),
         )
         return normalise(row) if row is not None else None
+
+    def released_by_challenge(self, subject: str, intake_id: str) -> Optional[Dict[str, Any]]:
+        """The newest intake or verdict job this objection put on the queues, or None.
+
+        Matched on the meta the release wrote (`released_by='challenge'` and the
+        check's `intake_id`), so the visit's own jobs are never taken for it. An
+        intake job hands its meta on to the verdict job it adds, so the newest
+        match is how far the released photo has got.
+        """
+        wanted = _text(intake_id)
+        if not wanted:
+            return None
+        rows = self.db.select(
+            f"SELECT * FROM {TABLE} WHERE subject = %s AND step IN ('intake', 'verdict') "
+            "AND meta LIKE %s ORDER BY job_id DESC LIMIT 20",
+            (_text(subject), f"%{wanted}%"),
+        )
+        for row in rows:
+            job = normalise(row)
+            meta = job["meta"]
+            if meta.get("released_by") == "challenge" and meta.get("intake_id") == wanted:
+                return job
+        return None
 
     def jobs(
         self,

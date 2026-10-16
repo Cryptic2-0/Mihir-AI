@@ -341,3 +341,29 @@ def test_visit_subject_falls_back_to_the_image_id_and_then_refuses():
     assert visit_subject(None, "", "img-1") == "img:img-1"
     with pytest.raises(ValueError):
         visit_subject(None, "", "")
+
+
+def test_a_challenge_finds_only_the_job_it_released(store):
+    """Matched on the release's own meta, so the visit's other jobs are never
+    taken for it; the newest match is how far the released photo has got."""
+    store.add("intake", subject="dh:7", meta={"source": "crm"})
+    released = store.add("verdict", subject="dh:7",
+                         meta={"released_by": "challenge", "intake_id": "a" * 64})
+    store.add("verdict", subject="dh:8",
+              meta={"released_by": "challenge", "intake_id": "b" * 64})
+
+    found = store.released_by_challenge("dh:7", "a" * 64)
+    assert found["job_id"] == released["job_id"]
+    assert store.released_by_challenge("dh:7", "b" * 64) is None
+    assert store.released_by_challenge("dh:9", "a" * 64) is None
+
+
+def test_dropping_a_job_takes_only_a_waiting_one(store):
+    first = store.add("verdict", subject="dh:1")
+    second = store.add("verdict", subject="dh:2")
+    store.claim("verdict")  # the oldest, so dh:1 is running now
+
+    assert store.drop(first["job_id"]) is False, "a running job is left to finish"
+    assert store.get(first["job_id"])["state"] == "running"
+    assert store.drop(second["job_id"]) is True
+    assert store.get(second["job_id"]) is None

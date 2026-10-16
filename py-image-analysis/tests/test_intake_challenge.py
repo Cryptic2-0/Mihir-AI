@@ -599,3 +599,49 @@ def test_a_challenge_of_an_undescribed_photo_with_no_link_is_not_released(
 
     assert answer.status_code == 200
     assert record_tables.select("SELECT * FROM pipeline_jobs", []) == []
+
+
+def test_withdrawing_a_challenge_cancels_the_job_it_released(
+        wired, record_tables, monkeypatch):
+    """The release went onto the step queues, so the withdrawal takes it off them;
+    a withdrawn objection must not still be judged and paid for. Only the job the
+    objection added goes. The visit's own intake job stays."""
+    link = "https://example.invalid/challenged.jpg"
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch, source_url=link, described=True)
+    own = jobs.add("intake", subject="dh:4242", dh_id=4242, source_url=link,
+                   meta={"source": "crm"})
+    client.post(f"/api/v1/intake/{intake_id}/challenge",
+                data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+    assert jobs.pending_for("verdict", "dh:4242") is not None
+
+    answer = client.delete(f"/api/v1/intake/{intake_id}/challenge")
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["dequeued"] is True
+    assert body["queue_state"] == "waiting"
+    assert "Nothing was queued" not in body["message"]
+    assert jobs.pending_for("verdict", "dh:4242") is None
+    assert jobs.get(own["job_id"])["state"] == "waiting", "not the objection's job"
+
+
+def test_a_released_job_already_running_is_not_called_back(
+        wired, record_tables, monkeypatch):
+    """A worker holding the job would finish into nothing, so the job stays and
+    the answer says so rather than claiming a withdrawal that did not happen."""
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/challenged.jpg", described=True)
+    client.post(f"/api/v1/intake/{intake_id}/challenge",
+                data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+    running = jobs.claim("verdict")
+
+    answer = client.delete(f"/api/v1/intake/{intake_id}/challenge")
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["dequeued"] is False
+    assert body["queue_state"] == "running"
+    assert "cannot be called back" in body["message"]
+    assert jobs.get(running["job_id"])["state"] == "running"
