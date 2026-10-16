@@ -11,9 +11,9 @@ when there is no `dh_id` (see `visit_subject`). One pending job (`waiting` or
 `running`) per (`step`, `subject`) -- a partial unique index makes adding the same
 visit to a pending step a no-op. Two visits carrying the same file are both queued.
 
-Retries: a failed attempt waits 60, 300 and 900 s (`RETRY_WAITS_S`); the third
-counted failure marks the job `failed` (`MAX_ATTEMPTS`). A rate limit counts no
-attempt. A job `running` for 900 s is taken back by `release_stale` and counts one.
+Retries: two retries, after 1 and 5 minutes (`RETRY_WAITS_S`); the third counted
+failure is final and marks the job `failed` (`MAX_ATTEMPTS`). A rate limit counts
+no attempt. A job `running` for 900 s is taken back by `release_stale` and counts one.
 
 Timestamps are local strings at one-second resolution, as in `ingest_queue`. The
 clock is injectable (`JobStore(clock=...)`) so a test can move time without
@@ -59,7 +59,8 @@ STATE_FAILED = "failed"
 STATES = (STATE_WAITING, STATE_RUNNING, STATE_DONE, STATE_FAILED)
 
 MAX_ATTEMPTS = 3
-RETRY_WAITS_S = (60, 300, 900)
+# Two retries; the third failure is final, so a third wait would never be used.
+RETRY_WAITS_S = (60, 300)
 
 MAX_URL_LENGTH = 2048
 MAX_ERROR_LENGTH = 1000

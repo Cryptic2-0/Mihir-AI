@@ -185,7 +185,7 @@ its mistakes.
 
 | What happened | Examples | Result |
 |---|---|---|
-| The work could not be done | Gemini error or timeout, a database read failed, the photo itself could not be downloaded, the candidate search raised | Retry after 1, 5, then 15 minutes; after 3 attempts the job is `failed`, shown with its last error, and a person can re-queue it |
+| The work could not be done | Gemini error or timeout, a database read failed, the photo itself could not be downloaded, the candidate search raised | Two retries, after 1 and 5 minutes; the third failure is final: the job is `failed`, shown with its last error, and a person can re-queue it |
 | The work was done; the evidence is thin | No photos nearby, the dealer has no indexed visits, the judge declined an unusable photo, the building check said `unsure`, one earlier photo was missing, OpenCV not installed | Done; the gap is written on the verdict; never retried |
 
 - A missing OpenCV install is reported once at startup, not as a failure on every photo.

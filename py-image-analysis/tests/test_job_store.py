@@ -152,6 +152,25 @@ def test_retry_waits_grow(store, clock):
     assert store.claim("verdict") is not None
 
 
+def test_two_retries_after_one_and_five_minutes_and_the_third_failure_is_final(store, clock):
+    """A 900 s wait was listed and never reached: the third failure is final, so only
+    two waits are ever used."""
+    assert (RETRY_WAITS_S, MAX_ATTEMPTS) == ((60, 300), 3)
+    a = store.add("verdict", subject="dh:1")
+    waits = []
+    for attempt in range(MAX_ATTEMPTS):
+        store.claim("verdict")
+        before = datetime.strptime(clock(), "%Y-%m-%d %H:%M:%S")
+        state = store.fail(a["job_id"], f"boom {attempt}")
+        job = store.get(a["job_id"])
+        if state == "waiting":
+            waits.append((datetime.strptime(job["not_before"], "%Y-%m-%d %H:%M:%S")
+                          - before).total_seconds())
+            clock.advance(waits[-1])
+    assert waits == [60, 300]
+    assert store.get(a["job_id"])["state"] == "failed"
+
+
 def test_a_rate_limit_uses_no_attempt(store, clock):
     a = store.add("verdict", subject="dh:1")
     store.claim("verdict")
