@@ -165,6 +165,17 @@ def test_many_checks_are_read_in_one_query(challenges):
     assert challenges.for_ids([]) == {}
 
 
+def test_a_short_id_is_found_although_the_column_pads_it(challenges):
+    """`intake_id` is CHAR(64): PostgreSQL hands a shorter id back blank-padded,
+    and a key with sixty spaces on it matches nobody's lookup."""
+    challenges.put({"intake_id": "intake-1", "challenged": True, "challenger": "ravi"})
+
+    found = challenges.for_ids(["intake-1", " intake-1 "])
+    assert list(found) == ["intake-1"]
+    assert found["intake-1"]["intake_id"] == "intake-1"
+    assert found["intake-1"]["challenger"] == "ravi"
+
+
 # --- the release, which is the half of this table that reversed -----------------
 #
 # The objection used to be the end of the story. Now it is what puts the
@@ -383,7 +394,8 @@ def wired(client, intake_records, monkeypatch, challenges):
     # `no_live_clients`. Quietened rather than wired: the release path calls the
     # queue and the cursor, and a test about whether an objection is RECORDED
     # should not also be asserting what the drainer did with it.
-    for name in ("get_ingest_queue_store", "get_pipeline_store", "get_review_store"):
+    for name in ("get_ingest_queue_store", "get_pipeline_store", "get_review_store",
+                 "get_url_record_store"):
         if hasattr(module, name):
             monkeypatch.setattr(module, name, lambda: _NoDecorations())
     return client, intake_records
@@ -504,6 +516,59 @@ def test_a_challenge_becomes_a_verdict_job(wired, record_tables, monkeypatch):
     assert job["post_user"] == "ravi.k"
     meta = jobs.pending_for("verdict", "dh:4242")["meta"]
     assert meta == {"released_by": "challenge", "intake_id": intake_id}
+
+
+def test_a_released_link_is_pointed_back_at_its_photo(wired, record_tables, monkeypatch):
+    """The door logged the link refused with no image. Without the relink nothing
+    that looks up by link finds the photo: not the pairs, not the circle's
+    reference, not the stage gate."""
+    import app.api.v1.endpoints.intake as module
+    from app.core.url_record import UrlRecordStore
+
+    link = "https://example.invalid/challenged.jpg"
+    urls = UrlRecordStore(record_tables)
+    client, _jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch, source_url=link, described=True)
+    monkeypatch.setattr(module, "get_url_record_store", lambda: urls)
+    urls.put({"source_url": link, "image_id": "", "status": "refused"})
+    record_tables.execute("DELETE FROM image_vectors WHERE doc_id = %s", ("img-challenge-1",))
+    record_tables.execute(
+        "INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
+        "VALUES ('', %s, 1, %s)", ("img-challenge-1", b"\x00\x00\x80?"))
+    try:
+        answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                             data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+        assert answer.status_code == 200
+        assert urls.get(link)["image_id"] == "img-challenge-1"
+    finally:
+        record_tables.execute("DELETE FROM image_vectors WHERE doc_id = %s", ("img-challenge-1",))
+
+
+def test_a_released_crm_photo_keeps_where_and_when_its_visit_was(
+        wired, record_tables, monkeypatch):
+    """The verdict draws its circle from the job's position, so the release copies
+    it off the visit's own intake job; the intake row's visit date wins."""
+    from app.core.intake_record import TABLE as INTAKE_TABLE
+
+    link = "https://example.invalid/challenged.jpg"
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch, source_url=link, described=True)
+    fed = jobs.add("intake", subject="dh:4242", dh_id=4242, source_url=link,
+                   meta={"visit_date": "2026-10-01", "latitude": 22.5726,
+                         "longitude": 88.3639, "location": "Kolkata", "source": "crm"})
+    jobs.claim("intake")
+    jobs.finish(fed["job_id"])
+    record_tables.execute(f"UPDATE {INTAKE_TABLE} SET visit_date = %s WHERE intake_id = %s",
+                          ("2026-10-02", intake_id))
+
+    answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                         data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+
+    assert answer.status_code == 200
+    assert jobs.pending_for("verdict", "dh:4242")["meta"] == {
+        "released_by": "challenge", "intake_id": intake_id, "visit_date": "2026-10-02",
+        "latitude": 22.5726, "longitude": 88.3639, "location": "Kolkata",
+    }
 
 
 def test_a_challenge_of_an_undescribed_photo_becomes_an_intake_job(

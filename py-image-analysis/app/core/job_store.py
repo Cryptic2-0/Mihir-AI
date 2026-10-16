@@ -432,6 +432,15 @@ class JobStore:
         )
         return normalise(row) if row is not None else None
 
+    def latest_for(self, step: str, subject: str) -> Optional[Dict[str, Any]]:
+        """The newest job of a step for this subject, in any state, or None."""
+        row = self.db.select_one(
+            f"SELECT * FROM {TABLE} WHERE step = %s AND subject = %s "
+            "ORDER BY job_id DESC LIMIT 1",
+            (step, _text(subject)),
+        )
+        return normalise(row) if row is not None else None
+
     def jobs(
         self,
         step: str,

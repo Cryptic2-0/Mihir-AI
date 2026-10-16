@@ -138,7 +138,11 @@ def wired(monkeypatch, record_db):
 
     record_db.ensure_table(REVIEW_TABLE, REVIEW_DDL)
     record_db.execute(f"DELETE FROM {REVIEW_TABLE}")
-    review_record._reviews = ReviewStore(record_db)
+    reviews = ReviewStore(record_db)
+    review_record._reviews = reviews
+    # The getter itself, not only its cache: `no_live_clients` replaces
+    # `get_review_store` with a guard, so the cached store is never reached.
+    monkeypatch.setattr("app.core.review_record.get_review_store", lambda: reviews)
     IntakeChallengeStore._ensure_columns(record_db)
     record_db.ensure_table(CHALLENGE_TABLE, CHALLENGE_DDL)
     record_db.execute(f"DELETE FROM {CHALLENGE_TABLE}")
@@ -955,7 +959,10 @@ def test_the_flagged_filter_picks_exactly_the_rows_the_rules_do(client, judging)
 
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
-    _judged(judging, progress="regressed", progress_note="earlier than March")
+    # A live rule of its own. It was a regressed site until `not_progressing` was
+    # removed (2026-10-14); a stalled site is read now, not flagged.
+    _judged(judging, dealer_match="too_different",
+            dealer_match_note="the closest of 4 is 52% alike by image")
     save(client, left=LEFT, right=THIRD)
     _judged(judging)  # raises nothing
     save(client, left=RIGHT, right=THIRD)
@@ -1161,9 +1168,10 @@ def test_the_counters_do_not_move_with_the_reason_filter(client, judging):
     _judged(judging, pair="same_photo", pair_reason="one picture twice")
     save(client, left=LEFT, right=RIGHT)
     # A row raising a DIFFERENT reason, so narrowing to one still leaves another
-    # for the tiles to report. It has been a PPE row and then an unreadable one;
-    # both stopped being work when their rules were removed.
-    _judged(judging, progress="no_change", progress_note="the same bare frame")
+    # for the tiles to report. It has been a PPE row, an unreadable one and a
+    # stalled site; each stopped being work when its rule was removed.
+    _judged(judging, dealer_match="too_different",
+            dealer_match_note="the closest of 4 is 52% alike by image")
     save(client, left=LEFT, right=THIRD)
 
     plain = client.get("/api/v1/compare").json()
@@ -1328,7 +1336,11 @@ def test_the_join_finds_the_photograph_by_link_when_the_id_column_is_blank(wired
     the link, so a blanked column is not a lost review.
     """
     from app.core.comparison_record import TABLE
+    from app.core.url_record import UrlRecordStore
 
+    # The link's own row, for the SQL arm of the join: the list filters read
+    # `image_urls` in the database, which the faked lookup above does not reach.
+    UrlRecordStore(wired).put({"source_url": LEFT, "image_id": "img-left", "status": "success"})
     _open_review(reason="fraud")
     saved = save(client)
     wired.execute(f"UPDATE {TABLE} SET left_image_id = '' WHERE comparison_id = %s",

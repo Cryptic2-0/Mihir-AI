@@ -124,6 +124,7 @@ from app.core.job_store import get_job_store, visit_subject
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
+from app.core.url_record import get_url_record_store
 from app.core.dealer_search import (
     dealers_in_states,
     names_for,
@@ -976,6 +977,50 @@ def _review_reasons(image_ids: List[str]) -> dict:
     return {key: row.get("reason") for key, row in rows.items() if row.get("reason")}
 
 
+# What a released photo's job carries about its visit: the verdict step reads
+# these to draw the circle round it.
+_VISIT_KEYS = ("visit_date", "latitude", "longitude", "location")
+
+
+def _visit_meta(row: dict, subject: str) -> dict:
+    """Where and when the challenged visit was, for its job's meta. Never raises.
+
+    Copied from the visit's most recent intake job, which the feeder filled from
+    the CRM row; the visit date on the intake row wins over it. A visit with no
+    earlier job (a direct upload) carries what the intake row has, and the
+    verdict step looks the position up by link.
+    """
+    carried: Dict[str, Any] = {}
+    try:
+        fed = get_job_store().latest_for("intake", subject)
+    except Exception as exc:  # noqa: BLE001 -- the release must not fail on a lookup
+        logger.warning("Could not read the earlier intake job of %s: %s", subject, exc)
+        fed = None
+    meta = (fed or {}).get("meta") or {}
+    for key in _VISIT_KEYS:
+        if meta.get(key) not in (None, ""):
+            carried[key] = meta[key]
+    visit_date = str(row.get("visit_date") or "").strip()
+    if visit_date:
+        carried["visit_date"] = visit_date
+    return carried
+
+
+def _relink(source_url: str, image_id: str) -> None:
+    """Point a released link back at its photo in `image_urls`. Never fatal.
+
+    The door logged the link `refused` with a blank image, and a described photo
+    is released without being ingested again, so this is the only moment the
+    link learns its image. `relink` touches only a blank row whose vector exists.
+    """
+    if not source_url:
+        return
+    try:
+        get_url_record_store().relink(source_url, image_id)
+    except Exception as exc:  # noqa: BLE001 -- the release goes ahead either way
+        logger.warning("Could not relink %s to %s: %s", source_url, image_id, exc)
+
+
 def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
     """Put an objected-to photograph into the second phase. Never fatal.
 
@@ -1065,17 +1110,26 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
         # described first; judging it blind would be a verdict on nothing.
         described = get_scene_record_store().get(image_id) is not None
         dh_id = row.get("dh_id")
+        subject = visit_subject(dh_id, source_url, image_id)
         fields = dict(
-            subject=visit_subject(dh_id, source_url, image_id),
+            subject=subject,
             image_id=image_id,
             dh_id=dh_id,
             source_url=source_url,
             dealer_id=str(row.get("dealer_id") or ""),
             post_user=str(row.get("post_user") or ""),
         )
+        # Where and when the visit was, so the verdict can draw its circle.
+        carried = _visit_meta(row, subject)
         if described:
+            # The door logged the link refused with no image; point it back at the
+            # photo, or every lookup by link (the pairs, the circle's reference, the
+            # stage gate) misses it.
+            _relink(source_url, image_id)
             queued = get_job_store().add(
-                "verdict", meta={"released_by": "challenge", "intake_id": intake_id}, **fields
+                "verdict",
+                meta={**carried, "released_by": "challenge", "intake_id": intake_id},
+                **fields,
             )
         elif not source_url:
             # Nothing for an intake job to fetch: only a kept original, which no
@@ -1086,7 +1140,7 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
         else:
             queued = get_job_store().add(
                 "intake",
-                meta={"door_answered": True, "released_by": "challenge",
+                meta={**carried, "door_answered": True, "released_by": "challenge",
                       "intake_id": intake_id},
                 **fields,
             )

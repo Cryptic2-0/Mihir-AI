@@ -62,6 +62,9 @@ def writes(monkeypatch):
             seen["reviews"].append(record)
             return dict(record)
 
+        def get(self, image_id):
+            return None  # nobody has ruled on it yet
+
     def compare(left, right, dealer_id=None, **kwargs):
         return Comparison(left_url=left, right_url=right, similarity=0.81,
                           verdict="close", band="close", dealer_id=dealer_id)
@@ -246,6 +249,60 @@ async def test_rerun_does_not_open_a_second_review(head_office, monkeypatch):
     assert [(row["state"], row["dh_id"], row["released"]) for row in cursor] == [
         ("in_review", 900000001, 1)
     ]
+
+
+@pytest.mark.parametrize("approved, state", [(True, "cleared"), (False, "closed")])
+async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
+        head_office, monkeypatch, approved, state):
+    """Head office can rule on a challenge before its verdict job runs. The verdict
+    must not reopen that review nor put the photo back at `in_review`, where it
+    would stick: an approval has already queued the stage job."""
+    reviews = ingest_worker.get_review_store()
+    pipeline = step_verdict.get_pipeline_store()
+    reviews.open({"image_id": "img-upload", "reason": ["challenge"],
+                  "comparison_id": "", "intake_id": ""})
+    reviews.decide("img-upload", approved=approved, reviewer="head office",
+                   note="looked at the site")
+    pipeline.mark("img-upload", state)
+
+    async def flagged(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, answered=True, fraud="fraud", cost_usd=0.002,
+                          message="it came back fraud")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", flagged)
+
+    result = await step_verdict.run_verdict(_job(released_by="challenge"))
+
+    assert (result.next_step, result.pipeline_state, result.cost_usd) == (None, state, 0.002)
+    row = reviews.get("img-upload")
+    assert row["decision"] is approved and row["reasons"] == ["challenge"]
+    assert pipeline.get("img-upload")["state"] == state
+
+
+# --- a job with no position borrows its visit row's fix ----------------------------
+
+
+async def test_a_job_with_no_position_is_judged_at_its_visit_rows_fix(monkeypatch):
+    asked, judged_at = [], []
+
+    async def fix_for(link):
+        asked.append(link)
+        return 22.5726, 88.3639
+
+    async def check(image_id, **kwargs):
+        judged_at.append((kwargs["latitude"], kwargs["longitude"]))
+        return FraudCheck(image_id=image_id, message="nothing came back flagged")
+
+    monkeypatch.setattr(step_verdict, "_fix_for", fix_for)
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    monkeypatch.setattr(step_verdict, "_mark", lambda *a, **k: None)
+    monkeypatch.setattr(step_verdict, "_decided_review", lambda *a, **k: None)
+
+    await step_verdict.run_verdict(_job())                      # no position on the job
+    await step_verdict.run_verdict(_job(latitude=19.0, longitude=72.8))
+
+    assert asked == [UPLOAD]
+    assert judged_at == [(22.5726, 88.3639), (19.0, 72.8)]
 
 
 # --- the ceiling refusing the paid verdict -----------------------------------------

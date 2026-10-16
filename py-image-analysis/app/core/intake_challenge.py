@@ -231,7 +231,8 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     challenged = row.get("challenged")
     released = row.get("released")
     return {
-        "intake_id": row.get("intake_id") or "",
+        # CHAR(64): PostgreSQL pads a shorter id with spaces on the way out.
+        "intake_id": str(row.get("intake_id") or "").strip(),
         "challenged": None if challenged is None else bool(_as_smallint(challenged)),
         "challenger": row.get("challenger") or None,
         "reason": row.get("reason") or None,
@@ -422,15 +423,19 @@ class IntakeChallengeStore:
 
         What the Turned away screen needs: a page of refusals, each carrying
         whatever objection was filed against it, without a round trip per row.
+
+        Keyed on the stripped id: the column is CHAR(64), so a shorter id comes
+        back blank-padded and would match no caller's key.
         """
-        wanted = [intake_id for intake_id in {*intake_ids} if intake_id]
+        wanted = sorted({str(intake_id or "").strip() for intake_id in intake_ids} - {""})
         if not wanted:
             return {}
         placeholders = ", ".join(["%s"] * len(wanted))
         rows = self.db.select(
             f"SELECT * FROM {TABLE} WHERE intake_id IN ({placeholders})", wanted
         )
-        return {row["intake_id"]: normalise(row) for row in rows}
+        found = [normalise(row) for row in rows]
+        return {row["intake_id"]: row for row in found}
 
     def open_challenges(self, limit: int = 50) -> List[Dict[str, Any]]:
         """The queue this table exists for: objections, and whether each one let

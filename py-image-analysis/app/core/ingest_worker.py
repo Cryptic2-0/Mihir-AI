@@ -904,6 +904,28 @@ def _open_review(
         return False
 
 
+def _decided_review(image_id: str, settings=None) -> Optional[Dict[str, Any]]:
+    """This photograph's head office review, if somebody has already ruled on it.
+
+    None when there is no review, when it is still open, or when it cannot be
+    read: the caller then routes as usual, and `ReviewStore.open` leaves a decided
+    row alone in any case. Synchronous (one read); never raises.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "review_queue_enabled", True)):
+        return None
+    if not record_db_enabled(settings):
+        return None
+    try:
+        row = get_review_store().get(image_id)
+    except Exception as exc:  # noqa: BLE001 -- a lookup must not stop the verdict
+        logger.warning("Could not read the head office review of %s: %s", image_id, exc)
+        return None
+    if row is None or row.get("decision") is None:
+        return None
+    return row
+
+
 class IngestQueueWorker:
     """One asyncio task draining the queue in `queued_at` order.
 

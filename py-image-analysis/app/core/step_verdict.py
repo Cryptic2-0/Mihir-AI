@@ -7,20 +7,30 @@ for the queue:
 
     a store could not be read           -> StepFailure (retried)
     the judge call failed               -> StepFailure, or RateLimited on a 429
+    head office already ruled on it     -> the ruling stands; nothing is moved
     flagged, or challenged by a person  -> a head office review, `in_review`
     otherwise                           -> `cleared`, and on to the stage step
+
+A job with no position (a challenge release, a direct upload) has its visit row's
+fix looked up by link, so the circle can still be drawn.
 
 Re-running is safe: the review is keyed on the photo and opens once, and the
 comparison rows are replaced, not duplicated.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, Optional
 
 from app.config import get_settings
-from app.core.ingest_worker import _open_review, check_fraud
-from app.core.pipeline_record import STATE_CLEARED, STATE_IN_REVIEW, get_pipeline_store
+from app.core.ingest_worker import _decided_review, _fix_for, _open_review, check_fraud
+from app.core.pipeline_record import (
+    STATE_CLEARED,
+    STATE_CLOSED,
+    STATE_IN_REVIEW,
+    get_pipeline_store,
+)
 from app.core.record_db import record_db_enabled
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD
 from app.core.steps import RateLimited, StepFailure, StepResult
@@ -76,14 +86,21 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
     if not image_id:
         raise StepFailure("the verdict job names no photo")
 
+    link = _text(job.get("source_url"))
+    latitude, longitude = _coordinate(meta.get("latitude")), _coordinate(meta.get("longitude"))
+    if latitude is None or longitude is None:
+        # No position on the job: the visit row's own fix, read off a thread (a
+        # cached scan of the CRM). No row, no circle, and the check says so.
+        latitude, longitude = await _fix_for(link)
+
     found = await check_fraud(
         image_id,
-        source_url=_text(job.get("source_url")),
+        source_url=link,
         dealer_id=_text(job.get("dealer_id")),
         post_user=_text(job.get("post_user")),
         visit_date=_text(meta.get("visit_date")),
-        latitude=_coordinate(meta.get("latitude")),
-        longitude=_coordinate(meta.get("longitude")),
+        latitude=latitude,
+        longitude=longitude,
         embed_allowance=_allowance(job, settings),
         note=f"verdict step, job {job.get('job_id')}",
         settings=settings,
@@ -96,6 +113,18 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
             raise _failure(RateLimited(found.message, wait_s=found.rate_limited_s),
                            found.cost_usd)
         raise _failure(StepFailure(found.message), found.cost_usd)
+
+    decided = await asyncio.to_thread(_decided_review, image_id, settings)
+    if decided is not None:
+        # Head office ruled before this verdict ran (a challenge decided quickly).
+        # The ruling stands: nothing is reopened and the row is not moved. An
+        # approval has already queued the stage job.
+        approved = bool(decided.get("decision"))
+        ruled = "approved" if approved else "upheld"
+        return StepResult(None, STATE_CLEARED if approved else STATE_CLOSED,
+                          image_id=image_id, cost_usd=found.cost_usd,
+                          note=f"Head office had already {ruled} this photo, so the ruling "
+                               f"stands. {found.message}".strip())
 
     challenged = _text(meta.get("released_by")).lower() == RELEASED_BY_CHALLENGE
     refused = bool(found.ceiling_refused) and not found.flagged

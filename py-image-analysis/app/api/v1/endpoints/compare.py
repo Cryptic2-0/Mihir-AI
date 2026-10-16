@@ -535,11 +535,13 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         # outlives the ruling; `needs_approval` is true only while nobody has
         # ruled. A row whose photograph never reached the queue answers null and
         # false to all of it, which is not the same as "nothing was wrong".
+        # `reasons` is the list; `reason` is the joined cell, which `list()` would
+        # split into single characters.
         challenged=bool(objection.get("challenged"))
-        or "challenge" in list(review.get("reason") or []),
+        or "challenge" in list(review.get("reasons") or []),
         challenger=objection.get("challenger") or None,
         challenge_reason=objection.get("reason") or None,
-        review_reason=list(review.get("reason") or []),
+        review_reason=list(review.get("reasons") or []),
         review_state=state,
         needs_approval=state == "awaiting",
         review_image_id=review.get("image_id") or None,
