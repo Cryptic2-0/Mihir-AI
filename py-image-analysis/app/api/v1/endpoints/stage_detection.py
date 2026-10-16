@@ -289,8 +289,9 @@ async def list_floor_readings(
         #
         # **Off the request path when the background loop runs it.** The
         # reconcile can cost a ~4 s scan of the CRM's visit table, and it ran on
-        # every open of this screen. `app/core/background.py` now runs it every
-        # STAGE_CATCHUP_EVERY_S and this list reads what it left. Two cases still
+        # every open of this screen. `app/core/background.py` now queues a stage
+        # job for each missing reading every STAGE_CATCHUP_EVERY_S, the stage
+        # worker writes it, and this list reads what is there. Two cases still
         # run it here: no background loop at all, and a lookup of ONE upload that
         # came back empty -- the Workflow screen asking for a photograph filed a
         # moment ago, which should not wait ten minutes for its reading.

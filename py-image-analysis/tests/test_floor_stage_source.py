@@ -553,8 +553,10 @@ def _forget_unreadable():
     from app.core import floor_stage_source
 
     floor_stage_source._UNREADABLE.clear()
+    floor_stage_source._QUEUED.clear()
     yield
     floor_stage_source._UNREADABLE.clear()
+    floor_stage_source._QUEUED.clear()
 
 
 def _scene_store(*image_ids):
@@ -667,3 +669,94 @@ def test_reconcile_caps_how_many_it_produces_in_one_call():
     assert out["missing"] == 5
     assert out["written"] == 2
     assert out["outstanding"] == 3
+
+
+# --- the hourly safety net adds stage jobs, it does not write readings -------
+#
+# It used to call `reconcile`, which writes readings itself: past the stage switch,
+# past the retries, and never marking the pipeline `staged`. The spec has it add
+# the missing stage jobs and leave the reading to the stage worker.
+
+
+class FakeJobs:
+    """`JobStore.add` as the safety net calls it, one pending job per subject."""
+
+    def __init__(self):
+        self.added = []
+        self.pending = {}
+
+    def add(self, step, *, subject, **fields):
+        job = self.pending.setdefault((step, subject), {"step": step, "subject": subject, **fields})
+        self.added.append((step, subject, fields))
+        return job
+
+
+class FakePipeline:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def for_ids(self, image_ids):
+        return {one: self.rows[one] for one in image_ids if one in self.rows}
+
+
+def _queue_missing(db, store, jobs, pipeline):
+    from app.core.floor_stage_source import queue_missing
+
+    with patch("app.core.floor_stage_record.stage_db_enabled", return_value=True):
+        return queue_missing(record_db=db, reading_store=store, jobs=jobs, pipeline=pipeline)
+
+
+def test_the_safety_net_adds_a_stage_job_for_each_photo_without_a_reading():
+    db = gate_db([_row("img-1", "comp-1"), _row("img-2", "comp-2"), _row("img-3", "comp-3")])
+    store = reconcile_store(held=["img-1"])
+    jobs = FakeJobs()
+    pipeline = FakePipeline({
+        "img-2": {"dh_id": 42, "source_url": "https://example.com/img-2.jpg",
+                  "dealer_id": "D1", "post_user": "field user"},
+        # No pipeline row: the visit is named by its link, as the feeder names it.
+    })
+
+    out = _queue_missing(db, store, jobs, pipeline)
+
+    assert (out["passed"], out["already"], out["missing"], out["queued"]) == (3, 1, 2, 2)
+    by_photo = {fields["image_id"]: (step, subject, fields) for step, subject, fields in jobs.added}
+    step, subject, fields = by_photo["img-2"]
+    assert (step, subject) == ("stage", "dh:42")
+    assert (fields["dh_id"], fields["source_url"], fields["dealer_id"], fields["post_user"]) == (
+        42, "https://example.com/img-2.jpg", "D1", "field user")
+    # The meta shape the feeder starts and the verdict step hands on.
+    assert set(fields["meta"]) == {"visit_date", "latitude", "longitude", "location", "source"}
+    assert fields["meta"]["visit_date"] == "2026-08-20"
+    assert by_photo["img-3"][1] == "url:https://example.com/img-3.jpg"
+    # It writes no reading: that is the stage worker's job.
+    assert set(store.rows) == {"img-1"}
+
+
+def test_the_safety_net_queues_a_photo_once_per_process():
+    """A photo that passes the gate and never yields a reading is not re-queued every
+    hour; a restart gives it another chance, as `reconcile`'s memo does."""
+    db = gate_db([_row("img-1", "comp-1")])
+    store = reconcile_store()
+    jobs = FakeJobs()
+
+    first = _queue_missing(db, store, jobs, FakePipeline({}))
+    second = _queue_missing(db, store, jobs, FakePipeline({}))
+
+    assert first["queued"] == 1
+    assert (second["queued"], second["skipped"]) == (0, 1)
+    assert len(jobs.added) == 1
+
+
+def test_the_hourly_loop_runs_the_safety_net_not_the_reconcile(monkeypatch):
+    from app.core import background, floor_stage_source
+
+    calls = []
+    monkeypatch.setattr(background, "_last_stage_catchup", None)
+    monkeypatch.setattr(floor_stage_source, "queue_missing",
+                        lambda: calls.append("queue") or {"queued": 0})
+    monkeypatch.setattr(floor_stage_source, "reconcile",
+                        lambda *a, **k: calls.append("reconcile") or {})
+
+    assert background._stage_catchup() == {"queued": 0}
+    assert calls == ["queue"]
+    assert background.last_stage_catchup() == {"queued": 0}

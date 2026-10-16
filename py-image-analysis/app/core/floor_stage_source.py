@@ -94,6 +94,7 @@ __all__ = [
     "Candidate",
     "RunReport",
     "candidates",
+    "queue_missing",
     "reconcile",
     "refresh_for_image",
     "run",
@@ -104,6 +105,12 @@ __all__ = [
 # and deliberately not persisted -- see `reconcile`, which explains why this is a
 # memo and not a column.
 _UNREADABLE: set = set()
+
+# The photographs the hourly safety net (`queue_missing`) has put on the stage
+# queue in this process. Same reasoning as `_UNREADABLE`: one that passes the gate
+# and never yields a reading is queued once, not every hour, and a restart gives
+# it another chance.
+_QUEUED: set = set()
 
 # The fraud calls that let a row through. Named rather than inlined so the SQL,
 # the report and any test read the same tuple -- a gate defined twice is a gate
@@ -901,6 +908,140 @@ def refresh_for_image(
     return out
 
 
+def _without_reading(limit: int, *, record_db=None, reading_store=None) -> Dict[str, Any]:
+    """The photographs that pass the gate and have no reading yet.
+
+    The one selection `reconcile` and `queue_missing` both act on. Returns
+    `passed` and `already` (counts), `missing` (the `Candidate`s) and, when
+    `missing` is empty, the `message` that says why.
+    """
+    out: Dict[str, Any] = {"passed": 0, "already": 0, "missing": [], "message": ""}
+    wanted = candidates(limit, db=record_db)
+    out["passed"] = len(wanted)
+    if not wanted:
+        out["message"] = (
+            "No photograph passes the verdict gate, so there is nothing that should "
+            "have a reading."
+        )
+        return out
+
+    try:
+        from app.core.floor_stage_record import stage_db_enabled
+
+        if not stage_db_enabled():
+            out["message"] = (
+                "No stage database is configured, so readings cannot be kept and the "
+                "gate's answer cannot be reconciled against them."
+            )
+            return out
+        from app.core.floor_stage_record import FLOOR_READINGS_TABLE
+        from app.core.stage_db import get_stage_db
+
+        # Through the injected store's own connection when there is one, so a
+        # caller that passed a store is not silently reconciled against a
+        # different database from the one it writes to.
+        database = getattr(reading_store, "db", None) or get_stage_db()
+        # One read of the ids, not of the readings. The rows carry a JSON floor
+        # breakdown each and none of it is wanted here.
+        held = {
+            str(row.get("image_id") or "").strip()
+            for row in database.select(
+                f"SELECT image_id FROM {FLOOR_READINGS_TABLE}", []
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("The stage readings could not be listed to reconcile: %s", exc)
+        out["message"] = f"The stage readings could not be listed: {exc}"
+        return out
+
+    out["missing"] = [one for one in wanted if one.image_id not in held]
+    out["already"] = len(wanted) - len(out["missing"])
+    if not out["missing"]:
+        out["message"] = "Every photograph that passes the gate already has a reading."
+    return out
+
+
+def queue_missing(
+    limit: int = 500,
+    *,
+    record_db=None,
+    reading_store=None,
+    jobs=None,
+    pipeline=None,
+) -> Dict[str, Any]:
+    """The hourly safety net: a `stage` job for every passed photo with no reading.
+
+    It writes no reading itself. The stage worker does, under the stage switch and
+    its retries, and marks the photo `staged` -- which a reading written here never
+    was. Same selection as `reconcile`, which stays for the screens that call it.
+
+    The visit comes off the photo's pipeline row (one read for all of them), so the
+    subject is the one the verdict step queued under and `add`, idempotent per
+    pending subject, adds nothing twice. A photo is queued once per process, like
+    `reconcile`'s memo: one that never yields a reading is not re-queued every hour.
+    """
+    out: Dict[str, Any] = {
+        "passed": 0, "already": 0, "missing": 0, "queued": 0, "skipped": 0, "message": "",
+    }
+    found = _without_reading(limit, record_db=record_db, reading_store=reading_store)
+    out["passed"], out["already"] = found["passed"], found["already"]
+    missing: List[Candidate] = found["missing"]
+    out["missing"] = len(missing)
+    if not missing:
+        out["message"] = found["message"]
+        return out
+
+    _QUEUED.intersection_update(one.image_id for one in missing)
+    fresh = [one for one in missing if one.image_id not in _QUEUED]
+    out["skipped"] = len(missing) - len(fresh)
+    if not fresh:
+        out["message"] = "Each already has a stage job from an earlier pass."
+        return out
+
+    from app.core.job_store import get_job_store, visit_subject
+
+    try:
+        if pipeline is None:
+            from app.core.pipeline_record import get_pipeline_store
+
+            pipeline = get_pipeline_store()
+        rows = pipeline.for_ids([one.image_id for one in fresh]) or {}
+    except Exception as exc:  # noqa: BLE001 -- the link still names the visit
+        logger.warning("Pipeline rows could not be read for the stage safety net: %s", exc)
+        rows = {}
+
+    store = jobs or get_job_store()
+    for one in fresh:
+        row = rows.get(one.image_id) or {}
+        link = one.source_url or str(row.get("source_url") or "")
+        dh_id = row.get("dh_id")
+        try:
+            store.add(
+                "stage",
+                subject=visit_subject(dh_id, link, one.image_id),
+                image_id=one.image_id,
+                dh_id=dh_id,
+                source_url=link,
+                dealer_id=one.dealer_id or str(row.get("dealer_id") or ""),
+                post_user=str(row.get("post_user") or ""),
+                # The keys the feeder starts a visit's meta with, and the verdict
+                # step hands on to its stage job; `source` says who queued it.
+                meta={"visit_date": one.visit_date, "latitude": None, "longitude": None,
+                      "location": None, "source": "stage-catchup"},
+            )
+        except Exception as exc:  # noqa: BLE001 -- the next pass tries again
+            logger.warning("Could not add a stage job for %s: %s", one.image_id, exc)
+            break
+        _QUEUED.add(one.image_id)
+        out["queued"] += 1
+    out["message"] = (
+        f"Stage job queued for {out['queued']} of {len(fresh)} photograph(s) with no reading"
+        + (f"; {out['skipped']} queued by an earlier pass" if out["skipped"] else "")
+        + "."
+    )
+    return out
+
+
 def reconcile(
     limit: int = 500,
     *,
@@ -953,49 +1094,12 @@ def reconcile(
     if retry_unreadable:
         _UNREADABLE.clear()
 
-    wanted = candidates(limit, db=record_db)
-    out["passed"] = len(wanted)
-    if not wanted:
-        out["message"] = (
-            "No photograph passes the verdict gate, so there is nothing that should "
-            "have a reading."
-        )
-        return out
-
-    try:
-        from app.core.floor_stage_record import stage_db_enabled
-
-        if not stage_db_enabled():
-            out["message"] = (
-                "No stage database is configured, so readings cannot be kept and the "
-                "gate's answer cannot be reconciled against them."
-            )
-            return out
-        from app.core.floor_stage_record import FLOOR_READINGS_TABLE
-        from app.core.stage_db import get_stage_db
-
-        # Through the injected store's own connection when there is one, so a
-        # caller that passed a store is not silently reconciled against a
-        # different database from the one it writes to.
-        database = getattr(reading_store, "db", None) or get_stage_db()
-        # One read of the ids, not of the readings. The rows carry a JSON floor
-        # breakdown each and none of it is wanted here.
-        held = {
-            str(row.get("image_id") or "").strip()
-            for row in database.select(
-                f"SELECT image_id FROM {FLOOR_READINGS_TABLE}", []
-            )
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("The stage readings could not be listed to reconcile: %s", exc)
-        out["message"] = f"The stage readings could not be listed: {exc}"
-        return out
-
-    missing = [one.image_id for one in wanted if one.image_id not in held]
-    out["already"] = len(wanted) - len(missing)
+    found = _without_reading(limit, record_db=record_db, reading_store=reading_store)
+    out["passed"], out["already"] = found["passed"], found["already"]
+    missing = [one.image_id for one in found["missing"]]
     out["missing"] = len(missing)
     if not missing:
-        out["message"] = "Every photograph that passes the gate already has a reading."
+        out["message"] = found["message"]
         return out
 
     # A reading that appeared since the memo was written un-remembers it: the

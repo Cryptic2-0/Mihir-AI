@@ -13,8 +13,9 @@ gives: a second worker would run a second copy of every loop here.
     visit-index     every VISIT_INDEX_SYNC_EVERY_S: add the visits filed since,
                     re-read the newest ones, and re-fill the Redis geo set if it
                     was lost (`app/core/visit_index.py`)
-    stage-catchup   every STAGE_CATCHUP_EVERY_S: the stage-detection reconcile
-                    that used to run inside `GET /progress/floor-readings`
+    stage-catchup   every STAGE_CATCHUP_EVERY_S: the safety net that adds a stage
+                    job for any photo that passes the gate and has no reading
+                    (`floor_stage_source.queue_missing`)
 
 Each loop logs and carries on when its work fails; none of them can take the
 API down. `BACKGROUND_TASKS_ENABLED=false` turns all of them off -- the test
@@ -105,10 +106,15 @@ _last_stage_catchup = None
 
 
 def _stage_catchup():
-    global _last_stage_catchup
-    from app.core.floor_stage_source import reconcile
+    """The hourly safety net: a stage job for every passed photo with no reading.
 
-    _last_stage_catchup = reconcile()
+    It used to call `reconcile`, which writes readings itself -- past the stage
+    switch and the retries, and never marking the pipeline `staged`.
+    """
+    global _last_stage_catchup
+    from app.core import floor_stage_source
+
+    _last_stage_catchup = floor_stage_source.queue_missing()
     return _last_stage_catchup
 
 
