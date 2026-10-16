@@ -688,13 +688,16 @@ def test_a_schema_setting_puts_tables_in_that_schema(record_db):
     """
     if record_db is None:
         pytest.skip("No record database server configured.")
+    # The suite's own test schema, never `public`: no statement here touches it.
+    schema = record_db.settings.record_db_schema
+    if not schema:
+        pytest.skip("The suite runs in a `_test` database, not a `_test` schema.")
     table = "schema_probe_test"
     probe_ddl = f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY)"
     # A fresh handle: the suite's own is already pointed at the test schema, and
     # this has to show the setting alone is what decides.
-    database = RecordDatabase(record_db.settings.model_copy(update={"record_db_schema": "uzi_test"}))
+    database = RecordDatabase(record_db.settings.model_copy(update={"record_db_schema": schema}))
     try:
-        database.execute("CREATE SCHEMA IF NOT EXISTS uzi_test")
         database.ensure_table(table, probe_ddl)
         found = [
             row["table_schema"]
@@ -702,8 +705,8 @@ def test_a_schema_setting_puts_tables_in_that_schema(record_db):
                 "SELECT table_schema FROM information_schema.tables WHERE table_name = %s", (table,)
             )
         ]
-        assert found == ["uzi_test"]
+        # Had the setting been ignored, the table would be in `public` and listed here.
+        assert found == [schema]
     finally:
-        database.execute(f"DROP TABLE IF EXISTS uzi_test.{table}")
-        database.execute(f"DROP TABLE IF EXISTS public.{table}")
+        database.execute(f"DROP TABLE IF EXISTS {schema}.{table}")
         database.close()

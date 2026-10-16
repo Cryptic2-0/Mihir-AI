@@ -359,7 +359,9 @@ def test_a_row_ends_done_or_error_and_nothing_else(queue):
 
 
 def test_only_a_finished_row_can_be_requeued_by_hand(queue):
-    """`POST /auto/queue/{image_id}/requeue`, and what it declines.
+    """`IngestQueueStore.requeue` (its route, `POST /auto/queue/.../requeue`, is
+    gone; `POST /queues/jobs/{job_id}/requeue` is the step queues'), and what it
+    declines.
 
     The two cases a person asks for are an errored ingest worth another go, and a
     `done` row whose vector has since been dropped -- an emptied `image_vectors`, a

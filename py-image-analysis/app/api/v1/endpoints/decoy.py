@@ -1,34 +1,32 @@
-"""The decoy visit table: file an upload by hand, and the watcher picks it up.
+"""The decoy visit table: file an upload by hand, and the step queues pick it up.
 
     POST   /decoy/uploads        file one photograph link as if the CRM had
     GET    /decoy/uploads        every decoy filed, and what became of each
     DELETE /decoy/uploads/{id}   take one off the list
     DELETE /decoy/uploads        clear the table
 
-**Why this exists.** The watcher is the one part of this service nobody can
+**Why this exists.** The feeder is the one part of this service nobody can
 demonstrate on demand. It polls `dealerhistory` for new visit photographs, and
 `dealerhistory` belongs to the CRM -- this service holds `SELECT` on it and
 nothing else, so there is no way to make an upload happen. On a quiet afternoon
-the Auto watch screen sits on "waiting for the first upload", and from outside,
-a watcher working perfectly and a watcher that is broken produce the identical
-screen.
+the queues sit empty, and from outside, a pipeline working perfectly and one
+that is broken look the same.
 
-So: a table this service owns, shaped like `dealerhistory`'s, and a
-`source=decoy` mode on the watcher that polls it instead. Filing a link here is
-the closest thing to a field user logging a visit.
+So: a table this service owns, shaped like `dealerhistory`'s, which the feeder
+reads beside the CRM's (`app/core/feeder.py`) and turns into intake jobs.
+Filing a link here is the closest thing to a field user logging a visit.
 
-**Only the poll is decoyed.** The circle drawn round the photograph, the
+**Only the arrival is decoyed.** The circle drawn round the photograph, the
 neighbours picked to compare it against, the visit row behind each of them --
 all of that still goes to the real MySQL. Which is the whole point: file a
 **real** `selfieimage_s3` link and what follows is a real finding about a real
-visit, reached by the same pipeline, saved to the same `image_comparisons` and
-`auto_watcher_runs` as an upload the CRM filed itself. A decoy corpus would find
-decoy neighbours and prove nothing.
+visit, reached by the same pipeline and saved to the same `image_comparisons`
+and `image_verdicts` as an upload the CRM filed itself. A decoy corpus would
+find decoy neighbours and prove nothing.
 
-**Filing one spends money.** Not at the moment of filing -- at the moment the
-watcher reaches it, under the same per-upload ceiling every other upload runs
-under. That is why `start` is a parameter and not an assumption: filing without
-starting leaves the row waiting, and `GET /decoy/uploads` reports how many are.
+**Filing spends nothing; the queues do.** Each step queue spends as it reaches
+the job, under its own daily cap, and only while its switch in config-manager
+is on. There is nothing to start: the `start` field is accepted and ignored.
 """
 import logging
 from datetime import date
@@ -306,8 +304,7 @@ async def file_upload(
     ),
     dealer_id: str = Form(
         "", description="Overrides what the lookup found. The number the circle is searched "
-                        "around; without one there is nothing to search and the run is recorded "
-                        "`no_circle`."
+                        "around; without one there is nothing to search and no circle is drawn."
     ),
     latitude: Optional[float] = Form(
         None, description="Overrides the looked-up fix. The circle is centred here."
@@ -325,10 +322,8 @@ async def file_upload(
     ),
     start: bool = Form(
         True,
-        description="Start the watcher on the decoy table if it is not already running, from "
-                    "the last upload that was accounted for -- so everything filed and not yet "
-                    "run is picked up and nothing is re-run. **This is what makes the request "
-                    "spend money**, at up to `max_cost_per_upload` for this upload.",
+        description="Accepted and ignored. The step queues are switched in config-manager; "
+                    "filing only writes the row, and the queues spend when they reach it.",
     ),
     radius_m: Optional[float] = Form(
         None, gt=0, description="The circle, in metres, if this request starts the session. "
@@ -354,21 +349,16 @@ async def file_upload(
 ):
     """File one photograph into the decoy table, as if the CRM had received it.
 
-    Within one poll interval the watcher picks it up and runs the four steps of
-    `app/core/auto_watch.py` against it: the circle centred on where the
-    photograph was taken, an ingest of whatever the corpus is missing from that
-    circle, a free cosine against every candidate, and one model verdict over the
-    lot. The verdicts land in `image_comparisons` beside the hand-made ones and
-    the account of the upload lands in `auto_watcher_runs`, exactly as a real
-    upload's would -- the only thing that marks it as a decoy is the `dh_id`,
-    which is at or above 900,000,000.
+    Within one poll interval the feeder adds an intake job for it, and the step
+    queues take it from there: the door and the description, then the verdict --
+    the circle centred on where the photograph was taken, the candidates, the
+    copy checks and one model verdict -- then the stage reading. The verdicts land
+    in `image_comparisons` beside the hand-made ones, exactly as a real upload's
+    would; the only thing that marks it as a decoy is the `dh_id`, which is at or
+    above 900,000,000.
 
-    **Filing does not spend; being watched does.** With `start=false` the row
-    sits waiting and costs nothing until a watching session reaches it.
-
-    Starting is skipped, with a message saying so, when the watcher is already
-    running on the live table -- stopping the live watcher to run a decoy is a
-    decision for the person, not for this route.
+    **Filing does not spend; the queues do**, each under its own daily cap and
+    only while its switch in config-manager is on. `start` is ignored.
     """
     settings = get_settings()
     _require_enabled(settings)
@@ -479,14 +469,14 @@ async def file_upload(
 
     pending, watermark = await run_in_threadpool(_pending, store)
 
-    # --- start it, if it is not already going -------------------------------
+    # --- what the filing means, said on the answer -----------------------------
     started = False
     notes: List[str] = []
     if row.get("latitude") is None or row.get("longitude") is None:
         notes.append(
-            "This upload carries no GPS fix, so there is no place to draw a circle around it "
-            "and the watcher will record it as `no_circle`. Type a latitude and longitude, or "
-            "file a link whose visit was logged with one."
+            "This upload carries no GPS fix, so there is no place to draw a circle around it: "
+            "the verdict compares it only against what the other searches find, and says "
+            "so. Type a latitude and longitude, or file a link whose visit was logged with one."
         )
     if not (row.get("dealer_id") or "").strip():
         notes.append(

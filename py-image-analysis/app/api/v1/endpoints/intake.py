@@ -39,11 +39,10 @@ Those are two facts and the row keeps both, which is the whole shape of this and
 not a hedge. The `image_intake` row is never rewritten: it is the evidence the
 rules get re-fitted against, and a log recording what people wanted rather than
 what happened would be worth nothing to fit anything to. So the refusal stays
-exactly as the gate reached it, and the photograph goes into
-`image_ingest_queue` anyway -- `released` and `released_at` on
-`image_intake_challenges` are a separate pair of columns saying so, and
-`released_by='challenge'` on the queue row says which door it came through. It is
-drained with the gate SKIPPED, because asking the door a second time would refuse
+exactly as the gate reached it, and the photograph goes onto the step queues
+anyway -- `released` and `released_at` on `image_intake_challenges` are a
+separate pair of columns saying so, and `released_by='challenge'` in the job's
+meta says which door it came through. It is judged with the gate SKIPPED, because asking the door a second time would refuse
 the very image the person just won the argument about and then mark the row done
 with nothing to show for it. `INTAKE_CHALLENGE_RELEASES` turns that half off and
 leaves the objection precisely what it used to be. This reverses the policy the
@@ -91,9 +90,8 @@ moves it back to `held`. `review_state` and `review_reason` on every row of
 `GET /api/v1/intake` are that state and the head office ground beside it.
 
 `GET /api/v1/intake/challenges` is the queue of objections that comes out of it,
-and the list the rules should be re-fitted against. `GET /auto/queue` is the
-other queue -- the work the release creates -- because the drainer's lifetime is
-the auto watcher's and its controls sit beside the watcher's.
+and the list the rules should be re-fitted against. `GET /api/v1/queues` is the
+other queue -- the work the release creates, one job per released photograph.
 
 What is still not here: notifying the field officer, holding the visit open, and
 counting the retries. All of that belongs to whatever owns the upload.
@@ -1022,34 +1020,35 @@ def _relink(source_url: str, image_id: str) -> None:
 
 
 def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
-    """Put an objected-to photograph into the second phase. Never fatal.
+    """Put an objected-to photograph onto the step queues. Never fatal.
 
     Three writes in the order they have to happen in, and the order is the one
     thing here worth arguing about:
 
       1. the bytes are located -- a link on the row, or the kept original;
-      2. the photograph is enqueued, `released_by='challenge'`;
+      2. a job is added, `released_by='challenge'` in its meta: a verdict job when
+         the photograph is already described (its link pointed back at it
+         first), else an intake job with the door marked answered;
       3. `released` and `released_at` are stamped on the objection.
 
-    **The enqueue comes before the flag, which is the reverse of the obvious
-    order, because `released` is a statement about the QUEUE and not about the
-    person.** Its own description says so: whether the objection put the
-    photograph into `image_ingest_queue`. Either order has a window in which the
-    process can die between two writes, so the only question is which
-    half-written state is the more honest. Flag first leaves a row saying the
-    photograph went through when nothing will ever ingest it -- a loss invisible
-    from every screen, because `released=1` is exactly what a successful release
-    looks like. Queue first leaves a row that is drained, ingested and finished
-    while the objection forgot to mention it: the work happens, one audit column
-    is short, and `queue_state` on this same response shows the row plainly. The
-    second is recoverable by looking. The first is not.
+    **The job comes before the flag, which is the reverse of the obvious order,
+    because `released` is a statement about the QUEUE and not about the
+    person**: whether the objection put the photograph onto the queues. Either
+    order has a window in which the process can die between two writes, so the
+    only question is which half-written state is the more honest. Flag first
+    leaves a row saying the photograph went through when nothing will ever judge
+    it -- a loss invisible from every screen, because `released=1` is exactly
+    what a successful release looks like. Job first leaves a photograph that is
+    judged while the objection forgot to mention it: the work happens, one audit
+    column is short, and `GET /api/v1/queues` shows the job plainly. The second
+    is recoverable by looking. The first is not.
 
     Nothing here may fail the objection. A recorded objection is what this route
     exists to produce -- the only sentence a person contributes to a decision
-    otherwise made entirely by arithmetic -- and it is worth more than a queue
-    row, which the drainer, `POST /auto/queue/drain` or simply objecting again can
-    all recreate. So every failure is caught, logged at warning and swallowed, and
-    the route answers `released` null or false rather than 500.
+    otherwise made entirely by arithmetic -- and it is worth more than a job,
+    which objecting again recreates. So every failure is caught, logged at
+    warning and swallowed, and the route answers `released` null or false rather
+    than 500.
 
     Returns the objection row as it now stands, or None when nothing was written
     to it at all.
@@ -1083,8 +1082,8 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
     # `floor_stage_source` will not give a photograph a stage reading while an
     # OPEN review stands against it, and this is where that review is created for
     # a challenge. Written first because the alternative leaves a window --
-    # between the enqueue and the review -- in which the drainer can claim the
-    # row, run gate 3, find nothing, and mark the photograph `cleared` with no
+    # between the job and the review -- in which the verdict worker can claim the
+    # job, run gate 3, find nothing, and mark the photograph `cleared` with no
     # veto anywhere against it. A released photograph that reached a stage
     # reading without a person is the one outcome this whole gate exists to
     # prevent, and a few seconds is long enough for a worker polling every two.
@@ -1095,7 +1094,7 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
     # is closed by withdrawing the objection.
     _open_challenge_review(image_id, intake_id)
     # And the cursor, so the funnel shows the photograph leaving `held` at the
-    # moment somebody objects rather than whenever the drainer next gets to it.
+    # moment somebody objects rather than whenever the verdict worker gets to it.
     _pipeline_mark(
         image_id, STATE_RELEASED, released=1, intake_id=intake_id,
         source_url=source_url,
@@ -1189,11 +1188,11 @@ async def challenge_check(
     wanted rather than what happened would be worth nothing to fit anything to.
     So a row that said `reupload` still says `reupload`, with the same reasons and
     the same primary reason it always had. What the objection adds is `released`
-    and `released_at` in `image_intake_challenges` and a row in
-    `image_ingest_queue` carrying `released_by='challenge'` -- the photograph is
-    embedded and probed off that queue with the gate SKIPPED, because asking the
-    door a second time would refuse the very image this person has just won the
-    argument about and then mark the row done with nothing embedded.
+    and `released_at` in `image_intake_challenges` and a job on the step queues
+    carrying `released_by='challenge'` -- a verdict job for a photograph already
+    described, an intake job for one that is not -- with the gate SKIPPED,
+    because asking the door a second time would refuse the very image this person
+    has just won the argument about.
 
     It costs the full $0.002828 rather than the $0.000776 the door costs, spent
     because somebody standing at the site says the machine is wrong, which is the
@@ -1366,7 +1365,7 @@ async def withdraw_challenge(intake_id: str):
     if found == STATE_WAITING:
         # Never fatal, and the objection is already gone: a queue row that could
         # not be deleted is a photograph that gets ingested after all, which is
-        # a cost and not a corruption, and one `POST /auto/queue` shows plainly.
+        # a cost and not a corruption.
         try:
             dequeued = await run_in_threadpool(
                 get_ingest_queue_store().delete, image_id
@@ -1422,7 +1421,7 @@ def _withdrawal_message(state: Optional[str], dequeued: bool) -> str:
         return "The objection is withdrawn and the photograph is out of the ingest queue."
     if state == STATE_WAITING:
         return ("The objection is withdrawn, but the queue row could not be removed and the "
-                "photograph will still be ingested. See GET /auto/queue.")
+                "photograph will still be ingested. See GET /api/v1/queues.")
     if state == STATE_RUNNING:
         return ("The objection is withdrawn. The photograph is being ingested right now and "
                 "cannot be called back; it will finish.")

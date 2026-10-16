@@ -8,8 +8,8 @@
 The three switch keys are `py-image-analysis.v1.queueIntakeEnabled`,
 `queueVerdictEnabled` and `queueStageEnabled`. Starting and stopping used to run
 the inline watcher; it no longer starts from here, so it cannot run beside the
-feeder. `GET /queues` is the full queue status and the job lists live there too,
-as do requeue and drain of failed jobs (the old `/auto/queue` routes are gone).
+feeder. `GET /queues` is the full queue status, with the job lists and the requeue
+of a failed job beside it (the old `/auto/queue` routes are gone).
 
 `GET /auto/runs` is history and is unchanged: every verdict the old watcher
 reached is a row of `image_comparisons` and comes back through `GET /compare`.
@@ -39,79 +39,6 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-def _worker():
-    """The one drainer, or None when there is not one to talk to.
-
-    **Imported lazily and on purpose.** The worker starts and stops inside
-    `app/core/auto_watch.py`, and this module is imported at boot by the router
-    -- so a hard top-level import would mean that a deployment where the drainer
-    is not present cannot serve `/auto/status` either. The three queue routes
-    below degrade to "nothing is draining" instead, which is exactly what they
-    exist to make visible, and the two older routes are untouched by it.
-
-    Never raises. A drainer that cannot be reached is reported as absent, which
-    is the same fact a screen needs either way: `running` false with a non-zero
-    `depth` is rows arriving and nothing taking them.
-    """
-    try:
-        from app.core.ingest_worker import get_ingest_worker
-    except ImportError as exc:
-        logger.debug("No ingest drainer in this build: %s", exc)
-        return None
-    try:
-        return get_ingest_worker()
-    except Exception as exc:  # noqa: BLE001 -- a missing drainer is not a 500
-        logger.warning("Could not reach the ingest drainer: %s", exc)
-        return None
-
-
-def _worker_running() -> Optional[bool]:
-    """Whether the drainer is alive in this process. None when there is no drainer.
-
-    A property read and nothing else, which is the whole reason this is not
-    `worker.snapshot()`. **`IngestQueueWorker.snapshot` reads the queue's depth
-    and its oldest row out of the record database on every call** -- deliberately,
-    because those are facts about the table and not about the process -- and
-    `current_status` below is built on every poll of `GET /auto/status`, which is
-    documented as free and is polled by a screen every few seconds. Hanging two
-    counts off it would put them on the record database thirty times a minute for
-    a number nobody is looking at.
-
-    So the depth lives on `GET /auto/queue`, which somebody asks for when they
-    open the queue, and this says only the thing that costs nothing.
-
-    None rather than False where the drainer is absent from the build: "there is
-    nothing to drain with" and "the drainer is stopped" are different facts and
-    the first one is not something to report as a state the button can change.
-    """
-    worker = _worker()
-    if worker is None:
-        return None
-    try:
-        return bool(worker.running)
-    except Exception as exc:  # noqa: BLE001 -- a status must not fail on a flag
-        logger.warning("Could not read the ingest drainer's state: %s", exc)
-        return None
-
-
-def _queue_note() -> str:
-    """The drainer as a clause on the watcher's sentence. Free, and no depth in it.
-
-    The depth is the number a person actually wants and it is not here on
-    purpose -- see `_worker_running`. What is here is the fact that changed with
-    this build: the drainer now goes on and off with the watcher, so a watcher
-    that is running while the queue's worker is not is a half-started pipeline,
-    and that is worth a sentence on the one screen somebody has open. The
-    quantity is one route away and this says which.
-    """
-    running = _worker_running()
-    if running is None:
-        return ""
-    if running:
-        return "The ingest drainer is running; GET /auto/queue is what it has left to do."
-    return ("The ingest drainer is not running, so anything queued is waiting. "
-            "GET /auto/queue says how much.")
 
 
 def current_status(message: str = "") -> WatcherStatus:
@@ -149,19 +76,8 @@ def current_status(message: str = "") -> WatcherStatus:
         account_type_title=_kind_title(settings),
         judging=bool(settings.auto_watcher_judge) and judge_enabled(settings),
         saving=record_db_enabled(settings),
-        # The queue clause goes on whatever sentence was built -- the described
-        # one and the ones the start and stop routes hand in -- because the
-        # drainer now starts and stops with the watcher and "it is on" is only
-        # half an answer if the second phase has a backlog behind it. It is
-        # empty whenever knowing would cost a query; see `_queue_note`.
-        message=_with_queue(message or _describe(snapshot, settings)),
+        message=message or _describe(snapshot, settings),
     )
-
-
-def _with_queue(sentence: str) -> str:
-    """One sentence about the watcher, plus one about the queue if there is one."""
-    note = _queue_note()
-    return f"{sentence} {note}".strip() if note else sentence
 
 
 # The account kinds, read once. `account_type_tbl` holds twelve rows and they do
@@ -372,7 +288,7 @@ def _queue_watcher_status() -> WatcherStatus:
     spent = sum(one["spent_today_inr"] for one in queues.values()) / INR_PER_USD
     current = next((one["current"] for one in queues.values() if one["current"]), None)
 
-    live = feeder.get("live") or next(iter(feeder.values()), {})
+    live = feeder.get("crm") or {}
     polls = [one.get("last_poll_at") for one in feeder.values() if one.get("last_poll_at")]
     errors = [one.get("last_error") for one in feeder.values() if one.get("last_error")]
     errors += [one.get("last_error") for one in workers.values() if one.get("last_error")]

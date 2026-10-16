@@ -195,8 +195,8 @@ class Feeder:
         self._last_batch[source] = len(rows)
         if not rows:
             return 0
-        # The decoy table is never filtered: a row there was filed on purpose
-        # (see `AutoWatcher._of_kind`).
+        # The decoy table is never filtered by account type: a row there was filed
+        # by hand, on purpose, on whatever account the person chose.
         if source == "decoy":
             keep = {row.dh_id for row in rows}
         else:

@@ -6,7 +6,7 @@ Everything the service does is reachable through two calls:
   or many) and downloads each one. What happens after that is now in two
   phases: the request runs the intake check -- the front door, one small model
   call -- and answers, and the embed and the fifty-eight-field vision probe
-  happen afterwards off `image_ingest_queue`. The image bytes are *not* kept:
+  happen afterwards, as an intake job in `pipeline_jobs`. The image bytes are *not* kept:
   the URL is the copy, recorded on the image vector as `source_url` and as a
   row in `image_urls`.
 * **POST /api/v1/main/match** -- ask what the database already holds that looks
@@ -20,21 +20,21 @@ Everything the service does is reachable through two calls:
 waits for the intake check and nothing else -- $0.000776 and one round trip,
 where it used to wait for the check, an `embedContent` call and a probe whose
 truncation retry is the long tail of this whole service, $0.002828 and three
-round trips. An accepted photograph gets a row in `image_ingest_queue` and
-comes back `status="queued"`, and ONE sequential worker drains that table in
-`queued_at` order. A refused photograph is deliberately NOT queued: it waits
-behind the door until a field executive objects, and `POST
-/intake/{intake_id}/challenge` is what releases it into the same queue. A check
-that could not be RUN is queued like an accept -- an outage must not be
-recorded as a corpus of bad photography.
+round trips. An accepted photograph gets an intake job (the door marked
+answered) and comes back `status="queued"`, and the intake queue's one worker
+takes jobs in arrival order. A refused photograph is deliberately NOT queued: it
+waits behind the door until a field executive objects, and `POST
+/intake/{intake_id}/challenge` is what releases it onto the queues. A check that
+could not be RUN is queued like an accept -- an outage must not be recorded as
+a corpus of bad photography.
 
-**The drainer runs with the auto watcher**, started and stopped by the same
-switch, because both are background loops over one rate-limited Gemini account
-and two switches is two ways to have half a pipeline running while a screen says
-it is on. The consequence is the sentence an operator needs and nobody thinks to
-write down: with the watcher off, `/main/ingest` still answers `queued`, the
-rows still land, and not one of them is ever drained. `defer=0` on the request,
-or INGEST_DEFER off, puts the whole ingest back inside the request.
+**The queues run only while their switches are on** (config-manager:
+queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled). The consequence is
+the sentence an operator needs and nobody thinks to write down: with intake off,
+`/main/ingest` still answers `queued`, the jobs still land, and none of them is
+worked until the switch goes on. `GET /api/v1/queues` shows them waiting.
+`defer=0` on the request, or INGEST_DEFER off, puts the whole ingest back inside
+the request.
 
 Deferral is the ROUTE's decision and never the service's.
 `EmbeddingService.ingest_image` still ingests in full and in line and still
@@ -230,8 +230,8 @@ def _batch_usage(results: List[Any]) -> UsageReport:
 # --- API 1: ingest -----------------------------------------------------------
 
 
-# What `image_ingest_queue.released_by` records about who put the row in the
-# line. There is a third value, `challenge`, written by
+# What the intake job's `meta.released_by` records about who put the photograph
+# in the line. There is a third value, `challenge`, written by
 # POST /intake/{intake_id}/challenge -- the only one that ever releases a
 # REFUSED photograph. These two are the ordinary front door's, and they are kept
 # apart because they answer different questions afterwards. `intake_accept` is a
@@ -257,15 +257,13 @@ def _stored_intake_id(image_id: str) -> str:
     this photograph and no new SQL belongs here.
 
     It buys the join, which is the only reason to spend the select: with
-    `intake_id` on the queue row, a photograph waiting in the line can be traced
-    to the verdict that let it in, and that is what
-    `image_ingest_queue_idx_intake` exists for.
+    `intake_id` in the intake job's meta, a photograph waiting in the line can be
+    traced to the verdict that let it in.
 
-    Blank on any failure, and blank is a legal value for the column. A row with
-    no `intake_id` still drains, because for this route the worker always has
-    `source_url` to fetch the bytes from and the stored original is only the
-    fallback a challenged UPLOAD needs. Losing an audit join is not worth
-    failing an ingest over.
+    Blank on any failure, and blank is a legal value. A job with no `intake_id`
+    still runs, because for this route the intake step always has `source_url`
+    to fetch the bytes from. Losing an audit join is not worth failing an ingest
+    over.
     """
     try:
         row = last_check(image_id)
@@ -324,21 +322,18 @@ async def _ingest_at_the_door(
     bad afternoon becomes a corpus of supposedly bad photography that somebody
     later re-fits thresholds against.
 
-    **A queue that will not take the row must not lose the photograph.** If the
-    enqueue raises -- no record database, the table unreachable, the login not a
-    member of the owning role -- this falls back to a full in-line ingest with
+    **A queue that will not take the job must not lose the photograph.** If
+    adding the intake job raises -- no record database, `pipeline_jobs`
+    unreachable -- this falls back to a full in-line ingest with
     `with_intake=False`, because the door has already run and been paid for and
     running it again would spend $0.000776 to be told the same thing. The caller
     then waits longer than it asked to, which is the right way round: a slow
     answer is recoverable and a photograph nobody ever embeds is not.
 
-    **A `done` row for a photograph the corpus does not hold is requeued.** The
-    queue's PRIMARY KEY is the photograph and not the event, so `enqueue`
-    deliberately leaves a finished row alone -- otherwise every re-submission of
-    a link would buy the embed again. But the two stores have just been asked
-    and they do not hold this vector, so a `done` row here is the record of an
-    ingest that did not survive, and without the requeue that photograph could
-    never be put in the line again by anything.
+    **One pending intake job per visit.** The job is keyed on the visit
+    (`visit_subject`), so a re-submission while one waits is the same job, and a
+    re-submission after it finished adds a new one -- which the corpus check
+    above has already shown is needed, because the photograph is not held.
 
     The returned `EmbedResult` is the service's own shape for three of the four
     outcomes -- `_reused` and `_refused` build them -- so no caller sees a new
@@ -530,13 +525,12 @@ async def ingest(
                     "caller gains is the wait -- one small model call, $0.000776, instead of an "
                     "embed and a fifty-eight-field probe at $0.002828. What it gives up is the "
                     "vector: a deferred image comes back status=`queued` with no `dimensions` "
-                    "and no `scene`, and cannot be searched against until the drainer reaches "
-                    "it. False ingests in line and returns the whole answer, which is what a "
-                    "caller that compares against the corpus immediately afterwards needs. "
-                    "Unlike `scene` this can switch its phase ON as well as off -- deferring "
-                    "needs nothing the install might not have -- but it is ignored when "
-                    "INGEST_QUEUE_ENABLED is off, because then there is nothing to drain the "
-                    "row.",
+                    "and no `scene`, and cannot be searched against until the intake queue "
+                    "reaches it. False ingests in line and returns the whole answer, which is "
+                    "what a caller that compares against the corpus immediately afterwards "
+                    "needs. Unlike `scene` this can switch its phase ON as well as off -- "
+                    "deferring needs nothing the install might not have -- but it is ignored "
+                    "when INGEST_QUEUE_ENABLED is off.",
     ),
     service: EmbeddingService = Depends(get_embedding_service),
 ):
@@ -549,9 +543,8 @@ async def ingest(
     is downloaded, its bytes hashed, and the intake check run on it -- one small
     model call, $0.000776 -- and then the answer goes out. The embed and the
     fifty-eight-field vision probe do not happen in this request any more: an
-    accepted photograph gets a row in `image_ingest_queue` and comes back
-    `status="queued"`, and one sequential background worker does the rest in
-    `queued_at` order. That is the difference between waiting on three model
+    accepted photograph gets an intake job and comes back `status="queued"`, and
+    the step queues do the rest in arrival order. That is the difference between waiting on three model
     calls and waiting on one, and it matters because the caller on the other end
     is a field executive holding a phone at a site whose only question is
     whether the photograph was any good.
@@ -580,12 +573,12 @@ async def ingest(
     is a different thing and is queued like an accept: an outage must not be
     recorded as a corpus of bad photography.
 
-    **The drainer runs with the auto watcher.** This is the sentence an operator
-    needs and nobody thinks to write down: the worker is started and stopped by
-    the auto watcher, so with the watcher off this route still answers `queued`,
-    the rows still land, and not one of them is ever drained. A run that reports
-    every image queued while the corpus never grows is that, and starting the
-    watcher is the fix.
+    **The queues run only while their switches are on.** This is the sentence an
+    operator needs and nobody thinks to write down: with the intake switch off
+    (config-manager, queueIntakeEnabled) this route still answers `queued`, the
+    jobs still land, and none of them is worked. A run that reports every image
+    queued while the corpus never grows is that; `GET /api/v1/queues` shows it,
+    and switching intake on is the fix.
 
     **The downloaded bytes are not kept.** The URL they came from is the copy,
     and it is recorded twice: on the vector as `source_url`, and as a row in the

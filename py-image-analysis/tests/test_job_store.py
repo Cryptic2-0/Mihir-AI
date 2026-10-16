@@ -178,6 +178,29 @@ def test_requeue_keeps_the_place_and_resets_attempts(store, clock):
     assert store.requeue(b["job_id"]) is False  # only a failed job
 
 
+def test_requeue_declines_a_visit_queued_again_and_raises_on_a_real_failure(store, clock):
+    from app.core.record_db import RecordDatabaseError
+
+    a = store.add("verdict", subject="dh:1")
+    for _ in range(MAX_ATTEMPTS):
+        store.claim("verdict")
+        store.fail(a["job_id"], "boom")
+        clock.advance(RETRY_WAITS_S[-1])
+    store.add("verdict", subject="dh:1")  # the same visit, queued again
+    assert store.requeue(a["job_id"]) is False  # one pending job per visit
+    assert store.get(a["job_id"])["state"] == "failed"
+
+    class Down:
+        def ensure_table(self, *args):
+            pass
+
+        def execute(self, *args):
+            raise RecordDatabaseError("Statement failed: connection refused")
+
+    with pytest.raises(RecordDatabaseError):
+        JobStore(db=Down()).requeue(a["job_id"])
+
+
 def test_done_jobs_older_than_30_days_are_purged(store, clock):
     old = store.add("stage", subject="dh:1")
     store.claim("stage")

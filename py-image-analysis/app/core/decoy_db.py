@@ -93,10 +93,10 @@ DECOY_COLUMNS: List[str] = [
     # only the first proves anything.
     "filled_from",
     "note",
-    # Run this upload whatever the account behind it is. The watcher narrows the
-    # CRM's flood to one kind of account before it spends; a row filed by hand is
-    # not that flood, and this is the switch that says so per upload -- see
-    # `AutoWatcher._of_kind`.
+    # Run this upload whatever the account behind it is. The old watcher narrowed
+    # every source to one kind of account before it spent, and this was the
+    # per-upload way past that. The feeder never filters the decoy table, so on
+    # the step queues every decoy is run whatever this says.
     "force",
     # The photograph itself, for an upload filed as a FILE rather than a link.
     # Kept here rather than in a table of its own: one decoy row is one upload is

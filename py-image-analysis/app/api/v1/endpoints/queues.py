@@ -89,7 +89,11 @@ async def list_jobs(
 
 @router.post("/jobs/{job_id}/requeue", status_code=status.HTTP_200_OK, tags=[TAG])
 async def requeue_job(job_id: int):
-    """A failed job back into the line, with its attempts forgiven. 404 if it is not failed."""
+    """A failed job back into the line, keeping its place, its attempts forgiven.
+
+    404 when there is no failed job with that id, or its visit is already queued
+    again; 502 when the database fails.
+    """
     store = get_job_store()
     try:
         requeued = await run_in_threadpool(store.requeue, job_id)

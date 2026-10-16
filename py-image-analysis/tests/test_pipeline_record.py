@@ -163,8 +163,9 @@ def test_the_nine_states_are_in_pipeline_order():
     )
 
 
-def test_only_three_states_mean_a_still_row_is_not_stuck():
-    """The stuck filter's exclusions, and the three absences that matter more.
+def test_only_the_terminal_states_mean_a_still_row_is_not_stuck():
+    """The stuck filter's exclusions (rejected locally, closed, staged, corpus), and
+    the three absences that matter more.
 
     `held`, `in_review` and `cleared` are all deliberately NOT terminal, and each
     absence is a real class of stall: a refusal nobody has looked at is a site

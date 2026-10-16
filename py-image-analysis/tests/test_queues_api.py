@@ -84,6 +84,28 @@ def test_failed_jobs_are_listed_and_requeued(client, jobs):
     assert client.post("/api/v1/queues/jobs/999999999/requeue").status_code == 404
 
 
+def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeypatch):
+    from app.core.record_db import RecordDatabaseError
+
+    def down(job_id):
+        raise RecordDatabaseError("Statement failed: connection refused")
+
+    monkeypatch.setattr(jobs, "requeue", down)
+    response = client.post("/api/v1/queues/jobs/1/requeue")
+    assert response.status_code == 502
+    assert "connection refused" in response.json()["detail"]
+
+
+def test_the_auto_status_watermark_is_the_crm_feeders_place(client, jobs, monkeypatch):
+    class Feeder:
+        def status(self):
+            return {"decoy": {"position": 900000005, "last_poll_at": None, "last_error": None},
+                    "crm": {"position": 4242, "last_poll_at": None, "last_error": None}}
+
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_feeder", lambda: Feeder())
+    assert client.get("/api/v1/auto/status").json()["watermark"] == 4242
+
+
 def test_start_and_stop_name_the_config_keys(client):
     for route in ("/api/v1/auto/start", "/api/v1/auto/stop"):
         response = client.post(route)

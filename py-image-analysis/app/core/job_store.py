@@ -64,6 +64,9 @@ RETRY_WAITS_S = (60, 300, 900)
 MAX_URL_LENGTH = 2048
 MAX_ERROR_LENGTH = 1000
 
+# PostgreSQL's SQLSTATE for a unique index refusing a row.
+UNIQUE_VIOLATION = "23505"
+
 JOB_COLUMNS = [
     "step",
     "subject",
@@ -373,7 +376,12 @@ class JobStore:
         return STATE_WAITING
 
     def requeue(self, job_id: int) -> bool:
-        """A `failed` job back to `waiting`, keeping its place. Nothing else."""
+        """A `failed` job back to `waiting`, keeping its place. Nothing else.
+
+        False when there is no failed job with that id, or when the same visit was
+        queued again meanwhile (one pending job per subject). Any other database
+        error is raised.
+        """
         try:
             return bool(
                 self.db.execute(
@@ -383,9 +391,10 @@ class JobStore:
                     (job_id,),
                 )
             )
-        except RecordDatabaseError:
-            # The same visit was queued again meanwhile: one pending job per subject.
-            return False
+        except RecordDatabaseError as exc:
+            if getattr(exc.__cause__, "sqlstate", None) == UNIQUE_VIOLATION:
+                return False
+            raise
 
     def release_stale(self, older_than_s: int = 900) -> int:
         """Running jobs older than that go back to `waiting`, one attempt counted."""
