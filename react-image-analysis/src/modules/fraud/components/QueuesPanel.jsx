@@ -17,10 +17,10 @@ import {
   SWITCH_LINE,
   ageText,
   feederText,
+  lastPassText,
   queueTone,
   spendText,
   switchText,
-  tickText,
 } from "../lib/queues.js";
 
 /** How often the figures are re-read while a screen showing them is open. */
@@ -177,6 +177,7 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
           <span className="text-[11px] text-muted-foreground">
             {count(job.attempts)} attempt(s)
             {job.finished_at ? `, failed ${ageText(job.finished_at)} ago` : ""}
+            {job.outcome ? `, outcome: ${job.outcome}` : ""}
           </span>
           <span
             className="flex-1 min-w-0 text-[11px] text-destructive truncate"
@@ -209,6 +210,7 @@ function QueueRow({ baseUrl, step, label, queue, onChanged }) {
   const current = queue.current;
   const failed = Number(queue.failed) || 0;
   const worker = queue.worker || {};
+  const lastPass = lastPassText(worker);
   return (
     <li className="border-b border-divider last:border-b-0">
       <div className="px-5 py-3.5 grid gap-x-4 gap-y-1.5 items-center md:grid-cols-[88px_104px_minmax(0,1fr)_minmax(0,1.2fr)_90px_150px]">
@@ -262,7 +264,7 @@ function QueueRow({ baseUrl, step, label, queue, onChanged }) {
         </span>
         <span>
           Worker {worker.running ? "running" : "not running"}
-          {worker.last_tick ? `, last pass: ${tickText(worker.last_tick)}` : ""}
+          {lastPass ? `, ${lastPass}` : ""}
         </span>
         {worker.last_error && (
           <span className="text-destructive" title={worker.last_error}>

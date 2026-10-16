@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { ageText, decoyStatus, queueTone, spendText, tickText } from "./queues.js";
+import {
+  ageText,
+  decoyStatus,
+  lastPassText,
+  queueTone,
+  spendText,
+  tickText,
+} from "./queues.js";
 
 const queue = (over = {}) => ({
   switch: { enabled: true, source: "config-manager", ...(over.switch || {}) },
@@ -90,6 +97,25 @@ describe("tickText", () => {
     expect(tickText("paused")).toBe("paused");
     expect(tickText("")).toBe("");
     expect(tickText(undefined)).toBe("");
+  });
+
+  it("says a job is in hand while one runs", () => {
+    expect(tickText("running")).toBe("working on a job");
+  });
+});
+
+describe("lastPassText", () => {
+  // `last_tick_at` is the local time of that pass, so it is the one fed to `ageText`.
+  it("says what the last pass did and how long ago", () => {
+    const worker = { last_tick: "idle", last_tick_at: "2026-10-15 09:00:00" };
+    expect(lastPassText(worker, "2026-10-15 09:05:00")).toBe("last pass: nothing ready, 5 min ago");
+  });
+
+  it("leaves the time out when there is none, and says nothing before the first pass", () => {
+    expect(lastPassText({ last_tick: "done" })).toBe("last pass: finished a job");
+    expect(lastPassText({ last_tick: "done", last_tick_at: "" })).toBe("last pass: finished a job");
+    expect(lastPassText({})).toBe("");
+    expect(lastPassText(undefined)).toBe("");
   });
 });
 

@@ -61,6 +61,7 @@ export function ageText(isoLocal, now = new Date()) {
 
 /** The words for a worker's `last_tick`: what its last pass did (queue_worker.py). */
 const TICK_WORDS = {
+  running: "working on a job",
   off: "switched off",
   capped: "stopped at today's cap",
   idle: "nothing ready",
@@ -76,6 +77,17 @@ const TICK_WORDS = {
 export function tickText(word) {
   const key = String(word || "").trim();
   return TICK_WORDS[key] || key;
+}
+
+/**
+ * "last pass: nothing ready, 5 min ago". The words come from `last_tick`, the age
+ * from `last_tick_at` (the local time of that pass). "" before the first pass.
+ */
+export function lastPassText(worker, now = new Date()) {
+  const words = tickText(worker?.last_tick);
+  if (!words) return "";
+  const age = ageText(worker?.last_tick_at, now);
+  return `last pass: ${words}${age ? `, ${age} ago` : ""}`;
 }
 
 const rupees = (value) => `₹${Number(value || 0).toFixed(2)}`;
