@@ -87,6 +87,17 @@ def test_the_first_poll_starts_from_now(stores):
     assert pending(stores) == [900000002]
 
 
+def test_the_first_decoy_filed_into_an_empty_table_is_fed(stores):
+    """With nothing in the table the first poll keeps position 0, so the first
+    decoy filed afterwards is new, not "now"."""
+    f = feeder(stores)
+    assert run(f.poll_once("decoy")) == 0
+    assert stores.feed.position("decoy") == 0
+    file(stores, 900000001)
+    assert run(f.poll_once("decoy")) == 1
+    assert pending(stores) == [900000001]
+
+
 def test_a_restart_resumes_where_it_stopped(stores):
     file(stores, 900000001)
     run(feeder(stores).poll_once("decoy"))

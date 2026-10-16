@@ -7,6 +7,7 @@ for the queue:
 
     a store could not be read           -> StepFailure (retried)
     the judge call failed               -> StepFailure, or RateLimited on a 429
+    candidates, but no pair row saved   -> StepFailure (retried)
     head office already ruled on it     -> the ruling stands; nothing is moved
     flagged, or challenged by a person  -> a head office review, `in_review`
     otherwise                           -> `cleared`, and on to the stage step
@@ -113,6 +114,12 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
             raise _failure(RateLimited(found.message, wait_s=found.rate_limited_s),
                            found.cost_usd)
         raise _failure(StepFailure(found.message), found.cost_usd)
+    if found.candidates and not found.saved and link and record_db_enabled(settings):
+        # No comparison row means the stage gate never passes the photo, so the
+        # check is not finished: retried, not cleared with nothing kept.
+        raise _failure(StepFailure(
+            f"{found.candidates} candidate(s) were compared but no comparison row could "
+            f"be saved. {found.message}".strip()), found.cost_usd)
 
     decided = await asyncio.to_thread(_decided_review, image_id, settings)
     if decided is not None:
@@ -129,7 +136,7 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
     challenged = _text(meta.get("released_by")).lower() == RELEASED_BY_CHALLENGE
     refused = bool(found.ceiling_refused) and not found.flagged
     if not (found.flagged or challenged or refused):
-        _mark(image_id, STATE_CLEARED, job, challenged, settings)
+        await asyncio.to_thread(_mark, image_id, STATE_CLEARED, job, challenged, settings)
         return StepResult("stage", STATE_CLEARED, image_id=image_id,
                           cost_usd=found.cost_usd, note=found.message)
 
@@ -142,12 +149,14 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
     if refused:
         # Unjudged: head office looks, the photo is never cleared unseen.
         note = f"{CEILING_NOTE}. {note}".strip()
-    if not _open_review(image_id, grounds, found, _text(meta.get("intake_id")),
-                        settings=settings):
+    opened = await asyncio.to_thread(
+        lambda: _open_review(image_id, grounds, found, _text(meta.get("intake_id")),
+                             settings=settings))
+    if not opened:
         # Failing closed: held visibly at `in_review`, and said where a person looks.
         note = (f"{note} The head office review could NOT be opened, so this photo is "
                 f"held with nothing queued for a reviewer; open it by hand.")
-    _mark(image_id, STATE_IN_REVIEW, job, challenged, settings)
+    await asyncio.to_thread(_mark, image_id, STATE_IN_REVIEW, job, challenged, settings)
     return StepResult(None, STATE_IN_REVIEW, image_id=image_id,
                       cost_usd=found.cost_usd, note=note)
 

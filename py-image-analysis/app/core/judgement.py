@@ -53,6 +53,7 @@ collapsing duplicate detection everywhere, cross-dealer reuse included.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -1764,22 +1765,24 @@ async def judge_upload(
 
     # A store that could not be read hands back the starting rules and one
     # sentence. The sentence goes on the verdict and never into the brief,
-    # whose wording is load-bearing.
-    rule_set, version, store_gap = active_rule_set(settings)
+    # whose wording is load-bearing. The record-database reads and the log write
+    # run on a thread: a pool wait must not stall the event loop.
+    rule_set, version, store_gap = await asyncio.to_thread(active_rule_set, settings)
     brief.rule_set = in_force(rule_set, settings)
     brief.rule_version = version
     # Read only when a live rule asks: parked, the AI check costs no lookup.
     if _reads(brief.rule_set, "ai_shape"):
-        brief.ai_shape = _ai_shape(brief.upload.image_id, settings)
+        brief.ai_shape = await asyncio.to_thread(_ai_shape, brief.upload.image_id, settings)
     if _reads(brief.rule_set, "door_selfie"):
-        brief.door_selfie = _door_selfie(brief.upload.image_id, settings)
+        brief.door_selfie = await asyncio.to_thread(
+            _door_selfie, brief.upload.image_id, settings)
 
     judgement = await _decide(brief, max_cost=max_cost, settings=settings, client=client)
     judgement.rule_version = version
     if store_gap:
         judgement.gaps.append(store_gap)
     _bill_same_building(judgement, brief, settings)
-    _log(judgement, brief, settings)
+    await asyncio.to_thread(_log, judgement, brief, settings)
     return judgement
 
 

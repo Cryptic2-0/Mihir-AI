@@ -321,3 +321,28 @@ def test_a_slow_verdict_does_not_stop_intake(store):
     go(main())
     assert len(stamps["intake"]) == 5 and len(stamps["verdict"]) == 2
     assert max(stamps["intake"]) < stamps["verdict"][1]
+
+
+def test_a_failing_tick_backs_off_up_to_a_minute_and_resets_on_success():
+    """A store that is down fails every tick; the log must not get a traceback every 2 s."""
+    outcomes = [RuntimeError("store down")] * 7 + ["idle", RuntimeError("store down")]
+    sleeps = []
+
+    class Worker(QueueWorker):
+        async def tick(self):
+            if not outcomes:
+                raise asyncio.CancelledError  # the end of the script: stop the loop
+            out = outcomes.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return out
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    worker = Worker("verdict", None, store=object(), switches=Switches(), settings=Settings())
+    worker._idle_s = 2.0
+    worker._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        go(worker._loop())
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 2.0, 2.0]

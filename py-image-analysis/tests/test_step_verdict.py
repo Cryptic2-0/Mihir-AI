@@ -279,6 +279,57 @@ async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
     assert pipeline.get("img-upload")["state"] == state
 
 
+# --- no comparison row kept is not a finished check -------------------------------
+
+
+async def test_candidates_with_no_comparison_row_saved_are_retried(writes, monkeypatch):
+    """Without a pair row the stage gate never passes the photo, so it must not be
+    cleared and forgotten."""
+    def save(result, reviewer=None, note=None):
+        raise RuntimeError("image_comparisons is down")
+
+    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    monkeypatch.setattr(ingest_worker, "save_comparison", save)
+    settings = get_settings().model_copy(update={"judge_enabled": False})
+
+    with pytest.raises(StepFailure, match="no comparison row could be saved"):
+        await step_verdict.run_verdict(_job(), settings=settings)
+    assert writes["marks"] == [] and writes["reviews"] == []
+
+
+async def test_no_candidates_is_thin_evidence_not_a_failure(writes, monkeypatch):
+    def gather(link, image_id, **kwargs):
+        return CandidateSet(upload=Candidate(index=0, source_url=link, image_id=image_id))
+
+    monkeypatch.setattr(ingest_worker, "gather", gather)
+    settings = get_settings().model_copy(update={"judge_enabled": False})
+
+    result = await step_verdict.run_verdict(_job(), settings=settings)
+    assert result.pipeline_state == "cleared" and writes["saved"] == []
+
+
+async def test_the_record_writes_run_off_the_event_loop(writes, monkeypatch):
+    """A record-database pool wait (up to 20 s) must not stall every worker."""
+    import threading
+
+    loop_thread = threading.get_ident()
+    threads = []
+    monkeypatch.setattr(step_verdict, "_mark", lambda *a, **k: threads.append(
+        threading.get_ident()))
+    monkeypatch.setattr(step_verdict, "_open_review", lambda *a, **k: threads.append(
+        threading.get_ident()) or True)
+    monkeypatch.setattr(step_verdict, "_decided_review", lambda *a, **k: threads.append(
+        threading.get_ident()))
+
+    async def flagged(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, answered=True, fraud="fraud")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", flagged)
+    await step_verdict.run_verdict(_job())
+
+    assert len(threads) == 3 and loop_thread not in threads
+
+
 # --- a job with no position borrows its visit row's fix ----------------------------
 
 

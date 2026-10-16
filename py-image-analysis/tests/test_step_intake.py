@@ -154,7 +154,29 @@ def test_an_answered_door_is_not_asked_again(live_photo):
     _run(service, {**JOB, "meta": {"door_answered": True}})
     assert service.calls[0]["with_intake"] is False
     _run(service)
-    assert service.calls[1]["with_intake"] is True
+    # None, not True: INTAKE_GATE_INGEST decides, as it did for the watcher.
+    assert service.calls[1]["with_intake"] is None
+
+
+def test_the_photo_is_marked_by_the_id_ingest_filed_it_under_off_the_loop(
+        live_photo, monkeypatch):
+    import threading
+
+    threads = []
+    loop_thread = threading.get_ident()
+    service = _Ingest(EmbedResult(image_id="img-filed", status="success"))
+
+    class Store:
+        def mark(self, image_id, state, **fields):
+            threads.append(threading.get_ident())
+            live_photo.append((image_id, state, fields))
+
+    monkeypatch.setattr(step_intake, "get_pipeline_store", lambda: Store())
+    _run(service)
+
+    (image_id, state, _), = live_photo
+    assert (image_id, state) == ("img-filed", "queued_fraud")
+    assert threads and loop_thread not in threads
 
 
 def test_success_marks_queued_fraud_and_goes_to_verdict(live_photo):

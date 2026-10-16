@@ -215,6 +215,9 @@ class FraudCheck:
     source_url: str = ""
     candidates: int = 0
     compared: int = 0
+    # Pair rows actually written to `image_comparisons`; a save that failed is
+    # logged and not counted.
+    saved: int = 0
     comparison_ids: List[str] = field(default_factory=list)
     # The pair the judgement is actually about, if the model named one. The other
     # pairs keep their cosine band, which is the pre-layer-three answer.
@@ -491,7 +494,8 @@ async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date,
                     "auto",
                     note or f"gate 3, off the ingest queue, for {answer.image_id}",
                 )
-            except Exception as exc:  # noqa: BLE001 -- a log write is never fatal
+                answer.saved += 1
+            except Exception as exc:  # noqa: BLE001 -- counted; the caller decides
                 logger.warning("Could not save a queued comparison: %s", exc)
 
         answer.comparison_ids.append(comparison_id(result.left_url, result.right_url))

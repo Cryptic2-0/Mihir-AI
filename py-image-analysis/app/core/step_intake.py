@@ -7,6 +7,7 @@ uses no attempt.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, Optional
 
 from app.core.image_fetch import ImageFetchError, fetch_image
@@ -60,7 +61,9 @@ async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> Ste
         image_bytes=image_bytes,
         mime_type=mime_type,
         metadata=metadata,
-        with_intake=not meta.get("door_answered"),
+        # An answered door is not asked again; otherwise INTAKE_GATE_INGEST decides,
+        # as it did for the watcher. Never True: that would bypass the setting.
+        with_intake=False if meta.get("door_answered") else None,
     )
     result.source_url = link
     # Whatever the outcome, the link is logged so it resolves to its image and no
@@ -75,10 +78,13 @@ async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> Ste
         return StepResult(None, state, image_id=result.image_id, cost_usd=cost,
                           note=result.message or "")
     if result.status == "success":
-        get_pipeline_store().mark(
-            content_id(image_bytes), STATE_QUEUED_FRAUD, source_url=link,
-            dealer_id=job.get("dealer_id"), dh_id=job.get("dh_id"),
-            post_user=job.get("post_user"),
+        # Off the event loop: a record-database wait must not stall every worker.
+        await asyncio.to_thread(
+            lambda: get_pipeline_store().mark(
+                result.image_id, STATE_QUEUED_FRAUD, source_url=link,
+                dealer_id=job.get("dealer_id"), dh_id=job.get("dh_id"),
+                post_user=job.get("post_user"),
+            )
         )
         return StepResult("verdict", STATE_QUEUED_FRAUD, image_id=result.image_id, cost_usd=cost)
     # The calls made before the failure (the probe, the door, the upright check)

@@ -46,6 +46,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 # A switch is re-read every 30 s, so polling it faster is pointless.
 PAUSED_SLEEP_S = 30.0
 STALE_CHECK_EVERY_S = 60.0
+# The longest wait after a tick that raised (doubling from the idle sleep).
+MAX_BACKOFF_S = 60.0
 
 RUNNERS: Dict[str, Callable[..., Any]] = {
     "intake": run_intake,
@@ -94,6 +96,8 @@ class QueueWorker:
         self._last_error = ""
         self._ticks = 0
         self._current: Optional[Dict[str, Any]] = None
+        self._backoff_s = 0.0
+        self._sleep = asyncio.sleep
 
     @property
     def store(self):
@@ -219,11 +223,16 @@ class QueueWorker:
             except Exception as exc:  # noqa: BLE001 -- a worker that dies is worse than one that logs
                 self._last_error = str(exc) or type(exc).__name__
                 logger.exception("%s worker tick failed", self.step)
-                result = "idle"
+                # A store that is down fails every tick: wait twice as long each
+                # time, up to a minute, rather than log a traceback every 2 s.
+                self._backoff_s = min(MAX_BACKOFF_S, max(self._idle_s, self._backoff_s * 2))
+                await self._sleep(self._backoff_s)
+                continue
+            self._backoff_s = 0.0
             if result in ("off", "capped"):
-                await asyncio.sleep(self.paused_sleep_s)
+                await self._sleep(self.paused_sleep_s)
             elif result == "idle":
-                await asyncio.sleep(self._idle_s)
+                await self._sleep(self._idle_s)
 
     def start(self) -> None:
         if self._task is None or self._task.done():

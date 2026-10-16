@@ -7,7 +7,8 @@ skipped across a restart.
 
 It keeps its place in `pipeline_feed`, one row per source (`crm`, `decoy`): the
 newest `dh_id` it has dealt with. On its first run for a source it starts from
-`latest_dh_id()` -- "from now" -- and adds nothing. After that it reads
+`latest_dh_id()` -- "from now", or 0 when the table is empty -- and adds nothing.
+After that it reads
 `new_since(position)` in batches, and per visit, in `dh_id` order: adds the job,
 then moves the position. A visit of another account type, or without a link,
 moves the position without a job. When an add fails the batch stops there and the
@@ -181,10 +182,12 @@ class Feeder:
         db = self.sources[source]()
         position = self.store.position(source)
         if position is None:
+            # "From now": the top id, or 0 for an empty table -- so the first row
+            # filed into an empty table is fed rather than taken for "now".
             latest = db.latest_dh_id()
-            if latest is not None:
-                self.store.advance(source, latest)
-                entry["position"] = latest
+            start = 0 if latest is None else int(latest)
+            self.store.advance(source, start)
+            entry["position"] = start
             return 0
         entry["position"] = position
         batch = max(1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))

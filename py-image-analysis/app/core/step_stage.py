@@ -38,7 +38,7 @@ async def run_stage(job: Dict[str, Any], *, settings=None) -> StepResult:
     if out.get("read_failed") or out.get("write_failed"):
         raise StepFailure(message or "the stage reading could not be read or written")
     if out.get("written"):
-        get_pipeline_store().mark(image_id, STATE_STAGED)
+        await run_in_threadpool(lambda: get_pipeline_store().mark(image_id, STATE_STAGED))
         return StepResult(None, STATE_STAGED, image_id=image_id)
     return StepResult(None, STATE_CLEARED, image_id=image_id,
                       note=message or "no stage reading was written")
