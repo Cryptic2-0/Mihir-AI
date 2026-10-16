@@ -336,7 +336,7 @@ async def stop_watching():
     raise _switches_in_config_manager()
 
 
-def queue_watcher_status() -> WatcherStatus:
+def _queue_watcher_status() -> WatcherStatus:
     """`WatcherStatus` filled from the queues. Synchronous: call it from a thread.
 
     The console still reads this shape, so it is kept and mapped from the job
@@ -408,6 +408,22 @@ def queue_watcher_status() -> WatcherStatus:
     })
 
 
+def safe_queue_status() -> WatcherStatus:
+    """`_queue_watcher_status`, but never raises: the console polls this continuously.
+
+    Any failure (record database, config-manager, a worker) is logged and answered
+    as an idle status whose `error` carries a short message. This is what every
+    `watcher` field in the API is built with, so the retired watcher's state never
+    reaches a screen.
+    """
+    try:
+        return _queue_watcher_status()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read the queue status: %s", exc, exc_info=True)
+        message = f"Queue status unavailable: {type(exc).__name__}"
+        return WatcherStatus(running=False, doing=message, message=message, error=message)
+
+
 @router.get(
     "/status",
     response_model=WatcherStatus,
@@ -417,13 +433,10 @@ def queue_watcher_status() -> WatcherStatus:
 async def watcher_status():
     """The queues in the shape the console already reads. Free to poll.
 
-    See `queue_watcher_status` for what each field now means. A queue the job store
-    cannot read answers 502 rather than a status that looks idle.
+    See `_queue_watcher_status` for what each field now means. Never fails: an unreadable
+    queue answers 200 with an idle status and `error` set.
     """
-    try:
-        return await run_in_threadpool(queue_watcher_status)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(safe_queue_status)
 
 
 @router.get(
@@ -470,12 +483,12 @@ async def watcher_runs(
     With no record database configured this answers `saving: false` and an empty
     list rather than a 503 -- the watcher still works, it simply keeps nothing.
     """
-    await get_watcher().refresh_source()
     settings = get_settings()
     if not record_db_enabled(settings):
         return WatcherRunsResponse(
             limit=limit, offset=offset, status=status_filter, fraud=fraud,
-            dealer_id=dealer_id, since=since, saving=False, watcher=current_status(),
+            dealer_id=dealer_id, since=since, saving=False,
+            watcher=await run_in_threadpool(safe_queue_status),
         )
 
     try:
@@ -501,5 +514,5 @@ async def watcher_runs(
         dealer_id=dealer_id,
         since=since,
         saving=True,
-        watcher=current_status(),
+        watcher=await run_in_threadpool(safe_queue_status),
     )

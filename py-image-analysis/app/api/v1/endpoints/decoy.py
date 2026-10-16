@@ -38,9 +38,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, sta
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from app.api.v1.endpoints.auto import current_status
+from app.api.v1.endpoints.auto import safe_queue_status
 from app.config import get_settings
-from app.core.auto_watch import get_watcher
 from app.core.auto_watch_record import get_auto_run_store
 from app.core.decoy_db import get_decoy_store, photo_url
 from app.core.uploads import UploadValidationError, read_upload, validate_image
@@ -481,7 +480,6 @@ async def file_upload(
     pending, watermark = await run_in_threadpool(_pending, store)
 
     # --- start it, if it is not already going -------------------------------
-    watcher = get_watcher()
     started = False
     notes: List[str] = []
     if row.get("latitude") is None or row.get("longitude") is None:
@@ -520,57 +518,13 @@ async def file_upload(
             "a GPS fix, so there is still no circle to draw. Type a dealer number and a fix."
         )
 
-    if start:
-        if watcher.running and watcher.state.source == "decoy":
-            notes.append(
-                f"Already watching the decoy table; this will be picked up within "
-                f"{float(settings.auto_watcher_poll_interval_s):.0f}s."
-            )
-        elif watcher.running and force:
-            # Forced means "check this photograph". A session pointed at the CRM
-            # will never reach a decoy row, so the request would otherwise file
-            # something and quietly guarantee nothing happens to it. Stopping is
-            # not a cancel -- `stop` lets the upload in flight finish -- and the
-            # switch is reported rather than done behind the operator's back.
-            try:
-                await watcher.stop()
-                await watcher.start(source="decoy", radius_m=radius_m, start_at=watermark or 0)
-                started = True
-                notes.append(
-                    f"The watcher was on the live CRM table; it was moved to the decoy table "
-                    f"from upload {watermark or 0} so this one is picked up. "
-                    f"{pending} upload(s) to go through."
-                )
-            except (VisitDatabaseError, RecordDatabaseError) as exc:
-                notes.append(f"Filed, but the watcher would not move to the decoy table: {exc}")
-        elif watcher.running:
-            notes.append(
-                "The watcher is running on the live CRM table, so this was filed but nothing "
-                "will pick it up. Stop it first, file again with force, or press start on the "
-                "decoy."
-            )
-        else:
-            try:
-                await watcher.start(
-                    source="decoy",
-                    radius_m=radius_m,
-                    # Everything filed and not yet accounted for, and nothing
-                    # else. See `_pending` on why an id rather than a count.
-                    start_at=watermark or 0,
-                )
-                started = True
-                notes.append(
-                    f"Watching the decoy table from upload {watermark or 0}. "
-                    f"{pending} upload(s) to go through, at up to "
-                    f"${float(settings.auto_watcher_max_cost_per_upload):.2f} each."
-                )
-            except (VisitDatabaseError, RecordDatabaseError) as exc:
-                notes.append(f"Filed, but the watcher would not start: {exc}")
-    else:
-        notes.append(
-            f"Filed and left waiting -- nothing is spent until a watching session reaches it. "
-            f"{pending} upload(s) pending."
-        )
+    # The old inline watcher is retired: filing writes the row and nothing else.
+    # The feeder polls the decoy table and adds intake jobs, so the photograph is
+    # processed once the queue switches are on. `start` is accepted and ignored.
+    notes.append(
+        f"Filed. The step queues pick it up and process it when their switches are on "
+        f"(config-manager); {pending} upload(s) pending."
+    )
 
     lookup_said = {
         "found": "The visit fields were read off the real `dealerhistory` row.",
@@ -584,7 +538,7 @@ async def file_upload(
         pending=pending,
         lookup=str(found.get("lookup") or ""),
         message=" ".join([f"Filed as upload {row['dh_id']}.", lookup_said] + notes),
-        watcher=current_status(),
+        watcher=await run_in_threadpool(safe_queue_status),
     )
 
 
@@ -632,12 +586,12 @@ async def list_uploads(
     settings = get_settings()
     if not getattr(settings, "decoy_enabled", True):
         return DecoyUploadsResponse(
-            enabled=False, limit=limit, offset=offset, watcher=current_status(),
+            enabled=False, limit=limit, offset=offset, watcher=await run_in_threadpool(safe_queue_status),
             message="The decoy visit table is disabled. Set DECOY_ENABLED=true to turn it on.",
         )
     if not record_db_enabled(settings):
         return DecoyUploadsResponse(
-            enabled=True, saving=False, limit=limit, offset=offset, watcher=current_status(),
+            enabled=True, saving=False, limit=limit, offset=offset, watcher=await run_in_threadpool(safe_queue_status),
             message="RECORD_DB_HOST is not set, so there is nowhere to file a decoy upload.",
         )
 
@@ -656,7 +610,7 @@ async def list_uploads(
         pending=pending,
         limit=limit,
         offset=offset,
-        watcher=current_status(),
+        watcher=await run_in_threadpool(safe_queue_status),
     )
 
 

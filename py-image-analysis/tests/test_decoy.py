@@ -356,7 +356,7 @@ class FakeRunStore:
 
 
 @pytest.fixture
-def decoy_routes(client, monkeypatch):
+def decoy_routes(client, monkeypatch, quiet_queues):
     """The API, with the decoy store and the run store in memory."""
     import app.api.v1.endpoints.decoy as module
 
@@ -388,6 +388,31 @@ def test_filing_one_does_not_have_to_start_a_session(decoy_routes):
     assert body["pending"] == 1
     assert body["lookup"] == "skipped"
     assert store.count() == 1
+
+
+def test_filing_never_starts_the_old_watcher(decoy_routes, monkeypatch):
+    """Default `start` is ignored: the row is filed and the queues pick it up."""
+    from app.core.auto_watch import AutoWatcher
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("the old watcher must not be started or stopped")
+
+    monkeypatch.setattr(AutoWatcher, "start", boom)
+    monkeypatch.setattr(AutoWatcher, "stop", boom)
+    client, store, _ = decoy_routes
+
+    body = client.post(
+        "/api/v1/decoy/uploads",
+        data={"url": LINK, "dealer_id": "D1", "latitude": 22.5, "longitude": 88.3,
+              "lookup": "false", "force": "true"},
+    ).json()
+
+    assert body["started"] is False
+    assert store.count() == 1
+    assert "queues" in body["message"]
+    # The watcher field is the queue-based status (idle here: every switch off).
+    assert body["watcher"]["running"] is False
+    assert "queues are off" in body["watcher"]["doing"]
 
 
 def test_what_was_typed_beats_what_the_lookup_found(decoy_routes, monkeypatch):
@@ -491,24 +516,6 @@ def test_a_decoy_with_no_fix_says_so_before_it_is_watched(decoy_routes):
     ).json()
 
     assert "no GPS fix" in body["message"]
-
-
-def test_filing_does_not_hijack_a_live_watching_session(decoy_routes, monkeypatch):
-    """Stopping a watcher that is working through the CRM's own uploads to run a
-    demonstration is a decision for the person, not for this route."""
-    from app.core.auto_watch import get_watcher
-
-    watcher = get_watcher()
-    monkeypatch.setattr(type(watcher), "running", property(lambda self: True))
-    watcher.state.source = "live"
-    client, store, _ = decoy_routes
-
-    body = client.post("/api/v1/decoy/uploads",
-                       data={"url": LINK, "lookup": "false"}).json()
-
-    assert body["started"] is False
-    assert "running on the live CRM table" in body["message"]
-    assert store.count() == 1, "it was still filed"
 
 
 def test_the_list_says_which_uploads_have_not_been_reached(decoy_routes):

@@ -109,6 +109,22 @@ def test_the_auto_status_is_filled_from_the_queues(client, jobs):
     assert "intake" in body["doing"] and "stage" in body["doing"]
 
 
+def test_the_status_survives_a_failing_job_store(client, monkeypatch):
+    class Broken:
+        def summary(self, step):
+            raise RuntimeError("database gone")
+
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_queue_switches", lambda: FakeSwitches())
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_job_store", lambda: Broken())
+
+    response = client.get("/api/v1/auto/status")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["running"] is False
+    assert body["error"]
+
+
 def test_a_challenged_photo_shows_how_many_are_ahead(wired, challenges, jobs, monkeypatch):  # noqa: F811
     import app.api.v1.endpoints.intake as module
 
