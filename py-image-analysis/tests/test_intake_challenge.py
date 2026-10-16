@@ -455,3 +455,82 @@ def test_withdrawing_something_nobody_objected_to_is_a_404(wired, challenges):
     client, _ = wired
     answer = client.delete(f"/api/v1/intake/{'y' * 64}/challenge")
     assert answer.status_code == 404
+
+
+# --- a challenge becomes a job ----------------------------------------------------
+
+
+def _challenge_wired(wired, record_tables, monkeypatch, *, source_url, described):
+    """The challenge route with the job store and the scene log on the test database."""
+    import app.api.v1.endpoints.intake as module
+    from app.core.intake_record import TABLE as INTAKE_TABLE
+    from app.core.job_store import JobStore
+    from app.core.scene_record import SceneRecordStore
+
+    jobs = JobStore(record_tables)
+    scenes = SceneRecordStore(record_tables)
+    monkeypatch.setattr(module, "get_job_store", lambda: jobs)
+    monkeypatch.setattr(module, "get_scene_record_store", lambda: scenes)
+    client, intake_records = wired
+    intake_id = _seed_check(intake_records)
+    record_tables.execute(
+        f"UPDATE {INTAKE_TABLE} SET source_url = %s, dh_id = %s, dealer_id = %s, "
+        f"post_user = %s WHERE intake_id = %s",
+        (source_url, 4242, "D-9001", "ravi.k", intake_id),
+    )
+    if described:
+        scenes.put({"image_id": "img-challenge-1"})
+    return client, jobs, intake_id
+
+
+def test_a_challenge_becomes_a_verdict_job(wired, record_tables, monkeypatch):
+    """A photo already described goes straight to the verdict step, as a challenge."""
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/challenged.jpg", described=True)
+
+    answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                         data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+
+    assert answer.status_code == 200
+    rows = record_tables.select("SELECT * FROM pipeline_jobs", [])
+    assert len(rows) == 1
+    job = rows[0]
+    assert job["step"] == "verdict"
+    assert job["subject"] == "dh:4242"
+    assert job["image_id"] == "img-challenge-1"
+    assert job["source_url"] == "https://example.invalid/challenged.jpg"
+    assert job["dealer_id"] == "D-9001"
+    assert job["post_user"] == "ravi.k"
+    meta = jobs.pending_for("verdict", "dh:4242")["meta"]
+    assert meta == {"released_by": "challenge", "intake_id": intake_id}
+
+
+def test_a_challenge_of_an_undescribed_photo_becomes_an_intake_job(
+        wired, record_tables, monkeypatch):
+    """Never described, so it is described first; judging it now would be blind."""
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/challenged.jpg", described=False)
+
+    answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                         data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+
+    assert answer.status_code == 200
+    rows = record_tables.select("SELECT step, subject FROM pipeline_jobs", [])
+    assert [(row["step"], row["subject"]) for row in rows] == [("intake", "dh:4242")]
+    meta = jobs.pending_for("intake", "dh:4242")["meta"]
+    assert meta == {"door_answered": True, "released_by": "challenge", "intake_id": intake_id}
+
+
+def test_a_challenge_of_an_undescribed_photo_with_no_link_is_not_released(
+        wired, record_tables, monkeypatch):
+    """Nothing to fetch and nothing described: no job that can only fail."""
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch, source_url="", described=False)
+
+    answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                         data={"reason": "The plot is in the frame", "challenger": "ravi.k"})
+
+    assert answer.status_code == 200
+    assert record_tables.select("SELECT * FROM pipeline_jobs", []) == []

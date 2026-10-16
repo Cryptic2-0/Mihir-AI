@@ -120,7 +120,9 @@ from app.core.intake_gate import STAGE_LOCAL, IntakeResult, check_intake
 from app.core.intake_model import rule_catalogue
 from app.core.intake_record import get_intake_record_store, normalise, to_row
 from app.core.intake_photo import get_intake_photo_store
+from app.core.job_store import get_job_store, visit_subject
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
+from app.core.scene_record import get_scene_record_store
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
 from app.core.dealer_search import (
     dealers_in_states,
@@ -1022,37 +1024,37 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
     )
 
     try:
-        # `meta` is the provenance an inline ingest would have stamped on the
-        # vector, carried across so a deferred one records the same thing. Only
-        # the keys that actually carry something: a bag of nulls on a vector is
-        # not the same as the caller having said nothing, and `dh_id` is the one
-        # a reupload is eventually addressed to.
-        meta = {
-            key: row.get(key)
-            for key in ("dh_id", "dealer_id", "post_user", "visit_date")
-            if row.get(key) not in (None, "")
-        }
-        queued = get_ingest_queue_store().enqueue({
-            "image_id": image_id,
-            "intake_id": intake_id,
-            # May be empty, and that is the case this whole path exists for: the
-            # worker falls back to `image_intake_photos.original`, which
-            # `_has_original` has just confirmed is there.
-            "source_url": source_url,
-            # Nothing on `image_intake` records the mime type -- the table holds a
-            # verdict, not a file -- so the worker learns it where it learns the
-            # bytes: from `fetch_image` for a link, from `original_mime` for a
-            # kept original. Sniffing it here would mean reading the bytes twice.
-            "mime_type": "",
-            "released_by": "challenge",
-            # `want_scene` is deliberately not passed, so the column stays NULL
-            # and the worker reads that as "follow the setting". A released
-            # photograph is an ordinary photograph that took a longer road into
-            # the corpus, so it gets whatever SCENE_ANALYSIS_ENABLED gives every
-            # other one; forcing the probe on here would spend its two thirds of
-            # $0.002828 in a deployment that has deliberately switched it off.
-            "meta": meta,
-        })
+        # Already described (its questionnaire exists): straight to the verdict
+        # step. Not described -- a direct upload refused at the door in the request
+        # was never read -- an intake job, with the door marked answered, so it is
+        # described first; judging it blind would be a verdict on nothing.
+        described = get_scene_record_store().get(image_id) is not None
+        dh_id = row.get("dh_id")
+        fields = dict(
+            subject=visit_subject(dh_id, source_url),
+            image_id=image_id,
+            dh_id=dh_id,
+            source_url=source_url,
+            dealer_id=str(row.get("dealer_id") or ""),
+            post_user=str(row.get("post_user") or ""),
+        )
+        if described:
+            queued = get_job_store().add(
+                "verdict", meta={"released_by": "challenge", "intake_id": intake_id}, **fields
+            )
+        elif not source_url:
+            # Nothing for an intake job to fetch: only a kept original, which no
+            # worker reads. Said honestly as "not released" rather than a job that
+            # can only fail.
+            logger.warning("Cannot release %s: undescribed and no link to fetch", intake_id)
+            return store.release(intake_id, released=False)
+        else:
+            queued = get_job_store().add(
+                "intake",
+                meta={"door_answered": True, "released_by": "challenge",
+                      "intake_id": intake_id},
+                **fields,
+            )
     except Exception as exc:  # noqa: BLE001 -- an objection outlives a queue row
         logger.warning("Could not queue the released photograph %s: %s", image_id, exc)
         return None

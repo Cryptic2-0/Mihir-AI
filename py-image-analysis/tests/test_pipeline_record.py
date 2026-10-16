@@ -51,6 +51,7 @@ import pytest
 from app.core.pipeline_record import (
     CREATE_TABLE_SQL,
     STATE_CLEARED,
+    STATE_CORPUS,
     STATE_CLOSED,
     STATE_DESCRIBED,
     STATE_HELD,
@@ -173,7 +174,7 @@ def test_only_three_states_mean_a_still_row_is_not_stuck():
     has stopped running. Adding any of the three here would hide exactly the work
     the screen exists to surface.
     """
-    assert TERMINAL_STATES == (STATE_REJECTED_LOCAL, STATE_CLOSED, STATE_STAGED)
+    assert TERMINAL_STATES == (STATE_REJECTED_LOCAL, STATE_CLOSED, STATE_STAGED, STATE_CORPUS)
     assert is_terminal(STATE_STAGED) is True
     assert is_terminal(STATE_HELD) is False
     assert is_terminal(STATE_IN_REVIEW) is False
@@ -409,11 +410,32 @@ def test_counts_covers_every_state(pipeline):
         pipeline.mark(f"img-{index}-{state}", state)
 
     counted = pipeline.counts()
-    assert set(counted) == set(STATES) | {"total"}
+    assert set(counted) == set(STATES) | {"total", STATE_CORPUS}
     for state in STATES:
         assert counted[state] == 1, f"{state} is not counted"
     assert counted["total"] == len(STATES)
     assert sum(counted[state] for state in STATES) == counted["total"]
+
+
+def test_corpus_is_counted_outside_the_funnel(pipeline):
+    """The backfill's photographs are reported as `corpus` and are not in the funnel.
+
+    They are not in `STATES`, not in `total`, not on an unfiltered page, and never
+    stuck -- but a state filter of `corpus` finds them.
+    """
+    pipeline.mark("img-visit", STATE_STAGED)
+    pipeline.mark("img-fill-1", STATE_CORPUS, source_url="https://example.test/1.jpg")
+    pipeline.mark("img-fill-2", STATE_CORPUS)
+
+    counted = pipeline.counts()
+    assert counted["corpus"] == 2
+    assert counted[STATE_STAGED] == 1
+    assert counted["total"] == 1, "the funnel total leaves the corpus out"
+    assert STATE_CORPUS not in STATES
+    assert [row["image_id"] for row in pipeline.all()] == ["img-visit"]
+    assert len(pipeline.all(state=STATE_CORPUS)) == 2
+    assert pipeline.all(stuck_for_s=0, state=STATE_CORPUS) == []
+    assert pipeline.count(STATE_CORPUS) == 2
 
 
 def test_one_state_can_be_counted_and_dated_on_its_own(pipeline, record_tables):

@@ -173,6 +173,16 @@ def wired(client, record_tables, intake_records, monkeypatch):
                         lambda: IntakePhotoStore(record_tables))
     monkeypatch.setattr(module, "record_db_enabled", lambda *a, **k: True)
     monkeypatch.setattr(get_settings(), "pipeline_state_enabled", True)
+    # The job queue and the verdict log, on the test database too: an approval
+    # adds a stage job and the review reads the photo's logged verdict.
+    from app.core.job_store import JobStore
+    from app.core.verdict_record import VerdictRecordStore
+
+    verdict_log = VerdictRecordStore(record_tables)
+    verdict_log.db  # noqa: B018
+    record_tables.execute("DELETE FROM image_verdicts")
+    monkeypatch.setattr(module, "get_job_store", lambda: JobStore(record_tables))
+    monkeypatch.setattr(module, "get_verdict_record_store", lambda: verdict_log)
 
     yield module, reviews, pipeline, challenges
 
@@ -326,6 +336,72 @@ def test_approving_clears_the_photograph_and_rejecting_closes_it(wired, client):
     assert reviews.approved_ids() == {"img-yes"}, (
         "and gate 5 now admits exactly the one a person cleared"
     )
+
+
+def test_approval_adds_a_stage_job(wired, client, record_tables):
+    """An approval sends the photo on to the stage step; a rejection adds nothing."""
+    _, reviews, pipeline, _ = wired
+    for key, dh_id in (("img-yes", 501), ("img-no", 502)):
+        reviews.open({"image_id": key, "reason": REASON_FRAUD, "comparison_id": A_PAIR})
+        pipeline.mark(key, STATE_IN_REVIEW, dealer_id="D-9001", dh_id=dh_id,
+                      source_url=f"https://example.invalid/{key}.jpg", post_user="ravi.k")
+
+    for key, approved in (("img-yes", True), ("img-no", False)):
+        done = client.post(f"/api/v1/review/{key}", json={
+            "approved": approved, "reviewer": "ho.desk", "note": "Ruled on the evidence."})
+        assert done.status_code == 200
+
+    rows = record_tables.select("SELECT * FROM pipeline_jobs", [])
+    assert len(rows) == 1, "only the approval adds a job"
+    job = rows[0]
+    assert (job["step"], job["subject"], job["image_id"]) == ("stage", "dh:501", "img-yes")
+    assert job["source_url"] == "https://example.invalid/img-yes.jpg"
+    assert (job["dealer_id"], job["post_user"]) == ("D-9001", "ravi.k")
+    from app.core.job_store import JobStore
+
+    assert JobStore(record_tables).pending_for("stage", "dh:501")["meta"] == {
+        "released_by": "review"}
+
+
+def test_a_review_carries_its_verdict(wired, client, record_tables):
+    """The rules that fired, the judge's reason and the comparison, on every route."""
+    import json
+
+    from app.core.verdict_record import VERDICT_COLUMNS
+
+    module, reviews, pipeline, _ = wired
+    reviews.open({"image_id": "img-judged", "reason": REASON_FRAUD, "comparison_id": A_PAIR})
+    pipeline.mark("img-judged", STATE_IN_REVIEW, dealer_id="D-9001")
+    fired = [
+        {"id": "no_building_work", "name": "No building work", "outcome": "note",
+         "kind": "", "reason": "Nothing is being built."},
+        {"id": "judge_flags", "name": "The judge's flag", "outcome": "suspected",
+         "kind": "staged_or_unrelated", "reason": "A different yard from the earlier photos."},
+    ]
+    row = {column: "" for column in VERDICT_COLUMNS}
+    row.update({"verdict_id": "v" * 64, "image_id": "img-judged",
+                "judged_at": "2026-10-14 10:00:00", "rule_version": None,
+                "verdict": "suspected", "top_rule": "judge_flags",
+                "rules": json.dumps(fired), "facts": "{}", "decided_by": "judge",
+                "cost_usd": 0.001})
+    module.get_verdict_record_store().save(row)
+
+    one = client.get("/api/v1/review/img-judged").json()
+    assert one["verdict"] == "suspected"
+    assert one["fraud_kind"] == "staged_or_unrelated"
+    assert one["comparison_id"] == A_PAIR
+    assert one["rules"] == ["No building work", "The judge's flag"]
+    assert one["judge_reason"] == "A different yard from the earlier photos."
+    assert one["reason"] == ["fraud"], "`reason` is still the grounds the row was opened on"
+
+    listed = client.get("/api/v1/review").json()["items"][0]
+    assert listed["rules"] == one["rules"]
+    assert listed["judge_reason"] == one["judge_reason"]
+
+    decided = client.post("/api/v1/review/img-judged", json={
+        "approved": False, "reviewer": "ho.desk", "note": "The flag stands."}).json()
+    assert decided["verdict"] == "suspected"
+    assert decided["rules"] == one["rules"]
 
 
 def test_ruling_twice_is_a_404_and_the_first_ruling_stands(wired, client):

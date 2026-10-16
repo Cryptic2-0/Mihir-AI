@@ -87,6 +87,8 @@ from app.core.pipeline_record import (
     STATE_IN_REVIEW,
     get_pipeline_store,
 )
+from app.core.job_store import get_job_store, visit_subject
+from app.core.verdict_record import get_verdict_record_store
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
 from app.core.review_record import MAX_NOTE_LENGTH, REASONS, get_review_store
 from app.core.tamper_record import get_tamper_record_store
@@ -185,6 +187,40 @@ def _verdicts(comparison_ids: List[str]) -> Dict[str, Dict[str, Any]]:
             "verdict": str(row.get("verdict") or "").strip() or None,
             "fraud_kind": str(row.get("fraud_kind") or "").strip() or None,
             "cosine": cosine,
+        }
+    return found
+
+
+def _logged_verdicts(image_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """The latest logged verdict of each photograph on this page. ONE query.
+
+    `verdict_record` rows carry the verdict, every rule that fired and the facts.
+    What a reviewer needs from them is flattened here: the verdict word, the kind
+    and the reason of the first flagging rule (else the first rule that fired), and
+    the names of every rule that fired. A photograph never judged is absent.
+    """
+    if not image_ids:
+        return {}
+    try:
+        stored = get_verdict_record_store().for_ids(image_ids)
+    except Exception as exc:  # noqa: BLE001 -- a blank column beats a 502
+        logger.warning("Could not read the logged verdicts for this review page: %s", exc)
+        return {}
+    found: Dict[str, Dict[str, Any]] = {}
+    for key, row in stored.items():
+        fired = [one for one in (row.get("rules") or []) if isinstance(one, dict)]
+        flagging = [one for one in fired if one.get("outcome") in ("fraud", "suspected")]
+        lead = (flagging or fired or [{}])[0]
+        facts = row.get("facts") if isinstance(row.get("facts"), dict) else {}
+        found[key] = {
+            "verdict": str(row.get("verdict") or "").strip() or None,
+            "fraud_kind": (str(lead.get("kind") or facts.get("judge_kind") or "").strip()
+                           if (flagging or row.get("verdict") in ("fraud", "suspected"))
+                           else "") or None,
+            "rules": [str(one.get("name") or one.get("id") or "") for one in fired
+                      if one.get("name") or one.get("id")],
+            "reason": str(lead.get("reason") or "").strip(),
+            "comparison_id": str(facts.get("comparison_id") or "").strip(),
         }
     return found
 
@@ -386,6 +422,7 @@ def _dossier(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     dealers = {_dealer_of(row, pipeline, intakes) for row in rows}
     return {
         "verdicts": verdicts,
+        "logged": _logged_verdicts(image_ids),
         "intakes": intakes,
         "objections": objections,
         "pipeline": pipeline,
@@ -414,6 +451,8 @@ def _item(row: Dict[str, Any], dossier: Dict[str, Any]) -> ReviewItem:
     comparison_id = str(row.get("comparison_id") or "").strip()
     intake_id = str(row.get("intake_id") or "").strip()
     verdict = dossier["verdicts"].get(comparison_id) or {}
+    logged = (dossier.get("logged") or {}).get(image_id) or {}
+    comparison_id = comparison_id or logged.get("comparison_id") or ""
     intake = dossier["intakes"].get(intake_id) or {}
     objection = dossier["objections"].get(intake_id) or {}
     dealer_id = _dealer_of(row, dossier["pipeline"], dossier["intakes"])
@@ -438,9 +477,13 @@ def _item(row: Dict[str, Any], dossier: Dict[str, Any]) -> ReviewItem:
         decided_at=row.get("decided_at"),
         dealer_id=dealer_id,
         dealer_name=dossier["names"].get(dealer_id),
-        verdict=verdict.get("verdict"),
-        fraud_kind=verdict.get("fraud_kind"),
+        # The photograph's latest logged verdict is the one the queue was opened
+        # on; the pair's own columns fill in only where it was never logged.
+        verdict=logged.get("verdict") or verdict.get("verdict"),
+        fraud_kind=logged.get("fraud_kind") or verdict.get("fraud_kind"),
         cosine=verdict.get("cosine"),
+        rules=list(logged.get("rules") or []),
+        judge_reason=logged.get("reason") or "",
         primary_reason=intake.get("primary_reason"),
         has_photo=bool(intake_id) and intake_id in dossier["photos"],
         tamper=_tamper_summary((dossier.get("tampers") or {}).get(image_id)),
@@ -727,8 +770,35 @@ async def decide_review(image_id: str, decision: ReviewDecision):
     await run_in_threadpool(
         _move_pipeline, image_id, STATE_CLEARED if decision.approved else STATE_CLOSED
     )
+    if decision.approved:
+        await run_in_threadpool(_add_stage_job, image_id)
     dossier = await run_in_threadpool(_dossier, [decided])
     return _item(decided, dossier)
+
+
+def _add_stage_job(image_id: str) -> None:
+    """An approval sends the photograph on to the stage step. Never fatal.
+
+    The visit is read off the photograph's pipeline row. A rejection adds nothing:
+    `closed` is the end of the line.
+    """
+    try:
+        row = get_pipeline_store().get(image_id) or {}
+        link = str(row.get("source_url") or "")
+        dh_id = row.get("dh_id")
+        get_job_store().add(
+            "stage",
+            subject=visit_subject(dh_id, link),
+            image_id=image_id,
+            dh_id=dh_id,
+            source_url=link,
+            dealer_id=str(row.get("dealer_id") or ""),
+            post_user=str(row.get("post_user") or ""),
+            meta={"released_by": "review"},
+        )
+    except Exception as exc:  # noqa: BLE001 -- the ruling is saved; a job can be re-added
+        logger.warning("Could not add a stage job for the approved photograph %s: %s",
+                       image_id, exc)
 
 
 def _decide(image_id: str, approved: bool, reviewer: str,

@@ -89,7 +89,7 @@ from app.core.image_fetch import ImageFetchError, fetch_image, parse_urls
 from app.core.geo import haversine_m
 from app.core.image_fields import FIELDS
 from app.core.image_id import InvalidImageIdError, content_id, validate_image_id
-from app.core.ingest_queue import STATE_DONE, STATE_WAITING, get_ingest_queue_store
+from app.core.job_store import STATE_WAITING, get_job_store, visit_subject
 from app.core.intake_reuse import check_intake_once, last_check
 from app.core.match_record import SELF_MATCH_MIN_SCORE
 from app.core.match_record import TABLE as MATCH_TABLE
@@ -413,26 +413,33 @@ async def _ingest_at_the_door(
         intake_id = await run_in_threadpool(_stored_intake_id, content_key)
 
     try:
+        # An intake job, the door marked answered so the step does not ask again.
+        # The caller's own metadata rides along (the step reads visit_date,
+        # latitude, longitude and location from it); the visit identity is the
+        # request's own, when it gave one.
+        job_meta = {
+            key: metadata.get(key)
+            for key in ("visit_date", "latitude", "longitude", "location")
+            if metadata.get(key) not in (None, "")
+        }
+        job_meta.update({
+            "door_answered": True,
+            "intake_id": intake_id,
+            "released_by": released_by,
+            "source": "direct",
+        })
+        dh_id = metadata.get("dh_id")
         row = await run_in_threadpool(
-            get_ingest_queue_store().enqueue,
-            {
-                "image_id": resolved_id,
-                "intake_id": intake_id,
-                "source_url": url,
-                "mime_type": mime_type,
-                "released_by": released_by,
-                # Three-state on purpose. None is written NULL and means "the row
-                # never said", which the worker reads as "follow
-                # SCENE_ANALYSIS_ENABLED"; passing False where the caller said
-                # nothing would turn every queued ingest into the $0.000181
-                # vector-only path instead of the $0.002828 full one.
-                "want_scene": with_scene,
-                # The caller's own metadata, carried through so the worker's
-                # ingest writes the same record onto the vector that an in-line
-                # ingest would have -- `source_url`, the identity a watcher run
-                # already resolved, and whatever else the request supplied.
-                "meta": metadata,
-            },
+            lambda: get_job_store().add(
+                "intake",
+                subject=visit_subject(dh_id, url),
+                image_id=resolved_id,
+                dh_id=dh_id,
+                source_url=url,
+                dealer_id=str(metadata.get("dealer_id") or ""),
+                post_user=str(metadata.get("post_user") or ""),
+                meta=job_meta,
+            )
         )
     except Exception as exc:  # noqa: BLE001 -- a slow answer beats a lost photograph
         logger.warning(
@@ -453,13 +460,6 @@ async def _ingest_at_the_door(
         )
 
     state = str((row or {}).get("state") or STATE_WAITING)
-    if state == STATE_DONE:
-        try:
-            if await run_in_threadpool(get_ingest_queue_store().requeue, resolved_id):
-                state = STATE_WAITING
-        except Exception as exc:  # noqa: BLE001 -- never fatal; the row is reported either way
-            logger.warning("Could not requeue the finished row for %s: %s", resolved_id, exc)
-
     logger.info("image_id=%s queued for the second phase (%s, %s)", resolved_id, state, released_by)
     message = None
     if intake is not None and intake.status == "error":

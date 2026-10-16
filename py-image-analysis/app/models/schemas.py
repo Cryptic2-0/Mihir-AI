@@ -4300,6 +4300,18 @@ class ReviewItem(BaseModel):
                     "the raw number and not a percentage: the screen rounds it, the API does "
                     "not.",
     )
+    rules: List[str] = Field(
+        default_factory=list,
+        description="The names of the verdict rules that fired on this photograph, from its "
+                    "latest logged verdict (`image_verdicts`). Empty when it was never judged.",
+    )
+    judge_reason: str = Field(
+        default="",
+        description="Why the verdict said what it said: the reason of the first flagging rule "
+                    "in the latest logged verdict, which carries the judge's own words when the "
+                    "judge raised it. Named apart from `reason`, which is the list of grounds "
+                    "this review was opened on. Empty when it was never judged.",
+    )
     primary_reason: Optional[str] = Field(
         default=None,
         description="The intake rule that carried the refusal this challenge was against. "

@@ -124,7 +124,9 @@ __all__ = [
     "CREATE_TABLE_SQL",
     "PIPELINE_COLUMNS",
     "PipelineStore",
+    "ALL_STATES",
     "STATES",
+    "STATE_CORPUS",
     "STATE_CLEARED",
     "STATE_CLOSED",
     "STATE_DESCRIBED",
@@ -205,6 +207,12 @@ STATE_CLOSED = "closed"
 # this service has delivered what it is actually for.
 STATE_STAGED = "staged"
 
+# A photograph put into the corpus by the backfill (`scripts/fill_corpus.py`) so
+# that later uploads have something to be compared with. It was never uploaded by
+# a visit and goes through no gate, so it is counted apart from the funnel and is
+# never "stuck".
+STATE_CORPUS = "corpus"
+
 # In pipeline order, which is the order `counts()` reports, the order the funnel
 # is drawn in, and the order a reader should take them in.
 STATES = (
@@ -218,6 +226,9 @@ STATES = (
     STATE_CLOSED,
     STATE_STAGED,
 )
+
+# The funnel plus the one state outside it: every word `mark` accepts.
+ALL_STATES = STATES + (STATE_CORPUS,)
 
 # The states in which a photograph sitting still is not a fault, and so the ones
 # `all(stuck_for_s=...)` excludes. Naming them is worth doing carefully, because a
@@ -244,7 +255,7 @@ STATES = (
 #   * `cleared` is NOT terminal. It means gate 5 is owed a reading and has not
 #     produced one, and a photograph cleared weeks ago with no floor reading is a
 #     stage detector that has stopped running.
-TERMINAL_STATES = (STATE_REJECTED_LOCAL, STATE_CLOSED, STATE_STAGED)
+TERMINAL_STATES = (STATE_REJECTED_LOCAL, STATE_CLOSED, STATE_STAGED, STATE_CORPUS)
 
 # The terminal states as a SQL list, built once at import. Three compile-time
 # constants and nothing a request can influence, so they go into the statement as
@@ -562,7 +573,7 @@ def _as_state(value: Any) -> str:
     by `mark` rather than corrected, and '' is how this function says so.
     """
     text = _text(value).lower()
-    return text if text in STATES else ""
+    return text if text in ALL_STATES else ""
 
 
 def is_terminal(state: Any) -> bool:
@@ -734,7 +745,7 @@ class PipelineStore:
                     "Not marking %s: %r is not one of %s",
                     row["image_id"],
                     state,
-                    ", ".join(STATES),
+                    ", ".join(ALL_STATES),
                 )
                 return normalise(row)
             unknown = sorted(name for name in fields if name not in PIPELINE_COLUMNS)
@@ -863,7 +874,7 @@ class PipelineStore:
         params: List[Any] = []
         wanted = _text(state).lower()
         if wanted:
-            if wanted not in STATES:
+            if wanted not in ALL_STATES:
                 # A state that cannot exist narrows to nothing, rather than being
                 # ignored and quietly returning the whole table as though the
                 # filter had been honoured. The version of this that returns
@@ -872,6 +883,10 @@ class PipelineStore:
                 return []
             clauses.append("state = %s")
             params.append(wanted)
+        else:
+            # The backfilled corpus is not part of the funnel, so an unfiltered
+            # page does not list it (and `counts()["total"]` does not count it).
+            clauses.append(f"state <> '{STATE_CORPUS}'")
         dealer = _text(dealer_id, MAX_DEALER_LENGTH)
         if dealer:
             clauses.append("dealer_id = %s")
@@ -911,13 +926,15 @@ class PipelineStore:
         up to the table would be the only sign of it.
         """
         row = self.db.select_one(
-            "SELECT COUNT(*) AS total, "
+            f"SELECT COUNT(*) FILTER (WHERE state <> '{STATE_CORPUS}') AS total, "
             + ", ".join(
-                f"COUNT(*) FILTER (WHERE state = '{state}') AS {state}" for state in STATES
+                f"COUNT(*) FILTER (WHERE state = '{state}') AS {state}"
+                for state in ALL_STATES
             )
             + f" FROM {TABLE}"
         ) or {}
-        counted = {state: max(0, _as_int(row.get(state)) or 0) for state in STATES}
+        counted = {state: max(0, _as_int(row.get(state)) or 0) for state in ALL_STATES}
+        # `corpus` is reported but is not part of the funnel or of its total.
         counted["total"] = max(0, _as_int(row.get("total")) or 0)
         return counted
 
@@ -937,7 +954,7 @@ class PipelineStore:
         returns nothing for one.
         """
         wanted = _text(state).lower()
-        if wanted not in STATES:
+        if wanted not in ALL_STATES:
             return None
         row = self.db.select_one(
             f"SELECT entered_at FROM {TABLE} WHERE state = %s {_ORDER_OLDEST} LIMIT 1",
@@ -957,7 +974,7 @@ class PipelineStore:
         wanted = _text(state).lower()
         if not wanted:
             return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE}", (), 0))
-        if wanted not in STATES:
+        if wanted not in ALL_STATES:
             return 0
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} WHERE state = %s", (wanted,), 0))
 

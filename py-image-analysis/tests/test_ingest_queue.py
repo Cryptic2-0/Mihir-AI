@@ -459,3 +459,65 @@ def test_a_running_row_with_no_start_time_is_released_too(queue, record_tables):
 
     assert queue.release_stale(older_than_s=900) == 1
     assert queue.get("img-nostart")["state"] == STATE_WAITING
+
+
+# --- the deferred route puts a job in the step queues -----------------------------
+
+
+def test_a_deferred_upload_becomes_an_intake_job_with_the_door_answered(
+        client, record_tables, monkeypatch):
+    """`POST /main/ingest` answers `queued`, and the row is a `pipeline_jobs` intake job.
+
+    The door's model call keeps the suite's stand-in (an accept, as a reused
+    verdict so no intake row is written). What is asserted is the database row.
+    """
+    from app.config import get_settings
+    from app.core.image_fetch import ImageFetchError  # noqa: F401
+    from app.core.intake_gate import IntakeResult
+    from app.core.job_store import JobStore
+    from tests.conftest import make_image
+
+    url = "https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/SELFI_9-1-1.png"
+    image = make_image(colour=(12, 34, 56))
+
+    async def fetch(_url):
+        return image, "image/png"
+
+    async def door(_bytes, _mime, _settings, image_id=None):
+        return IntakeResult(status="ok", verdict="accept"), True
+
+    jobs = JobStore(record_tables)
+    monkeypatch.setattr("app.api.v1.main_api.fetch_image", fetch)
+    monkeypatch.setattr("app.api.v1.main_api.check_intake_once", door)
+    monkeypatch.setattr("app.api.v1.main_api.get_job_store", lambda: jobs)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ingest_defer", True)
+    monkeypatch.setattr(settings, "ingest_queue_enabled", True)
+    monkeypatch.setattr(settings, "intake_gate_ingest", True)
+
+    metadata = {"dh_id": 777, "dealer_id": "D-77", "post_user": "ravi.k",
+                "visit_date": "2026-10-14", "latitude": 22.5, "longitude": 88.3,
+                "location": "Kolkata"}
+    import json
+
+    response = client.post("/api/v1/main/ingest",
+                           data={"urls": url, "metadata": json.dumps(metadata)})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["results"][0]["status"] == "queued"
+    rows = record_tables.select("SELECT * FROM pipeline_jobs", [])
+    assert len(rows) == 1
+    assert (rows[0]["step"], rows[0]["subject"], rows[0]["source_url"]) == ("intake", "dh:777", url)
+    assert (rows[0]["dealer_id"], rows[0]["post_user"]) == ("D-77", "ravi.k")
+    meta = jobs.pending_for("intake", "dh:777")["meta"]
+    assert meta["door_answered"] is True
+    assert meta["released_by"] == "intake_accept"  # the route's existing word for the door
+    assert meta["source"] == "direct"
+    assert (meta["visit_date"], meta["latitude"], meta["longitude"], meta["location"]) == (
+        "2026-10-14", 22.5, 88.3, "Kolkata")
+
+    # The same photo posted again while its job is pending is no second job.
+    again = client.post("/api/v1/main/ingest",
+                        data={"urls": url, "metadata": json.dumps(metadata)})
+    assert again.json()["results"][0]["status"] == "queued"
+    assert len(record_tables.select("SELECT * FROM pipeline_jobs", [])) == 1

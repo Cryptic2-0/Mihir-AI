@@ -100,6 +100,14 @@ async def main() -> int:
                 result.url = link
             await service.record_url(link, result, size_bytes=len(data), mime_type=mime,
                                      metadata={**metadata, "content_sha256": content_id(data, prefix="sha")[4:]})
+            if result.status == "success":
+                # Counted apart from the funnel. A photograph the pipeline already
+                # holds (same bytes) keeps the state it has.
+                from app.core.pipeline_record import STATE_CORPUS, get_pipeline_store
+
+                pipeline = get_pipeline_store()
+                if pipeline.get(result.image_id) is None:
+                    pipeline.mark(result.image_id, STATE_CORPUS, source_url=link)
             spent = spent + _usage_from_report(result.usage)
             done += result.status == "success"
             failed += result.status != "success"

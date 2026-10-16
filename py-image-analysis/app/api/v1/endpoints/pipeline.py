@@ -68,7 +68,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.dealer_search import names_for
 from app.core.pipeline_record import (
-    STATES,
+    ALL_STATES,
+    STATE_CORPUS,
     TABLE,
     TERMINAL_STATES,
     get_pipeline_store,
@@ -243,7 +244,7 @@ def _matching_total(state: Optional[str], dealer_id: Optional[str],
     """
     wanted = str(state or "").strip().lower()
     dealer = str(dealer_id or "").strip()
-    if wanted and wanted not in STATES:
+    if wanted and wanted not in ALL_STATES:
         return 0
     if not dealer and stuck_for_s is None:
         # Already answered by the funnel. No second statement for the ordinary
@@ -255,6 +256,9 @@ def _matching_total(state: Optional[str], dealer_id: Optional[str],
     if wanted:
         clauses.append("state = %s")
         params.append(wanted)
+    else:
+        clauses.append("state <> %s")
+        params.append(STATE_CORPUS)
     if dealer:
         clauses.append("dealer_id = %s")
         params.append(dealer)
