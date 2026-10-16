@@ -224,3 +224,39 @@ def test_project_floor_store_mock_crud():
     # list and count
     assert len(store.list()) == 1
     assert store.count() == 1
+
+
+def _stamp_written(mock_db, columns):
+    """The `read_at` value the store sent to the database on its last INSERT."""
+    params = mock_db.execute.call_args[0][1]
+    return params[columns.index("read_at")]
+
+
+def test_a_written_reading_carries_when_it_was_read():
+    """`read_at` has no default, and nothing set it: all 26 live rows were NULL, so
+    "newest first" fell back to image_id order."""
+    from datetime import datetime
+
+    mock_db = MagicMock()
+    row = FloorReadingStore(db=mock_db).put({"image_id": "img-001", "dealer_id": "D1"})
+
+    written = _stamp_written(mock_db, FLOOR_READINGS_COLUMNS)
+    assert written and row["read_at"] == written
+    assert datetime.strptime(written, "%Y-%m-%d %H:%M:%S")
+
+
+def test_a_written_project_floor_carries_when_it_was_read():
+    from datetime import datetime
+
+    mock_db = MagicMock()
+    row = ProjectFloorStore(db=mock_db).put({"dealer_id": "D1", "project_id": 555})
+
+    written = _stamp_written(mock_db, PROJECT_FLOORS_COLUMNS)
+    assert written and row["read_at"] == written
+    assert datetime.strptime(written, "%Y-%m-%d %H:%M:%S")
+
+
+def test_a_reading_that_names_its_own_time_keeps_it():
+    mock_db = MagicMock()
+    FloorReadingStore(db=mock_db).put({"image_id": "img-001", "read_at": "2026-10-01 09:30:00"})
+    assert _stamp_written(mock_db, FLOOR_READINGS_COLUMNS) == "2026-10-01 09:30:00"

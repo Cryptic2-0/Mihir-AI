@@ -704,6 +704,11 @@ def run(
         fixes=fixes,
     )
 
+    # One stamp for the run, so a dry run shows the time a stored one would carry.
+    # `FloorReadingStore.put` stamps any record that arrives without one.
+    from app.core.floor_stage_record import _now as read_now
+
+    read_at = read_now()
     readings: List[Dict[str, Any]] = []
     for one in wanted:
         scene = scenes.get(one.image_id)
@@ -735,6 +740,7 @@ def run(
         readings.append(
             {
                 "image_id": one.image_id,
+                "read_at": read_at,
                 "source_url": one.source_url,
                 "comparison_id": one.comparison_id,
                 "dealer_id": one.dealer_id,
@@ -755,8 +761,8 @@ def run(
                 "passed_gate": one.passed_gate,
                 "approved": one.approved,
                 "approved_by": one.approved_by,
-                "verdict": one.verdict,
-                "fraud": one.fraud,
+                # No `verdict` or `fraud` here: `floor_readings` has no such
+                # columns, so they were dropped on write. `comparison_id` joins.
                 "note": " ".join(
                     part for part in (reading.note, estimate.message if estimate else "") if part
                 ).strip(),

@@ -350,6 +350,23 @@ def _as_timestamp(value: Any) -> Optional[str]:
     return text.replace("T", " ")[:19]
 
 
+def _now() -> str:
+    """This machine's clock as a local string. Never UTC: see `pipeline_record._now`."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _stamped(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The record with `read_at` set to now when it carries none.
+
+    The column has no default and no caller set it, so every stored reading was
+    NULL and "newest first" sorted by image id. A caller that names its own time
+    (a backfill copying an older reading) keeps it.
+    """
+    if record.get("read_at"):
+        return record
+    return {**record, "read_at": _now()}
+
+
 def _as_date(value: Any) -> Optional[str]:
     """A date column as 'YYYY-MM-DD' or None."""
     if value is None:
@@ -539,7 +556,7 @@ class FloorReadingStore:
         Returns the row as written, so a caller does not have to re-read to
         learn the shape the record was coerced into.
         """
-        row = to_floor_reading_row(record)
+        row = to_floor_reading_row(_stamped(record))
         if not row.get("image_id"):
             raise ValueError("A floor reading needs an image_id")
         self.db.execute(
@@ -720,7 +737,7 @@ class ProjectFloorStore:
 
         Returns the row as written.
         """
-        row = to_project_floor_row(record)
+        row = to_project_floor_row(_stamped(record))
         if not row.get("dealer_id"):
             raise ValueError("A project floor row needs a dealer_id")
         self.db.execute(

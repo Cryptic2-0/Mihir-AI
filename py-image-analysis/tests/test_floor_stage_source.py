@@ -194,6 +194,11 @@ def test_run_orchestration_flow():
     assert reading["floors_observed"] == 2
     assert reading["passed_gate"] == "model_pass"
     assert mock_reading_store.put.called
+    # When it was read, so "newest first" means something on the screen.
+    assert reading["read_at"]
+    # `floor_readings` has no verdict or fraud column: the keys were dropped on
+    # write and only ever reached a dry run. `comparison_id` is the join.
+    assert "verdict" not in reading and "fraud" not in reading
 
 
 def test_candidates_ho_approved_and_disapproved():
