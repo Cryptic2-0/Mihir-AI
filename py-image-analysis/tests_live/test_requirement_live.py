@@ -68,6 +68,15 @@ def test_intake_keeps_flowing_while_verdict_is_slow(live_settings, spend, fresh_
         "AND NOT (subject = ANY(%s))", (subjects,), 0)
     if foreign:
         pytest.skip(f"{foreign} pending job(s) in pipeline_jobs belong to someone else")
+    # Checked once, above; after a deploy the stage workers share this table and
+    # could claim these decoy jobs mid-test. So every live switch must read off.
+    live = QueueSwitches()
+    states = {step: live.state(step) for step in ("intake", "verdict", "stage")}
+    running = [step for step, state in states.items()
+               if state["enabled"] or state["source"] == "unreachable"]
+    if running:
+        pytest.skip(f"the deployed queues may be working pipeline_jobs: "
+                    f"{', '.join(running)} switched on or unreadable in config-manager")
     visits = fresh_visits(VISITS)
     assert len(visits) == VISITS, "not enough fresh visits"
 

@@ -415,6 +415,19 @@ class JobStore:
             )
         )
 
+    def drop_waiting(self, subjects: List[str]) -> int:
+        """Delete these subjects' `waiting` jobs, every step. Running and finished
+        jobs are left alone. Returns how many went."""
+        wanted = sorted({_text(subject) for subject in subjects} - {""})
+        if not wanted:
+            return 0
+        return int(
+            self.db.execute(
+                f"DELETE FROM {TABLE} WHERE state = '{STATE_WAITING}' AND subject = ANY(%s)",
+                (wanted,),
+            )
+        )
+
     def clear(self) -> int:
         return int(self.db.execute(f"DELETE FROM {TABLE}"))
 

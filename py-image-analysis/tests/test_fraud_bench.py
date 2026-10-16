@@ -102,6 +102,44 @@ def test_summarise_counts_passes_per_kind():
     assert bench.summarise(cases) == {"control": {"run": 2, "passed": 1}}
 
 
+class _Switches:
+    def __init__(self, **states):
+        self.states = states
+
+    def state(self, step):
+        return self.states.get(step, {"enabled": False, "source": "config-manager"})
+
+
+def test_the_bench_runs_only_with_every_queue_switched_off():
+    off = _Switches()
+    assert bench.queues_on(off) == []
+    bench.refuse_unless_queues_off(off)  # no exit
+
+    on = _Switches(verdict={"enabled": True, "source": "config-manager"},
+                   stage={"enabled": False, "source": "unreachable"})
+    assert bench.queues_on(on) == ["verdict", "stage"]
+    with pytest.raises(SystemExit) as refused:
+        bench.refuse_unless_queues_off(on)
+    assert "verdict, stage" in str(refused.value.code)
+    assert "queueVerdictEnabled" in str(refused.value.code)
+
+
+def test_the_bench_drops_the_waiting_jobs_of_its_own_decoys(record_tables):
+    from app.core.job_store import JobStore
+
+    jobs = JobStore(record_tables)
+    jobs.add("intake", subject="dh:900000001", dh_id=900000001)
+    jobs.add("intake", subject="dh:900000002", dh_id=900000002)
+    jobs.add("intake", subject="dh:5", dh_id=5)  # a real visit: not the bench's
+    cases = [{"key": "a", "dh_id": 900000001, "source_url": "x"},
+             {"key": "b", "dh_id": 900000002}, {"key": "c"}]
+
+    assert bench.drop_queued(cases, jobs) == 2
+    left = record_tables.select("SELECT subject FROM pipeline_jobs", [])
+    assert [row["subject"] for row in left] == ["dh:5"]
+    assert bench.drop_queued([{"key": "unfiled"}], jobs) == 0
+
+
 @pytest.mark.parametrize("kind", [None, *bench.EDITS])
 def test_each_edit_makes_new_bytes_of_a_readable_photograph(kind):
     out = io.BytesIO()

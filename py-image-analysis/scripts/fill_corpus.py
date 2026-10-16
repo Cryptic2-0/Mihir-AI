@@ -61,6 +61,23 @@ def newest_links(count: int, page: int = 5000):
     return found[:count]
 
 
+def mark_corpus(pipeline, image_id: str, link: str) -> bool:
+    """Count a filled photo as `corpus`, apart from the funnel. True when marked.
+
+    `ingest_image` has just marked a new photo `described` (the probe-first order
+    marks every photo it describes), so a `described` row and a missing row both
+    become `corpus`. A photo the pipeline holds in any other state (the same bytes
+    as a real upload further along) keeps it.
+    """
+    from app.core.pipeline_record import STATE_CORPUS, STATE_DESCRIBED
+
+    row = pipeline.get(image_id)
+    if row is not None and row.get("state") != STATE_DESCRIBED:
+        return False
+    pipeline.mark(image_id, STATE_CORPUS, source_url=link)
+    return True
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--count", type=int, default=20)
@@ -101,13 +118,9 @@ async def main() -> int:
             await service.record_url(link, result, size_bytes=len(data), mime_type=mime,
                                      metadata={**metadata, "content_sha256": content_id(data, prefix="sha")[4:]})
             if result.status == "success":
-                # Counted apart from the funnel. A photograph the pipeline already
-                # holds (same bytes) keeps the state it has.
-                from app.core.pipeline_record import STATE_CORPUS, get_pipeline_store
+                from app.core.pipeline_record import get_pipeline_store
 
-                pipeline = get_pipeline_store()
-                if pipeline.get(result.image_id) is None:
-                    pipeline.mark(result.image_id, STATE_CORPUS, source_url=link)
+                mark_corpus(get_pipeline_store(), result.image_id, link)
             spent = spent + _usage_from_report(result.usage)
             done += result.status == "success"
             failed += result.status != "success"

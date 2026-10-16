@@ -1,49 +1,40 @@
 """Refill the record database from the CRM: the newest N uploads of one account kind.
 
-Runs the real auto watcher -- the same code path as the Auto watch screen -- over
-a fixed stretch of `dealerhistory`, oldest first, and stops at the end of it:
+Adds an intake job for each of them -- the job the feeder adds for a new CRM
+visit, in the same shape -- and stops. The step queues in the API process then
+do the work under their switches and daily caps: the door, the description, the
+verdict and the stage reading, saved exactly as a live upload's are.
 
   1. walk `dealerhistory` backwards and keep the newest N uploads whose account
-     is ACCOUNT_TYPE_ID (10, IHB owners -- the kind every check looks at);
-  2. start the watcher one below the oldest of them, on the CURRENT code;
-  3. stop once the watermark passes the newest of them, or at `--max-usd`.
+     is ACCOUNT_TYPE_ID (10, IHB owners -- the kind every check looks at), never
+     past DB_MIN_DATE;
+  2. read them forward with `new_since`, the feeder's own read, oldest first;
+  3. add one intake job per visit, subject `dh:<dh_id>`.
 
-Each upload is embedded, read under the published stage definitions, judged
-against the uploads refilled before it, and saved -- `image_comparisons`,
-`auto_watcher_runs`, `image_scenes` and the rest -- exactly as a live upload is.
+Nothing is spent here, and nothing is processed until the queue switches are on
+(config-manager: queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled).
+`GET /api/v1/queues` shows the jobs waiting. How many neighbours each verdict may
+embed is the API's AUTO_WATCHER_MAX_EMBEDS, not this script's.
 
-`AUTO_WATCHER_MAX_EMBEDS=1` so each upload pays to embed ITSELF and nothing
-else: the reference leads `missing_links`, so an allowance of one is exactly the
-upload. Its neighbours are compared only if they were refilled already. Without
-this a cold corpus would buy ten neighbour embeds per upload.
-
-Resumable: run it again and it starts after the newest upload of the stretch
-that already has an `auto_watcher_runs` row.
+Resumable: a visit whose link the corpus has already logged, or that already has
+a pending intake job, is skipped, so a run can simply be repeated.
 
     python scripts/refill_last_uploads.py --count 500 --dry-run
-    python scripts/refill_last_uploads.py --count 500 --max-usd 4
+    python scripts/refill_last_uploads.py --count 500
 """
 import argparse
-import asyncio
 import os
 import sys
-import time
-
-# Before the settings are first read.
-os.environ["AUTO_WATCHER_MAX_EMBEDS"] = "1"
+from typing import Iterable, List, Set
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.config import get_settings  # noqa: E402
-from app.core.auto_watch import get_watcher  # noqa: E402
-from app.core.decoy_db import DECOY_DH_ID_BASE  # noqa: E402
-from app.core.record_db import get_record_db  # noqa: E402
-from app.core.visit_db import get_visit_db  # noqa: E402
+# How many visits one `new_since` read takes.
+PAGE = 500
 
 
-def newest_of_kind(count: int, kind: int):
+def newest_of_kind(db, count: int, kind: int) -> List[int]:
     """The dh_ids of the newest `count` uploads on accounts of `kind`, newest first."""
-    db = get_visit_db()
     # Never before DB_MIN_DATE: a large --count must stop at the floor rather
     # than walk back past it.
     floor_clauses, floor_params = db._floor()
@@ -64,86 +55,82 @@ def newest_of_kind(count: int, kind: int):
     return found[:count]
 
 
-def already_run(low: int, high: int):
-    rows = get_record_db().select(
-        "SELECT MAX(dh_id) m, COUNT(*) n FROM auto_watcher_runs "
-        "WHERE dh_id BETWEEN %s AND %s AND dh_id < %s",
-        (low, high, DECOY_DH_ID_BASE),
-    )
-    return (rows[0]["m"], rows[0]["n"]) if rows else (None, 0)
+def visits_between(db, low: int, high: int, wanted: Set[int]) -> list:
+    """The visits in `wanted`, oldest first, read forward from `low` to `high`."""
+    found, position = [], low - 1
+    while True:
+        rows = db.new_since(position, PAGE)
+        if not rows:
+            return found
+        for row in rows:
+            if row.dh_id > high:
+                return found
+            if row.dh_id in wanted:
+                found.append(row)
+        position = rows[-1].dh_id
 
 
-async def main() -> None:
+def add_intake_jobs(visits: Iterable, jobs, known: Iterable[str] = ()) -> int:
+    """One intake job per visit, in the feeder's shape. Returns how many were added.
+
+    Skipped: a visit with no link, one whose link is in `known` (the corpus has
+    logged it), and one that already has a pending intake job.
+    """
+    from app.core.job_store import visit_subject
+
+    seen = set(known)
+    added = 0
+    for visit in visits:
+        link = (visit.source_url or "").strip()
+        if not link or link in seen:
+            continue
+        subject = visit_subject(visit.dh_id, link)
+        if jobs.pending_for("intake", subject) is not None:
+            continue
+        jobs.add(
+            "intake",
+            subject=subject,
+            dh_id=visit.dh_id,
+            source_url=link,
+            dealer_id=visit.dealer_id or "",
+            post_user=visit.post_user or "",
+            meta={"visit_date": visit.visit_date, "latitude": visit.latitude,
+                  "longitude": visit.longitude, "location": visit.location,
+                  "source": "refill"},
+        )
+        added += 1
+    return added
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--count", type=int, default=500)
-    parser.add_argument("--max-usd", type=float, default=4.0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    settings = get_settings()
-    kind = int(settings.account_type_id or 0)
-    print(f"max embeds per upload: {settings.auto_watcher_max_embeds}; judge "
-          f"{settings.judge_enabled}; upright {settings.upright_enabled}; kind {kind}", flush=True)
-    targets = newest_of_kind(args.count, kind)
+    from app.config import get_settings
+    from app.core.job_store import get_job_store
+    from app.core.url_record import get_url_record_store
+    from app.core.visit_db import get_visit_db
+
+    kind = int(get_settings().account_type_id or 0)
+    db = get_visit_db()
+    targets = newest_of_kind(db, args.count, kind)
     if not targets:
         print("nothing found")
-        return
+        return 0
     low, high = min(targets), max(targets)
-    done_max, done_n = already_run(low, high)
-    start_at = int(done_max) if done_max else low - 1
-    print(f"{len(targets)} uploads of kind {kind}: dh_id {low}..{high}; "
-          f"{done_n} already run; starting after {start_at}", flush=True)
+    visits = visits_between(db, low, high, set(targets))
+    known = get_url_record_store().known([visit.source_url for visit in visits])
+    print(f"{len(targets)} uploads of kind {kind}: dh_id {low}..{high}; {len(visits)} read "
+          f"back; {len(known)} already in the corpus", flush=True)
     if args.dry_run:
-        return
-
-    watcher = get_watcher()
-    await watcher.start(source="live", start_at=start_at)
-    started = time.time()
-    last = 0.0
-    try:
-        while True:
-            await asyncio.sleep(5)
-            state = watcher.state
-            if time.time() - last >= 60:
-                last = time.time()
-                print(f"[{(time.time()-started)/60:5.1f} min] processed {state.processed} "
-                      f"flagged {state.flagged} failed {state.failed} skipped {state.skipped} "
-                      f"${state.spent_usd:.4f} at dh_id {state.watermark} "
-                      f"({state.doing or 'idle'}) {state.error or ''}", flush=True)
-            if not watcher.running:
-                print(f"watcher stopped on its own: {state.error or 'no error given'}", flush=True)
-                break
-            if (state.watermark or 0) >= high:
-                print("reached the newest upload of the stretch", flush=True)
-                break
-            if state.spent_usd >= args.max_usd:
-                print(f"stopping: spent ${state.spent_usd:.4f} of the ${args.max_usd} cap", flush=True)
-                break
-    finally:
-        final = await watcher.stop()
-        print(f"done: processed {final.get('processed')} flagged {final.get('flagged')} "
-              f"failed {final.get('failed')} skipped {final.get('skipped')} "
-              f"spent ${float(final.get('spent_usd') or 0):.4f} watermark {final.get('watermark')} "
-              f"in {(time.time()-started)/60:.1f} min", flush=True)
-        # The watcher queued every dealer and employee it met for the CRM
-        # directory, and the API's background loop is what normally fetches
-        # them -- which does not run in this process. Fetch them here, so the
-        # refilled rows open with names rather than numbers.
-        from app.core import crm_directory
-
-        filled = {"crm_dealers": 0, "crm_users": 0, "crm_projects": 0}
-        while any(crm_directory.pending().values()):
-            written = crm_directory.drain_pending()
-            for table, count in written.items():
-                filled[table] += count
-            if not any(written.values()):
-                # Nothing written while ids are still queued: the fetch failed
-                # and put them back. The API's loop will retry; this will not.
-                print(f"CRM directory fill stopped with {crm_directory.pending()} still queued",
-                      flush=True)
-                break
-        print(f"CRM directory filled: {filled}", flush=True)
+        return 0
+    added = add_intake_jobs(visits, get_job_store(), known)
+    print(f"added {added} intake job(s). The queues process them when their switches are "
+          f"on; GET /api/v1/queues shows them waiting.", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(main())

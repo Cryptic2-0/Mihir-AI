@@ -25,6 +25,11 @@ The edits are the ones a person can make on a phone: recolour, crop, mirror, a
 painted patch, a quarter turn. AI-made pictures are not here: that check is
 parked (2026-10-14).
 
+**`run` needs the step queues off.** The bench keeps the old inline watcher, because
+it needs each verdict there and then; the feeder meanwhile turns every decoy into an
+intake job. So `run` refuses to start unless all three queue switches read off, and
+when it ends it deletes the waiting queue jobs of the decoys it filed.
+
 **Seeds skip the door, cases do not.** The seeds are the history, and a history
 with holes where the door refused a photograph would not be the CRM's. The cases
 are the uploads under test, so they meet everything a real upload meets.
@@ -356,8 +361,68 @@ async def seed(args) -> None:
 
 # --- 2. run ---------------------------------------------------------------------------
 
+QUEUE_STEPS = ("intake", "verdict", "stage")
+
+
+def queues_on(switches=None) -> List[str]:
+    """The queues whose switch is on, or cannot be read (so may be on)."""
+    if switches is None:
+        from app.core.queue_switches import get_queue_switches
+
+        switches = get_queue_switches()
+    on = []
+    for step in QUEUE_STEPS:
+        state = switches.state(step)
+        if state.get("enabled") or state.get("source") == "unreachable":
+            on.append(step)
+    return on
+
+
+def refuse_unless_queues_off(switches=None) -> None:
+    """Stop the run, with a non-zero exit, unless all three queue switches read off.
+
+    The bench runs the old inline watcher so it has its verdicts there and then.
+    The feeder also turns each decoy filed here into an intake job, so with the
+    queues on every case would be processed twice, once outside every cap.
+    """
+    on = queues_on(switches)
+    if on:
+        raise SystemExit(
+            f"The fraud bench needs every step queue switched off; on or unreadable: "
+            f"{', '.join(on)}. Set py-image-analysis.v1.queueIntakeEnabled, "
+            f"queueVerdictEnabled and queueStageEnabled to false in config-manager, "
+            f"then run it again."
+        )
+
+
+def drop_queued(cases: List[Dict[str, Any]], jobs=None) -> int:
+    """Delete the waiting queue jobs the feeder added for the bench's decoys.
+
+    So the queues never process a bench photograph once they are switched on.
+    Returns how many went.
+    """
+    from app.core.job_store import get_job_store, visit_subject
+
+    subjects = [visit_subject(case["dh_id"], case.get("source_url") or "")
+                for case in cases if case.get("dh_id")]
+    if not subjects:
+        return 0
+    return (jobs or get_job_store()).drop_waiting(subjects)
+
 
 async def run(args) -> None:
+    refuse_unless_queues_off()
+    try:
+        await _run(args)
+    finally:
+        try:
+            dropped = drop_queued(load()["cases"])
+            _say(f"dropped {dropped} waiting queue job(s) filed for the bench's decoys")
+        except Exception as exc:  # noqa: BLE001 -- said, so a person can clear them
+            _say(f"could not drop the bench's waiting queue jobs: {exc}")
+
+
+async def _run(args) -> None:
     from app.core.auto_watch import get_watcher
     from app.core.decoy_db import get_decoy_store
     from app.core.image_fetch import fetch_image

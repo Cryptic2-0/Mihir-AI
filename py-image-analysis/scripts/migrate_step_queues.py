@@ -29,10 +29,17 @@ nothing: without the mark, a verdict job that had since finished would no longer
 the dedupe, and the same photograph would be judged, and paid for, again. Rows in any
 other state are not touched.
 
-Run the dry run first; it is the default and writes nothing:
+Run the dry run first; it is the default and changes no rows. It may create a table
+that is missing (`CREATE TABLE IF NOT EXISTS`, as every store does when it is opened),
+which changes nothing that exists:
 
     python scripts/migrate_step_queues.py
     python scripts/migrate_step_queues.py --apply
+
+**Run `--apply` with the verdict switch off** (`py-image-analysis.v1.queueVerdictEnabled`).
+Adding a verdict job and marking its queue row `done` are two statements. If a verdict
+worker finished the new job between them and the run then stopped, a second run would
+add the job again and the photograph would be judged, and paid for, twice.
 """
 from __future__ import annotations
 
@@ -200,7 +207,7 @@ def main() -> int:
     print(f"  described -> corpus (fill_corpus)                 {counts['corpus']:>8,}")
     print(f"  described -> cleared (latest verdict not flagged) {counts['cleared']:>8,}")
     if not args.apply:
-        print("\nDry run. Nothing written. Add --apply to make the changes.")
+        print("\nDry run. No rows changed. Add --apply (verdict switch off) to make the changes.")
     return 0
 
 

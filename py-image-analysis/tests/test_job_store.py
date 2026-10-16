@@ -281,6 +281,30 @@ def test_summary_ahead_and_jobs(store, clock):
     assert store.jobs("verdict", state="nonsense") == []
 
 
+def test_drop_waiting_takes_only_those_subjects_waiting_jobs(store):
+    store.add("intake", subject="dh:1")
+    store.add("verdict", subject="dh:1")
+    waiting = store.add("intake", subject="dh:2")
+    store.claim("intake")  # the oldest, dh:1's intake job, is running now
+    store.add("intake", subject="dh:3")  # someone else's
+
+    assert store.drop_waiting(["dh:1", "dh:2", "", "dh:9"]) == 2  # dh:1 verdict, dh:2 intake
+    left = store.db.select("SELECT step, subject, state FROM pipeline_jobs ORDER BY job_id", [])
+    assert [(row["step"], row["subject"], row["state"]) for row in left] == [
+        ("intake", "dh:1", "running"), ("intake", "dh:3", "waiting")]
+    assert store.get(waiting["job_id"]) is None
+    assert store.drop_waiting([]) == 0
+
+
+def test_latest_for_is_the_newest_job_in_any_state(store):
+    first = store.add("intake", subject="dh:1", meta={"latitude": 1.0})
+    store.claim("intake")
+    store.finish(first["job_id"])
+    second = store.add("intake", subject="dh:1", meta={"latitude": 2.0})
+    assert store.latest_for("intake", "dh:1")["job_id"] == second["job_id"]
+    assert store.latest_for("verdict", "dh:1") is None
+
+
 def test_clear_empties_the_table(store):
     store.add("intake", subject="dh:1")
     store.add("stage", subject="dh:2")
