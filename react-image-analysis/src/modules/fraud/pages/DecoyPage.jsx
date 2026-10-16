@@ -1,25 +1,25 @@
 /**
- * Decoy upload: make a visit photo arrive, so Auto watch has something to do.
+ * Decoy upload: make a visit photo arrive, so the step queues have something to do.
  *
  * ─── Why this screen exists ──────────────────────────────────────────────────
  *
- * **Auto watch cannot be demonstrated.** It picks up visit photos as the CRM
- * files them, and the CRM files them when a field user logs a visit — which
- * nobody here can make happen. On a quiet afternoon that screen sits on "waiting
- * for the first upload" and there is nothing on it to tell a watcher working
- * perfectly from one that is broken.
+ * **The pipeline cannot be demonstrated on demand.** The feeder picks up visit
+ * photos as the CRM files them, and the CRM files them when a field user logs a
+ * visit — which nobody here can make happen. On a quiet afternoon the queues sit
+ * empty and there is nothing to tell a pipeline working perfectly from one that
+ * is broken.
  *
  * This screen is the missing half. Paste a visit photo link, press the button,
- * and a row lands in a stand-in table the service owns; the watcher is pointed at
- * that table and picks it up on its next check, seconds later.
+ * and a row lands in a stand-in table the service owns; the feeder reads that
+ * table beside the CRM and adds an intake job for it within seconds.
  *
  * ─── What is real about it, and what is not ──────────────────────────────────
  *
  * **Only the arrival is staged.** Everything after it is the ordinary pipeline:
- * the circle drawn where the photo was actually taken, the photos actually filed
- * near it, the same comparison, the same verdict, saved to the same place. So
- * paste a **real** visit photo link and the finding is a real finding — it shows
- * up on **Verdict** beside every other one, marked as the watcher's.
+ * the door, the circle drawn where the photo was actually taken, the photos
+ * actually filed near it, the same comparison, the same verdict, saved to the
+ * same place. So paste a **real** visit photo link and the finding is a real
+ * finding — it shows up on **Verdict** beside every other one.
  *
  * A link from somewhere else is filable and will simply have no neighbours.
  *

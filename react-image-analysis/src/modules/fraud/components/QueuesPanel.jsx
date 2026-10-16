@@ -20,6 +20,7 @@ import {
   queueTone,
   spendText,
   switchText,
+  tickText,
 } from "../lib/queues.js";
 
 /** How often the figures are re-read while a screen showing them is open. */
@@ -187,7 +188,7 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
             size="sm"
             disabled={Boolean(busy)}
             onClick={() => again(job)}
-            title="Put this job back at the end of its queue"
+            title="Put this job back in its queue, in its original place, with its attempts reset"
           >
             {busy === job.job_id ? "Re-queuing…" : "Re-queue"}
           </GhostButton>
@@ -261,7 +262,7 @@ function QueueRow({ baseUrl, step, label, queue, onChanged }) {
         </span>
         <span>
           Worker {worker.running ? "running" : "not running"}
-          {worker.last_tick ? `, last tick ${ageText(worker.last_tick)} ago` : ""}
+          {worker.last_tick ? `, last pass: ${tickText(worker.last_tick)}` : ""}
         </span>
         {worker.last_error && (
           <span className="text-destructive" title={worker.last_error}>

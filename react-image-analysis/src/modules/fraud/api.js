@@ -396,16 +396,17 @@ export function clearApproval(base, comparisonId) {
 // working. `POST /auto/start` and `/auto/stop` answer 409 and are not called.
 
 /**
- * What the watcher is doing right now, and what it would cost to leave it on.
+ * The step queues in the old watcher's shape (`GET /auto/status`), for the screens
+ * that still draw it — the Workflow page reads it.
  *
- * Free and safe to poll — it reads process state and settings, touches no
- * database and calls nothing. `doing` is a sentence for the screen; `judging`
- * false means the fixed bars are deciding and no model is being asked.
- *
- * `step`, `step_done`, `step_total` and `step_share` are the same "what is it
- * on" as `doing`, in a form something can draw: a fixed key, two counts and a
- * fraction of the upload in flight. Read those and not `doing` — the sentence
- * is written for a person and gets reworded.
+ * Safe to poll, and never an error: an unreadable queue answers an idle status
+ * with `error` set. It is NOT free: each call reads the job counts and today's
+ * spend from the record database and the three switches from config-manager
+ * (cached 30 s), which is why one request is shared by everyone asking within
+ * STATUS_SHARE_MS. `running` means any queue switch is on, `doing` is a sentence
+ * for the screen, and `judging` false means the fixed bars are deciding and no
+ * model is being asked. The per-upload `step*` fields are always empty now; for
+ * the queues themselves use `getQueues`.
  */
 export function getWatcherStatus(base, signal) {
   // One request for everyone who asks within STATUS_SHARE_MS. The sidebar draws

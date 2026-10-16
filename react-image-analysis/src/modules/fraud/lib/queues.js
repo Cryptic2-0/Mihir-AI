@@ -59,6 +59,25 @@ export function ageText(isoLocal, now = new Date()) {
   return hoursLeft ? `${days} d ${hoursLeft} h` : `${days} d`;
 }
 
+/** The words for a worker's `last_tick`: what its last pass did (queue_worker.py). */
+const TICK_WORDS = {
+  off: "switched off",
+  capped: "stopped at today's cap",
+  idle: "nothing ready",
+  done: "finished a job",
+  retry: "a job failed and will be retried",
+  failed: "a job failed for good",
+};
+
+/**
+ * A worker's last pass as words. `last_tick` is the result of the pass ("off",
+ * "idle", "done"...), not a time, so it is never fed to `ageText`.
+ */
+export function tickText(word) {
+  const key = String(word || "").trim();
+  return TICK_WORDS[key] || key;
+}
+
 const rupees = (value) => `₹${Number(value || 0).toFixed(2)}`;
 
 /** Today's spend against the cap, or "no cap" for a queue without one. */

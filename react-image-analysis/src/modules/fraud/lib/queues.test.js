@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ageText, decoyStatus, queueTone, spendText } from "./queues.js";
+import { ageText, decoyStatus, queueTone, spendText, tickText } from "./queues.js";
 
 const queue = (over = {}) => ({
   switch: { enabled: true, source: "config-manager", ...(over.switch || {}) },
@@ -72,6 +72,24 @@ describe("spendText", () => {
   it("shows spend against the cap, or no cap", () => {
     expect(spendText({ cap_inr: 400, spent_today_inr: 12.5 })).toBe("₹12.50 of ₹400");
     expect(spendText({ cap_inr: null, spent_today_inr: 3 })).toBe("₹3.00 · no cap");
+  });
+});
+
+describe("tickText", () => {
+  // `last_tick` is the result word of the worker's last pass, not a time.
+  it("says what the last pass did, in words", () => {
+    expect(tickText("off")).toBe("switched off");
+    expect(tickText("capped")).toBe("stopped at today's cap");
+    expect(tickText("idle")).toBe("nothing ready");
+    expect(tickText("done")).toBe("finished a job");
+    expect(tickText("retry")).toBe("a job failed and will be retried");
+    expect(tickText("failed")).toBe("a job failed for good");
+  });
+
+  it("passes an unknown word through and says nothing for none", () => {
+    expect(tickText("paused")).toBe("paused");
+    expect(tickText("")).toBe("");
+    expect(tickText(undefined)).toBe("");
   });
 });
 
