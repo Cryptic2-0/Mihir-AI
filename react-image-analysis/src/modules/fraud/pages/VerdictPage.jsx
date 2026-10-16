@@ -47,6 +47,7 @@ import {
   clearApproval,
   decideReview,
   deleteVerdict,
+  getReviewItem,
   getVerdicts,
   setApproval,
 } from "../api.js";
@@ -232,8 +233,28 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
  * prevent, so the buttons stay down until there is one rather than letting the
  * press fail.
  */
-function ReviewDecision({ row, busy, onDecide }) {
+function ReviewDecision({ row, busy, onDecide, baseUrl }) {
   const [note, setNote] = useState("");
+  // What the logged verdict says about this photograph: the rules that fired and
+  // the judge's own reason. Read off the review item rather than the pair, which
+  // carries only the grounds the review was opened on (`review_reason`). Apart
+  // from those grounds on purpose -- `judge_reason` is why the verdict said what it
+  // said; the grounds are why a person is being asked.
+  const [verdict, setVerdict] = useState(null);
+  const imageId = row.review_image_id;
+  useEffect(() => {
+    if (!imageId || !baseUrl) return undefined;
+    const controller = new AbortController();
+    setVerdict(null);
+    getReviewItem(baseUrl, imageId, controller.signal)
+      .then((item) =>
+        setVerdict({ rules: item.rules || [], reason: item.judge_reason || "" }),
+      )
+      .catch(() => {
+        /* the ruling does not depend on it; the section simply stays out */
+      });
+    return () => controller.abort();
+  }, [baseUrl, imageId]);
   const waiting = row.review_state === "awaiting";
   const grounds = (row.review_reason || []).join(", ");
   return (
@@ -250,6 +271,31 @@ function ReviewDecision({ row, busy, onDecide }) {
         <p className="m-0 text-sm text-foreground/85 leading-relaxed">
           “{row.challenge_reason}”
         </p>
+      )}
+
+      {verdict && (verdict.rules.length > 0 || verdict.reason) && (
+        <div className="flex flex-col gap-1.5">
+          {verdict.rules.length > 0 && (
+            <span className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1">
+                Rules
+              </span>
+              {verdict.rules.map((name) => (
+                <Badge key={name} word="flagged">
+                  {name}
+                </Badge>
+              ))}
+            </span>
+          )}
+          {verdict.reason && (
+            <p className="m-0 text-sm text-foreground/85 leading-relaxed">
+              <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1.5">
+                Reason
+              </span>
+              {verdict.reason}
+            </p>
+          )}
+        </div>
       )}
 
       {waiting ? (
@@ -399,6 +445,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
           row={row}
           busy={deciding === row.review_image_id}
           onDecide={onDecideReview}
+          baseUrl={baseUrl}
         />
       )}
 

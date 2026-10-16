@@ -1,0 +1,88 @@
+/**
+ * What the Queues panel and the sidebar light say about the step queues.
+ *
+ * Pure functions over the shape `GET /api/v1/queues` answers, so the wording is
+ * testable without a screen.
+ */
+
+/** Where the three switches live. Said on screen wherever a switch is shown. */
+export const SWITCH_KEYS = ["queueIntakeEnabled", "queueVerdictEnabled", "queueStageEnabled"];
+export const SWITCH_LINE = `Switches are in config-manager: ${SWITCH_KEYS.join(", ")}`;
+
+export const STEPS = [
+  ["intake", "Intake"],
+  ["verdict", "Verdict"],
+  ["stage", "Stage"],
+];
+
+/**
+ * One word for a queue's condition, worst first.
+ *
+ * `unreachable` outranks everything: when the switch cannot be read the other
+ * figures describe a queue whose state is not known. `failing` comes next because
+ * a failed job needs a person whether or not the queue is on.
+ */
+export function queueTone(queue) {
+  if (queue?.switch?.source === "unreachable") return "unreachable";
+  if (Number(queue?.failed) > 0) return "failing";
+  if (!queue?.switch?.enabled) return "off";
+  const cap = queue?.cap_inr;
+  if (cap !== null && cap !== undefined && Number(queue?.spent_today_inr) >= Number(cap)) {
+    return "capped";
+  }
+  if (Number(queue?.waiting) > 0 || Number(queue?.running) > 0) return "busy";
+  return "idle";
+}
+
+/** A local `YYYY-MM-DD HH:MM:SS` (or a Date, or epoch ms) as epoch ms, or NaN. */
+function toMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  return new Date(String(value || "").trim().replace(" ", "T")).getTime();
+}
+
+/** How long ago `isoLocal` was, as of `now` (default: the present). "" if unknown. */
+export function ageText(isoLocal, now = new Date()) {
+  if (!isoLocal) return "";
+  const then = toMs(isoLocal);
+  const at = toMs(now);
+  if (!Number.isFinite(then) || !Number.isFinite(at)) return "";
+  const minutes = Math.max(0, Math.floor((at - then) / 60000));
+  if (minutes < 1) return "under 1 min";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 24) return rest ? `${hours} h ${rest} min` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  const hoursLeft = hours % 24;
+  return hoursLeft ? `${days} d ${hoursLeft} h` : `${days} d`;
+}
+
+const rupees = (value) => `₹${Number(value || 0).toFixed(2)}`;
+
+/** Today's spend against the cap, or "no cap" for a queue without one. */
+export function spendText(queue) {
+  const spent = rupees(queue?.spent_today_inr);
+  const cap = queue?.cap_inr;
+  if (cap === null || cap === undefined) return `${spent} · no cap`;
+  return `${spent} of ₹${Number(cap).toFixed(0)}`;
+}
+
+/** The three-word switch state, with the source made visible when it is not live. */
+export function switchText(queue) {
+  const source = queue?.switch?.source;
+  if (source === "unreachable") return "unreachable";
+  if (source === "unset") return "unset (off)";
+  if (source === "stale") return queue?.switch?.enabled ? "on (stale)" : "off (stale)";
+  return queue?.switch?.enabled ? "on" : "off";
+}
+
+/** One feeder line, per source: "Feeder: up to date with the CRM, last visit 123, 5 min ago". */
+export function feederText(name, feeder) {
+  const source = name === "decoy" ? "the decoy table" : "the CRM";
+  if (!feeder) return `Feeder: no reading yet from ${source}`;
+  if (feeder.last_error) return `Feeder: failing to read ${source} — ${feeder.last_error}`;
+  const where = feeder.position ?? "—";
+  const age = ageText(feeder.last_poll_at);
+  return `Feeder: up to date with ${source}, last visit ${where}, ${age ? `${age} ago` : "no poll yet"}`;
+}

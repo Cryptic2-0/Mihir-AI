@@ -53,6 +53,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
+import QueuesPanel, { useQueues } from "../components/QueuesPanel.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -304,10 +305,44 @@ function sitting(seconds) {
  * bar is here to be read across rows -- it answers "where is everything sitting",
  * which is a comparison between states and not a share of anything.
  */
-function Funnel({ rows, active, onPick }) {
-  const peak = rows.reduce((top, [, value]) => Math.max(top, Number(value) || 0), 0);
+function Funnel({ rows, active, onPick, lead }) {
+  const peak = Math.max(
+    rows.reduce((top, [, value]) => Math.max(top, Number(value) || 0), 0),
+    Number(lead?.value) || 0,
+  );
   return (
     <ul className="m-0 p-0 list-none divide-y divide-divider">
+      {/* The line before the first gate: photographs the intake queue has not
+          reached yet. Not a state in `image_pipeline` -- they have no row there
+          until the step runs -- so it is read off the queue, and it is not a
+          filter for the table below. */}
+      {lead && (
+        <li className="flex items-center gap-4 px-6 py-3">
+          <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">queue</span>
+          <span className="w-36 shrink-0">
+            <Badge word="none">{lead.label}</Badge>
+          </span>
+          <span className="flex-1 min-w-0 text-[11px] text-muted-foreground">{lead.note}</span>
+          <span
+            className="hidden md:block w-24 shrink-0 h-1.5 rounded-full bg-muted overflow-hidden text-primary"
+            aria-hidden="true"
+          >
+            <span
+              className="block h-full rounded-full bg-current"
+              style={{
+                width: peak && lead.value ? `${Math.max(4, (lead.value / peak) * 100)}%` : "0%",
+              }}
+            />
+          </span>
+          <span
+            className={`w-14 shrink-0 text-right font-mono tabular-nums text-base font-bold ${
+              lead.value ? "text-foreground" : "text-muted-foreground"
+            }`}
+          >
+            {count(lead.value)}
+          </span>
+        </li>
+      )}
       {rows.map(([key, value]) => {
         const number = Number(value) || 0;
         const meta = STATES[key];
@@ -1037,6 +1072,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   const [stuck, setStuck] = useState("");
   const [dealerId, setDealerId] = useState("");
   const [offset, setOffset] = useState(0);
+  // The step queues, polled for as long as this screen is open. Read here and not
+  // inside the panel because the funnel's first line is the intake queue.
+  const queues = useQueues(baseUrl, live);
   const [data, setData] = useState({
     items: [],
     total: 0,
@@ -1121,7 +1159,18 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   // and is lifted out rather than drawn as a tenth stage: it is deliberately NOT
   // the sum of the nine, and a set of buckets that does not add up is the only
   // sign there is of a row holding a state nothing recognises.
-  const funnel = Object.entries(counts).filter(([key]) => key !== "total");
+  // `corpus` rides on the same map and is lifted out like `total`: it is what the
+  // service holds for comparison, not a photograph on its way through a gate.
+  const funnel = Object.entries(counts).filter(([key]) => key !== "total" && key !== "corpus");
+  const corpus = counts.corpus;
+  const intake = queues.data?.queues?.intake;
+  const lead = intake
+    ? {
+        label: "Waiting for intake",
+        value: (Number(intake.waiting) || 0) + (Number(intake.running) || 0),
+        note: "in the intake queue, not yet through the front door. Waiting plus the one being worked.",
+      }
+    : null;
   const counted = funnel.reduce((sum, [, value]) => sum + (Number(value) || 0), 0);
   const table = Number(counts.total || 0);
   // Rows the buckets cannot account for. Should be impossible -- `mark` refuses a
@@ -1270,6 +1319,8 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
 
   return (
     <div className="flex flex-col gap-6">
+      <QueuesPanel baseUrl={baseUrl} queues={queues} onChanged={() => load()} />
+
       <Section
         title="The funnel, gate by gate"
         aside={
@@ -1288,7 +1339,23 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
         }
         bodyless
       >
-        <Funnel rows={funnel} active={state} onPick={pick} />
+        <Funnel rows={funnel} active={state} onPick={pick} lead={lead} />
+        {/* Apart from the funnel and not counted in it: nothing here is on its
+            way anywhere. */}
+        {corpus !== undefined && (
+          <div className="px-6 py-3 border-t border-divider flex items-center gap-4">
+            <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">
+              corpus
+            </span>
+            <span className="flex-1 min-w-0 text-[11px] text-muted-foreground">
+              Corpus — photographs kept for comparison. Not part of the funnel above and not in
+              its totals.
+            </span>
+            <span className="w-14 shrink-0 text-right font-mono tabular-nums text-base font-bold text-foreground">
+              {count(corpus)}
+            </span>
+          </div>
+        )}
       </Section>
 
       {/* The same numbers two ways, switched in place: the flow shows what

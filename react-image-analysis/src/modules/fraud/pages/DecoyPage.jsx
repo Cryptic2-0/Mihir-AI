@@ -25,10 +25,10 @@
  *
  * ─── What the button commits to ──────────────────────────────────────────────
  *
- * Filing is free. The money is spent when the watcher reaches the row, at up to
- * the per-upload ceiling Auto watch states — which is why **Start watching it**
- * is a switch and not an assumption. Off, the row waits and the count of waiting
- * rows is on screen.
+ * Filing is free, and it is all the button does. The feeder carries the row onto
+ * the step queues and the money is spent as each queue's worker reaches it, under
+ * that queue's daily cap. There is no start and no stop: the switches are in
+ * config-manager (queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -53,7 +53,6 @@ import {
   fileDecoyUpload,
   getDecoyUploads,
   getWatcherStatus,
-  stopWatcher,
 } from "../api.js";
 import { EMPTY, count, shortDate, shortUrl } from "../lib/format.js";
 
@@ -142,19 +141,16 @@ export default function DecoyPage({
   // and stops before anything is compared.
   const [force, setForce] = useState(true);
   const [lookup, setLookup] = useState(true);
-  const [start, setStart] = useState(true);
   const [overriding, setOverriding] = useState(false);
   const [dealerId, setDealerId] = useState("");
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
   const [note, setNote] = useState("");
-  const [radius, setRadius] = useState(300);
 
   const [sort, setSort] = useState({ key: null, dir: "desc" });
 
   const running = Boolean(status?.running);
   const onDecoy = running && status?.source === "decoy";
-  const onLive = running && status?.source !== "decoy";
 
   const loadUploads = useCallback(
     (signal) => {
@@ -238,7 +234,6 @@ export default function DecoyPage({
         url: url.trim() || undefined,
         force,
         lookup,
-        start,
         // Only sent when the override panel is open. An empty box is not an
         // answer — it is a field nobody filled in — and sending it would blank
         // what the lookup found.
@@ -246,7 +241,6 @@ export default function DecoyPage({
         latitude: overriding && latitude !== "" ? latitude : undefined,
         longitude: overriding && longitude !== "" ? longitude : undefined,
         note: note.trim() || undefined,
-        radius_m: start ? radius : undefined,
       });
       setStatus(body.watcher);
       setSaid(body.message || "");
@@ -259,21 +253,6 @@ export default function DecoyPage({
       // errand half done -- so go back, and let that screen read the row that
       // now exists. Only when a screen actually asked to be returned to.
       if (returnTo && onReturn) onReturn(returnTo);
-    } catch (exc) {
-      setError(exc.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function stop() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      setStatus(await stopWatcher(baseUrl));
-      loadUploads();
-      onChanged?.();
     } catch (exc) {
       setError(exc.message);
     } finally {
@@ -591,32 +570,12 @@ export default function DecoyPage({
             />
           </Field>
 
-          <Toggle
-            label="Start watching it straight away"
-            note="Off, the row waits until something picks it up."
-            checked={start}
-            onChange={setStart}
-          />
-
-          {start && !running && (
-            <Field label="Metres around the photo">
-              <input
-                type="number"
-                min="50"
-                step="50"
-                value={radius}
-                onChange={(event) => setRadius(Number(event.target.value))}
-                className={`${fieldClass} tabular-nums`}
-              />
-            </Field>
-          )}
-
           <PrimaryButton
             onClick={send}
             busy={busy}
             disabled={!live || (!url.trim() && !file) || !enabled}
           >
-            {busy ? "Filing…" : start ? "File it and watch" : "File it"}
+            {busy ? "Filing…" : "File it"}
           </PrimaryButton>
 
           {said && (
@@ -625,11 +584,10 @@ export default function DecoyPage({
             </p>
           )}
 
-          {onLive && (
-            <Notice tone="warn">
-              Auto watch is on the real CRM table — stop it, or nothing picks this up.
-            </Notice>
-          )}
+          <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
+            Filing only files it. The queues pick it up when their switches are on
+            (config-manager: queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled).
+          </p>
           {!enabled && (
             <Notice tone="warn">
               Switched off. Set <strong>DECOY_ENABLED</strong>.
@@ -697,11 +655,6 @@ export default function DecoyPage({
                   ) : (
                     <Chip label="deciding">the fixed bars</Chip>
                   )}
-                </div>
-                <div>
-                  <GhostButton onClick={stop} disabled={busy}>
-                    {busy ? "Stopping…" : "Stop watching"}
-                  </GhostButton>
                 </div>
               </>
             ) : (

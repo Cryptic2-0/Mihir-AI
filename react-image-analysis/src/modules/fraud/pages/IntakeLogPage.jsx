@@ -110,6 +110,9 @@ const QUEUE_NOTE = {
 const COLUMNS = [
   ["verdict", "badge", "Verdict"],
   ["primary_reason", "id", "Why"],
+  // Only a challenged photograph with a verdict job still in the line has anything
+  // here: how many jobs of that step are ahead of it.
+  ["queue_note", "id", "After the door"],
   ["stage", "id", "Decided by"],
   // When the field user logged the visit, off `dealerhistory` -- and next to
   // "Checked", which is when this service looked at it. The two are months apart
@@ -133,6 +136,12 @@ const COLUMNS = [
   ["source_url", "id", "Photo"],
   ["message", "id", "Message"],
 ];
+
+/** "Waiting for verdict, 3 ahead" -- or "" where the row has no verdict job pending. */
+function verdictAheadText(ahead) {
+  if (ahead === null || ahead === undefined) return "";
+  return `Waiting for verdict, ${ahead} ahead`;
+}
 
 /** Where one check's picture comes from, or null when there is none to draw. */
 function photoSrc(check, baseUrl) {
@@ -350,6 +359,9 @@ function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading, onNavig
         </div>
 
         <div className="flex flex-col gap-4 min-w-0">
+          {verdictAheadText(check.verdict_ahead) && (
+            <Notice tone="ok">{verdictAheadText(check.verdict_ahead)}</Notice>
+          )}
           {check.reasons?.length > 0 && (
             <div className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -628,6 +640,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
     ...row,
     verdict: row.verdict || "error",
     primary_reason: row.primary_reason || EMPTY,
+    queue_note: verdictAheadText(row.verdict_ahead) || EMPTY,
     stage: STAGE_WORD[row.stage] || row.stage || EMPTY,
     // The name alone. The number is what the row stores and what the dealer box
     // searches; a reviewer reads the name, and the cell is what they read.

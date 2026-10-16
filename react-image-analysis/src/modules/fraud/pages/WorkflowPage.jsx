@@ -828,7 +828,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       const body = await fileDecoyUpload(baseUrl, {
         file,
         force: true,
-        start: true,
         lookup: false,
         note: "Uploaded from the Workflow screen",
       });

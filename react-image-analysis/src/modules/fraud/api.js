@@ -387,53 +387,13 @@ export function clearApproval(base, comparisonId) {
   });
 }
 
-// --- The auto watcher ---------------------------------------------------------
+// --- The watcher's status ------------------------------------------------------
 //
-// The one part of this service that runs without anybody watching it. It polls
-// the CRM's own table for new visit photographs and puts each one through
-// exactly what Side by side does by hand — the circle around it, an ingest of
-// whatever is missing from that circle, a comparison against each neighbour and
-// a model verdict on each pair.
-//
-// Which means these four calls are the only ones here that can start something
-// that keeps spending after the request returns. `getWatcherStatus` carries the
-// ceilings for that reason: a screen can show what leaving it on will cost
-// before anybody starts one.
-
-/**
- * Start watching. Idempotent — starting one that is already running does nothing.
- *
- * From the moment this returns, every visit photograph filed in the CRM is
- * picked up within one poll and processed. **It spends without asking again**,
- * which is what the ceilings on the response are for: `max_cost_per_upload`
- * bounds one upload's whole pipeline and `max_neighbours` bounds how many model
- * verdicts one upload can turn into. Nothing is spent until an upload arrives.
- *
- * `from_start` walks the whole table from the beginning instead of watching from
- * now on. Think before sending it: the table holds millions of rows and each one
- * with a photograph is a circle to fill in and judge.
- *
- * `source` is which table to poll: `live` is the CRM's, `decoy` is the one this
- * service owns and the Decoy screen files into. It changes the poll and nothing
- * else — the circle, the neighbours and every visit row read for them still come
- * from the real table either way.
- */
-export function startWatcher(base, fields) {
-  sharedStatus = null;
-  return send(v1(base, "/auto/start"), { method: "POST", body: form(fields || {}) });
-}
-
-/**
- * Stop watching, letting the upload in flight finish first.
- *
- * Not a cancel: an upload halfway through has already paid for its embeddings,
- * and stopping between those and the verdicts would spend the money and record
- * nothing. Everything already found stays saved.
- */
-export function stopWatcher(base) {
-  sharedStatus = null;
-  return send(v1(base, "/auto/stop"), { method: "POST" });
-}
+// There is no start or stop any more. Three step queues (intake, verdict, stage)
+// each have a switch in config-manager, and a feeder puts new visits on them; the
+// console only reads. `GET /auto/status` still answers the old watcher shape,
+// filled from the queues and never an error, so the screens that drew it keep
+// working. `POST /auto/start` and `/auto/stop` answer 409 and are not called.
 
 /**
  * What the watcher is doing right now, and what it would cost to leave it on.
@@ -497,88 +457,34 @@ export function getWatcherRuns(base, params, signal) {
   return send(v1(base, `/auto/runs${query(params)}`), { method: "GET", signal });
 }
 
-// --- The ingest queue: the second half of an ingest ---------------------------
-//
-// `POST /main/ingest` now answers as soon as the front door has decided -- one
-// small model call at $0.000776 -- and the embed and the fifty-eight-field probe
-// happen afterwards, off `image_ingest_queue`, drained by one sequential worker
-// that starts and stops with the watcher above. Which is why these three calls
-// live in the watcher's section rather than in the intake one: the queue is the
-// watcher's tail, not the front door's.
-//
-// **A caller told `queued` has not been told there is a vector.** That is the
-// whole point of the split and it is also the trap: a screen that ingests and
-// then immediately searches has to send `defer=0`, and a screen that only wants
-// the door's answer has to be able to see whether the rest ever happened. These
-// three are that visibility.
+// --- The step queues ----------------------------------------------------------
 
 /**
- * What is waiting to be embedded, and whether anything is draining it.
+ * Where the three step queues and the feeder stand.
  *
- * **Read `depth`, `oldest` and `running` before the rows.** The page is detail;
- * those three are whether the thing is working. `depth` is waiting plus running
- * across the whole table, so no filter and no small `limit` can make a backlog
- * look shallow; `oldest` is when the longest-waiting photograph joined the line,
- * and a depth of two hundred is healthy if that was ninety seconds ago and a
- * broken service if it was on Tuesday. `running` false beside a non-zero depth is
- * the failure these numbers exist for -- rows arriving and nothing taking them,
- * which from the table alone looks exactly like a queue that is merely busy.
- *
- * `state` narrows it: `waiting` comes back oldest first, in the order the drainer
- * will actually take it, and `running`, `done` and `error` are a log and come
- * back newest first. `error` is the one worth opening -- those are the
- * photographs nothing could ingest.
- *
- * Free: four counts and a page of rows out of our own Postgres. Nothing here
- * spends and nothing here starts anything.
+ * `feeder` is `{crm, decoy}`, each with `position`, `last_poll_at`, `last_added`
+ * and `last_error`. `queues` is `{intake, verdict, stage}`, each with its switch
+ * (`enabled`, and `source`: config-manager, stale, unset or unreachable), the daily
+ * cap and today's spend in rupees (stage has no cap), the waiting, running and
+ * failed counts, the oldest waiting job's time, the job in hand, and the worker's
+ * own state. Free: it reads our Postgres and process state, and it never errors
+ * on a worker that is down -- that shows on the row.
  */
-export function getIngestQueue(base, params, signal) {
-  return send(v1(base, `/auto/queue${query(params)}`), { method: "GET", signal });
+export function getQueues(base, signal) {
+  return send(v1(base, "/queues"), { method: "GET", signal });
 }
 
-/**
- * Work a bounded number of queued photographs off by hand, and wait for it.
- *
- * **This one spends, in this request, at about $0.002828 a photograph** -- an
- * embed plus the fifty-eight-field probe. Ten is about three cents; the server's
- * ceiling of 200 is about $0.57. It is also 20 to 60 seconds an image and
- * strictly sequential, so a drain of a hundred is twenty minutes to an hour and a
- * half of one HTTP request, which any proxy in front of this will cut long before
- * the answer arrives -- the drain carries on regardless and `getIngestQueue` is
- * then the only way to find out what it did. Press it again with a small number
- * rather than sending a large one.
- *
- * Meant for a drainer that is stopped: after a restart left rows behind, or to
- * watch one photograph go all the way through with the watcher off. Safe to press
- * while the watcher's own drainer is running -- the two cannot be handed the same
- * row -- but they are not sequential with each other, and two ingests in flight
- * against one rate-limited account is the arrangement this service removed on
- * purpose.
- */
-export function drainIngestQueue(base, limit) {
-  return send(v1(base, "/auto/queue/drain"), {
-    method: "POST",
-    body: form({ limit }),
+/** One queue's jobs. `state` is waiting, running, done or failed. */
+export function getQueueJobs(base, step, params, signal) {
+  return send(v1(base, `/queues/${encodeURIComponent(step)}/jobs${query(params)}`), {
+    method: "GET",
+    signal,
   });
 }
 
-/**
- * One finished queue row back into the line, at the back of it.
- *
- * For the two cases somebody asks for by hand: an ingest that errored and is
- * worth another go now whatever broke is fixed, and a row marked `done` whose
- * vector has since gone -- an emptied `image_vectors`, a restored database.
- *
- * The back of the line, so a retry cannot jump the photographs that arrived
- * while it was failing; `attempts` is kept, so a drain can still give up on one
- * that will never work. A `waiting` row is already in the line and a `running`
- * one is being worked on, and both are declined rather than reset under whoever
- * holds them -- the answer says `requeued: false` and `state` says which it
- * found. Requeueing costs nothing by itself; the $0.002828 is spent when the
- * drainer reaches it.
- */
-export function requeueIngestItem(base, imageId) {
-  return send(v1(base, `/auto/queue/${encodeURIComponent(imageId)}/requeue`), {
+/** Put a failed job back on its queue. 404 unless the job failed. */
+export function requeueJob(base, jobId) {
+  return send(v1(base, `/queues/jobs/${encodeURIComponent(jobId)}/requeue`), {
     method: "POST",
   });
 }
