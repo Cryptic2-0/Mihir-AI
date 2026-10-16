@@ -22,7 +22,7 @@ import { ScreenSkeleton } from "../components/Skeleton.jsx";
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
 import JudgementPanel from "../components/JudgementPanel.jsx";
-import PairView from "../components/PairView.jsx";
+import PairView, { UploadView } from "../components/PairView.jsx";
 import {
   ApprovalButtons,
   Badge,
@@ -138,8 +138,10 @@ function toRow(verdict) {
  * firing on photographs that plainly are not the same building, and no column
  * of text shows that.
  *
- * Both halves of the pair, never one. A single photograph out of a pair says
- * nothing about the finding — the whole claim is that these two are alike.
+ * Both halves of a flagged pair, never one. A single photograph out of a pair
+ * says nothing about the finding — the whole claim is that these two are alike.
+ * A row with nothing flagged makes no claim about a pair, so it shows the upload
+ * alone.
  */
 function PairGrid({ rows, onOpen, emptyMessage }) {
   if (!rows.length) {
@@ -156,6 +158,10 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
     >
       {rows.map((row) => {
         const flags = row.flag_list || [];
+        // Nothing flagged is no finding about a pair, so the tile shows the
+        // upload alone -- at the height of a pair tile, so the grid stays even.
+        const single = !flags.length;
+        const halves = single ? [row.left_url || row.right_url] : [row.left_url, row.right_url];
         return (
           <button
             key={row.comparison_id}
@@ -167,9 +173,14 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
               hover:border-primary/50 focus-visible:outline-none focus-visible:border-ring
               focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
-            <div className="relative w-full grid grid-cols-2 gap-px bg-border">
-              {[row.left_url, row.right_url].map((url, half) => (
-                <span key={half} className="relative block aspect-3/4 bg-subtle overflow-hidden">
+            <div
+              className={`relative w-full grid gap-px bg-border ${single ? "grid-cols-1" : "grid-cols-2"}`}
+            >
+              {halves.map((url, half) => (
+                <span
+                  key={half}
+                  className={`relative block bg-subtle overflow-hidden ${single ? "aspect-3/2" : "aspect-3/4"}`}
+                >
                   {url ? (
                     <img src={url} alt="" loading="lazy" className="w-full h-full object-cover" />
                   ) : (
@@ -195,7 +206,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
                   <Badge word="clear">Nothing flagged</Badge>
                 )}
               </span>
-              {row.similarity_pct != null && (
+              {!single && row.similarity_pct != null && (
                 <span className="absolute top-1.5 right-1.5 inline-flex items-center h-4.5 px-1.5 rounded-lg bg-foreground/75 text-[10px] font-mono text-background">
                   {row.similarity_pct}%
                 </span>
@@ -487,8 +498,14 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
 
       {/* The pair beside the readings taken off it. Shared with the Workflow
           screen's verdict step, which grew its own version showing a confidence
-          and no photographs at all -- see components/PairView.jsx. */}
-      <PairView row={row} baseUrl={baseUrl} />
+          and no photographs at all -- see components/PairView.jsx. With nothing
+          flagged there is no finding about a pair, so the upload is drawn alone
+          and the photograph it was compared against is left out. */}
+      {flags.length ? (
+        <PairView row={row} baseUrl={baseUrl} />
+      ) : (
+        <UploadView row={row} baseUrl={baseUrl} />
+      )}
 
       {/* How sure the model is of the fraud call, the sentence behind that
           number, who was working, and where the account is registered. The same
@@ -501,6 +518,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         decidedBy={row.decided_by}
         place={row.dealer_place}
         similarity={row.similarity}
+        single={!flags.length}
       />
 
       {row.note && (

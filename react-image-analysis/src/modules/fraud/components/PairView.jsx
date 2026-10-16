@@ -107,6 +107,46 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn }) {
 }
 
 /**
+ * One upload with nothing flagged: the photograph, when and by whom, and the
+ * dealer, without the photograph it was compared against.
+ *
+ * "Both halves, never one" above is about a FINDING, whose whole claim is that
+ * two pictures are alike. With nothing flagged there is no such claim: the other
+ * half is only the nearest look-alike the check happened to read, and showing it
+ * invites a reader to look for a likeness nobody asserted. The left side is the
+ * photograph the check was run for; the right stands in only when the left has no
+ * link.
+ */
+export function UploadView({ row, baseUrl }) {
+  if (!row) return null;
+  const side = row.left_url || !row.right_url ? "left" : "right";
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(190px,240px)] gap-5">
+      <div className="min-w-0 max-w-105">
+        <Shot
+          url={row[`${side}_url`]}
+          place="Upload"
+          day={row[`${side}_visit_date`]}
+          user={row[`${side}_post_user`]}
+          baseUrl={baseUrl}
+          orientation={row[`${side}_orientation`]}
+          turn={row[`${side}_turn`]}
+        />
+      </div>
+      <div className="min-w-0">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          The visit
+        </span>
+        <Line label="dealer">
+          {row.dealer_id ? <DealerName id={row.dealer_id} name={row.dealer_name} /> : null}
+        </Line>
+        <Line label="visited">{dayOnly(row[`${side}_visit_date`]) || null}</Line>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The pair and the numbers that are about the pair rather than about either half.
  *
  * `row` is a saved comparison as `GET /compare` hands it out, so this takes the

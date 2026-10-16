@@ -117,7 +117,14 @@ function workers(count) {
   return `${number}`;
 }
 
-export default function JudgementPanel({ judgement, band, verdict, decidedBy, place, similarity }) {
+/**
+ * `single` draws it for a photograph with nothing flagged, where the compared
+ * photograph is not shown: everything that is about the PAIR (its sentence, its
+ * image and scene figures, the fixed bars' call on it) goes, and what is about
+ * the upload itself and the dealer's other photographs stays.
+ */
+export default function JudgementPanel({ judgement, band, verdict, decidedBy, place, similarity,
+                                         single = false }) {
   if (!judgement) return null;
 
   // Not judged at all. Said plainly and once, because the alternative — a panel
@@ -170,7 +177,7 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
         </span>
       </div>
 
-      {reason && (
+      {reason && !single && (
         <p className="m-0 text-xs text-foreground/85 leading-relaxed border-l-2 border-border pl-3">
           {reason}
         </p>
@@ -181,12 +188,14 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
           Never the image alone. Rows saved before the scene comparison existed
           carry no dealer reading, and the second line is left off them. */}
       <div className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap gap-1.5 items-center">
-          <span className="text-[11px] text-muted-foreground">This pair</span>
-          <Chip label="image">{share(similarity)}</Chip>
-          <Chip label="scene">{share(judgement.scene_agreement)}</Chip>
-        </div>
-        {differences.length > 0 && (
+        {!single && (
+          <div className="flex flex-wrap gap-1.5 items-center">
+            <span className="text-[11px] text-muted-foreground">This pair</span>
+            <Chip label="image">{share(similarity)}</Chip>
+            <Chip label="scene">{share(judgement.scene_agreement)}</Chip>
+          </div>
+        )}
+        {!single && differences.length > 0 && (
           <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
             Scene differs on {differences.slice(0, DIFFERENCES_SHOWN).map(humanize).join(", ")}
             {differences.length > DIFFERENCES_SHOWN &&
@@ -250,7 +259,7 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
         </Notice>
       )}
 
-      {band && verdict && band !== verdict && (
+      {!single && band && verdict && band !== verdict && (
         <Notice tone="warn">
           Fixed bars called this pair{" "}
           <strong>{humanize(band)}</strong>; the model called it{" "}
