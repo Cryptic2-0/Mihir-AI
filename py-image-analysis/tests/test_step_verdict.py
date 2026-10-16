@@ -129,6 +129,85 @@ async def test_a_rate_limited_judge_waits(writes, monkeypatch):
     assert writes["marks"] == [] and writes["reviews"] == [] and writes["saved"] == []
 
 
+def _circle_that_spends(monkeypatch, usd):
+    """A circle that bought embeds for `usd` and drew nothing."""
+    from app.core.costing import Usage
+
+    async def circle(answer, link, dealer, latitude, longitude, allowance, budget, *args):
+        budget.spent_usage = budget.spent_usage + Usage(image_embed_tokens=258, estimated=False)
+        assert budget.spent > 0
+        usd.append(budget.spent)
+        return None
+
+    monkeypatch.setattr(ingest_worker, "_circle", circle)
+
+
+async def test_an_unexpected_error_after_paid_embeds_carries_their_cost(writes, monkeypatch):
+    spent = []
+    _circle_that_spends(monkeypatch, spent)
+
+    def gather(*args, **kwargs):
+        raise RuntimeError("a bug in the candidate scan")
+
+    monkeypatch.setattr(ingest_worker, "gather", gather)
+
+    with pytest.raises(RuntimeError) as raised:
+        await step_verdict.run_verdict(_job(**_AT))
+    assert raised.value.cost_usd == pytest.approx(spent[0])
+    assert raised.value.cost_usd > 0
+
+
+def test_the_failed_verdict_job_records_that_cost(writes, monkeypatch, record_tables):
+    """Seen by the daily cap: the worker reads `cost_usd` off any exception."""
+    import asyncio
+
+    from app.core.job_store import JobStore
+    from app.core.queue_worker import QueueWorker
+
+    class On:
+        def enabled(self, step):
+            return True
+
+        def cap_inr(self, step):
+            return None
+
+    spent = []
+    _circle_that_spends(monkeypatch, spent)
+
+    def gather(*args, **kwargs):
+        raise RuntimeError("a bug in the candidate scan")
+
+    monkeypatch.setattr(ingest_worker, "gather", gather)
+    store = JobStore(db=record_tables)
+    job = store.add("verdict", subject="dh:900000001", image_id="img-upload",
+                    dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
+                    meta={"visit_date": "2026-10-01", **_AT})
+    worker = QueueWorker("verdict", step_verdict.run_verdict, store=store, switches=On(),
+                         boundary=lambda: "2000-01-01 00:00:00")
+
+    assert asyncio.run(worker.tick()) == "retry"
+    assert store.get(job["job_id"])["cost_usd"] == pytest.approx(spent[0])
+
+
+async def test_a_retry_buys_no_embeds_of_its_own(monkeypatch):
+    """The first run had the allowance; a re-run (it carries the last error) judges
+    against what the corpus already holds."""
+    allowances = []
+
+    async def check(image_id, **kwargs):
+        allowances.append(kwargs["embed_allowance"])
+        return FraudCheck(image_id=image_id, message="nothing came back flagged")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    monkeypatch.setattr(step_verdict, "_mark", lambda *a, **k: None)
+    settings = get_settings().model_copy(update={"auto_watcher_max_embeds": 7})
+
+    await step_verdict.run_verdict({**_job(), "last_error": ""}, settings=settings)
+    await step_verdict.run_verdict({**_job(), "last_error": "rate limited"}, settings=settings)
+
+    assert allowances == [7, 0]
+
+
 @pytest.fixture
 def head_office(record_tables, monkeypatch):
     """The review queue and the pipeline cursor on the test schema."""

@@ -696,6 +696,9 @@ class EmbeddingService:
                 image_id=resolved_id,
                 status="error",
                 message=str(exc),
+                # A 429 that outlasted the client's own retries. The error carries no
+                # Retry-After, so a caller that waits picks its own default.
+                rate_limited=getattr(exc, "status_code", None) == 429,
                 # Whatever had been billed by the time this fell over. Zero when
                 # it failed before any call went out, which is the honest answer
                 # in that case rather than a missing one.

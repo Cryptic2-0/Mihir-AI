@@ -287,7 +287,9 @@ async def check_fraud(
     nothing is judged) or `judge_failed` (the judge call failed; nothing is
     saved) -- and a queue retries it. Or it was made on thin evidence -- no
     position, no circle, the ceiling refused the verdict -- which is done, with
-    `gaps` and `message` saying so. A failure of `gather` itself is not caught.
+    `gaps` and `message` saying so. A failure of `gather` itself is not caught:
+    anything raised after the circle carries `cost_usd`, what the check had spent
+    by then, so a queue that records the failure records the money too.
 
     A blank `source_url` is allowed: an upload that arrived up a request has no
     link. `gather` works from the `image_id`, so the verdict is unaffected, but
@@ -297,14 +299,33 @@ async def check_fraud(
     if settings is None:
         settings = get_settings()
 
-    loop = asyncio.get_running_loop()
-    link = _text(source_url)
-    dealer = _text(dealer_id)
-    answer = FraudCheck(image_id=_text(image_id), source_url=link)
     ceiling = float(getattr(settings, "auto_watcher_max_cost_per_upload", 0.0) or 0.0)
     budget = Budget(
         ceiling, settings, with_scene=bool(getattr(settings, "scene_analysis_enabled", True))
     )
+    try:
+        return await _check(
+            image_id, source_url=source_url, dealer_id=dealer_id, post_user=post_user,
+            visit_date=visit_date, latitude=latitude, longitude=longitude,
+            embed_allowance=embed_allowance, note=note, settings=settings,
+            ceiling=ceiling, budget=budget,
+        )
+    except BaseException as exc:
+        # The circle's embeds were billed whatever failed after them.
+        try:
+            exc.cost_usd = round(budget.spent, 8)
+        except Exception:  # noqa: BLE001 -- an exception that takes no attributes
+            pass
+        raise
+
+
+async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date, latitude,
+                 longitude, embed_allowance, note, settings, ceiling, budget) -> FraudCheck:
+    """`check_fraud`'s steps, spending under a `budget` the caller holds."""
+    loop = asyncio.get_running_loop()
+    link = _text(source_url)
+    dealer = _text(dealer_id)
+    answer = FraudCheck(image_id=_text(image_id), source_url=link)
     # The service-wide setting, not `AUTO_WATCHER_ACCOUNT_TYPE_ID`. That override
     # exists only because the watcher had the setting first.
     kind = int(getattr(settings, "account_type_id", 0) or 0)

@@ -165,6 +165,11 @@ class EmbedResult(BaseModel):
                     "a vector exists that it could search against.",
     )
     message: Optional[str] = None
+    rate_limited: bool = Field(
+        default=False,
+        description="Set only on an `error`: Gemini answered 429, so asking again later "
+                    "should work. A queue waits instead of counting a failed attempt.",
+    )
     intake: Optional[IntakeSummary] = Field(
         default=None,
         description="Set only when `status` is refused. The rules tripped and the sentence for "

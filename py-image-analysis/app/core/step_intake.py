@@ -1,7 +1,9 @@
 """The intake step: fetch the photo, describe it, ask the door.
 
 One job in, one `StepResult` out. A photo the corpus already holds is reused by
-`ingest_image` without paying again, so a retry of this step is cheap.
+`ingest_image` without paying again, so a retry of this step is cheap. A failed
+ingest carries what it had already spent; a 429 is `RateLimited`, which waits and
+uses no attempt.
 """
 from __future__ import annotations
 
@@ -16,8 +18,11 @@ from app.core.pipeline_record import (
     STATE_REJECTED_LOCAL,
     get_pipeline_store,
 )
-from app.core.steps import StepFailure, StepResult
+from app.core.steps import RateLimited, StepFailure, StepResult
 from app.core.uploads import UploadValidationError, validate_image
+
+# How long a 429 waits. The error carries no Retry-After, so Gemini gives no time.
+RATE_LIMIT_WAIT_S = 60.0
 
 
 def _metadata(job: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
@@ -76,4 +81,10 @@ async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> Ste
             post_user=job.get("post_user"),
         )
         return StepResult("verdict", STATE_QUEUED_FRAUD, image_id=result.image_id, cost_usd=cost)
-    raise StepFailure(result.message or f"ingest answered {result.status}")
+    # The calls made before the failure (the probe, the door, the upright check)
+    # were billed, so the failure carries what they cost: the daily cap reads it.
+    message = result.message or f"ingest answered {result.status}"
+    error = (RateLimited(message, wait_s=RATE_LIMIT_WAIT_S) if result.rate_limited
+             else StepFailure(message))
+    error.cost_usd = cost
+    raise error

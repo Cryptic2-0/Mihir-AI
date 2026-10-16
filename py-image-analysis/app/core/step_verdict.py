@@ -50,6 +50,18 @@ def _coordinate(value: Any) -> Optional[float]:
         return None
 
 
+def _allowance(job: Dict[str, Any], settings) -> int:
+    """The circle's embed allowance: the setting on a first run, none on a re-run.
+
+    A job carrying a last error has run before and bought its neighbours then, so
+    a retry judges against what the corpus now holds instead of buying more. Keyed
+    on the error and not on attempts, which stay 0 through a run of 429s.
+    """
+    if _text(job.get("last_error")):
+        return 0
+    return int(getattr(settings, "auto_watcher_max_embeds", 0) or 0)
+
+
 def _failure(error: StepFailure, cost_usd: float) -> StepFailure:
     """`error`, carrying what the failed run had already spent."""
     error.cost_usd = cost_usd
@@ -72,7 +84,7 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         visit_date=_text(meta.get("visit_date")),
         latitude=_coordinate(meta.get("latitude")),
         longitude=_coordinate(meta.get("longitude")),
-        embed_allowance=int(getattr(settings, "auto_watcher_max_embeds", 0) or 0),
+        embed_allowance=_allowance(job, settings),
         note=f"verdict step, job {job.get('job_id')}",
         settings=settings,
     )

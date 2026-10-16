@@ -130,6 +130,22 @@ def test_ingest_upstream_failure_reported_per_item(client, fake_gemini, gemini_e
     assert body["results"][0]["url"] is None
 
 
+async def test_an_embed_answered_429_is_marked_rate_limited(service, fake_gemini, gemini_error):
+    """The intake step waits on a 429 instead of spending an attempt, so it must see one."""
+    from app.core.gemini_client import GeminiAPIError
+
+    fake_gemini.fail_with = GeminiAPIError("Gemini API returned 429 for model 'fake'",
+                                           status_code=429)
+    limited = await service.ingest_image(image_bytes=make_image(colour=(7, 7, 7)),
+                                         mime_type="image/png")
+    fake_gemini.fail_with = gemini_error  # a 503
+    failed = await service.ingest_image(image_bytes=make_image(colour=(6, 6, 6)),
+                                        mime_type="image/png")
+
+    assert (limited.status, limited.rate_limited) == ("error", True)
+    assert (failed.status, failed.rate_limited) == ("error", False)
+
+
 def test_failed_ingest_does_not_leave_a_vector(client, fake_gemini, gemini_error, fake_store):
     fake_gemini.fail_with = gemini_error
     client.post("/api/v1/images", files={"file": ("a.png", make_image(), "image/png")})
