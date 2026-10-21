@@ -177,7 +177,6 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
           <span className="text-[11px] text-muted-foreground">
             {count(job.attempts)} attempt(s)
             {job.finished_at ? `, failed ${ageText(job.finished_at)} ago` : ""}
-            {job.outcome ? `, outcome: ${job.outcome}` : ""}
           </span>
           <span
             className="flex-1 min-w-0 text-[11px] text-destructive truncate"

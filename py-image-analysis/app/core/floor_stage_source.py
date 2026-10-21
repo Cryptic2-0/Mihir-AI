@@ -961,6 +961,33 @@ def _without_reading(limit: int, *, record_db=None, reading_store=None) -> Dict[
     return out
 
 
+def _read_visits_ahead(links: List[str], visit_db=None) -> None:
+    """One batched lookup of the visits behind these links. Never raises.
+
+    Each stage job reads its photo's visit through `details_for_urls([link])`.
+    For a link the visit index does not hold (a decoy, a console upload) that is
+    the ~4 s full scan of the CRM's `dealerhistory`, once per photo: "cache it,
+    never loop it". The process-wide `get_visit_db()` remembers every answer,
+    misses included, so asking for all of them here, in chunks of
+    DB_DETAIL_MAX_URLS (its own cap per call), leaves each job a cache hit.
+    """
+    wanted = list(dict.fromkeys(link for link in links if link))
+    if not wanted:
+        return
+    try:
+        from app.config import get_settings
+
+        if visit_db is None:
+            from app.core.visit_db import get_visit_db
+
+            visit_db = get_visit_db()
+        size = max(1, int(get_settings().db_detail_max_urls or 64))
+        for start in range(0, len(wanted), size):
+            visit_db.details_for_urls(wanted[start:start + size])
+    except Exception as exc:  # noqa: BLE001 -- each job still reads its own
+        logger.warning("Visits could not be read ahead of the stage jobs: %s", exc)
+
+
 def queue_missing(
     limit: int = 500,
     *,
@@ -968,6 +995,7 @@ def queue_missing(
     reading_store=None,
     jobs=None,
     pipeline=None,
+    visit_db=None,
 ) -> Dict[str, Any]:
     """The hourly safety net: a `stage` job for every passed photo with no reading.
 
@@ -979,6 +1007,8 @@ def queue_missing(
     subject is the one the verdict step queued under and `add`, idempotent per
     pending subject, adds nothing twice. A photo is queued once per process, like
     `reconcile`'s memo: one that never yields a reading is not re-queued every hour.
+    The visits behind the links are read once, in batches, before any job is added
+    (`_read_visits_ahead`), so N jobs never mean N scans of the CRM.
     """
     out: Dict[str, Any] = {
         "passed": 0, "already": 0, "missing": 0, "queued": 0, "skipped": 0, "message": "",
@@ -1009,6 +1039,11 @@ def queue_missing(
     except Exception as exc:  # noqa: BLE001 -- the link still names the visit
         logger.warning("Pipeline rows could not be read for the stage safety net: %s", exc)
         rows = {}
+
+    links = [one.source_url or str((rows.get(one.image_id) or {}).get("source_url") or "")
+             for one in fresh]
+    # Before the jobs exist, so the first job the stage worker claims is a cache hit.
+    _read_visits_ahead(links, visit_db)
 
     store = jobs or get_job_store()
     for one in fresh:

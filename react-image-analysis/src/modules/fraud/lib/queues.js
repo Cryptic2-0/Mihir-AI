@@ -81,12 +81,17 @@ export function tickText(word) {
 
 /**
  * "last pass: nothing ready, 5 min ago". The words come from `last_tick`, the age
- * from `last_tick_at` (the local time of that pass). "" before the first pass.
+ * from `last_tick_at` (the local time of that pass). While a job is in hand
+ * `last_tick_at` is when it was claimed, so it reads "working on a job for 12 min".
+ * "" before the first pass.
  */
 export function lastPassText(worker, now = new Date()) {
   const words = tickText(worker?.last_tick);
   if (!words) return "";
   const age = ageText(worker?.last_tick_at, now);
+  if (String(worker?.last_tick || "").trim() === "running") {
+    return age ? `${words} for ${age}` : words;
+  }
   return `last pass: ${words}${age ? `, ${age} ago` : ""}`;
 }
 

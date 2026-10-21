@@ -45,6 +45,29 @@ async def test_the_loop_lag_watchdog_warns_when_a_sleep_wakes_late(caplog):
 
 
 @pytest.mark.asyncio
+async def test_a_held_loop_is_logged_at_most_once_a_minute(caplog):
+    import asyncio
+    import logging
+
+    now = [0.0]
+    # Two stalls 4 s apart, a quiet minute of on-time wakes, then one more stall.
+    late = [2.5, 3.0] + [0.0] * 60 + [2.0]
+
+    async def sleep(seconds):
+        if not late:
+            raise asyncio.CancelledError
+        now[0] += seconds + late.pop(0)
+
+    with caplog.at_level(logging.WARNING, logger="app.core.background"):
+        with pytest.raises(asyncio.CancelledError):
+            await background._watch_loop_lag(clock=lambda: now[0], sleep=sleep)
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(lines) == 2
+    assert "1 more" in lines[1]
+
+
+@pytest.mark.asyncio
 async def test_switched_off_starts_nothing():
     class Off:
         background_tasks_enabled = False

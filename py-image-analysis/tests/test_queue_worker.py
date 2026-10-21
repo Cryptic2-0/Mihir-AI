@@ -201,6 +201,8 @@ def test_a_reclaimed_job_whose_next_job_exists_is_finished_without_running(store
     assert calls == []
     job = store.get(a["job_id"])
     assert job["state"] == "done" and job["cost_usd"] == 0.0
+    # Not a blank outcome: the row says why it finished without running.
+    assert job["outcome"] == "next_queued"
     assert store.jobs("verdict")[0]["job_id"] == nxt["job_id"] and len(store.jobs("verdict")) == 1
 
 

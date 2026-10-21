@@ -31,6 +31,8 @@ from typing import Awaitable, Callable, List, Optional
 
 from starlette.concurrency import run_in_threadpool
 
+from app.core.log_limit import RateLimitedWarning
+
 logger = logging.getLogger(__name__)
 
 # India has one time zone and no daylight saving, so a fixed offset is exact
@@ -72,12 +74,14 @@ async def _watch_loop_lag(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable] = asyncio.sleep,
 ) -> None:
+    # A loop that stalls once tends to stall again: one line a minute, with a count.
+    held = RateLimitedWarning(logger, clock=clock)
     while True:
         started = clock()
         await sleep(tick_s)
         lag = clock() - started - tick_s
         if lag > warn_s:
-            logger.warning("Event loop lag: a %.0f s sleep woke %.1f s late", tick_s, lag)
+            held.warning("Event loop lag: a %.0f s sleep woke %.1f s late", tick_s, lag)
 
 
 async def _daily(name: str, hour: int, work: Callable[[], object]) -> None:

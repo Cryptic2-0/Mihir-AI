@@ -111,6 +111,12 @@ describe("lastPassText", () => {
     expect(lastPassText(worker, "2026-10-15 09:05:00")).toBe("last pass: nothing ready, 5 min ago");
   });
 
+  it("says how long the job in hand has run, not when a pass ended", () => {
+    const worker = { last_tick: "running", last_tick_at: "2026-10-15 09:00:00" };
+    expect(lastPassText(worker, "2026-10-15 09:12:00")).toBe("working on a job for 12 min");
+    expect(lastPassText({ last_tick: "running" })).toBe("working on a job");
+  });
+
   it("leaves the time out when there is none, and says nothing before the first pass", () => {
     expect(lastPassText({ last_tick: "done" })).toBe("last pass: finished a job");
     expect(lastPassText({ last_tick: "done", last_tick_at: "" })).toBe("last pass: finished a job");

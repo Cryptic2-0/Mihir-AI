@@ -699,11 +699,52 @@ class FakePipeline:
         return {one: self.rows[one] for one in image_ids if one in self.rows}
 
 
-def _queue_missing(db, store, jobs, pipeline):
+class FakeVisits:
+    """`VisitDatabase.details_for_urls`, counting the calls: each uncached one is a
+    ~4 s full scan of the CRM's `dealerhistory`."""
+
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def details_for_urls(self, urls):
+        self.calls.append(list(urls))
+        if self.fail:
+            raise RuntimeError("the CRM is down")
+        return {}
+
+
+def _queue_missing(db, store, jobs, pipeline, visits=None):
     from app.core.floor_stage_source import queue_missing
 
     with patch("app.core.floor_stage_record.stage_db_enabled", return_value=True):
-        return queue_missing(record_db=db, reading_store=store, jobs=jobs, pipeline=pipeline)
+        return queue_missing(record_db=db, reading_store=store, jobs=jobs, pipeline=pipeline,
+                             visit_db=visits if visits is not None else FakeVisits())
+
+
+def test_the_safety_net_reads_every_visit_in_batches_before_queuing():
+    """Each stage job reads its photo's visit through `details_for_urls([link])`; for a
+    link the visit index does not hold that is one full scan per photo. The safety net
+    asks for all of them first, in chunks of DB_DETAIL_MAX_URLS, so the process-wide
+    cache answers the jobs."""
+    rows = [_row(f"img-{n}", f"comp-{n}") for n in range(130)]
+    visits = FakeVisits()
+
+    out = _queue_missing(gate_db(rows), reconcile_store(), FakeJobs(), FakePipeline({}), visits)
+
+    assert out["queued"] == 130
+    assert [len(batch) for batch in visits.calls] == [64, 64, 2]
+    assert sorted(link for batch in visits.calls for link in batch) == sorted(
+        f"https://example.com/img-{n}.jpg" for n in range(130))
+
+
+def test_a_visit_lookup_that_fails_still_queues_the_jobs():
+    visits = FakeVisits(fail=True)
+
+    out = _queue_missing(gate_db([_row("img-1", "comp-1")]), reconcile_store(), FakeJobs(),
+                         FakePipeline({}), visits)
+
+    assert out["queued"] == 1 and len(visits.calls) == 1
 
 
 def test_the_safety_net_adds_a_stage_job_for_each_photo_without_a_reading():

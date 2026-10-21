@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
+from app.core.log_limit import RateLimitedWarning
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +194,9 @@ class RecordDatabase:
         # not free, and an ingest run would otherwise pay for it 59,000 times.
         self._ensured: set = set()
         self._clock = time.monotonic
+        # A short pool stays short for a while: one line a minute, with a count.
+        # Read through `self._clock` at call time, so a test that swaps it moves this too.
+        self._slow_borrow = RateLimitedWarning(logger, clock=lambda: self._clock())
 
     # --- connections ---------------------------------------------------------
 
@@ -297,8 +301,9 @@ class RecordDatabase:
         waited = self._clock() - asked
         if waited > _SLOW_BORROW_S:
             # Nothing else records a pool running short until it runs out.
-            logger.warning("Waited %.1f s for a record database connection (pool size %s)",
-                           waited, self._size)
+            self._slow_borrow.warning(
+                "Waited %.1f s for a record database connection (pool size %s)",
+                waited, self._size)
         try:
             try:
                 connection, used = self._pool.get_nowait()

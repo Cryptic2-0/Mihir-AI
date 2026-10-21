@@ -180,6 +180,31 @@ def test_a_slow_switch_read_is_logged(caplog):
     assert "queueStageEnabled" in slow[0] and "1.5" in slow[0]
 
 
+def test_slow_switch_reads_are_logged_at_most_once_a_minute(caplog):
+    """An outage makes every read slow; one line a minute, with a count, not one per key
+    every 30 s."""
+    import logging
+
+    clock = Clock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        clock.now += 1.5
+        return httpx.Response(200, json={"key": "k", "value": "true"})
+
+    sw = QueueSwitches(url="http://config-manager.test",
+                       transport=httpx.MockTransport(handler), clock=clock)
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_switches"):
+        sw.state("stage")      # logged
+        clock.now += 31
+        sw.state("stage")      # 32.5 s later: held back
+        clock.now += 31
+        sw.state("stage")      # 65 s after the first: logged, with the one held back
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(lines) == 2
+    assert "1 more" in lines[1] and "1 more" not in lines[0]
+
+
 def test_a_quick_switch_read_is_not_logged(caplog):
     import logging
 

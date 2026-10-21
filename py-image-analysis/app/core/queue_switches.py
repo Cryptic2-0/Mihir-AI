@@ -19,6 +19,7 @@ from typing import Callable, Dict, Optional, Tuple
 import httpx
 
 from app.core import config_manager
+from app.core.log_limit import RateLimitedWarning
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,8 @@ class QueueSwitches:
         # key -> (last attempt, value, source). source is "config-manager" for a
         # fresh read, "stale" for a kept one, "unreachable" if never read.
         self._seen: Dict[str, Tuple[float, Optional[str], str]] = {}
+        # An outage makes every read slow: one line a minute, with a count.
+        self._slow = RateLimitedWarning(log, clock=lambda: self._clock())
 
     def _offline(self) -> bool:
         return self._transport is None and os.environ.get("CONFIG_FROM_ENV") == "true"
@@ -99,8 +102,8 @@ class QueueSwitches:
                 result = (now, None, "unreachable")
         took = self._clock() - now
         if took > SLOW_READ_S:
-            log.warning("queue switch %s: config-manager read took %.1f s (%s)",
-                        key, took, result[2])
+            self._slow.warning("queue switch %s: config-manager read took %.1f s (%s)",
+                               key, took, result[2])
         with self._lock:
             self._seen[key] = result
         return result[1], result[2]

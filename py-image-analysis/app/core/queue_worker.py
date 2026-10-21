@@ -59,6 +59,10 @@ RUNNERS: Dict[str, Callable[..., Any]] = {
 
 NEXT_STEP: Dict[str, Optional[str]] = {"intake": "verdict", "verdict": "stage", "stage": None}
 
+# The outcome of a job finished without running because an earlier run of it had
+# already queued the next step's job.
+NEXT_QUEUED = "next_queued"
+
 
 def midnight_ist_local(now: Optional[datetime] = None, local: Optional[tzinfo] = None) -> str:
     """Today's 00:00 in IST as a local naive 'YYYY-MM-DD HH:MM:SS'.
@@ -164,7 +168,8 @@ class QueueWorker:
             if already:
                 logger.warning("%s job %s: the %s job already exists, finishing without "
                                "re-running", self.step, job_id, following)
-                await asyncio.to_thread(self.store.finish, job_id)
+                await asyncio.to_thread(
+                    lambda: self.store.finish(job_id, outcome=NEXT_QUEUED))
                 self._last_error = ""
                 return "done"
         try:

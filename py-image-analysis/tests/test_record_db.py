@@ -585,6 +585,27 @@ def test_a_long_wait_for_a_pooled_connection_is_logged(monkeypatch, caplog):
     assert len(warnings) == 1 and "1.5" in warnings[0]
 
 
+def test_slow_borrows_are_logged_at_most_once_a_minute(monkeypatch, caplog):
+    import logging
+
+    database = _pooled(monkeypatch, size=1)
+    now = [100.0]
+    database._clock = lambda: now[0]
+    database._slots = _SlowSlots(database._slots, now, 1.5)
+
+    with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
+        for _ in range(3):     # 1.5 s apart: one line, two held back
+            with database.connection():
+                pass
+        now[0] += 60
+        with database.connection():
+            pass
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(lines) == 2
+    assert "2 more" in lines[1]
+
+
 def test_a_quick_borrow_is_not_logged(monkeypatch, caplog):
     import logging
 
