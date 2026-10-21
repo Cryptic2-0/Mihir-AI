@@ -775,14 +775,16 @@ def _clip_reason(text: Any, limit: int = _REASON_LIMIT) -> str:
 
     A plain slice cut job 75's reason at "2026-10-". This cuts after the last
     sentence end (". ") that fits, else at the last space, and ends with an
-    ellipsis whenever it cut anything.
+    ellipsis whenever it cut anything. A sentence end that would keep less than
+    half the room is not taken ("Candidate no. 3 shows" is not a sentence); the
+    cut is then at a word.
     """
     text = str(text or "").strip()
     if len(text) <= limit:
         return text
     head = text[: max(0, limit - 1)]
     stop = head.rfind(". ")
-    if stop > 0:
+    if stop > 0 and stop + 1 >= limit // 2:
         return head[: stop + 1] + " …"
     space = head.rfind(" ")
     if space > 0:
@@ -808,8 +810,45 @@ def _with_model(lead: str, was: Any, *, overruled: bool, limit: int = _REASON_LI
     return f"{head} {_clip_reason(was, room)}"
 
 
+@dataclass
+class _Said:
+    """The model's own reason and call, taken before any guard or rule touched the
+    answer, and the sentences the guards and rules have written since, newest first.
+
+    `apply_rules` takes one at the top and hands it to every guard, so the reason
+    on the row always quotes the MODEL's words -- never a guard's sentence a later
+    rule found in `answer["reason"]` -- and is labelled overruled only when the
+    flag on the row differs from the model's. A guard called on its own takes one
+    from the answer as it stands.
+    """
+
+    reason: str
+    flagged: bool
+    ours: List[str] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, answer: Dict[str, Any]) -> "_Said":
+        return cls(str(answer.get("reason") or "").strip(),
+                   str(answer.get("fraud") or "") in _RANK)
+
+
+def _reword(answer: Dict[str, Any], said: _Said, lead: str, *, replace: bool = False) -> None:
+    """Our sentence first, the model's own sentence last. Mutates `answer`.
+
+    `replace` drops the sentences written before: a raise from a clean row makes
+    what a strike said ("no rule takes the model's call") stale. The verdict is a
+    flag and a reason, so "overruled" means the flag now differs from the model's.
+    """
+    if replace:
+        said.ours.clear()
+    said.ours.insert(0, str(lead or "").strip())
+    flagged = str(answer.get("fraud") or "") in _RANK
+    answer["reason"] = _with_model(" ".join(one for one in said.ours if one), said.reason,
+                                   overruled=flagged != said.flagged)
+
+
 def _raise_without_construction(
-    answer: Dict[str, Any], brief: Brief, settings=None
+    answer: Dict[str, Any], brief: Brief, settings=None, said: Optional[_Said] = None,
 ) -> List[str]:
     """No building work in the picture is a finding. Mutates `answer`.
 
@@ -833,6 +872,7 @@ def _raise_without_construction(
     Returns the sentences for `gaps`: empty when construction was seen, one when
     it could not be established.
     """
+    said = said or _Said.of(answer)
     if settings is None:
         from app.config import get_settings
 
@@ -878,15 +918,14 @@ def _raise_without_construction(
         f"The questionnaire read no building work in this photograph "
         f"(primary_subject: {subject}), and the visit is filed against a house being built."
     )
-    was = str(answer.get("reason") or "").strip()
-    # A clean call the rule raised was overruled; a flag the model raised itself was not.
-    answer["reason"] = _with_model(note, was, overruled=raised)
+    # Raised off a clean row: whatever a strike wrote before no longer describes it.
+    _reword(answer, said, note, replace=raised)
     return []
 
 
 def _bound_identity(
     answer: Dict[str, Any], named: Optional[Candidate], brief: Brief, *,
-    bar: Optional[float] = None,
+    bar: Optional[float] = None, said: Optional[_Said] = None,
 ) -> List[str]:
     """Strike a reuse claim the stored readings do not support. Mutates `answer`.
 
@@ -897,6 +936,7 @@ def _bound_identity(
     `bar` is the number the `judge_reused` rule holds a reuse claim to; None is
     the place threshold, which is what it was before the rules.
     """
+    said = said or _Said.of(answer)
     pair = str(answer.get("pair") or "")
     kind = str(answer.get("fraud_kind") or "")
     if pair != "same_photo" and kind != _IDENTITY_KIND:
@@ -932,8 +972,8 @@ def _bound_identity(
             f"no_evidence here, which is not a finding that the visit was sound"
         )
     if notes:
-        lead = f"These are not one photograph filed twice: {seen}."
-        answer["reason"] = _with_model(lead, answer.get("reason"), overruled=True)
+        # Labelled overruled only when the fraud call changed, not the pair word alone.
+        _reword(answer, said, f"These are not one photograph filed twice: {seen}.")
     return notes
 
 
@@ -947,7 +987,8 @@ def _bound_identity(
 
 
 def _spare_same_dealer(
-    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief
+    answer: Dict[str, Any], named: Optional[Candidate], brief: Brief,
+    said: Optional[_Said] = None,
 ) -> List[str]:
     """Strike a reuse claim resting on resemblance to the same dealer. Mutates `answer`.
 
@@ -956,6 +997,7 @@ def _spare_same_dealer(
     still the finding. A byte-identical file is never spared -- identity is not
     resemblance, and `by_identity` has already answered it.
     """
+    said = said or _Said.of(answer)
     pair = str(answer.get("pair") or "")
     kind = str(answer.get("fraud_kind") or "")
     if pair != "same_photo" and kind != _IDENTITY_KIND:
@@ -981,11 +1023,10 @@ def _spare_same_dealer(
             f"file is reuse between one dealer's photographs, so the fraud call reads "
             f"no_evidence here, which is not a finding that the visit was sound"
         )
-        spared = (
+        _reword(answer, said, (
             f"Candidate {named.index} is another photograph of this same dealer, and looking "
             f"like it is expected."
-        )
-        answer["reason"] = _with_model(spared, answer.get("reason"), overruled=True)
+        ))
     return notes
 
 
@@ -1048,7 +1089,8 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
 
 
 def _raise_too_different(
-    answer: Dict[str, Any], brief: Brief, dealer: DealerMatch
+    answer: Dict[str, Any], brief: Brief, dealer: DealerMatch,
+    said: Optional[_Said] = None,
 ) -> List[str]:
     """A photograph unlike all of its dealer's photographs is suspected. Mutates `answer`.
 
@@ -1057,6 +1099,7 @@ def _raise_too_different(
     candidate, the dealer's closest photograph is named, so the verdict is filed
     against that pair rather than against no row at all.
     """
+    said = said or _Said.of(answer)
     if dealer.reading != "too_different":
         return []
 
@@ -1075,11 +1118,9 @@ def _raise_too_different(
     if _named(brief, answer.get("candidate")) is None and dealer.closest is not None:
         answer["candidate"] = dealer.closest
 
-    note = str(dealer.note or "").strip()
-    was = str(answer.get("reason") or "").strip()
-    # The model's own sentence said nothing was wrong, and it no longer describes
-    # the call on the row; one it wrote about a finding of its own is kept.
-    answer["reason"] = _clip_reason(note) if raised else _with_model(note, was, overruled=False)
+    # Raised off a clean row, the model's sentence said nothing was wrong: it is
+    # quoted as overruled, and whatever a strike wrote before is dropped.
+    _reword(answer, said, str(dealer.note or "").strip(), replace=raised)
     return []
 
 
@@ -1196,11 +1237,13 @@ def _enabled(rule_set: Dict[str, Any], rule_id: str) -> bool:
 
 
 def _strike_unaccepted(
-    answer: Dict[str, Any], rule_set: Dict[str, Any], fired: List[Dict[str, Any]]
+    answer: Dict[str, Any], rule_set: Dict[str, Any], fired: List[Dict[str, Any]],
+    said: Optional[_Said] = None,
 ) -> List[str]:
     """Strike a fraud or suspected call that no rule in force takes. Mutates `answer`."""
-    said = str(answer.get("fraud") or "")
-    if said not in _RANK:
+    said = said or _Said.of(answer)
+    call = str(answer.get("fraud") or "")
+    if call not in _RANK:
         return []
     takes = {one.get("id") for one in (rule_set or {}).get("rules") or []
              if one.get("outcome") == "judge"}
@@ -1210,17 +1253,17 @@ def _strike_unaccepted(
     answer["fraud"] = "no_evidence"
     answer["fraud_kind"] = "none"
     answer["fraud_confidence"] = 0.0
-    struck = "No rule in force takes the model's call."
-    answer["reason"] = _with_model(struck, answer.get("reason"), overruled=True)
+    _reword(answer, said, "No rule in force takes the model's call.")
     return [
-        f"the model answered {said} ({kind}), and no rule in force takes that call; the fraud "
+        f"the model answered {call} ({kind}), and no rule in force takes that call; the fraud "
         f"call reads no_evidence here, which is not a finding that the visit was sound"
     ]
 
 
 def _raise_for(answer: Dict[str, Any], brief: Brief, one: Dict[str, Any],
-               rule_set: Dict[str, Any]) -> None:
+               rule_set: Dict[str, Any], said: Optional[_Said] = None) -> None:
     """Raise the verdict to one fired rule's outcome. Mutates `answer`. Only ever raises."""
+    said = said or _Said.of(answer)
     word = one.get("outcome")
     if word not in _RANK:
         return
@@ -1243,11 +1286,9 @@ def _raise_for(answer: Dict[str, Any], brief: Brief, one: Dict[str, Any],
             if index is not None:
                 answer["candidate"] = index
                 break
-    note = str(one.get("reason") or "").strip()
-    was = str(answer.get("reason") or "").strip()
-    # A clean call's own sentence no longer describes the row; a flag's does.
-    answer["reason"] = (_with_model(note, was, overruled=False) if was_flagged
-                        else _clip_reason(note))
+    # Raised off a clean row: what a strike wrote before is stale, and the model's
+    # sentence is quoted as overruled when its call differs from the row's.
+    _reword(answer, said, str(one.get("reason") or "").strip(), replace=not was_flagged)
 
 
 def apply_rules(
@@ -1263,6 +1304,9 @@ def apply_rules(
     """
     rule_set = _rules_of(brief, settings)
     notes: List[str] = []
+    # The model's own reason and call, before anything below rewrites them: every
+    # guard quotes these, never a sentence an earlier guard left in the answer.
+    said = _Said.of(answer)
     if judged:
         named = _named(brief, answer.get("candidate"))
         # `judge_reused`'s own conditions at work, with its own numbers. A rule
@@ -1271,10 +1315,11 @@ def apply_rules(
             notes += _bound_identity(
                 answer, named, brief,
                 bar=verdict_rules.bar(rule_set, "judge_reused", "judge_similarity", None),
+                said=said,
             )
         # Resemblance to the SAME dealer's photographs is expected, not reuse.
         if verdict_rules.has_condition(rule_set, "judge_reused", "judge_same_account"):
-            notes += _spare_same_dealer(answer, named, brief)
+            notes += _spare_same_dealer(answer, named, brief, said=said)
         # After the strikes: what is worth saying about a reuse claim depends on
         # whether the claim survived.
         notes += _note_selfie(answer, named, brief)
@@ -1285,7 +1330,7 @@ def apply_rules(
     fired = verdict_rules.evaluate(rule_set, facts)
     ids = {one.get("id") for one in fired}
     if judged:
-        notes += _strike_unaccepted(answer, rule_set, fired)
+        notes += _strike_unaccepted(answer, rule_set, fired, said=said)
 
     # The raises, last, because they only raise. The two with sentences of their
     # own first, as before the rules; then every other rule that flagged, last
@@ -1295,16 +1340,16 @@ def apply_rules(
         "no_building_work" in ids or facts.get("building_work") != "no"
     ):
         # Also says out loud when the question was never answered.
-        notes += _raise_without_construction(answer, brief, settings)
+        notes += _raise_without_construction(answer, brief, settings, said=said)
     dealer = _dealer_match(brief, rule_set, fired)
     if "different_building" in ids and dealer.reading == "too_different":
-        notes += _raise_too_different(answer, brief, dealer)
+        notes += _raise_too_different(answer, brief, dealer, said=said)
         handled.add("different_building")
     takes = {one.get("id") for one in rule_set.get("rules") or [] if one.get("outcome") == "judge"}
     for one in reversed(fired):
         if one.get("id") in handled or one.get("id") in takes:
             continue
-        _raise_for(answer, brief, one, rule_set)
+        _raise_for(answer, brief, one, rule_set, said=said)
     return notes, fired, facts, dealer
 
 

@@ -976,9 +976,19 @@ def test_the_rule_can_be_switched_off():
 def test_a_long_reason_is_cut_at_a_sentence_end_and_says_it_was_cut():
     from app.core.judgement import _clip_reason
 
-    text = "The house matches. It was seen on 2026-10-14 from the gate, and again later on"
-    out = _clip_reason(text, 40)
-    assert out == "The house matches. …"
+    text = "The house and the stair match the visit. It was seen on 2026-10-14 from the gate"
+    out = _clip_reason(text, 50)
+    assert out == "The house and the stair match the visit. …"
+    assert len(out) <= 50
+
+
+def test_a_sentence_end_that_keeps_too_little_is_not_used():
+    """"Candidate no. 3 shows ..." must not become "Candidate no. …": a sentence end
+    is taken only when it keeps at least half the room, else the cut is at a word."""
+    from app.core.judgement import _clip_reason
+
+    out = _clip_reason("Candidate no. 3 shows the same blue door and the same stair", 40)
+    assert out == "Candidate no. 3 shows the same blue…"
     assert len(out) <= 40
 
 
@@ -1047,6 +1057,58 @@ def test_a_flag_a_rule_only_raised_keeps_the_models_sentence_unlabelled():
 
     assert "(overruled)" not in answer["reason"]
     assert answer["reason"].endswith("The dates do not line up.")
+
+
+def test_a_struck_call_a_rule_raises_again_quotes_the_model_and_is_not_overruled():
+    """The review's chain: the model says suspected, no rule takes that call so it is
+    struck, then `no_building_work` raises it back to suspected. The reason used to
+    quote the strike's own sentence as "The model said (overruled): ..."; the final
+    call agrees with the model's, so nothing was overruled, and the words quoted
+    must be the model's own."""
+    from app.core.judgement import apply_rules
+
+    answer = {"candidate": 1, "pair": "close", "fraud": "suspected", "fraud_kind": "wrong_time",
+              "fraud_confidence": 0.6, "reason": "The dates do not line up with the visit."}
+    apply_rules(answer, _brief_reading(construction_present=False,
+                                       primary_subject="dealer_shop_interior"), settings=_on())
+
+    reason = answer["reason"]
+    assert answer["fraud"] == "suspected"
+    assert reason.startswith("The questionnaire read no building work")
+    assert "No rule in force takes" not in reason
+    assert "(overruled)" not in reason
+    assert reason.endswith("The dates do not line up with the visit.")
+
+
+def test_a_struck_call_that_stays_struck_is_labelled_with_the_models_own_words():
+    from app.core.judgement import apply_rules
+
+    answer = {"candidate": 1, "pair": "close", "fraud": "suspected", "fraud_kind": "wrong_time",
+              "fraud_confidence": 0.6, "reason": "The dates do not line up with the visit."}
+    apply_rules(answer, _brief_reading(construction_present=True), settings=_on())
+
+    assert answer["fraud"] == "no_evidence"
+    assert answer["reason"] == ("No rule in force takes the model's call. The model said "
+                                "(overruled): The dates do not line up with the visit.")
+
+
+def test_a_pair_word_the_number_corrects_is_not_an_overruled_call():
+    """Only the pair word changed and the fraud call stands, so the model's sentence
+    is not marked overruled."""
+    from app.core.judgement import _bound_identity
+
+    answer = {"candidate": 1, "pair": "same_photo", "fraud": "suspected",
+              "fraud_kind": "wrong_time", "fraud_confidence": 0.6,
+              "reason": "Taken on a different day from the visit."}
+    named = Candidate(index=1, source_url="s3://c.jpg", image_id="img-c", similarity=0.5,
+                      dealer_id="D2")
+
+    _bound_identity(answer, named, _brief_reading())
+
+    assert answer["pair"] != "same_photo" and answer["fraud"] == "suspected"
+    assert answer["reason"].startswith("These are not one photograph filed twice")
+    assert "(overruled)" not in answer["reason"]
+    assert answer["reason"].endswith("Taken on a different day from the visit.")
 
 
 # --- one dealer: resemblance is expected, difference is the finding ----------------
