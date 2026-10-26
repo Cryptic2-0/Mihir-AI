@@ -388,10 +388,28 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not read the objections behind this page: %s", exc)
 
+    # The review is on the photograph, which is in many pairs: it sits on the one
+    # it names, or, naming none, on the photograph's most similar pair -- the rule
+    # `_AWAITING_SQL` filters the worklist by, so the two cannot disagree.
+    keys = {str(row.get("comparison_id") or ""): str(row.get("left_url_sha256") or "").strip()
+            for row in rows}
+    unnamed = [keys.get(comparison, "") for comparison, image_id in ids.items()
+               if image_id in reviews
+               and not str(reviews[image_id].get("comparison_id") or "").strip()]
+    lead: Dict[str, str] = {}
+    if unnamed:
+        try:
+            lead = get_comparison_record_store().lead_pairs(unnamed)
+        except Exception as exc:  # noqa: BLE001 -- the queue must not fail a list
+            logger.debug("Could not find the pairs these reviews sit on: %s", exc)
+
     answer: Dict[str, Dict[str, Any]] = {}
     for comparison, image_id in ids.items():
         review = reviews.get(image_id)
         if review is None:
+            continue
+        named = str(review.get("comparison_id") or "").strip()
+        if comparison != (named or lead.get(keys.get(comparison, ""))):
             continue
         objection = objections.get(str(review.get("intake_id") or "").strip()) or {}
         answer[comparison] = {**review, "image_id": image_id, "objection": objection}

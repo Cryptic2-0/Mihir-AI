@@ -332,11 +332,25 @@ def _flag_predicate(key: Optional[str] = None) -> tuple:
 # it a caller chooses. `decision IS NULL` is the open queue -- see
 # `app/core/review_record.py`, where NULL means nobody has ruled and 0 means the
 # flag was upheld.
+#
+# **One row per photograph.** The review is on the photograph and an upload is
+# compared with many, so matching the photograph alone put every pair it was in
+# on the worklist: one flagged upload and sixteen candidates was sixteen rows
+# awaiting a ruling (stage, 2026-10-26). It sits on the pair the review names,
+# or, naming none, on the photograph's most similar pair -- `lead_pairs` below
+# is the same rule.
 _AWAITING_SQL = (
     "EXISTS (SELECT 1 FROM image_reviews r WHERE r.decision IS NULL AND ("
     f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
     "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
     f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
+    ") AND ("
+    f"  r.comparison_id = {TABLE}.comparison_id"
+    "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
+    f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
+    f"      AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
+    f"           OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
+    f"               AND o.comparison_id < {TABLE}.comparison_id))))"
     "))"
 )
 
@@ -620,6 +634,22 @@ class ComparisonRecordStore:
     def for_pair(self, left_url: str, right_url: str) -> Optional[Dict[str, Any]]:
         """Whatever is already saved about these two, whichever way round."""
         return self.get(comparison_id(left_url, right_url))
+
+    def lead_pairs(self, left_keys: List[str]) -> Dict[str, str]:
+        """The pair a review naming none sits on, per upload: its most similar
+        pair, the lowest id on a tie. Keyed by `left_url_sha256`; `_AWAITING_SQL`
+        is the same rule."""
+        keys = sorted({str(one or "").strip() for one in left_keys} - {""})
+        if not keys:
+            return {}
+        rows = self.db.select(
+            f"SELECT DISTINCT ON (left_url_sha256) left_url_sha256, comparison_id FROM {TABLE} "
+            "WHERE left_url_sha256 = ANY(%s) "
+            "ORDER BY left_url_sha256, COALESCE(similarity, -2) DESC, comparison_id",
+            (keys,),
+        )
+        return {str(row["left_url_sha256"]).strip(): str(row["comparison_id"]).strip()
+                for row in rows}
 
     @staticmethod
     def _where(

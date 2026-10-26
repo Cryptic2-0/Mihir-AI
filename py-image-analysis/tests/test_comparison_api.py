@@ -1272,6 +1272,42 @@ def test_a_challenged_photograph_is_awaiting_approval_on_its_pair(client):
         assert body["review_image_id"] == "img-left"
 
 
+def _review_on(comparison_id="", image_id="img-left", reason="fraud"):
+    from app.core.review_record import get_review_store
+
+    return get_review_store().open({
+        "image_id": image_id,
+        "reason": reason,
+        "comparison_id": comparison_id,
+        "intake_id": "",
+    })
+
+
+def test_a_photograph_waiting_on_head_office_is_one_row_not_one_per_pair(client):
+    """Stage, 2026-10-26: one flagged upload compared with 16 photographs put 16
+    rows on the worklist, every one awaiting a ruling. The review is on the
+    photograph, so it sits on one pair: naming none, the most similar."""
+    close = save(client, LEFT, RIGHT)
+    far = save(client, LEFT, THIRD)
+    _review_on()
+
+    work = client.get("/api/v1/compare", params={"needs_person": True}).json()
+    assert [row["comparison_id"] for row in work["verdicts"]] == [close["comparison_id"]]
+    assert work["awaiting_total"] == 1
+    assert client.get(f"/api/v1/compare/{close['comparison_id']}").json()["needs_approval"] is True
+    assert client.get(f"/api/v1/compare/{far['comparison_id']}").json()["needs_approval"] is False
+
+
+def test_a_review_that_names_its_pair_sits_on_that_pair(client):
+    close = save(client, LEFT, RIGHT)
+    far = save(client, LEFT, THIRD)
+    _review_on(comparison_id=far["comparison_id"])
+
+    work = client.get("/api/v1/compare", params={"needs_person": True}).json()
+    assert [row["comparison_id"] for row in work["verdicts"]] == [far["comparison_id"]]
+    assert client.get(f"/api/v1/compare/{close['comparison_id']}").json()["needs_approval"] is False
+
+
 def test_a_pair_whose_photograph_never_reached_the_queue_says_so(client):
     """Null and false, not a missing key: "nobody ruled" is a real answer."""
     save(client)
