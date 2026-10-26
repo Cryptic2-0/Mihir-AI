@@ -8,6 +8,14 @@
 
 export const EMPTY = "—";
 
+/**
+ * What a row waiting on head office is called. "Challenged" is a person arguing a
+ * photograph past the door; one the checks flagged is not challenged, it waits.
+ */
+export function waitingWord(row) {
+  return row && row.challenged ? "Challenged" : "Awaiting approval";
+}
+
 export function humanize(value) {
   if (value === null || value === undefined) return EMPTY;
   const text = String(value).replace(/_/g, " ").trim();

@@ -51,7 +51,7 @@ import {
   getVerdicts,
   setApproval,
 } from "../api.js";
-import { EMPTY, count, dayOnly, shortDate } from "../lib/format.js";
+import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
@@ -195,7 +195,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
               <span className="absolute top-1.5 left-1.5">
                 {row.needs_approval ? (
                   <Badge word="challenged">
-                    Challenged{flags.length ? ` +${flags.length}` : ""}
+                    {waitingWord(row)}{flags.length ? ` +${flags.length}` : ""}
                   </Badge>
                 ) : flags.length ? (
                   <Badge word="flagged">
@@ -849,7 +849,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         // challenged photograph with a clean pair carries no other mark, and
         // "Nothing flagged" on its own would read as settled.
         const challenge = row.needs_approval ? (
-          <Badge word="challenged">Challenged</Badge>
+          <Badge word="challenged">{waitingWord(row)}</Badge>
         ) : null;
         if (!flags.length) {
           return challenge || <Badge word="clear">Nothing flagged</Badge>;
