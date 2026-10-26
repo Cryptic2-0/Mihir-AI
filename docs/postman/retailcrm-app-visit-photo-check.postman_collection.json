@@ -1,0 +1,1202 @@
+{
+  "info": {
+    "name": "SSML Retail CRM app – visit photo check (py-image-analysis)",
+    "description": "The calls the **SSML Retail CRM Android app** (`retailcrmapp`) will make to **py-image-analysis**: check a visit photo before the visit is filed, and let a field executive object when the check sends a photo back.\n\nEvery request uses `{{base_url}}`, which points at stage (`https://py-image-analysis.api.stage.buildyn.com`). To use another host, change it in the collection's **Variables** tab (local: `http://127.0.0.1:8000`).\n\n## How the app uses it\n\n1. **The field executive takes the visit photo.** The app sends it to **Check the photo (upload)** as `file`, with `dealer_id` = the visit's account id (`mVisitAccountId`) and `post_user` = the employee id (`empId`). It leaves `dh_id` empty, because the `dealerhistory` row does not exist until the visit is filed.\n2. **The app acts on the answer.** When the check ran, the answer is HTTP 200 whatever it decided. Branch on the body:\n\n| `status` | `verdict` | What the app does |\n|---|---|---|\n| `ok` | `accept` | Let the visit be submitted. |\n| `ok` | `reupload` | Show each `reasons[].message` and ask for the photo again. Branch on `reasons[].rule`, which is stable, never on the wording. |\n| `error` | `null` | The check could not run. Do not block the visit: an outage must not look like bad photography. |\n\n3. **If the field executive says the refusal is wrong**, the app looks the check up by its `image_id` (the check's answer has no `intake_id`), then sends their reason to **Challenge the refusal**. **Withdraw the challenge** takes it back. A challenge never changes the verdict; that request's description says what it does.\n\nThe app owns the rest of the flow: holding the visit open while the photo is retaken, counting retries, and deciding what happens to a visit whose photo was challenged. The service does none of these.\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | The check ran. A refusal is a 200 with `verdict: reupload`, not an error. |\n| 400 | The file is not an image, or a challenge has a blank reason. |\n| 404 | No check, or no challenge, with that id. |\n| 422 | A required field is missing, such as `file` or `url`. |\n| 502 | A photo link could not be downloaded, or the record database could not be reached. |\n| 503 | The check is switched off on the server (`INTAKE_ENABLED`). |\n\n## Cost and side effects on stage\n\n- A check makes at most one small Gemini call (`gemini-2.5-flash`), about $0.0006–0.0008 (₹0.05–0.07). A photo with no detail in the frame is refused locally for free, and the answer says `stage: local`.\n- Every check writes one row to the `image_intake` table. The photo itself is not kept unless the server is set to keep it.\n- A challenge records the objection beside the verdict. For a photo checked **by link**, it also releases a refused photo into the rest of the pipeline, which costs several times what the check did, and puts it in front of head office. A photo checked **by upload** has no link, so unless the same photo is already in the corpus its challenge releases nothing (`released: false`). Do not run **Challenge the refusal** on stage just to try it.\n- Everything in **4. Error responses** is refused before anything is written or any model is called, so it is safe to run at any time.\n\n## Variables\n\n| Variable | What it holds |\n|---|---|\n| `base_url` | The service. Stage by default. |\n| `dealer_id` | The visit's account id (`mVisitAccountId`). Optional; recorded on the check. |\n| `post_user` | The field executive's employee id (`empId`). Optional; recorded on the check. |\n| `photo_url` | A photo link, for **Check the photo (link)**. |\n| `challenger` | Who is objecting. Free text. |\n| `image_id` | Set by the check requests from their answer. |\n| `intake_id` | Set by **Look up the check**. |\n| `intake_rule_names` | Set by **Intake rules**; the check requests test reason names against it. |\n\n## Things to know\n\n- The service has no authentication. `challenger` is a name the caller sends, and nothing checks it.\n- Rule names on stage today: `unreadable`, `blurred`, `not_construction`, `selfie`, `close_up_only`, and `building_incomplete` (switched off). **Intake rules** lists them with their messages.\n- The check waits on a model call, so give the app's HTTP client a generous read timeout.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health",
+      "item": [
+        {
+          "name": "Service is up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('the service reports ok', function () {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('ok');",
+                  "    pm.expect(body.service).to.eql('py-image-analysis');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "health"
+              ]
+            },
+            "description": "Liveness only: no database is touched, so it answers in well under a second. `uptime` is the process's own; a number that resets between calls means the task is being restarted."
+          },
+          "response": []
+        },
+        {
+          "name": "Service can save checks",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('the record database is up', function () {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('ready');",
+                  "    pm.expect(body.db).to.eql('up');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/ready",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "ready"
+              ]
+            },
+            "description": "Readiness: can the service reach its record database. Answers 503 with `db: down` when it cannot. Checks still run then, but nothing is saved, so a refused photo could not be challenged later."
+          },
+          "response": []
+        }
+      ],
+      "description": "Is the service up? `/v1/health` touches no database. `/v1/ready` also checks the record database. Without it, checks still run but nothing is saved, so there would be no check to challenge."
+    },
+    {
+      "name": "2. Check the photo (before the visit is filed)",
+      "item": [
+        {
+          "name": "Intake rules",
+          "event": [
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('the check is switched on', function () {",
+                  "    pm.expect(body.enabled).to.eql(true);",
+                  "});",
+                  "pm.test('every rule has a name and a message', function () {",
+                  "    pm.expect(body.rules).to.be.an('array').that.is.not.empty;",
+                  "    body.rules.forEach(function (r) {",
+                  "        pm.expect(r.rule).to.be.a('string').that.is.not.empty;",
+                  "        pm.expect(r.message).to.be.a('string').that.is.not.empty;",
+                  "        pm.expect(r.terminal).to.be.a('boolean');",
+                  "    });",
+                  "});",
+                  "// The check requests test their reason names against this list.",
+                  "pm.collectionVariables.set('intake_rule_names', JSON.stringify(body.rules.map(function (r) { return r.rule; })));"
+                ]
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "rules"
+              ]
+            },
+            "description": "The rules the check can send a photo back for, each with its stable `rule` name and the sentence shown to the field executive. Free, and writes nothing.\n\nThe app does not need this to show a refusal, because every refusal already carries its messages. Use it to cache the wording, or to see which rules are switched on. `enabled: false` at the top means the check is off and **Check the photo** will answer 503.\n\n`terminal: true` marks a rule (`unreadable`, `blurred`) whose firing makes the other answers meaningless; when it fires it is reported alone."
+          },
+          "response": []
+        },
+        {
+          "name": "Check the photo (upload)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// A run with no photo picked skips this rather than failing it.",
+                  "const filePart = pm.request.body.formdata.find(function (p) { return p.key === 'file'; });",
+                  "const src = filePart && filePart.src;",
+                  "if (!src || (Array.isArray(src) && !src.length)) {",
+                  "    console.warn('Check the photo (upload): no photo picked for file. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200: the check ran', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('status is ok or error', function () {",
+                  "    pm.expect(body.status).to.be.oneOf(['ok', 'error']);",
+                  "});",
+                  "if (body.status === 'ok') {",
+                  "    pm.test('verdict is accept or reupload', function () {",
+                  "        pm.expect(body.verdict).to.be.oneOf(['accept', 'reupload']);",
+                  "    });",
+                  "    pm.test('reupload_required matches the verdict', function () {",
+                  "        pm.expect(body.reupload_required).to.eql(body.verdict === 'reupload');",
+                  "    });",
+                  "    pm.test('a refusal names a rule and a message for every reason', function () {",
+                  "        if (body.verdict === 'accept') {",
+                  "            pm.expect(body.reasons).to.be.empty;",
+                  "            return;",
+                  "        }",
+                  "        pm.expect(body.reasons).to.not.be.empty;",
+                  "        body.reasons.forEach(function (r) {",
+                  "            pm.expect(r.rule).to.be.a('string').that.is.not.empty;",
+                  "            pm.expect(r.message).to.be.a('string').that.is.not.empty;",
+                  "        });",
+                  "        pm.expect(body.primary_reason).to.eql(body.reasons[0].rule);",
+                  "    });",
+                  "    const known = JSON.parse(pm.collectionVariables.get('intake_rule_names') || '[]');",
+                  "    if (known.length) {",
+                  "        pm.test('every rule name is one Intake rules lists', function () {",
+                  "            body.reasons.forEach(function (r) { pm.expect(known).to.include(r.rule); });",
+                  "        });",
+                  "    }",
+                  "} else {",
+                  "    pm.test('a failed check asks for nothing: verdict null, reupload_required false', function () {",
+                  "        pm.expect(body.verdict).to.eql(null);",
+                  "        pm.expect(body.reupload_required).to.eql(false);",
+                  "    });",
+                  "}",
+                  "pm.test('the answer carries the image_id', function () {",
+                  "    pm.expect(body.image_id).to.match(/^img-[0-9a-f]{32}$/);",
+                  "});",
+                  "if (body.image_id) {",
+                  "    pm.collectionVariables.set('image_id', body.image_id);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "description": "Required. The visit photo, sent as an image (image/jpeg or image/png). Pick a file before sending.",
+                  "value": ""
+                },
+                {
+                  "key": "dealer_id",
+                  "type": "text",
+                  "description": "Optional. The visit's account id (mVisitAccountId).",
+                  "value": "{{dealer_id}}"
+                },
+                {
+                  "key": "post_user",
+                  "type": "text",
+                  "description": "Optional. The field executive's employee id (empId).",
+                  "value": "{{post_user}}"
+                },
+                {
+                  "key": "dh_id",
+                  "type": "text",
+                  "description": "Optional integer. The dealerhistory row id. The app has none before the visit is filed, so leave this off.",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake"
+              ]
+            },
+            "description": "**The call the app makes when the field executive has taken the visit photo, before the visit is submitted.** Pick a photo for `file` before sending.\n\nThe service asks four questions about the photo, and refuses it if any rule trips:\n- Can anything be read off it? (blurred, dark, an empty frame)\n- Is it construction work, or a building site? A shop, a godown, a stack of material on its own, an office or a road is not.\n- Is it a selfie? Workers or bystanders in a site photo are fine; a face at arm's length with the site behind it is not.\n- Is the work in frame, rather than a close-up of one part?\n\nA free local look at the bytes runs first. A frame with no detail in it is refused without a model call, and `stage` comes back `local`.\n\n**How the app reads the answer**\n- `status: ok`, `verdict: accept` → submit the visit.\n- `status: ok`, `verdict: reupload` → `reupload_required` is true. Show every `reasons[].message` and ask for the photo again. `primary_reason` is the first rule, for a single-line message. Branch on `rule`, never on the wording.\n- `status: error`, `verdict: null` → the check could not run (an outage, or an answer nothing could be read from). `reupload_required` is false. Do not block the visit.\n\nKeep `image_id` from the answer (`img-` and 32 hex characters, a hash of the bytes). It is what **Look up the check** needs if the field executive wants to challenge a refusal.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call. See the saved examples for the shapes of answer."
+          },
+          "response": [
+            {
+              "name": "Accept: submit the visit",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "description": "Required. The visit photo, sent as an image (image/jpeg or image/png). Pick a file before sending.",
+                      "value": ""
+                    },
+                    {
+                      "key": "dealer_id",
+                      "type": "text",
+                      "description": "Optional. The visit's account id (mVisitAccountId).",
+                      "value": "{{dealer_id}}"
+                    },
+                    {
+                      "key": "post_user",
+                      "type": "text",
+                      "description": "Optional. The field executive's employee id (empId).",
+                      "value": "{{post_user}}"
+                    },
+                    {
+                      "key": "dh_id",
+                      "type": "text",
+                      "description": "Optional integer. The dealerhistory row id. The app has none before the visit is filed, so leave this off.",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/v1/intake",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "intake"
+                  ]
+                },
+                "description": "**The call the app makes when the field executive has taken the visit photo, before the visit is submitted.** Pick a photo for `file` before sending.\n\nThe service asks four questions about the photo, and refuses it if any rule trips:\n- Can anything be read off it? (blurred, dark, an empty frame)\n- Is it construction work, or a building site? A shop, a godown, a stack of material on its own, an office or a road is not.\n- Is it a selfie? Workers or bystanders in a site photo are fine; a face at arm's length with the site behind it is not.\n- Is the work in frame, rather than a close-up of one part?\n\nA free local look at the bytes runs first. A frame with no detail in it is refused without a model call, and `stage` comes back `local`.\n\n**How the app reads the answer**\n- `status: ok`, `verdict: accept` → submit the visit.\n- `status: ok`, `verdict: reupload` → `reupload_required` is true. Show every `reasons[].message` and ask for the photo again. `primary_reason` is the first rule, for a single-line message. Branch on `rule`, never on the wording.\n- `status: error`, `verdict: null` → the check could not run (an outage, or an answer nothing could be read from). `reupload_required` is false. Do not block the visit.\n\nKeep `image_id` from the answer (`img-` and 32 hex characters, a hash of the bytes). It is what **Look up the check** needs if the field executive wants to challenge a refusal.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call. See the saved examples for the shapes of answer."
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "responseTime": null,
+              "body": "{\n  \"status\": \"ok\",\n  \"verdict\": \"accept\",\n  \"reupload_required\": false,\n  \"reasons\": [],\n  \"primary_reason\": null,\n  \"stage\": \"model\",\n  \"answer\": {\n    \"legibility\": \"clear\",\n    \"frame_has_content\": true,\n    \"shows_construction\": true,\n    \"selfie_framing\": \"people_in_frame\",\n    \"building_framing\": \"whole_building\",\n    \"work_framing\": \"site_view\",\n    \"confidence\": 0.92,\n    \"intake_note\": null\n  },\n  \"note\": null,\n  \"confidence\": 0.92,\n  \"quality\": {\n    \"quality_status\": \"pass\",\n    \"quality_blur\": 412.887,\n    \"quality_brightness\": 131.42,\n    \"quality_dark_fraction\": 0.0311,\n    \"quality_bright_fraction\": 0.0127,\n    \"quality_pixels\": \"512x384\"\n  },\n  \"model\": \"gemini-2.5-flash\",\n  \"truncated\": false,\n  \"schema_problems\": [],\n  \"message\": null,\n  \"image_id\": \"img-5d41402abc4b2a76b9719d911017c592\",\n  \"source_url\": null,\n  \"usage\": {\n    \"vision_input_tokens\": 1508,\n    \"vision_output_tokens\": 64,\n    \"vision_thought_tokens\": 0,\n    \"image_embed_tokens\": 0,\n    \"tamper_input_tokens\": 0,\n    \"tamper_output_tokens\": 0,\n    \"total_tokens\": 1572,\n    \"cost_usd\": 0.0006124,\n    \"estimated\": false\n  }\n}"
+            },
+            {
+              "name": "Reupload: a selfie",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "description": "Required. The visit photo, sent as an image (image/jpeg or image/png). Pick a file before sending.",
+                      "value": ""
+                    },
+                    {
+                      "key": "dealer_id",
+                      "type": "text",
+                      "description": "Optional. The visit's account id (mVisitAccountId).",
+                      "value": "{{dealer_id}}"
+                    },
+                    {
+                      "key": "post_user",
+                      "type": "text",
+                      "description": "Optional. The field executive's employee id (empId).",
+                      "value": "{{post_user}}"
+                    },
+                    {
+                      "key": "dh_id",
+                      "type": "text",
+                      "description": "Optional integer. The dealerhistory row id. The app has none before the visit is filed, so leave this off.",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/v1/intake",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "intake"
+                  ]
+                },
+                "description": "**The call the app makes when the field executive has taken the visit photo, before the visit is submitted.** Pick a photo for `file` before sending.\n\nThe service asks four questions about the photo, and refuses it if any rule trips:\n- Can anything be read off it? (blurred, dark, an empty frame)\n- Is it construction work, or a building site? A shop, a godown, a stack of material on its own, an office or a road is not.\n- Is it a selfie? Workers or bystanders in a site photo are fine; a face at arm's length with the site behind it is not.\n- Is the work in frame, rather than a close-up of one part?\n\nA free local look at the bytes runs first. A frame with no detail in it is refused without a model call, and `stage` comes back `local`.\n\n**How the app reads the answer**\n- `status: ok`, `verdict: accept` → submit the visit.\n- `status: ok`, `verdict: reupload` → `reupload_required` is true. Show every `reasons[].message` and ask for the photo again. `primary_reason` is the first rule, for a single-line message. Branch on `rule`, never on the wording.\n- `status: error`, `verdict: null` → the check could not run (an outage, or an answer nothing could be read from). `reupload_required` is false. Do not block the visit.\n\nKeep `image_id` from the answer (`img-` and 32 hex characters, a hash of the bytes). It is what **Look up the check** needs if the field executive wants to challenge a refusal.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call. See the saved examples for the shapes of answer."
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "value": "application/json",
+                  "key": "Content-Type"
+                }
+              ],
+              "cookie": [],
+              "responseTime": null,
+              "body": "{\n  \"status\": \"ok\",\n  \"verdict\": \"reupload\",\n  \"reupload_required\": true,\n  \"reasons\": [\n    {\n      \"rule\": \"selfie\",\n      \"message\": \"This is a selfie. Photograph the building, not yourself -- workers in the picture are fine.\"\n    }\n  ],\n  \"primary_reason\": \"selfie\",\n  \"stage\": \"model\",\n  \"answer\": {\n    \"legibility\": \"clear\",\n    \"frame_has_content\": true,\n    \"shows_construction\": true,\n    \"selfie_framing\": \"selfie\",\n    \"building_framing\": \"top_cut_off\",\n    \"work_framing\": \"site_view\",\n    \"confidence\": 0.88,\n    \"intake_note\": \"A face at arm's length fills most of the frame, with the site behind it.\"\n  },\n  \"note\": \"A face at arm's length fills most of the frame, with the site behind it.\",\n  \"confidence\": 0.88,\n  \"quality\": {\n    \"quality_status\": \"pass\",\n    \"quality_blur\": 288.514,\n    \"quality_brightness\": 118.07,\n    \"quality_dark_fraction\": 0.0452,\n    \"quality_bright_fraction\": 0.0089,\n    \"quality_pixels\": \"512x384\"\n  },\n  \"model\": \"gemini-2.5-flash\",\n  \"truncated\": false,\n  \"schema_problems\": [],\n  \"message\": null,\n  \"image_id\": \"img-7d793037a0760186574b0282f2f435e7\",\n  \"source_url\": null,\n  \"usage\": {\n    \"vision_input_tokens\": 1508,\n    \"vision_output_tokens\": 71,\n    \"vision_thought_tokens\": 0,\n    \"image_embed_tokens\": 0,\n    \"tamper_input_tokens\": 0,\n    \"tamper_output_tokens\": 0,\n    \"total_tokens\": 1579,\n    \"cost_usd\": 0.0006299,\n    \"estimated\": false\n  }\n}"
+            },
+            {
+              "name": "Reupload: refused locally, nothing spent",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "description": "Required. The visit photo, sent as an image (image/jpeg or image/png). Pick a file before sending.",
+                      "value": ""
+                    },
+                    {
+                      "key": "dealer_id",
+                      "type": "text",
+                      "description": "Optional. The visit's account id (mVisitAccountId).",
+                      "value": "{{dealer_id}}"
+                    },
+                    {
+                      "key": "post_user",
+                      "type": "text",
+                      "description": "Optional. The field executive's employee id (empId).",
+                      "value": "{{post_user}}"
+                    },
+                    {
+                      "key": "dh_id",
+                      "type": "text",
+                      "description": "Optional integer. The dealerhistory row id. The app has none before the visit is filed, so leave this off.",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/v1/intake",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "intake"
+                  ]
+                },
+                "description": "**The call the app makes when the field executive has taken the visit photo, before the visit is submitted.** Pick a photo for `file` before sending.\n\nThe service asks four questions about the photo, and refuses it if any rule trips:\n- Can anything be read off it? (blurred, dark, an empty frame)\n- Is it construction work, or a building site? A shop, a godown, a stack of material on its own, an office or a road is not.\n- Is it a selfie? Workers or bystanders in a site photo are fine; a face at arm's length with the site behind it is not.\n- Is the work in frame, rather than a close-up of one part?\n\nA free local look at the bytes runs first. A frame with no detail in it is refused without a model call, and `stage` comes back `local`.\n\n**How the app reads the answer**\n- `status: ok`, `verdict: accept` → submit the visit.\n- `status: ok`, `verdict: reupload` → `reupload_required` is true. Show every `reasons[].message` and ask for the photo again. `primary_reason` is the first rule, for a single-line message. Branch on `rule`, never on the wording.\n- `status: error`, `verdict: null` → the check could not run (an outage, or an answer nothing could be read from). `reupload_required` is false. Do not block the visit.\n\nKeep `image_id` from the answer (`img-` and 32 hex characters, a hash of the bytes). It is what **Look up the check** needs if the field executive wants to challenge a refusal.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call. See the saved examples for the shapes of answer."
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "value": "application/json",
+                  "key": "Content-Type"
+                }
+              ],
+              "cookie": [],
+              "responseTime": null,
+              "body": "{\n  \"status\": \"ok\",\n  \"verdict\": \"reupload\",\n  \"reupload_required\": true,\n  \"reasons\": [\n    {\n      \"rule\": \"unreadable\",\n      \"message\": \"There is nothing in this photograph to read. Take it again.\"\n    }\n  ],\n  \"primary_reason\": \"unreadable\",\n  \"stage\": \"local\",\n  \"answer\": null,\n  \"note\": null,\n  \"confidence\": null,\n  \"quality\": {\n    \"quality_status\": \"reject\",\n    \"quality_reason\": \"blur score 4.7, under the 20 floor (no edge detail to read)\",\n    \"quality_blur\": 4.712,\n    \"quality_brightness\": 22.91,\n    \"quality_dark_fraction\": 0.7714,\n    \"quality_bright_fraction\": 0.0,\n    \"quality_pixels\": \"512x384\"\n  },\n  \"model\": \"\",\n  \"truncated\": false,\n  \"schema_problems\": [],\n  \"message\": \"blur score 4.7, under the 20 floor (no edge detail to read)\",\n  \"image_id\": \"img-9e107d9d372bb6826bd81d3542a419d6\",\n  \"source_url\": null,\n  \"usage\": {\n    \"vision_input_tokens\": 0,\n    \"vision_output_tokens\": 0,\n    \"vision_thought_tokens\": 0,\n    \"image_embed_tokens\": 0,\n    \"tamper_input_tokens\": 0,\n    \"tamper_output_tokens\": 0,\n    \"total_tokens\": 0,\n    \"cost_usd\": 0.0,\n    \"estimated\": true\n  }\n}"
+            },
+            {
+              "name": "Check could not run: do not block the visit",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "description": "Required. The visit photo, sent as an image (image/jpeg or image/png). Pick a file before sending.",
+                      "value": ""
+                    },
+                    {
+                      "key": "dealer_id",
+                      "type": "text",
+                      "description": "Optional. The visit's account id (mVisitAccountId).",
+                      "value": "{{dealer_id}}"
+                    },
+                    {
+                      "key": "post_user",
+                      "type": "text",
+                      "description": "Optional. The field executive's employee id (empId).",
+                      "value": "{{post_user}}"
+                    },
+                    {
+                      "key": "dh_id",
+                      "type": "text",
+                      "description": "Optional integer. The dealerhistory row id. The app has none before the visit is filed, so leave this off.",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{base_url}}/api/v1/intake",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "intake"
+                  ]
+                },
+                "description": "**The call the app makes when the field executive has taken the visit photo, before the visit is submitted.** Pick a photo for `file` before sending.\n\nThe service asks four questions about the photo, and refuses it if any rule trips:\n- Can anything be read off it? (blurred, dark, an empty frame)\n- Is it construction work, or a building site? A shop, a godown, a stack of material on its own, an office or a road is not.\n- Is it a selfie? Workers or bystanders in a site photo are fine; a face at arm's length with the site behind it is not.\n- Is the work in frame, rather than a close-up of one part?\n\nA free local look at the bytes runs first. A frame with no detail in it is refused without a model call, and `stage` comes back `local`.\n\n**How the app reads the answer**\n- `status: ok`, `verdict: accept` → submit the visit.\n- `status: ok`, `verdict: reupload` → `reupload_required` is true. Show every `reasons[].message` and ask for the photo again. `primary_reason` is the first rule, for a single-line message. Branch on `rule`, never on the wording.\n- `status: error`, `verdict: null` → the check could not run (an outage, or an answer nothing could be read from). `reupload_required` is false. Do not block the visit.\n\nKeep `image_id` from the answer (`img-` and 32 hex characters, a hash of the bytes). It is what **Look up the check** needs if the field executive wants to challenge a refusal.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call. See the saved examples for the shapes of answer."
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "responseTime": null,
+              "body": "{\n  \"status\": \"error\",\n  \"verdict\": null,\n  \"reupload_required\": false,\n  \"reasons\": [],\n  \"primary_reason\": null,\n  \"stage\": \"model\",\n  \"answer\": null,\n  \"note\": null,\n  \"confidence\": null,\n  \"quality\": {\n    \"quality_status\": \"pass\",\n    \"quality_blur\": 356.204,\n    \"quality_brightness\": 125.66,\n    \"quality_dark_fraction\": 0.0273,\n    \"quality_bright_fraction\": 0.0154,\n    \"quality_pixels\": \"512x384\"\n  },\n  \"model\": \"\",\n  \"truncated\": false,\n  \"schema_problems\": [],\n  \"message\": \"Gemini API error 503: the model is overloaded\",\n  \"image_id\": \"img-e4d909c290d0fb1ca068ffaddf22cbd0\",\n  \"source_url\": null,\n  \"usage\": {\n    \"vision_input_tokens\": 0,\n    \"vision_output_tokens\": 0,\n    \"vision_thought_tokens\": 0,\n    \"image_embed_tokens\": 0,\n    \"tamper_input_tokens\": 0,\n    \"tamper_output_tokens\": 0,\n    \"total_tokens\": 0,\n    \"cost_usd\": 0.0,\n    \"estimated\": false\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Check the photo (link)",
+          "event": [
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A run with no link set skips this rather than failing it.",
+                  "if (!pm.collectionVariables.get('photo_url')) {",
+                  "    console.warn('Check the photo (link): photo_url is empty. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              },
+              "listen": "prerequest"
+            },
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200: the check ran', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('status is ok or error', function () {",
+                  "    pm.expect(body.status).to.be.oneOf(['ok', 'error']);",
+                  "});",
+                  "if (body.status === 'ok') {",
+                  "    pm.test('verdict is accept or reupload', function () {",
+                  "        pm.expect(body.verdict).to.be.oneOf(['accept', 'reupload']);",
+                  "    });",
+                  "    pm.test('reupload_required matches the verdict', function () {",
+                  "        pm.expect(body.reupload_required).to.eql(body.verdict === 'reupload');",
+                  "    });",
+                  "    pm.test('a refusal names a rule and a message for every reason', function () {",
+                  "        if (body.verdict === 'accept') {",
+                  "            pm.expect(body.reasons).to.be.empty;",
+                  "            return;",
+                  "        }",
+                  "        pm.expect(body.reasons).to.not.be.empty;",
+                  "        body.reasons.forEach(function (r) {",
+                  "            pm.expect(r.rule).to.be.a('string').that.is.not.empty;",
+                  "            pm.expect(r.message).to.be.a('string').that.is.not.empty;",
+                  "        });",
+                  "        pm.expect(body.primary_reason).to.eql(body.reasons[0].rule);",
+                  "    });",
+                  "    const known = JSON.parse(pm.collectionVariables.get('intake_rule_names') || '[]');",
+                  "    if (known.length) {",
+                  "        pm.test('every rule name is one Intake rules lists', function () {",
+                  "            body.reasons.forEach(function (r) { pm.expect(known).to.include(r.rule); });",
+                  "        });",
+                  "    }",
+                  "} else {",
+                  "    pm.test('a failed check asks for nothing: verdict null, reupload_required false', function () {",
+                  "        pm.expect(body.verdict).to.eql(null);",
+                  "        pm.expect(body.reupload_required).to.eql(false);",
+                  "    });",
+                  "}",
+                  "pm.test('the answer carries the image_id and the link', function () {",
+                  "    pm.expect(body.image_id).to.match(/^img-[0-9a-f]{32}$/);",
+                  "    pm.expect(body.source_url).to.eql(pm.collectionVariables.get('photo_url'));",
+                  "});",
+                  "if (body.image_id) {",
+                  "    pm.collectionVariables.set('image_id', body.image_id);",
+                  "}"
+                ]
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "url",
+                  "value": "{{photo_url}}",
+                  "type": "text",
+                  "description": "Required. A link the service can download, such as the photo's S3 link."
+                },
+                {
+                  "key": "dealer_id",
+                  "value": "{{dealer_id}}",
+                  "type": "text",
+                  "description": "Optional. The visit's account id (mVisitAccountId)."
+                },
+                {
+                  "key": "post_user",
+                  "value": "{{post_user}}",
+                  "type": "text",
+                  "description": "Optional. The field executive's employee id (empId)."
+                },
+                {
+                  "key": "dh_id",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional integer. The dealerhistory row id, when the visit is already filed.",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/url",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "url"
+              ]
+            },
+            "description": "The same check as **Check the photo (upload)**, on a link instead of the bytes. Use it when the photo is already stored somewhere the service can download it from, such as its S3 link after the visit was filed. Set `photo_url` in the collection variables first.\n\nThe service downloads the link (refusing any address that is not public, on every redirect), checks the bytes and drops them. The answer has the same shape as the upload's, plus `source_url`. A link that cannot be downloaded answers 502; see **4. Error responses**.\n\nBecause the check keeps the link, a refusal checked this way can be released by **Challenge the refusal**; an upload's usually cannot.\n\nWrites one row to `image_intake`. Costs at most one small Gemini call."
+          },
+          "response": []
+        }
+      ],
+      "description": "Call this once the field executive has taken the visit photo, before the visit is submitted.\n\nSend **Intake rules** first in a run: it stores the current rule names, and the check requests test their answers against them."
+    },
+    {
+      "name": "3. Field executive disagrees (challenge)",
+      "item": [
+        {
+          "name": "Look up the check",
+          "event": [
+            {
+              "script": {
+                "exec": [
+                  "// Without image_id this would list every check, newest first, and the",
+                  "// challenge below would be aimed at somebody else's photo.",
+                  "if (!pm.collectionVariables.get('image_id')) {",
+                  "    console.warn('Look up the check: no image_id yet. Send Check the photo first. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ],
+                "type": "text/javascript"
+              },
+              "listen": "prerequest"
+            },
+            {
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "const wanted = pm.collectionVariables.get('image_id');",
+                  "pm.test('the check of this photo was found', function () {",
+                  "    pm.expect(body.checks, 'no check with image_id ' + wanted).to.not.be.empty;",
+                  "    pm.expect(body.checks[0].image_id).to.eql(wanted);",
+                  "});",
+                  "if (body.checks && body.checks.length && body.checks[0].image_id === wanted) {",
+                  "    const check = body.checks[0];",
+                  "    pm.collectionVariables.set('intake_id', check.intake_id);",
+                  "    console.log('intake_id ' + check.intake_id + ' | verdict ' + check.verdict + ' | stage ' + check.stage +",
+                  "        ' | challenged ' + check.challenged + ' | released ' + check.released +",
+                  "        ' | queue_state ' + check.queue_state + ' | review_state ' + check.review_state);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake?image_id={{image_id}}&limit=1",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake"
+              ],
+              "query": [
+                {
+                  "key": "image_id",
+                  "value": "{{image_id}}",
+                  "description": "From the check's answer. Set automatically by Check the photo."
+                },
+                {
+                  "key": "limit",
+                  "value": "1",
+                  "description": "Newest check first; one is enough."
+                }
+              ]
+            },
+            "description": "Finds the check a photo got, by the `image_id` from **Check the photo**, and stores its `intake_id` for the two requests below. Free, and writes nothing.\n\n**Why this step exists:** the check's answer carries `image_id` but not `intake_id`, and the challenge routes are addressed by `intake_id`. Checks come back newest first, so with `limit=1` this is the latest check of that photo.\n\nThe same row tells the app what happened after a challenge: `challenged`, `released`, `queue_state` (the photo's job: `waiting`, `running`, `done` or `error`) and `review_state`. On every field, **null is not false**: null means nothing has happened yet.\n\nThis is the list the head-office console reads, so it also looks up dealer and user names from the CRM. That makes it heavier than the app needs.\n\nSkipped when `image_id` is empty: without the filter it would return the newest check of any photo, and the challenge below would then go to the wrong one."
+          },
+          "response": []
+        },
+        {
+          "name": "Challenge the refusal",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (!pm.collectionVariables.get('intake_id')) {",
+                  "    console.warn('Challenge the refusal: no intake_id yet. Send Look up the check first. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('the objection is recorded on this check', function () {",
+                  "    pm.expect(body.intake_id).to.eql(pm.collectionVariables.get('intake_id'));",
+                  "    pm.expect(body.challenged).to.eql(true);",
+                  "    pm.expect(body.challenge_reason).to.be.a('string').that.is.not.empty;",
+                  "});",
+                  "console.log('verdict ' + body.verdict + ' | released ' + body.released + ' | queue_state ' + body.queue_state +",
+                  "    ' | review_state ' + body.review_state);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "reason",
+                  "value": "The site is under construction: the photo shows the first-floor slab being cast.",
+                  "type": "text",
+                  "description": "Required, not blank. Why the check is wrong, in the field executive's own words."
+                },
+                {
+                  "key": "challenger",
+                  "value": "{{challenger}}",
+                  "type": "text",
+                  "description": "Optional. Who is objecting. Free text; not checked."
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/{{intake_id}}/challenge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "{{intake_id}}",
+                "challenge"
+              ]
+            },
+            "description": "The field executive's objection to a refusal, in their own words. `reason` is required and must not be blank; `challenger` is optional free text. Send **Look up the check** first: it sets `intake_id`.\n\n**What the server does**\n- The verdict is never changed. The objection is stored beside it, and the answer is the check's row with `challenged: true` and `challenge_reason`.\n- **Refusal of a photo checked by link:** the photo is released. It is queued for the rest of the pipeline with the door skipped, and goes to head office for review whatever the fraud check finds. `released` comes back true. This costs several times what the check did.\n- **Refusal of a photo checked by upload (the app's path):** the service has no link to fetch the photo from, and the standalone check never described it, so nothing can be queued. `released` comes back false, unless the same photo is already in the corpus.\n- **An accepted photo, or a check that errored:** the objection is recorded and nothing is released.\n- `released: null` means releasing is switched off on the server (`INTAKE_CHALLENGE_RELEASES` or `INGEST_QUEUE_ENABLED`).\n\nObjecting twice replaces the reason with a fresh timestamp and leaves an earlier release alone. Errors: 400 for a blank reason, 404 for an unknown `intake_id`.\n\n⚠ On stage, a challenge to a link-checked refusal spends money and puts the photo in front of head office. Only send it for a photo you are happy to have reviewed.\n\nSkipped when `intake_id` is empty."
+          },
+          "response": []
+        },
+        {
+          "name": "Withdraw the challenge",
+          "event": [
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('intake_id')) {",
+                  "    console.warn('Withdraw the challenge: no intake_id yet. Send Look up the check first. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              },
+              "listen": "prerequest"
+            },
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('the objection is withdrawn', function () {",
+                  "    pm.expect(body.withdrawn).to.eql(true);",
+                  "    pm.expect(body.intake_id).to.eql(pm.collectionVariables.get('intake_id'));",
+                  "    pm.expect(body.dequeued).to.be.a('boolean');",
+                  "});",
+                  "console.log('dequeued ' + body.dequeued + ' | queue_state ' + body.queue_state + ' | review ' + body.review + ' | ' + body.message);"
+                ]
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/{{intake_id}}/challenge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "{{intake_id}}",
+                "challenge"
+              ]
+            },
+            "description": "Takes the objection back. The verdict is untouched, as it was by the challenge.\n\nIf the challenge released the photo, its queued job is removed too, but only while it is still `waiting`. A job already running or done stays, and the answer says so rather than claiming a withdrawal that did not happen. The head-office review the challenge opened is closed, unless head office has already ruled on it or the photo is also there for suspected fraud.\n\nThe answer: `withdrawn`, `intake_id`, `image_id`, `dequeued` (whether the job was removed), `queue_state` (the state the job was found in; null when nothing was released), `review` and a `message` saying what happened. 404 when there is no objection to withdraw.\n\nSkipped when `intake_id` is empty."
+          },
+          "response": []
+        }
+      ],
+      "description": "For a field executive who says a refusal is wrong.\n\nThe check's answer carries `image_id` but not the `intake_id` the challenge routes need, so the app looks the check up first. What a challenge does depends on whether the photo was checked by link or by upload; read **Challenge the refusal** before sending it."
+    },
+    {
+      "name": "4. Error responses the app must handle",
+      "item": [
+        {
+          "name": "400: the file is not an image",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// Built here rather than typed into the body: multipart needs CRLF line",
+                  "// endings, and a raw body edited in Postman can lose them.",
+                  "const boundary = 'postmanBoundary';",
+                  "pm.request.headers.upsert({ key: 'Content-Type', value: 'multipart/form-data; boundary=' + boundary });",
+                  "pm.request.body.update({",
+                  "    mode: 'raw',",
+                  "    raw: [",
+                  "        '--' + boundary,",
+                  "        'Content-Disposition: form-data; name=\"file\"; filename=\"visit.txt\"',",
+                  "        'Content-Type: text/plain',",
+                  "        '',",
+                  "        'this is not a photograph',",
+                  "        '--' + boundary + '--',",
+                  "        ''",
+                  "    ].join('\\r\\n')",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 400', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('the service names the wrong file type', function () {",
+                  "    pm.expect(pm.response.json().detail).to.include('Invalid file type');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "value": "multipart/form-data; boundary=postmanBoundary",
+                "description": "Set again by the pre-request script.",
+                "key": "Content-Type"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "--postmanBoundary\nContent-Disposition: form-data; name=\"file\"; filename=\"visit.txt\"\nContent-Type: text/plain\n\nthis is not a photograph\n--postmanBoundary--\n"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake"
+              ]
+            },
+            "description": "What the app gets when it sends something other than an image as `file`, for example with the wrong content type. The check is refused before anything is written or any model is called.\n\nExpected: `400 {\"detail\": \"Invalid file type: text/plain\"}`. A file sent as `image/*` that does not decode as an image is also a 400.\n\nNo file to pick: the pre-request script builds the multipart body, because multipart needs CRLF line endings and a raw body edited in Postman can lose them."
+          },
+          "response": []
+        },
+        {
+          "name": "422: no file in the request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 422', function () {",
+                  "    pm.response.to.have.status(422);",
+                  "});",
+                  "pm.test('the missing field is file', function () {",
+                  "    const detail = pm.response.json().detail;",
+                  "    pm.expect(detail).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(detail[0].type).to.eql('missing');",
+                  "    pm.expect(detail[0].loc).to.eql(['body', 'file']);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "type": "text",
+                  "key": "dealer_id",
+                  "value": "{{dealer_id}}",
+                  "description": "Sent on its own, without the required file."
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake"
+              ]
+            },
+            "description": "What the app gets when the multipart body has no `file` part, or the part has another name. Nothing is written.\n\nExpected: `422` with `detail[0]` = `{\"type\": \"missing\", \"loc\": [\"body\", \"file\"], \"msg\": \"Field required\"}`. Every 422 from this service has this shape: a list naming each field that was missing or the wrong type."
+          },
+          "response": []
+        },
+        {
+          "name": "502: the link cannot be downloaded",
+          "event": [
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 502', function () {",
+                  "    pm.response.to.have.status(502);",
+                  "});",
+                  "pm.test('the service says why the link failed', function () {",
+                  "    pm.expect(pm.response.json().detail).to.be.a('string').that.is.not.empty;",
+                  "});"
+                ]
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "value": "https://example.invalid/visit.jpg",
+                  "type": "text",
+                  "key": "url",
+                  "description": "A host that can never resolve."
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/url",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "url"
+              ]
+            },
+            "description": "What the app gets when **Check the photo (link)** is given a link the service cannot download: a host that does not resolve, a private address, a timeout, too many redirects, or a file that is not an image. Nothing is written and no model is called.\n\nExpected: `502 {\"detail\": \"Could not resolve host 'example.invalid'\"}`. `detail` is always a sentence saying why. Treat it like **Check could not run**: the check did not happen, so do not block the visit on it."
+          },
+          "response": []
+        },
+        {
+          "name": "400: a challenge with a blank reason",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('the service asks for a reason', function () {",
+                  "    pm.expect(pm.response.json().detail).to.include('needs a reason');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "type": "text",
+                  "value": "   ",
+                  "description": "Only spaces: the service treats it as blank.",
+                  "key": "reason"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/no-such-check/challenge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "no-such-check",
+                "challenge"
+              ]
+            },
+            "description": "What the app gets when the field executive sends a challenge without saying why. A reason of only spaces counts as blank. The reason is checked before the id is looked up, so this answers 400 even for an id that does not exist, and writes nothing.\n\nExpected: `400 {\"detail\": \"An objection needs a reason -- it is what makes the row worth keeping.\"}`. Leaving `reason` out altogether is a 422 instead. The app should not let the challenge be sent without a reason."
+          },
+          "response": []
+        },
+        {
+          "name": "404: challenge a check that does not exist",
+          "event": [
+            {
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 404', function () {",
+                  "    pm.response.to.have.status(404);",
+                  "});",
+                  "pm.test('the service says there is no such check', function () {",
+                  "    pm.expect(pm.response.json().detail).to.eql('No intake check with that id.');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "description": "A real reason, so the id is what fails.",
+                  "key": "reason",
+                  "type": "text",
+                  "value": "Contract test: this id does not exist."
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/no-such-check/challenge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "no-such-check",
+                "challenge"
+              ]
+            },
+            "description": "What the app gets when it challenges an `intake_id` the service has no check for, for example one saved before the server's data was cleared. The id is looked up before anything is written, so nothing is recorded.\n\nExpected: `404 {\"detail\": \"No intake check with that id.\"}`. The same route answers 404 with a different sentence when the server keeps no records at all."
+          },
+          "response": []
+        },
+        {
+          "name": "404: withdraw a challenge that does not exist",
+          "event": [
+            {
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () {",
+                  "    pm.response.to.have.status(404);",
+                  "});",
+                  "pm.test('the service says there is no objection', function () {",
+                  "    pm.expect(pm.response.json().detail).to.eql('No objection recorded for that id.');",
+                  "});"
+                ]
+              },
+              "listen": "test"
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/no-such-check/challenge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "no-such-check",
+                "challenge"
+              ]
+            },
+            "description": "What the app gets when it withdraws a challenge that was never made, or was already withdrawn. Nothing changes.\n\nExpected: `404 {\"detail\": \"No objection recorded for that id.\"}`. The app can treat this as already done."
+          },
+          "response": []
+        }
+      ],
+      "description": "What the app gets back when a request is wrong or the server cannot do the work. Each of these was checked against stage on 2026-10-26. All of them are refused before anything is written or any model is called, so they are safe to run at any time."
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// One line per request in the Postman console, so a run reads as a log.",
+          "console.log(pm.info.requestName + ' -> HTTP ' + pm.response.code + ' in ' + pm.response.responseTime + ' ms');"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://py-image-analysis.api.stage.buildyn.com",
+      "description": "py-image-analysis on stage. Local: http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "dealer_id",
+      "value": "",
+      "description": "The visit's account id (mVisitAccountId in the app). Optional; recorded on the check.",
+      "type": "string"
+    },
+    {
+      "key": "post_user",
+      "value": "",
+      "description": "The field executive's employee id (empId in the app). Optional; recorded on the check.",
+      "type": "string"
+    },
+    {
+      "key": "photo_url",
+      "value": "",
+      "description": "A link to a visit photo, for Check the photo (link).",
+      "type": "string"
+    },
+    {
+      "key": "challenger",
+      "value": "",
+      "description": "Who is objecting. Free text; the service does not check it.",
+      "type": "string"
+    },
+    {
+      "key": "image_id",
+      "value": "",
+      "description": "Set from the answer of Check the photo (upload or link).",
+      "type": "string"
+    },
+    {
+      "key": "intake_id",
+      "value": "",
+      "description": "Set by Look up the check.",
+      "type": "string"
+    },
+    {
+      "key": "intake_rule_names",
+      "value": "",
+      "description": "Set by Intake rules; the check requests test reason names against it.",
+      "type": "string"
+    }
+  ]
+}
