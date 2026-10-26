@@ -1,24 +1,23 @@
-"""Assemble one photograph's four stages into a single row.
+"""Assemble one filing's four stages into a single row.
 
-The join the Workflow screen used to do in the browser, done once, server-side,
-keyed by `image_id`. See `app/core/workflow_record.py` for why it moved.
+The join the Workflow screen used to do in the browser, done once, server-side.
+See `app/core/workflow_record.py` for why it moved.
 
-**One identity, and it is `image_id`.** Every stage is looked up by it and by
-nothing else, which is the whole guarantee this module exists to give:
+**Two identities since 2026-10-26: the bytes and the filing.** What was learned
+about the photograph is shared by every filing of it and keyed on `image_id`;
+what was decided is about one visit and keyed on `(image_id, subject)`. A
+requested `subject` is never filled in from another filing; with none, the latest
+filing is shown. Records from before the split sit under `subject=''`.
 
     1. it arrived      `decoy_uploads` / `auto_watcher_runs`, matched on the LINK
-                       the corpus row carries -- an upload has no image id until
-                       it has been read, so this is the one stage keyed the other
-                       way round.
-    2. the front door   `image_intake`, on `image_id`. NOT on the link: a
-                       photograph filed twice has two links and one check,
-                       recorded against the first, and looking it up by the
-                       current link finds nothing and reads as "never checked".
-    3. the verdict      `image_comparisons`, on `left_image_id` and falling back
-                       to `left_url` -- measured, `left_image_id` is null on
-                       every row on that path, and the link is just as good an
-                       identity for a photograph.
-    4. the stage        `floor_readings`, on `image_id`. It lives in the STAGE
+                       -- an upload has no image id until it has been read, so
+                       this is the one stage keyed the other way round.
+    2. the front door  `image_intake`, on `image_id`. NOT on the link: a
+                       photograph filed twice has two links and one check.
+    3. the verdict     `submission_verdicts`, on the filing (falling back to its
+                       `image_reviews` row), with the pair it named read from
+                       `image_comparisons` by `comparison_id`.
+    4. the stage       `floor_readings`, on the filing. It lives in the STAGE
                        database, which is why this module reads two connections.
 
 **Nothing is invented.** A stage that produced nothing leaves its columns empty,
@@ -40,7 +39,7 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, Any]:
+def sources_for(image_id: str, *, subject=None, record_db=None, stage_db=None) -> Dict[str, Any]:
     """The four rows behind one photograph, each looked up by its own key.
 
     Returned separately from the assembly so a caller -- or a test -- can see
@@ -58,6 +57,32 @@ def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, An
         return found
 
     db = record_db or get_record_db()
+    from app.core.submission_verdict import SubmissionVerdictStore
+    from app.core.review_record import ReviewStore
+
+    # Decisions belong to filings. The asset-level cache may show the latest
+    # filing, but an explicitly requested filing must never inherit another one.
+    submitted = None
+    try:
+        SubmissionVerdictStore(db).db
+        scope_sql = " AND subject = %s" if subject is not None else ""
+        scope_params = (key, subject) if subject is not None else (key,)
+        submitted = db.select_one(
+            "SELECT * FROM submission_verdicts WHERE image_id = %s" + scope_sql +
+            " ORDER BY judged_at DESC LIMIT 1", scope_params)
+        if submitted is None:
+            ReviewStore(db).db
+            submitted = db.select_one(
+                "SELECT * FROM image_reviews WHERE image_id = %s" + scope_sql +
+                " ORDER BY opened_at DESC NULLS LAST LIMIT 1", scope_params)
+    except RecordDatabaseError:
+        # A missing authoritative decision is not evidence for another filing.
+        raise
+    found["submission"] = submitted or {}
+    scope = subject if subject is not None else (submitted or {}).get("subject", "")
+    found["subject"] = scope
+    if scope and submitted is None:
+        return found
 
     # --- 2. the front door, by image ------------------------------------------
     try:
@@ -76,15 +101,25 @@ def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, An
     # judgement, so ordering by `judged` puts the answered row first when there
     # is one.
     try:
-        found["verdict"] = db.select_one(
-            f"SELECT * FROM {COMPARISONS} WHERE left_image_id = %s "
-            f"ORDER BY judged DESC NULLS LAST, compared_at DESC NULLS LAST LIMIT 1",
-            (key,),
-        )
+        if submitted:
+            comparison_id = submitted.get("comparison_id")
+            if comparison_id:
+                found["verdict"] = db.select_one(
+                    f"SELECT * FROM {COMPARISONS} WHERE comparison_id = %s",
+                    (comparison_id,),
+                )
+        else:
+            found["verdict"] = db.select_one(
+                f"SELECT * FROM {COMPARISONS} WHERE left_image_id = %s "
+                f"ORDER BY judged DESC NULLS LAST, compared_at DESC NULLS LAST LIMIT 1",
+                (key,),
+            )
     except RecordDatabaseError as exc:
         logger.warning("Verdict could not be read for %s: %s", key, exc)
 
-    link = _text((found["intake"] or {}).get("source_url"))
+    link = _text((submitted or {}).get("source_url")) or _text((found["intake"] or {}).get("source_url"))
+    if submitted and "state" in submitted:
+        found["verdict"] = {**(found["verdict"] or {}), **submitted, "judged": True}
 
     # --- 4. the stage reading, by image, from the OTHER database --------------
     try:
@@ -99,8 +134,13 @@ def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, An
 
             sdb = stage_db or get_stage_db()
             row = sdb.select_one(
-                f"SELECT * FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s LIMIT 1", (key,)
+                f"SELECT * FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s AND subject = %s LIMIT 1", (key, scope)
             )
+            if row:
+                from app.core.floor_stage_source import candidates
+                failures = []
+                if not candidates(image_ids=[key], subject=scope, db=db, failures=failures) or failures:
+                    row = None
             found["floor"] = normalise_floor_reading(row) if row else None
             if found["floor"] and not link:
                 link = _text(found["floor"].get("source_url"))
@@ -109,7 +149,7 @@ def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, An
 
     # The verdict by link, when the image id was not on any comparison. Measured:
     # `left_image_id` is null on every row written on the watcher's path.
-    if found["verdict"] is None and link:
+    if found["verdict"] is None and link and not submitted:
         try:
             found["verdict"] = db.select_one(
                 f"SELECT * FROM {COMPARISONS} WHERE left_url = %s "
@@ -127,14 +167,39 @@ def sources_for(image_id: str, *, record_db=None, stage_db=None) -> Dict[str, An
         try:
             from app.core.decoy_db import TABLE as DECOY
 
-            found["arrival"] = db.select_one(
-                f"SELECT * FROM {DECOY} WHERE source_url = %s ORDER BY dh_id DESC LIMIT 1",
-                (link,),
-            )
+            if submitted and submitted.get("dh_id") is not None:
+                found["arrival"] = db.select_one(
+                    f"SELECT * FROM {DECOY} WHERE dh_id = %s AND source_url = %s",
+                    (submitted["dh_id"], link),
+                )
+            else:
+                found["arrival"] = db.select_one(
+                    f"SELECT * FROM {DECOY} WHERE source_url = %s ORDER BY dh_id DESC LIMIT 1",
+                    (link,),
+                )
         except RecordDatabaseError as exc:
             logger.warning("Arrival could not be read for %s: %s", key, exc)
     found["link"] = link
     return found
+
+
+def subject_for_link(link: str, image_id: str, *, record_db=None) -> str:
+    """Resolve only filings of this link, never another link to the same asset."""
+    from app.core.submission_verdict import SubmissionVerdictStore
+    from app.core.review_record import ReviewStore
+    from app.core.record_db import get_record_db
+
+    db = record_db or get_record_db()
+    SubmissionVerdictStore(db).db
+    ReviewStore(db).db
+    row = db.select_one(
+        "SELECT subject FROM ("
+        "SELECT subject, judged_at AS happened FROM submission_verdicts "
+        "WHERE image_id = %s AND source_url = %s UNION ALL "
+        "SELECT subject, opened_at AS happened FROM image_reviews "
+        "WHERE image_id = %s AND source_url = %s) filings "
+        "ORDER BY happened DESC NULLS LAST LIMIT 1", (image_id, link, image_id, link))
+    return str((row or {}).get("subject") or "")
 
 
 def image_id_for_link(link: str, *, record_db=None) -> Optional[str]:
@@ -191,29 +256,34 @@ def image_id_for_link(link: str, *, record_db=None) -> Optional[str]:
     return None
 
 
-def build_for(image_id: str, *, record_db=None, stage_db=None) -> Optional[Dict[str, Any]]:
+def build_for(image_id: str, *, subject=None, record_db=None, stage_db=None) -> Optional[Dict[str, Any]]:
     """One photograph's whole workflow, flattened. None when nothing is on file.
 
     `reached` is the furthest stage that produced something; `stages_present`
     says which of the four actually have a row, so a gap in the middle reads as
     unrecorded rather than as the pipeline having stopped.
     """
-    found = sources_for(image_id, record_db=record_db, stage_db=stage_db)
+    found = sources_for(image_id, subject=subject, record_db=record_db, stage_db=stage_db)
     key = found["image_id"]
     intake, verdict, floor, arrival = (
         found["intake"], found["verdict"], found["floor"], found["arrival"],
     )
-    if not key or not any((intake, verdict, floor, arrival)):
+    if not key or not any((intake, verdict, floor, arrival, found.get("submission"))):
         return None
 
     link = found.get("link") or ""
+    submission = found.get("submission") or {}
     dealer = (
+        _text(submission.get("dealer_id"))
+        or
         _text((intake or {}).get("dealer_id"))
         or _text((verdict or {}).get("dealer_id"))
         or _text((floor or {}).get("dealer_id"))
         or _text((arrival or {}).get("dealer_id"))
     )
     visit_date = (
+        submission.get("visit_date")
+        or
         (intake or {}).get("visit_date")
         or (verdict or {}).get("left_visit_date")
         or (floor or {}).get("visit_date")
@@ -240,10 +310,11 @@ def build_for(image_id: str, *, record_db=None, stage_db=None) -> Optional[Dict[
 
     return {
         "image_id": key,
+        "subject": found.get("subject") or "",
         "source_url": link,
         "dealer_id": dealer,
         "visit_date": visit_date,
-        "dh_id": (arrival or {}).get("dh_id"),
+        "dh_id": submission.get("dh_id") or (arrival or {}).get("dh_id"),
         "filed_at": (arrival or {}).get("filed_at"),
         "filled_from": _text((arrival or {}).get("filled_from")),
         "forced": (arrival or {}).get("force"),

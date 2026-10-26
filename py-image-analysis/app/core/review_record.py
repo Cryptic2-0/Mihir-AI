@@ -1,116 +1,87 @@
-"""The head office queue -- keyed on the PHOTOGRAPH, because a challenge has no pair.
+"""The head office queue -- keyed on the PHOTOGRAPH and the FILING it came in on.
 
 Gate 4 of the pipeline: the one place in this service where a person is asked to
 rule on a photograph before it is allowed to produce a floor reading. Two
-independent things put a photograph here, and the whole shape of this table
-follows from the fact that they are independent:
+independent things put a photograph here, and the shape of this table follows
+from the fact that they are independent:
 
     the fraud check flagged it            gate 3 said `fraud` or `suspected`
     it was challenged through the door    gate 2 refused it and somebody objected
 
-The first is head office reviewing a machine's accusation. The second is head
-office reviewing a machine's refusal that a field executive overruled -- a
-photograph that is in the corpus only because the person standing at the plot
-said the front door was wrong, and which therefore has to be looked at by
-somebody whatever gate 3 goes on to make of it. `app/core/pipeline_record.py`
-carries the `released` state that keeps it bound for this queue even on a clean
-fraud verdict.
+**Keyed on (image_id, subject), since 2026-10-26.** `image_id` names the bytes
+-- the cached analysis is shared by every filing of them -- and `subject` names
+the filing: the CRM visit (`dh:<id>`) or the link the job was queued for
+(`job_store.visit_subject`). Keyed on the image alone, an approval given to one
+visit authorised every later visit that reused the same bytes: a photograph
+approved in March cleared April's copy of it on another account with no new
+review (docs/audits/2026-10-26-system-review.md, finding 3). Rows from before the
+change keep `subject=''` and stay asset-wide history; they never authorise a
+scoped filing. `source_url`, `dealer_id`, `dh_id` and `visit_date` say which
+filing a row is about, so a screen need not guess from the photograph.
 
 **Why this is not three more columns on `image_approvals`.** That table is keyed
 on `comparison_id` and means exactly one thing: a reviewer's tick or cross on one
-specific PAIR of photographs. A photograph arriving here because it was
-CHALLENGED may have no comparison at all -- a dealer with no neighbours in the
-corpus produces no candidate, so no pair, so no `comparison_id`, so nothing for a
-row in that table to be keyed on. Widening `image_approvals` to a nullable
-comparison key would have made its primary key meaningless and left every
-existing join against it to guess which rows it could still trust. So the queue
-is a table of its own, keyed on `image_id`, and `image_approvals` keeps existing
-and keeps meaning precisely what it has always meant. Nothing in this module
-writes to it, reads it, or changes it.
+PAIR of photographs. A photograph arriving here because it was CHALLENGED may
+have no comparison at all -- a dealer with no neighbours in the corpus produces no
+candidate, so no pair, so nothing for a row there to be keyed on. So the queue is
+a table of its own, and `image_approvals` keeps meaning precisely what it always
+meant: *was this pair approved*, against this table's *was this filing cleared for
+the pipeline*. The second is the one gate 5 needs.
 
-The two tables now answer two different questions and both are worth keeping:
-*was this pair approved* and *was this photograph cleared for the pipeline*. The
-second is the one gate 5 needs, which is why `approved_ids` is here and why
-`app/core/floor_stage_source.py` reads it.
-
-**`reason` is a LIST and not an enum, and that is the design decision in this
-file.** A photograph can be challenged through the door AND then flagged by the
-fraud check. Those are two separate grounds for review, arriving from two
-different gates at two different moments, and a reviewer needs to see both --
-"this was refused at the door and somebody argued it in, and then the fraud check
-matched it against last month's visit" is a different case to answer than either
-half alone. An enum column would have had the second ground silently overwrite
-the first, or forced an invented `both` value that stops working the moment a
-third ground exists. So the column is a semicolon-joined list in the house style
-(`LIST_SEPARATOR` is "; ", the same separator and the same reason as
-`intake_record`: a value can contain a comma), and `open()` WIDENS it rather than
-replacing it -- opening with 'fraud' a row already open for 'challenge' leaves
-'challenge; fraud' behind.
+**`reason` is a LIST and not an enum.** A photograph can be challenged through the
+door AND then flagged by the fraud check -- two grounds from two gates at two
+moments, and a reviewer needs both. So the column is a semicolon-joined list
+(`LIST_SEPARATOR`, "; ", because a value can contain a comma), and `open()`
+WIDENS it: opening with 'fraud' a row already open for 'challenge' leaves
+'challenge; fraud'.
 
 **`decision` is SMALLINT NULL and three-state, and the NULL is the queue.** NULL
-means head office has not ruled, 1 means approved, 0 means the flag was upheld
-and the photograph is closed. Every open-queue read in this module is
-`decision IS NULL`, so collapsing the NULL to 0 anywhere -- a screen, a filter, a
-DEFAULT on the column -- would empty the queue by declaring every waiting
-photograph rejected. It is the same rule every decision column in this schema
-follows, and here it is the load-bearing one.
+is not yet ruled, 1 approved, 0 the flag upheld and the filing closed. Every
+open-queue read is `decision IS NULL`, so collapsing the NULL to 0 anywhere -- a
+screen, a filter, a DEFAULT -- would empty the queue by declaring every waiting
+photograph rejected.
 
-**A decided photograph is not put back on the queue by a fresh finding.**
-`open()` on a row that already carries a decision leaves the decision alone and
-hands the existing row back. That is deliberate and it is the conflict rule most
-likely to look like a bug from the outside: the fraud check re-runs whenever a
-new neighbour arrives, so a photograph head office approved in March will be
-flagged again in April, and an `open()` that reopened would put a ruled-on
-photograph back in front of a reviewer every time the corpus grew. Undoing a
-ruling is `reopen()`, which exists so that the undo is something a person asks
-for by name.
+**A decided filing is not put back on the queue by a fresh finding.** `open()` on
+a row that carries a decision leaves it alone and hands the row back. The fraud
+check re-runs whenever a new neighbour lands, so an `open()` that reopened would
+put a ruled-on photograph in front of a reviewer every time the corpus grew.
+Undoing a ruling is `reopen()`, which a person asks for by name. A NEW filing of
+the same bytes is a new subject, so it is a new row and is reviewed on its own.
 
-**A decision without a sentence is refused.** `decide()` raises on a blank note.
-This row is the only record anywhere of why a flagged photograph was let through
--- there is no approvals history, no audit table beside it -- and a tick with no
-words cannot tell the next person, or the next re-fit of the rules, anything at
-all. The cost side says the same thing: a fraud judgement is $0.0009 to $0.0045
-and the intake check that refused a challenged photograph was $0.000776, so by
-the time something reaches this queue the service has spent real money forming an
-opinion, and a person overruling it silently throws that away without leaving a
-reason it was wrong.
+**A decision without a sentence is refused.** This row is the only record of why a
+flagged photograph was let through, and by the time anything reaches it the
+service has spent real money forming an opinion (a judgement is $0.0009 to
+$0.0045) that a silent tick would throw away.
 
-**`reviewer` is a name, not an identity.** This service has no authentication, and
-the field is whatever the caller sent -- exactly like `reviewer` on an approval
-and `challenger` on a challenge. It records who said they did this and is worth
-only as much as the caller is trusted. Worth knowing, because a tick here admits
-a photograph to gate 5.
+**`reviewer` is the CAS identity, not a typed name.** The endpoints take it from
+the verified principal (`app/core/auth.py`, administrators only), never from the
+request body, because a tick here admits a filing to gate 5.
 
-**CHAR(64) blank-pads on read.** `comparison_id` and `intake_id` are both
-CHAR(64) with a '' default so they join back to `image_comparisons` and
-`image_intake` as primary-key lookups, and PostgreSQL hands a defaulted one back
-as sixty-four SPACES rather than ''. `normalise` strips them and every SQL test
-for emptiness is wrapped in TRIM, which is the exact problem
-`app/core/ingest_queue.py` hit on `intake_id` and handles the same way. Untrimmed,
-`if row["comparison_id"]:` is True for every row that has no comparison -- which
-is the case this whole table was created to serve.
+**A decision and its stage work commit together.** `decide()` and `reopen()` write
+the row and a stage-reconciliation job in `pipeline_jobs` in one record-database
+transaction, so a ruling cannot land without the job that applies it, nor the job
+without the ruling. The stage database is separate and catches up when the job
+runs; until then the stage endpoints re-check this table before returning a
+reading, so a reversed filing stops showing at once.
 
-**There is no `_ensure_columns` here and there should not need to be.** Both this
-table and `image_pipeline` are new, so `ensure_table`'s CREATE TABLE IF NOT
-EXISTS builds them whole, indexes and all, on first access. If a column is ever
-added to this table later, the pattern to copy is
-`IntakeChallengeStore._ensure_columns` -- and copy the ORDER too: the ALTERs must
-run BEFORE `ensure_table`, because `CREATE_TABLE_SQL` ends in three CREATE INDEX
-statements and one of them names `decision`. Against a pre-existing table that
-lacks a column an index names, `ensure_table` raises, never memoises, and every
-subsequent access to the store raises with it. That is a live bug this repo has
-already been bitten by once.
+**CHAR(64) blank-pads on read.** `comparison_id` and `intake_id` are CHAR(64) with a
+'' default so they join back as primary-key lookups, and PostgreSQL hands a
+defaulted one back as sixty-four SPACES. `normalise` strips them and every SQL
+emptiness test is wrapped in TRIM. Untrimmed, `if row["comparison_id"]:` is True
+for every row that has no comparison -- the very case this table exists for.
 
-**Failure is the caller's to swallow, not this module's.** The house rule that a
-log write is never fatal does not extend to this table: a failed `open()` means a
-flagged photograph that nobody will ever be shown, which is a silently missing
-review and not a missing log line. So the store raises and lets the caller
-choose. On the ingest path -- `auto_watch._process`, which has already produced an
-answer for somebody -- the caller must catch and log at warning, because the
-verdict that reached the requester is worth more than the queue row. On the head
-office screen's own POST the failure must reach the person pressing the button,
-who would otherwise believe they had filed a decision. The one read that fails
-quietly is `approved_ids`, and it fails CLOSED; see its docstring.
+**No index in `CREATE_TABLE_SQL` may name a column added later.** `db` runs
+`ensure_table` first and `ensure_subject_key`'s ALTERs after it. Against an older
+table missing a column an index names, `ensure_table` raises and never memoises,
+so every later access raises too -- a trap this repo has fallen into once. An
+index on `subject`, `dh_id` or any later column belongs after its ALTER in
+`ensure_subject_key`, not here.
+
+**Failure is the caller's to swallow, not this module's.** A failed `open()` is a
+flagged photograph nobody will be shown -- a missing review, not a missing log
+line -- so the store raises and the caller chooses: the verdict step retries, the
+head office screen shows the error to the person pressing the button. The one
+read that fails quietly is `approved_ids`, and it fails CLOSED.
 """
 import logging
 from datetime import date, datetime
@@ -188,6 +159,11 @@ MAX_NOTE_LENGTH = 1024
 
 REVIEW_COLUMNS = [
     "image_id",
+    "subject",
+    "source_url",
+    "dealer_id",
+    "dh_id",
+    "visit_date",
     # The grounds, semicolon-joined and widened rather than replaced. See the
     # module docstring -- this is the column the design turns on.
     "reason",
@@ -222,6 +198,11 @@ REVIEW_COLUMNS = [
 CREATE_TABLE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {TABLE} (
   image_id       VARCHAR(128)   NOT NULL,
+  subject        TEXT           NOT NULL DEFAULT '',
+  source_url     TEXT           NOT NULL DEFAULT '',
+  dealer_id      TEXT           NOT NULL DEFAULT '',
+  dh_id          BIGINT         NULL,
+  visit_date     TEXT           NOT NULL DEFAULT '',
   reason         TEXT           NOT NULL DEFAULT '',
   comparison_id  CHAR(64)       NOT NULL DEFAULT '',
   intake_id      CHAR(64)       NOT NULL DEFAULT '',
@@ -230,7 +211,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   reviewer       VARCHAR(64)    NOT NULL DEFAULT '',
   note           VARCHAR(1024)  NOT NULL DEFAULT '',
   decided_at     TIMESTAMP      NULL,
-  PRIMARY KEY (image_id)
+  PRIMARY KEY (image_id, subject)
 );
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_decision ON {TABLE} (decision, opened_at);
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_opened_at ON {TABLE} (opened_at);
@@ -284,11 +265,15 @@ _ORDER_RECENT = "ORDER BY opened_at IS NULL, opened_at DESC, image_id ASC"
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(REVIEW_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(REVIEW_COLUMNS))}) "
-    "ON CONFLICT (image_id) DO UPDATE SET "
+    "ON CONFLICT (image_id, subject) DO UPDATE SET "
     f"comparison_id = CASE WHEN TRIM(EXCLUDED.comparison_id) <> '' "
     f"THEN EXCLUDED.comparison_id ELSE {TABLE}.comparison_id END, "
     f"intake_id = CASE WHEN TRIM(EXCLUDED.intake_id) <> '' "
-    f"THEN EXCLUDED.intake_id ELSE {TABLE}.intake_id END "
+    f"THEN EXCLUDED.intake_id ELSE {TABLE}.intake_id END, "
+    f"source_url = CASE WHEN EXCLUDED.source_url <> '' THEN EXCLUDED.source_url ELSE {TABLE}.source_url END, "
+    f"dealer_id = CASE WHEN EXCLUDED.dealer_id <> '' THEN EXCLUDED.dealer_id ELSE {TABLE}.dealer_id END, "
+    f"dh_id = COALESCE(EXCLUDED.dh_id, {TABLE}.dh_id), "
+    f"visit_date = CASE WHEN EXCLUDED.visit_date <> '' THEN EXCLUDED.visit_date ELSE {TABLE}.visit_date END "
     f"WHERE {TABLE}.decision IS NULL "
     "RETURNING *"
 )
@@ -313,7 +298,7 @@ _WIDEN_SQL = (
     f"WHEN ('{LIST_SEPARATOR}' || {TABLE}.reason || '{LIST_SEPARATOR}') LIKE %s "
     f"THEN {TABLE}.reason "
     f"ELSE {TABLE}.reason || '{LIST_SEPARATOR}' || %s END "
-    "WHERE image_id = %s AND decision IS NULL"
+    "WHERE image_id = %s AND subject = %s AND decision IS NULL"
 )
 
 # The same whole-token membership test, for a WHERE rather than a SET.
@@ -448,6 +433,11 @@ def to_row(record: Dict[str, Any]) -> Dict[str, Any]:
         decided_at = _now()
     return {
         "image_id": _text(record.get("image_id"), 128),
+        "subject": _text(record.get("subject")),
+        "source_url": _text(record.get("source_url")),
+        "dealer_id": _text(record.get("dealer_id")),
+        "dh_id": record.get("dh_id") or None,
+        "visit_date": _text(record.get("visit_date")),
         "reason": _reason_cell(record.get("reason")),
         "comparison_id": _text(record.get("comparison_id"), 64),
         "intake_id": _text(record.get("intake_id"), 64),
@@ -485,6 +475,11 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
     cell = _reason_cell(row.get("reason"))
     return {
         "image_id": _text(row.get("image_id"), 128),
+        "subject": _text(row.get("subject")),
+        "source_url": _text(row.get("source_url")),
+        "dealer_id": _text(row.get("dealer_id")),
+        "dh_id": row.get("dh_id") or None,
+        "visit_date": _text(row.get("visit_date")),
         "reason": cell,
         "reasons": reason_tokens(cell),
         "comparison_id": _text(row.get("comparison_id"), 64),
@@ -498,7 +493,7 @@ def normalise(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class ReviewStore:
-    """The `image_reviews` table, keyed by `image_id`. Gate 4's queue."""
+    """Gate 4 queue, keyed by photograph and filing subject."""
 
     def __init__(self, db=None):
         self._db = db
@@ -507,19 +502,21 @@ class ReviewStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # No `_ensure_columns` before this line, unlike `IntakeChallengeStore.db`,
-        # and the module docstring says why: this table is new, so `ensure_table`
-        # creates it whole -- columns and all three indexes -- in one pass. If a
-        # column is ever added, the ALTERs have to run BEFORE this line or the
-        # CREATE INDEX naming `decision` will raise against the existing table
-        # and leave the store permanently broken.
+        # Existing asset-wide rows migrate to the empty subject without deletion.
         self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
+        from app.core.submission_verdict import ensure_subject_key
+        ensure_subject_key(self._db, TABLE, (
+            ("source_url", "TEXT NOT NULL DEFAULT ''"),
+            ("dealer_id", "TEXT NOT NULL DEFAULT ''"),
+            ("dh_id", "BIGINT NULL"),
+            ("visit_date", "TEXT NOT NULL DEFAULT ''"),
+        ))
         return self._db
 
     # --- writing --------------------------------------------------------------
 
     def open(self, record: Dict[str, Any]) -> Dict[str, Any]:
-        """Put a photograph on the head office queue. One row per photograph.
+        """Put a filing on the head office queue. One row per photograph and subject.
 
         Opening twice is one row, and the two conflict rules are the interesting
         part of this module:
@@ -577,7 +574,7 @@ class ReviewStore:
             # The conflict target was a decided row, so `WHERE decision IS NULL`
             # matched nothing. Hand back what is really there rather than what
             # was asked for.
-            existing = self.get(row["image_id"])
+            existing = self.get(row["image_id"], row["subject"])
             if existing is not None:
                 return existing
             # Should be unreachable: the insert either inserted or conflicted with
@@ -590,9 +587,9 @@ class ReviewStore:
             return normalise(row)
         for token in reason_tokens(row["reason"]):
             self.db.execute(
-                _WIDEN_SQL, (token, _reason_pattern(token), token, row["image_id"])
+                _WIDEN_SQL, (token, _reason_pattern(token), token, row["image_id"], row["subject"])
             )
-        found = self.get(row["image_id"])
+        found = self.get(row["image_id"], row["subject"])
         return found if found is not None else normalise(row)
 
     def decide(
@@ -600,6 +597,7 @@ class ReviewStore:
         image_id: str,
         *,
         approved: Any,
+        subject: str = "",
         reviewer: str = "",
         note: str = "",
     ) -> Optional[Dict[str, Any]]:
@@ -643,18 +641,21 @@ class ReviewStore:
         flag = _as_smallint(approved)
         if flag is None:
             raise ValueError("A head office decision is a tick or a cross, not silence")
-        decided = self.db.select(
-            f"UPDATE {TABLE} SET decision = %s, reviewer = %s, note = %s, "
-            "decided_at = %s "
-            "WHERE image_id = %s AND decision IS NULL "
-            "RETURNING *",
-            (flag, _text(reviewer, 64), sentence, _now(), key),
-        )
-        if not decided:
-            return None
-        return normalise(decided[0])
+        database = self.db
+        self._ensure_stage_jobs(database)
+        with database.transaction() as cursor:
+            cursor.execute(
+                f"UPDATE {TABLE} SET decision = %s, reviewer = %s, note = %s, decided_at = %s "
+                "WHERE image_id = %s AND subject = %s AND decision IS NULL RETURNING *",
+                (flag, _text(reviewer, 64), sentence, _now(), key, _text(subject)),
+            )
+            decided = cursor.fetchone()
+            if not decided:
+                return None
+            self._queue_stage(cursor, decided)
+        return normalise(decided)
 
-    def reopen(self, image_id: str, *, reason: Any = "") -> Optional[Dict[str, Any]]:
+    def reopen(self, image_id: str, *, reason: Any = "", subject: str = "") -> Optional[Dict[str, Any]]:
         """Take a decision off and put the photograph back on the queue.
 
         The explicit undo `open()` refuses to perform. For the cases a person asks
@@ -696,18 +697,41 @@ class ReviewStore:
         key = _text(image_id, 128)
         if not key:
             return None
-        reopened = self.db.select(
-            f"UPDATE {TABLE} SET decision = NULL, opened_at = %s "
-            "WHERE image_id = %s AND decision IS NOT NULL "
-            "RETURNING *",
-            (_now(), key),
+        database = self.db
+        self._ensure_stage_jobs(database)
+        with database.transaction() as cursor:
+            cursor.execute(
+                f"UPDATE {TABLE} SET decision = NULL, opened_at = %s "
+                "WHERE image_id = %s AND subject = %s AND decision IS NOT NULL RETURNING *",
+                (_now(), key, _text(subject)),
+            )
+            reopened = cursor.fetchone()
+            if not reopened:
+                return None
+            for token in reason_tokens(reason):
+                cursor.execute(_WIDEN_SQL, (token, _reason_pattern(token), token, key, _text(subject)))
+            self._queue_stage(cursor, reopened)
+        return self.get(key, subject)
+
+    @staticmethod
+    def _ensure_stage_jobs(database):
+        from app.core.job_store import JobStore
+        JobStore(database).db
+
+    @staticmethod
+    def _queue_stage(cursor, review):
+        # Each decision/reversal owns a distinct event. A running older stage
+        # job cannot suppress the new reconciliation through pending uniqueness.
+        import json
+        from uuid import uuid4
+        cursor.execute(
+            "INSERT INTO pipeline_jobs (step, subject, image_id, dh_id, source_url, dealer_id, meta, queued_at) "
+            "VALUES ('stage', %s, %s, %s, %s, %s, %s, %s)",
+            ("review:" + uuid4().hex, review["image_id"], review.get("dh_id"),
+             review.get("source_url") or "", review.get("dealer_id") or "",
+             json.dumps({"released_by": "review", "review_subject": review.get("subject") or "",
+                         "visit_date": review.get("visit_date") or ""}), _now()),
         )
-        if not reopened:
-            return None
-        for token in reason_tokens(reason):
-            self.db.execute(_WIDEN_SQL, (token, _reason_pattern(token), token, key))
-        found = self.get(key)
-        return found if found is not None else normalise(reopened[0])
 
     def clear(self) -> int:
         """Empty the queue entirely, decided rows and all. Tests and resets.
@@ -723,11 +747,11 @@ class ReviewStore:
 
     # --- reading ----------------------------------------------------------
 
-    def get(self, image_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, image_id: str, subject: str = "") -> Optional[Dict[str, Any]]:
         key = _text(image_id, 128)
         if not key:
             return None
-        row = self.db.select_one(f"SELECT * FROM {TABLE} WHERE image_id = %s", (key,))
+        row = self.db.select_one(f"SELECT * FROM {TABLE} WHERE image_id = %s AND subject = %s", (key, _text(subject)))
         return normalise(row) if row is not None else None
 
     def for_ids(self, image_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
@@ -750,9 +774,18 @@ class ReviewStore:
             return {}
         placeholders = ", ".join(["%s"] * len(wanted))
         rows = self.db.select(
-            f"SELECT * FROM {TABLE} WHERE image_id IN ({placeholders})", wanted
+            f"SELECT * FROM {TABLE} WHERE subject = '' AND image_id IN ({placeholders})", wanted
         )
         return {_text(row.get("image_id"), 128): normalise(row) for row in rows}
+
+    def for_filings(self, image_ids: Iterable[str]) -> List[Dict[str, Any]]:
+        """All scoped reviews for a batch; callers must resolve filing provenance."""
+        wanted = sorted({_text(key, 128) for key in image_ids if _text(key, 128)})
+        if not wanted:
+            return []
+        slots = ", ".join(["%s"] * len(wanted))
+        return [normalise(row) for row in self.db.select(
+            f"SELECT * FROM {TABLE} WHERE image_id IN ({slots})", wanted)]
 
     def pending(
         self,
@@ -995,7 +1028,7 @@ class ReviewStore:
         """
         from app.core.record_db import RecordDatabaseError
 
-        sql = f"SELECT image_id FROM {TABLE} WHERE decision = 1"
+        sql = f"SELECT image_id FROM {TABLE} WHERE decision = 1 AND subject = ''"
         params: List[Any] = []
         if limit is not None:
             sql += " ORDER BY decided_at IS NULL, decided_at DESC, image_id ASC LIMIT %s"

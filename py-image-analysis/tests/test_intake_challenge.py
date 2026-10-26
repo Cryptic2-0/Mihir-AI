@@ -585,7 +585,8 @@ def test_a_challenge_of_an_undescribed_photo_becomes_an_intake_job(
     rows = record_tables.select("SELECT step, subject FROM pipeline_jobs", [])
     assert [(row["step"], row["subject"]) for row in rows] == [("intake", "dh:4242")]
     meta = jobs.pending_for("intake", "dh:4242")["meta"]
-    assert meta == {"door_answered": True, "released_by": "challenge", "intake_id": intake_id}
+    assert meta == {"door_answered": True, "released_by": "challenge", "intake_id": intake_id,
+                    "expected_content_id": "img-challenge-1"}
 
 
 def test_a_challenge_of_an_undescribed_photo_with_no_link_is_not_released(

@@ -21,6 +21,7 @@ from app.core.floor_stage_source import reconcile as reconcile_stage_readings
 from app.core.floor_stage_source import run as run_stage_source
 from app.core.project_floors import read_floors
 from app.core.stage_db import StageDatabaseError
+from app.core.record_db import RecordDatabaseError
 from app.models.schemas import (
     FloorReadingListResponse,
     FloorReadingModel,
@@ -225,6 +226,43 @@ def _with_tmt(rows: list) -> list:
     return rows
 
 
+_ELIGIBILITY_BATCH_SIZE = 500
+
+
+def _visible_readings(store, limit=50, offset=0, **filters):
+    """Count authorized keys, loading full payloads only for the requested page.
+
+    The two stores are separate databases, so the queue reconciles persisted
+    readings later. Each response checks the current record-database gate in
+    bounded batches; eligibility is never cached between requests.
+    """
+    from app.core.floor_stage_source import candidates
+    from app.core.record_db import RecordDatabaseError
+    total, page_keys, after = 0, [], None
+    while True:
+        keys = store.key_page(limit=_ELIGIBILITY_BATCH_SIZE, after=after, **filters)
+        if not keys:
+            break
+        failures = []
+        allowed = {(one.image_id, one.subject) for one in candidates(
+            image_ids={row["image_id"] for row in keys},
+            filing_keys=[(row["image_id"], row.get("subject") or "") for row in keys],
+            subject=filters.get("subject"), failures=failures,
+        )}
+        if failures:
+            raise RecordDatabaseError("The stage eligibility gate is unavailable")
+        for row in keys:
+            key = (row["image_id"], row.get("subject") or "")
+            if key in allowed:
+                if offset <= total < offset + limit:
+                    page_keys.append(key)
+                total += 1
+        after = keys[-1]
+        if len(keys) < _ELIGIBILITY_BATCH_SIZE:
+            break
+    return total, store.get_many(page_keys, **filters) if page_keys else []
+
+
 @router.get(
     "/floor-readings",
     response_model=FloorReadingListResponse,
@@ -232,6 +270,7 @@ def _with_tmt(rows: list) -> list:
     tags=["Construction stage detection"],
 )
 async def list_floor_readings(
+    subject: Optional[str] = Query(None, description="Exact filing subject"),
     dealer_id: Optional[str] = Query(None, description="Filter by dealer ID"),
     stage: Optional[str] = Query(None, description="Filter by headline stage"),
     image_id: Optional[str] = Query(
@@ -261,7 +300,8 @@ async def list_floor_readings(
     try:
         store = get_floor_reading_store()
         total = await run_in_threadpool(
-            store.count, dealer_id=dealer_id, headline_stage=stage, image_id=image_id, source_url=source_url
+            store.count, dealer_id=dealer_id, headline_stage=stage, image_id=image_id,
+            source_url=source_url, subject=subject,
         )
         # **Every photograph that passes the verdict gate is on this screen,
         # always -- and that is enforced here rather than hoped for.**
@@ -311,21 +351,15 @@ async def list_floor_readings(
                     headline_stage=stage,
                     image_id=image_id,
                     source_url=source_url,
+                    subject=subject,
                 )
         except Exception as auto_exc:
             logger.warning("Stage readings could not be reconciled: %s", auto_exc)
 
-        items = await run_in_threadpool(
-            store.list,
-            limit=limit,
-            offset=offset,
-            dealer_id=dealer_id,
-            # The store's parameter is `headline_stage`; this route's query
-            # parameter is `stage`. Passing the route's name straight through
-            # raised TypeError on every call.
-            headline_stage=stage,
-            image_id=image_id,
-            source_url=source_url,
+        total, items = await run_in_threadpool(
+            _visible_readings, store, limit=limit, offset=offset,
+            dealer_id=dealer_id, headline_stage=stage,
+            image_id=image_id, source_url=source_url, subject=subject,
         )
         # What the reconciliation found, reported rather than swallowed. A
         # photograph that passes the gate and yields no reading is an explained
@@ -344,7 +378,7 @@ async def list_floor_readings(
             unread=unread,
             unread_note=str(settled.get("message") or "") if unread else "",
         )
-    except StageDatabaseError as exc:
+    except (StageDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Stage database error: {exc}",
@@ -363,7 +397,7 @@ async def list_floor_readings(
     status_code=status.HTTP_200_OK,
     tags=["Construction stage detection"],
 )
-async def get_floor_reading(image_id: str):
+async def get_floor_reading(image_id: str, subject: str = ""):
     """Retrieve a single image's floor reading from the stage database."""
     if not stage_db_enabled():
         raise HTTPException(
@@ -373,7 +407,10 @@ async def get_floor_reading(image_id: str):
 
     try:
         store = get_floor_reading_store()
-        reading = await run_in_threadpool(store.get, image_id)
+        _, visible = await run_in_threadpool(
+            _visible_readings, store, limit=1, image_id=image_id, subject=subject,
+        )
+        reading = visible[0] if visible else None
         if not reading:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -383,7 +420,7 @@ async def get_floor_reading(image_id: str):
         return FloorReadingModel(**decorated[0])
     except HTTPException:
         raise
-    except StageDatabaseError as exc:
+    except (StageDatabaseError, RecordDatabaseError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Stage database error: {exc}",

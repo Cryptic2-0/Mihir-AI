@@ -2634,6 +2634,7 @@ class ComparisonVerdict(BaseModel):
                     "takes. The one image id this response carries -- it is here because a "
                     "screen has to be able to act on the row.",
     )
+    review_subject: str = Field(default="", description="Exact filing scope for a review decision")
     review_decided_by: Optional[str] = Field(default=None, description="Who ruled")
     review_decided_at: Optional[str] = Field(default=None, description="When they ruled")
     review_note: Optional[str] = Field(
@@ -4222,6 +4223,10 @@ class ReviewItem(BaseModel):
     """
 
     image_id: str = ""
+    subject: str = ""
+    source_url: str = ""
+    dh_id: Optional[int] = None
+    visit_date: Optional[str] = None
     reason: List[str] = Field(
         default_factory=list,
         description="Why this row was opened. Exactly two grounds are defined, in "
@@ -4417,6 +4422,7 @@ class ReviewDecision(BaseModel):
     fitted against later by anybody re-examining the rules.
     """
 
+    subject: str = ""
     approved: bool = Field(
         description="True lets the photograph through to a stage reading; false upholds the "
                     "flag and closes it. Required and not optional: this endpoint exists to "
@@ -4425,11 +4431,8 @@ class ReviewDecision(BaseModel):
     )
     reviewer: str = Field(
         default="",
-        description="Who is deciding. A name the caller sends, NOT an authenticated identity, "
-                    "and it is accepted empty rather than rejected -- an unsigned decision is "
-                    "worth more than a decision nobody could record. Whether that is good "
-                    "enough is a question for whatever puts authentication in front of this "
-                    "service, not for the queue.",
+        description="Deprecated client label, accepted for compatibility. The recorded reviewer "
+                    "is always the verified CAS username.",
     )
     note: str = Field(
         default="",
@@ -4687,6 +4690,7 @@ class SitePriority(BaseModel):
 class FloorReadingModel(BaseModel):
     """A per-floor construction stage reading for one image, resolved with CRM context."""
 
+    subject: str = ""
     image_id: str
     read_at: Optional[str] = None
     source_url: str = ""

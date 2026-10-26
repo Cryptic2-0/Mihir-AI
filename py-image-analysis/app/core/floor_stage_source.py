@@ -1,81 +1,65 @@
 """What is allowed into stage detection, and the run that produces a reading.
 
-**Only an upload that was compared, that nothing found fraudulent, and that head
-office is not still looking at.** That is the whole gate, and it is the reason
-this module exists rather than stage detection reading `image_scenes` directly:
+**Only a filing that was judged, that nothing found fraudulent, and that head
+office is not still looking at.** Since 2026-10-26 the gate is read per FILING --
+the photograph and the visit it came in on, `(image_id, subject)` -- from the
+durable verdict the verdict step writes (`submission_verdicts`):
 
-    it has a comparison row                       it went through the pipeline
-    AND no comparison of it says fraud/suspected  per PHOTOGRAPH, not per pair
-    AND no reviewer has crossed it                a person outranks the model
-    AND no review of it is open or refused        gate 4 has to finish first
+    it has a submission verdict              the queue judged THIS filing
+    AND that verdict is `cleared`            nothing said fraud or suspected
+    AND its own review is not open/refused   gate 4 has to finish first
+    OR  its own review is approved           a person outranks the model
 
-It once tested `judged = 1` as well, and that was a real bug rather than a
-stricter rule -- see the note above `GATE_SQL`. Layer three writes its answer onto
-the one comparison it names, and its ordinary outcome is to name none, so the
-uploads the judge examined and cleared were exactly the ones excluded.
+**No comparison row is needed any more.** The gate used to start from
+`image_comparisons`, so a first photo from a new site -- no neighbours, no pair, no
+row -- was cleared by the verdict and then never read: the stage step finished
+with nothing (docs/audits/2026-10-26-system-review.md, finding 6). Every
+successful verdict now writes its own row, zero candidates included.
 
-`fraud` in `('fraud', 'suspected')` is excluded because reading a construction
-stage off a photograph we believe was reused would put a fabricated timeline on a
-real site: the floor would be somebody else's floor and the date would be this
-visit's. That is worse than no reading, which is why the gate is a filter and not
-a warning flag on the output.
+**Each filing answers for itself.** A review decided for one visit says nothing
+about another visit that reused the same bytes; that was the whole of finding 3.
+Rows from before the change carry `subject=''` and go through the old comparison
+gate (`GATE_SQL`, legacy scope only), which can never admit a scoped filing.
 
-`indeterminate` is admitted, deliberately. It means the judge could not say, which
-is missing evidence about fraud and not a finding against the photograph. Treating
-it as fraud would throw away every upload with a thin dossier.
+`fraud` and `suspected` stay out because a construction stage read off a reused
+photograph puts a fabricated timeline on a real site: the floor would be somebody
+else's floor and the date this visit's. That is worse than no reading, which is why
+the gate is a filter and not a warning flag on the output.
+
+`indeterminate` is admitted, deliberately. It means the judge could not say --
+missing evidence about fraud, not a finding against the photograph. Treating it as
+fraud would throw away every upload with a thin dossier.
 
 **`no_evidence` is not a clean bill and nothing here may word it as one.** It means
-nothing on that row said otherwise. The gate exists to keep known-bad photographs
-out, not to certify the rest, and the reading it produces carries no implication
-about the visit's honesty.
+nothing on that row said otherwise. The gate keeps known-bad photographs out; it
+does not certify the rest.
 
-**The fourth line is gate 4, and it is new.** Until this pass a photograph either
-carried a fraud finding, in which case the veto above kept it out, or it did not,
-in which case nothing further was asked about it. That was complete for exactly
-as long as the only way to reach a reviewer was to be flagged. It stopped being
-complete when a REFUSED photograph could be argued past the intake gate: a
-challenge releases the photograph with its refusal untouched, and gate 3 may then
-find nothing whatever wrong with it -- a reused photograph of the right building
-at the right site is not the kind of thing the intake rules refuse, so a clean
-fraud verdict on a released photograph is an ordinary outcome rather than a
-reassuring one. With only the fraud veto in front of it, such a photograph walked
-into a permanent floor reading on the strength of one unauthenticated sentence
-typed by the party being checked. `REVIEW_REQUIRED_FOR_CHALLENGE` in
-`app/config.py` says it must not, and this module is where that saying is
-enforced -- the release itself happens in `app/api/v1/endpoints/intake.py`, which
-opens the review row, and nothing there can hold a photograph back once it has
-been ingested.
+**Why a review can hold back a clean verdict.** A challenge releases a refused
+photograph past the door with its refusal untouched, and gate 3 may then find
+nothing wrong with it -- a reused photo of the right building is not what the
+intake rules refuse. With only the fraud veto in front of it, such a photo walked
+into a permanent reading on one sentence typed by the party being checked.
+`REVIEW_REQUIRED_FOR_CHALLENGE` (app/config.py) says it must not; the release in
+`app/api/v1/endpoints/intake.py` opens the review row, and this gate enforces it.
+An OPEN review (`decision IS NULL`, the queue itself) keeps the filing out until
+somebody rules; a REFUSED one (`decision = 0`) keeps it out for good.
 
-So an OPEN review -- `image_reviews.decision IS NULL`, which is the queue itself
--- keeps a photograph out until somebody rules on it, and a REFUSED one
-(`decision = 0`, head office upholding the flag) keeps it out for good. Both are
-one `NOT EXISTS`, because they are one question: has a person finished with this
-photograph and said yes. `REVIEW_VETO_SQL` below is that clause.
+**A filing with no review row is admitted, and that is not an oversight.** Nothing
+opens a review for an ordinary clean upload, so absence is the normal case;
+reading it as "not reviewed yet" would stop the whole corpus dead. Absence means
+nobody was asked -- a different fact from a review that is waiting.
 
-An APPROVED review lets a photograph on whatever the fraud verdict said, which is
-the same "a person outranks the model" rule the `image_approvals` tick has always
-carried, now spelled against two tables because the two tables are keyed
-differently and neither can answer for the other. `image_approvals` is keyed on
-`comparison_id` and `image_reviews` on `image_id`, and that is structural rather
-than untidy: a photograph that reaches head office BECAUSE IT WAS CHALLENGED may
-have no comparison at all -- a dealer with no neighbours in the corpus produces
-no pair, and so no id to approve -- while a fraud finding is by construction a
-statement about a pair. Both are read here, both lift the fraud veto, and neither
-replaces the other.
+**It fails CLOSED.** If the verdicts or reviews cannot be read, nothing is admitted
+and the failure is reported, so the stage step retries. There used to be a
+fallback that ran the gate without the review veto when `image_reviews` was
+unreadable, which removed a control exactly when it could not be checked.
 
-**A photograph with no review row at all is admitted, and that is not an
-oversight.** Nothing opens a review for an ordinary clean upload, so absence is
-the overwhelmingly normal case and reading it as "not reviewed yet" would stop
-the entire corpus dead. Absence means nobody was ever asked, which is a different
-fact from a review that is waiting -- the same three-state reading every SMALLINT
-NULL in this schema is built on, and the reason the veto tests `decision IS NULL`
-on a row that EXISTS rather than testing for the row's absence.
-
-**This module only ever READS the record database.** The readings it produces are
-written to the separate stage database by `app/core/floor_stage_record.py`. Three
+**This module only ever READS the record database.** The readings go to the
+separate stage database through `app/core/floor_stage_record.py`, keyed on
+`(image_id, subject)` so the same photo on two visits keeps two rows. Three
 databases are touched in one run and each has exactly one direction:
 
-    record DB    read   the verdicts, and the stored questionnaires
+    record DB    read   the verdicts, reviews and stored questionnaires
     CRM MySQL    read   the floor estimate captured at IHB creation
     stage DB     write  the reading
 """
@@ -180,14 +164,12 @@ _GATE_BASE_SQL = (
 REVIEW_VETO_SQL = (
     "  AND NOT EXISTS ( "
     "        SELECT 1 FROM image_reviews r "
-    "         WHERE r.image_id = c.left_image_id "
+    "         WHERE r.image_id = c.left_image_id AND r.subject = '' "
     "           AND (r.decision IS NULL OR r.decision = 0) "
     "      ) "
 )
 
-# The whole gate, and the name says so. `_GATE_BASE_SQL` is not it: it is the
-# half that can still be run when `image_reviews` does not exist, which
-# `candidates` falls back to and argues for.
+# The legacy comparison gate always includes the review veto.
 GATE_SQL = _GATE_BASE_SQL + REVIEW_VETO_SQL
 
 
@@ -196,6 +178,7 @@ class Candidate:
     """One upload that passed the gate, with what the verdict row knows about it."""
 
     image_id: str
+    subject: str = ""
     comparison_id: str = ""
     source_url: str = ""
     dealer_id: str = ""
@@ -241,7 +224,93 @@ class RunReport:
         }
 
 
-def candidates(
+def candidates(limit=None, *, dealer_id=None, since=None, image_ids=None,
+               subject=None, filing_keys=None, db=None, failures=None) -> List[Candidate]:
+    """Gate each filing by its durable verdict and exactly its own review.
+
+    Historic comparison rows remain legacy (empty subject). An asset-wide
+    approval can never authorize any scoped filing of those same bytes.
+    """
+    from app.core.record_db import get_record_db
+    from app.core.review_record import ReviewStore
+    from app.core.submission_verdict import SubmissionVerdictStore
+    errors = failures if failures is not None else []
+    try:
+        database = db or get_record_db()
+        ReviewStore(database).db
+        SubmissionVerdictStore(database).db
+        clauses, params = [], []
+        legacy_ids = image_ids
+        if filing_keys is not None:
+            filing_keys = list(dict.fromkeys((str(key).strip(), str(scope or ""))
+                for key, scope in filing_keys if str(key or "").strip()))
+            if not filing_keys:
+                return []
+            clauses.append("(v.image_id, v.subject) IN (" + ", ".join(["(%s, %s)"] * len(filing_keys)) + ")")
+            params.extend(value for key in filing_keys for value in key)
+            legacy_ids = [key for key, scope in filing_keys if not scope]
+            if image_ids is not None:
+                image_ids = list(image_ids)
+                legacy_ids = [key for key in legacy_ids if key in image_ids]
+        if image_ids is not None:
+            image_ids = [str(key).strip() for key in image_ids if str(key or "").strip()]
+            if filing_keys is None:
+                legacy_ids = image_ids
+            if not image_ids:
+                return []
+            clauses.append("v.image_id IN (" + ", ".join(["%s"] * len(image_ids)) + ")")
+            params.extend(image_ids)
+        for column, value in (("subject", subject), ("dealer_id", dealer_id)):
+            if value is not None:
+                clauses.append(f"v.{column} = %s")
+                params.append(value)
+        if since:
+            clauses.append("v.judged_at >= %s")
+            params.append(since)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        rows = database.select(
+            "SELECT v.*, r.image_id AS review_image_id, r.decision, r.reviewer "
+            "FROM submission_verdicts v LEFT JOIN image_reviews r "
+            "ON r.image_id = v.image_id AND r.subject = v.subject" + where +
+            " ORDER BY v.judged_at DESC", params)
+        found, durable = [], set()
+        for row in rows:
+            image_id = str(row.get("image_id") or "").strip()
+            if not image_id:
+                continue
+            scope = str(row.get("subject") or "")
+            durable.add((image_id, scope))
+            reviewed = row.get("review_image_id") is not None
+            approved = row.get("decision") in (1, True)
+            if (reviewed and not approved) or (not approved and row.get("state") != "cleared"):
+                continue
+            found.append(Candidate(
+                image_id=image_id, subject=scope, source_url=row.get("source_url") or "",
+                dealer_id=row.get("dealer_id") or "", visit_date=row.get("visit_date") or None,
+                comparison_id=str(row.get("comparison_id") or "").strip(),
+                fraud=row.get("fraud") or "", verdict=row.get("verdict") or "",
+                approved=True if approved else None, approved_by=row.get("reviewer"),
+                passed_gate="ho_approved" if approved else "model_pass", compared_at=row.get("judged_at"),
+            ))
+        if subject in (None, "") and (filing_keys is None or legacy_ids):
+            from app.core.comparison_record import CREATE_TABLE_SQL as comparison_ddl, TABLE as comparison_table
+            from app.core.approval_record import CREATE_TABLE_SQL as approval_ddl, TABLE as approval_table
+            database.ensure_table(comparison_table, comparison_ddl)
+            database.ensure_table(approval_table, approval_ddl)
+            legacy = _legacy_candidates(None, dealer_id=dealer_id, since=since,
+                                        image_ids=legacy_ids, db=database, failures=errors)
+            found.extend(one for one in legacy if (one.image_id, "") not in durable)
+        if errors:
+            return []
+        found.sort(key=lambda one: str(one.compared_at or ""), reverse=True)
+        return found if limit is None else found[:max(0, int(limit))]
+    except Exception as exc:
+        logger.warning("The submission verdict gate could not be read: %s", exc)
+        errors.append(str(exc))
+        return []
+
+
+def _legacy_candidates(
     limit: Optional[int] = None,
     *,
     dealer_id: Optional[str] = None,
@@ -277,22 +346,13 @@ def candidates(
             failures.append(str(exc))
         return []
 
-    # `image_reviews` is created lazily, by its own store, the first time
-    # anything writes a review. A gate naming a table nothing has created yet
-    # does not veto -- it RAISES, and the `except` below would turn that into an
-    # empty run that reads exactly like a clean corpus with nothing to do. So the
-    # table is brought into existence before it is named, and where it cannot be,
-    # the veto is dropped rather than the gate.
-    #
-    # That is the safe direction and not a shrug. A login that cannot create
-    # `image_reviews` cannot have written a review into it either, so there is
-    # nothing in the queue for the dropped clause to have kept out; whereas a
-    # gate that dies on a missing table stops every stage reading in the service
-    # and reports it as "nothing to do". It is the same argument
-    # `_disapproved_images` makes for failing open, and it is logged for the same
-    # reason: a missing veto is visible in the readings, a total blackout is not.
+    # A missing or unreadable review gate must never authorize a reading.
     reviews_ready = _ensure_reviews(database)
-    sql = GATE_SQL if reviews_ready else _GATE_BASE_SQL
+    if not reviews_ready:
+        if failures is not None:
+            failures.append("The head office review gate is unavailable")
+        return []
+    sql = GATE_SQL
     # No parameters in the gate itself any more: the fraud test moved out of the
     # WHERE and into `_fraudulent_images`, which is per photograph.
     params: List[Any] = []
@@ -325,7 +385,7 @@ def candidates(
     # `image_comparisons` has no index on `left_image_id`, so a subquery
     # correlated on it would scan the table once per candidate row;
     # `image_approvals_idx_approved` makes this one cheap.
-    vetoed = _disapproved_images(database, failures)
+    vetoed = _disapproved_images(database, failures, image_ids=image_ids)
     # A fraud finding on ANY comparison of a photograph vetoes the photograph --
     # UNLESS a reviewer has ticked it. That subtraction is not a softening of the
     # veto, it is the reviewer tick continuing to work: this gate's stated rule is
@@ -341,7 +401,7 @@ def candidates(
     # A cross still wins over a tick -- see `vetoed`, applied after this and not
     # subtracted from. Two reviewers disagreeing about one photograph resolves the
     # safe way round.
-    ticked = _approved_images(database, failures)
+    ticked = _approved_images(database, failures, image_ids=image_ids)
     if reviews_ready:
         # Gate 4's approvals, which live in `image_reviews` and are keyed on the
         # PHOTOGRAPH. They join the same set the `image_approvals` ticks are in
@@ -355,9 +415,9 @@ def candidates(
         # reviewer's name where both tables know about the photograph. Neither
         # name is more right than the other; picking one and saying which is
         # better than a name that changes with the row order.
-        for approved_id, approved_by in _review_approved_images(database, failures).items():
+        for approved_id, approved_by in _review_approved_images(database, failures, image_ids=image_ids).items():
             ticked.setdefault(approved_id, approved_by)
-    fraudulent = _fraudulent_images(database, failures) - set(ticked)
+    fraudulent = _fraudulent_images(database, failures, image_ids=image_ids) - set(ticked)
 
     found: Dict[str, Candidate] = {}
     for row in rows:
@@ -423,7 +483,16 @@ def candidates(
     return list(found.values())
 
 
-def _fraudulent_images(database, failures: Optional[list] = None) -> set:
+def _restrict_images(column, image_ids):
+    if image_ids is None:
+        return "", []
+    keys = [str(key).strip() for key in image_ids if str(key or "").strip()]
+    if not keys:
+        return " AND FALSE", []
+    return " AND " + column + " IN (" + ", ".join(["%s"] * len(keys)) + ")", keys
+
+
+def _fraudulent_images(database, failures: Optional[list] = None, *, image_ids=None) -> set:
     """Every `left_image_id` any comparison of which carries a fraud finding.
 
     Per PHOTOGRAPH and not per comparison, for the reason the disapproval veto is:
@@ -435,17 +504,16 @@ def _fraudulent_images(database, failures: Optional[list] = None) -> set:
     missing evidence about fraud rather than a finding against the photograph;
     excluding it would throw away every upload with a thin dossier.
 
-    Fails OPEN on an unreadable table, like the disapproval veto: a broken read
-    that silently excluded everything would report "nothing to do" as though the
-    corpus were clean.
+    Read failures are collected; candidates closes the entire gate and workers retry.
     """
     from app.core.record_db import RecordDatabaseError
 
+    restriction, keys = _restrict_images("left_image_id", image_ids)
     try:
         rows = database.select(
             "SELECT DISTINCT left_image_id FROM image_comparisons "
-            "WHERE LOWER(fraud) IN ('fraud', 'suspected') AND left_image_id <> ''",
-            [],
+            "WHERE LOWER(fraud) IN ('fraud', 'suspected') AND left_image_id <> ''" + restriction,
+            keys,
         )
     except RecordDatabaseError as exc:
         logger.warning("Fraud findings could not be read, so none are vetoed: %s", exc)
@@ -455,7 +523,7 @@ def _fraudulent_images(database, failures: Optional[list] = None) -> set:
     return {str(row.get("left_image_id") or "").strip() for row in rows}
 
 
-def _approved_images(database, failures: Optional[list] = None) -> Dict[str, Optional[str]]:
+def _approved_images(database, failures: Optional[list] = None, *, image_ids=None) -> Dict[str, Optional[str]]:
     """Every `left_image_id` a reviewer has ticked, on any comparison of it.
 
     Per photograph for the reason the two vetoes are: a tick is a statement about
@@ -471,12 +539,13 @@ def _approved_images(database, failures: Optional[list] = None) -> Dict[str, Opt
     """
     from app.core.record_db import RecordDatabaseError
 
+    restriction, keys = _restrict_images("c.left_image_id", image_ids)
     try:
         rows = database.select(
             "SELECT DISTINCT c.left_image_id, a.reviewer FROM image_comparisons c "
             "JOIN image_approvals a ON a.comparison_id = c.comparison_id "
-            "WHERE a.approved = 1 AND c.left_image_id <> ''",
-            [],
+            "WHERE a.approved = 1 AND c.left_image_id <> ''" + restriction,
+            keys,
         )
     except RecordDatabaseError as exc:
         logger.warning("Approvals could not be read, so the fraud veto stands: %s", exc)
@@ -491,7 +560,7 @@ def _approved_images(database, failures: Optional[list] = None) -> Dict[str, Opt
     }
 
 
-def _disapproved_images(database, failures: Optional[list] = None) -> set:
+def _disapproved_images(database, failures: Optional[list] = None, *, image_ids=None) -> set:
     """Every `left_image_id` a reviewer has crossed, on any comparison of it.
 
     A disapproval is a statement about the photograph and not about the pair it
@@ -499,20 +568,17 @@ def _disapproved_images(database, failures: Optional[list] = None) -> set:
     read off the joined row. Indexed by `image_approvals_idx_approved`, and the
     answer is small: a cross is rare and this is the set of them.
 
-    An unreadable approvals table returns the EMPTY set and is logged, which
-    fails open on purpose -- the alternative is a broken approvals read silently
-    excluding every photograph and reporting "nothing to do" as though the corpus
-    were clean. A missing veto is visible in the readings; a total blackout is
-    not.
+    Read failures are collected; candidates closes the entire gate and workers retry.
     """
     from app.core.record_db import RecordDatabaseError
 
+    restriction, keys = _restrict_images("c.left_image_id", image_ids)
     try:
         rows = database.select(
             "SELECT DISTINCT c.left_image_id FROM image_comparisons c "
             "JOIN image_approvals a ON a.comparison_id = c.comparison_id "
-            "WHERE a.approved = 0 AND c.left_image_id <> ''",
-            [],
+            "WHERE a.approved = 0 AND c.left_image_id <> ''" + restriction,
+            keys,
         )
     except RecordDatabaseError as exc:
         logger.warning("Disapprovals could not be read, so none are vetoed: %s", exc)
@@ -523,41 +589,21 @@ def _disapproved_images(database, failures: Optional[list] = None) -> set:
 
 
 def _ensure_reviews(database) -> bool:
-    """Make sure `image_reviews` exists before the gate names it. Never fatal.
-
-    Returns whether the gate may include `REVIEW_VETO_SQL`, and the answer is a
-    boolean rather than an exception because a false one is a degradation and not
-    a failure -- see the argument at the call site.
-
-    `CREATE TABLE IF NOT EXISTS` through `RecordDatabase.ensure_table`, which is
-    what every store in this service does with its own table and is idempotent
-    and cheap on the ordinary path where the table is already there. It is done
-    from HERE, and against the database this run was actually handed, rather than
-    by reaching for `get_review_store()`: that singleton holds its own connection
-    to whatever `RECORD_DB_HOST` says, and a caller who passed a `db` -- a test,
-    a script pointed at a copy -- would have had a table created in one database
-    and the gate run against another. The store is the writer's door; this is a
-    reader making sure the thing it is about to name is there.
-
-    Every failure is swallowed. A database object that has no `ensure_table` at
-    all is one of them, and deliberately: the fakes in the test suite are exactly
-    that, and they answer the gate query without the veto rather than exploding
-    on a table they were never built to hold.
-    """
-    from app.core.review_record import CREATE_TABLE_SQL, TABLE
+    """Ensure the scoped review table; false closes stage admission."""
+    from app.core.review_record import ReviewStore, TABLE
 
     try:
-        database.ensure_table(TABLE, CREATE_TABLE_SQL)
-    except Exception as exc:  # noqa: BLE001 -- a missing veto beats a dead gate
+        ReviewStore(database).db
+    except Exception as exc:  # noqa: BLE001 -- callers report and retry
         logger.warning(
-            "%s could not be reached, so the head office veto is not applied to this "
+            "%s could not be reached, so stage admission is refused for this "
             "run: %s", TABLE, exc,
         )
         return False
     return True
 
 
-def _review_approved_images(database, failures: Optional[list] = None) -> Dict[str, Optional[str]]:
+def _review_approved_images(database, failures: Optional[list] = None, *, image_ids=None) -> Dict[str, Optional[str]]:
     """Every photograph HEAD OFFICE has approved, off the gate 4 queue.
 
     The `image_reviews` half of the tick, read exactly as `_approved_images`
@@ -589,11 +635,12 @@ def _review_approved_images(database, failures: Optional[list] = None) -> Dict[s
     """
     from app.core.record_db import RecordDatabaseError
 
+    restriction, keys = _restrict_images("image_id", image_ids)
     try:
         rows = database.select(
             "SELECT image_id, reviewer FROM image_reviews "
-            "WHERE decision = 1 AND image_id <> ''",
-            [],
+            "WHERE subject = '' AND decision = 1 AND image_id <> ''" + restriction,
+            keys,
         )
     except RecordDatabaseError as exc:
         logger.warning(
@@ -615,6 +662,7 @@ def run(
     dealer_id: Optional[str] = None,
     since: Optional[str] = None,
     image_ids: Optional[Iterable[str]] = None,
+    subject: Optional[str] = None,
     store: bool = True,
     record_db=None,
     scene_store=None,
@@ -646,7 +694,7 @@ def run(
     gate_failures: list = []
     wanted = candidates(
         limit, dealer_id=dealer_id, since=since, image_ids=image_ids, db=record_db,
-        failures=gate_failures,
+        failures=gate_failures, subject=subject,
     )
     report.read_failed = bool(gate_failures)
     report.candidates = len(wanted)
@@ -747,6 +795,7 @@ def run(
         readings.append(
             {
                 "image_id": one.image_id,
+                "subject": one.subject,
                 "read_at": read_at,
                 "source_url": one.source_url,
                 "comparison_id": one.comparison_id,
@@ -805,6 +854,7 @@ def run(
 def refresh_for_image(
     image_id: str,
     *,
+    subject: str = "",
     record_db=None,
     scene_store=None,
     visit_db=None,
@@ -846,7 +896,7 @@ def refresh_for_image(
         return out
 
     gate_failures: list = []
-    passed = candidates(image_ids=[key], db=record_db, failures=gate_failures)
+    passed = candidates(image_ids=[key], subject=subject, db=record_db, failures=gate_failures)
     out["passed"] = bool(passed)
     out["read_failed"] = bool(gate_failures)
 
@@ -867,7 +917,7 @@ def refresh_for_image(
                 from app.core.floor_stage_record import FloorReadingStore
 
                 keeper = reading_store or FloorReadingStore()
-                out["removed"] = bool(keeper.delete(key))
+                out["removed"] = bool(keeper.delete(key, subject=subject)) if subject else bool(keeper.delete(key))
         except Exception as exc:  # noqa: BLE001 -- a press must not fail on this
             logger.warning("The reading for %s could not be removed: %s", key, exc)
             out["message"] = f"The reading could not be removed: {exc}"
@@ -883,6 +933,7 @@ def refresh_for_image(
     report = run(
         limit=1,
         image_ids=[key],
+        subject=subject,
         store=True,
         record_db=record_db,
         scene_store=scene_store,
@@ -940,13 +991,14 @@ def _without_reading(limit: int, *, record_db=None, reading_store=None) -> Dict[
         # Through the injected store's own connection when there is one, so a
         # caller that passed a store is not silently reconciled against a
         # different database from the one it writes to.
-        database = getattr(reading_store, "db", None) or get_stage_db()
+        from app.core.floor_stage_record import FloorReadingStore
+        database = (reading_store or FloorReadingStore()).db
         # One read of the ids, not of the readings. The rows carry a JSON floor
         # breakdown each and none of it is wanted here.
         held = {
-            str(row.get("image_id") or "").strip()
+            (str(row.get("image_id") or "").strip(), str(row.get("subject") or ""))
             for row in database.select(
-                f"SELECT image_id FROM {FLOOR_READINGS_TABLE}", []
+                f"SELECT image_id, subject FROM {FLOOR_READINGS_TABLE}", []
             )
         }
     except Exception as exc:  # noqa: BLE001
@@ -954,7 +1006,7 @@ def _without_reading(limit: int, *, record_db=None, reading_store=None) -> Dict[
         out["message"] = f"The stage readings could not be listed: {exc}"
         return out
 
-    out["missing"] = [one for one in wanted if one.image_id not in held]
+    out["missing"] = [one for one in wanted if (one.image_id, one.subject) not in held]
     out["already"] = len(wanted) - len(out["missing"])
     if not out["missing"]:
         out["message"] = "Every photograph that passes the gate already has a reading."
@@ -1021,8 +1073,8 @@ def queue_missing(
         out["message"] = found["message"]
         return out
 
-    _QUEUED.intersection_update(one.image_id for one in missing)
-    fresh = [one for one in missing if one.image_id not in _QUEUED]
+    _QUEUED.intersection_update((one.image_id, one.subject) for one in missing)
+    fresh = [one for one in missing if (one.image_id, one.subject) not in _QUEUED]
     out["skipped"] = len(missing) - len(fresh)
     if not fresh:
         out["message"] = "Each already has a stage job from an earlier pass."
@@ -1053,7 +1105,7 @@ def queue_missing(
         try:
             store.add(
                 "stage",
-                subject=visit_subject(dh_id, link, one.image_id),
+                subject=one.subject or visit_subject(dh_id, link, one.image_id),
                 image_id=one.image_id,
                 dh_id=dh_id,
                 source_url=link,
@@ -1062,12 +1114,12 @@ def queue_missing(
                 # The keys the feeder starts a visit's meta with, and the verdict
                 # step hands on to its stage job; `source` says who queued it.
                 meta={"visit_date": one.visit_date, "latitude": None, "longitude": None,
-                      "location": None, "source": "stage-catchup"},
+                      "location": None, "source": "stage-catchup", "review_subject": one.subject},
             )
         except Exception as exc:  # noqa: BLE001 -- the next pass tries again
             logger.warning("Could not add a stage job for %s: %s", one.image_id, exc)
             break
-        _QUEUED.add(one.image_id)
+        _QUEUED.add((one.image_id, one.subject))
         out["queued"] += 1
     out["message"] = (
         f"Stage job queued for {out['queued']} of {len(fresh)} photograph(s) with no reading"
@@ -1131,7 +1183,7 @@ def reconcile(
 
     found = _without_reading(limit, record_db=record_db, reading_store=reading_store)
     out["passed"], out["already"] = found["passed"], found["already"]
-    missing = [one.image_id for one in found["missing"]]
+    missing = [(one.image_id, one.subject) for one in found["missing"]]
     out["missing"] = len(missing)
     if not missing:
         out["message"] = found["message"]
@@ -1159,8 +1211,8 @@ def reconcile(
     out["outstanding"] = len(fresh) - len(batch)
 
     report = run(
-        limit=len(batch),
-        image_ids=batch,
+        limit=None,
+        image_ids=list({key for key, scope in batch}),
         store=True,
         record_db=record_db,
         scene_store=scene_store,
@@ -1171,7 +1223,8 @@ def reconcile(
     # Whatever this batch did not produce is remembered as unreadable. Taken from
     # what came BACK rather than from the drop counts, which say how many and not
     # which -- so a photograph that read fine is never remembered by mistake.
-    produced = {str(row.get("image_id") or "").strip() for row in report.readings}
+    produced = {(str(row.get("image_id") or "").strip(), str(row.get("subject") or ""))
+                for row in report.readings}
     _UNREADABLE.update(one for one in batch if one not in produced)
     # A photograph that passes the gate and yields no reading is not an error and
     # must not be retried for ever in silence -- it has no questionnaire, no stage

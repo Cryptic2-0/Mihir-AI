@@ -344,7 +344,12 @@ _AWAITING_SQL = (
     f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
     "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
     f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
-    ") AND ("
+    ") AND (r.subject = '' OR (("
+    f"  (r.source_url <> '' AND r.source_url = {TABLE}.left_url)"
+    f"  OR r.comparison_id = {TABLE}.comparison_id)"
+    f"  AND (r.dealer_id = '' OR {TABLE}.left_dealer_id = '' OR r.dealer_id = {TABLE}.left_dealer_id)"
+    f"  AND (r.visit_date = '' OR {TABLE}.left_visit_date IS NULL"
+    f"       OR LEFT(r.visit_date, 10) = {TABLE}.left_visit_date::text))) AND ("
     f"  r.comparison_id = {TABLE}.comparison_id"
     "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
     f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
@@ -744,6 +749,9 @@ class ComparisonRecordStore:
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
+        if awaiting is not None or needs_person is not None:
+            from app.core.review_record import ReviewStore
+            ReviewStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
         )
@@ -767,6 +775,9 @@ class ComparisonRecordStore:
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
     ) -> int:
+        if awaiting is not None or needs_person is not None:
+            from app.core.review_record import ReviewStore
+            ReviewStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
         )

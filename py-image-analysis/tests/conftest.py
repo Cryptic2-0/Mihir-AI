@@ -134,6 +134,7 @@ from app.core.verdict_rule_store import CREATE_TABLE_SQL as VERDICT_RULES_DDL  #
 from app.core.verdict_rule_store import TABLE as VERDICT_RULES_TABLE  # noqa: E402
 from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL  # noqa: E402
 from app.core.job_store import TABLE as JOB_TABLE  # noqa: E402
+from app.core.submission_verdict import CREATE_TABLE_SQL as SUBMISSION_DDL, TABLE as SUBMISSION_TABLE  # noqa: E402
 from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL  # noqa: E402
 from app.core.feeder import FEED_TABLE  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
@@ -291,6 +292,8 @@ def clean_record_tables(record_db):
     """
     if record_db is None:
         return
+    record_db.ensure_table(SUBMISSION_TABLE, SUBMISSION_DDL)
+    record_db.execute(f"DELETE FROM {SUBMISSION_TABLE}")
     record_db.execute(f"DELETE FROM {URL_TABLE}")
     record_db.execute(f"DELETE FROM {MATCH_TABLE}")
     record_db.execute(f"DELETE FROM {SCENE_TABLE}")
@@ -863,6 +866,19 @@ def client(service):
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def authenticated_test_requests(request, monkeypatch):
+    """Domain tests use a verified admin; authentication tests exercise the real boundary."""
+    if request.node.path.name == "test_auth.py":
+        return
+    from app.core import auth
+
+    async def verified_admin(_request):
+        return auth.CASPrincipal(username="test-admin", role="ADMIN")
+
+    monkeypatch.setattr(auth, "authenticate_request", verified_admin)
 
 
 @pytest.fixture

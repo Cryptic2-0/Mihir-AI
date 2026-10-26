@@ -60,19 +60,14 @@ deployment's login cannot see, must leave the queue readable with the names
 missing rather than turn it into a 502 over a column. A null joined field always
 means "the row it would have come from is not there", and never a decision.
 
-**Nothing here is authenticated, and the note is what stands in for it.** The
-`reviewer` name is whatever the caller sent. A decision with no sentence saying
-why would therefore be untraceable and unarguable, and a rejection closes a
-photograph for good -- gate 4 is the end of the line and nothing downstream
-reopens it. That is why a blank note is a 400 on this route and not merely a
-ValueError inside the store: it is the same rule a challenge is held to, for the
-same reason. In place of authentication this service has `reopen`, an explicit
-undo that somebody has to ask for.
+Decisions use the authenticated CAS principal as reviewer. The request's subject
+selects one filing; omitting it selects only the legacy empty scope. The required
+note and the durable stage reconciliation event are committed with the decision.
 """
 import logging
 from typing import Any, Dict, Iterable, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -87,7 +82,7 @@ from app.core.pipeline_record import (
     STATE_IN_REVIEW,
     get_pipeline_store,
 )
-from app.core.job_store import get_job_store, visit_subject
+from app.core.auth import CASPrincipal, get_principal
 from app.core.verdict_record import get_verdict_record_store
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
 from app.core.review_record import MAX_NOTE_LENGTH, REASONS, get_review_store
@@ -388,6 +383,8 @@ def _dealer_of(row: Dict[str, Any],
     which is not the same as an account nobody recognises.
     """
     image_id = str(row.get("image_id") or "").strip()
+    if row.get("dealer_id"):
+        return str(row["dealer_id"]).strip()
     from_pipeline = str((pipeline.get(image_id) or {}).get("dealer_id") or "").strip()
     if from_pipeline:
         return from_pipeline
@@ -451,13 +448,16 @@ def _item(row: Dict[str, Any], dossier: Dict[str, Any]) -> ReviewItem:
     comparison_id = str(row.get("comparison_id") or "").strip()
     intake_id = str(row.get("intake_id") or "").strip()
     verdict = dossier["verdicts"].get(comparison_id) or {}
-    logged = (dossier.get("logged") or {}).get(image_id) or {}
+    logged = {} if row.get("subject") else (dossier.get("logged") or {}).get(image_id) or {}
     comparison_id = comparison_id or logged.get("comparison_id") or ""
     intake = dossier["intakes"].get(intake_id) or {}
     objection = dossier["objections"].get(intake_id) or {}
     dealer_id = _dealer_of(row, dossier["pipeline"], dossier["intakes"])
     return ReviewItem(
         image_id=image_id,
+        subject=str(row.get("subject") or ""),
+        source_url=str(row.get("source_url") or ""),
+        dh_id=row.get("dh_id"), visit_date=row.get("visit_date") or None,
         reason=list(row.get("reasons") or []),
         comparison_id=comparison_id,
         intake_id=intake_id,
@@ -658,7 +658,7 @@ async def list_reviews(
 
 
 @router.get("/{image_id}", response_model=ReviewItem, tags=[TAG])
-async def get_review(image_id: str):
+async def get_review(image_id: str, subject: str = ""):
     """One photograph's review row, with everything joined onto it.
 
     The same seven joins the list does, run for a page of one. Written that way on
@@ -679,7 +679,7 @@ async def get_review(image_id: str):
             detail="No record database is configured, so no reviews are kept.",
         )
     try:
-        row = await run_in_threadpool(get_review_store().get, image_id)
+        row = await run_in_threadpool(get_review_store().get, image_id, subject=subject)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     if row is None:
@@ -691,7 +691,8 @@ async def get_review(image_id: str):
 
 @router.post("/{image_id}", response_model=ReviewItem, status_code=status.HTTP_200_OK,
              tags=[TAG])
-async def decide_review(image_id: str, decision: ReviewDecision):
+async def decide_review(image_id: str, decision: ReviewDecision,
+                        principal: CASPrincipal = Depends(get_principal)):
     """Head office rules: the photograph goes through, or the flag stands.
 
     **A blank note is a 400.** This row is the only record anywhere of why a
@@ -702,8 +703,7 @@ async def decide_review(image_id: str, decision: ReviewDecision):
     end of the line. A `no` with no sentence behind it cannot be argued with by
     the person it lands on, and cannot be fitted against later by anybody
     re-examining the rules. It is also the only control there is on an
-    unauthenticated queue, where the name against a decision is whatever the
-    caller typed. A challenge is held to exactly the same rule, and this is the
+    authenticated queue, where the reviewer comes from the CAS principal. A challenge is held to exactly the same rule, and this is the
     answer to it.
 
     **404 means there is no OPEN review**, and it covers two cases that read the
@@ -750,8 +750,9 @@ async def decide_review(image_id: str, decision: ReviewDecision):
             _decide,
             image_id,
             bool(decision.approved),
-            str(decision.reviewer or "").strip(),
+            principal.username,
             note,
+            decision.subject,
         )
     except ValueError as exc:
         # The store's own guards, which the two checks above should already have
@@ -770,39 +771,12 @@ async def decide_review(image_id: str, decision: ReviewDecision):
     await run_in_threadpool(
         _move_pipeline, image_id, STATE_CLEARED if decision.approved else STATE_CLOSED
     )
-    if decision.approved:
-        await run_in_threadpool(_add_stage_job, image_id)
     dossier = await run_in_threadpool(_dossier, [decided])
     return _item(decided, dossier)
 
 
-def _add_stage_job(image_id: str) -> None:
-    """An approval sends the photograph on to the stage step. Never fatal.
-
-    The visit is read off the photograph's pipeline row. A rejection adds nothing:
-    `closed` is the end of the line.
-    """
-    try:
-        row = get_pipeline_store().get(image_id) or {}
-        link = str(row.get("source_url") or "")
-        dh_id = row.get("dh_id")
-        get_job_store().add(
-            "stage",
-            subject=visit_subject(dh_id, link, image_id),
-            image_id=image_id,
-            dh_id=dh_id,
-            source_url=link,
-            dealer_id=str(row.get("dealer_id") or ""),
-            post_user=str(row.get("post_user") or ""),
-            meta={"released_by": "review"},
-        )
-    except Exception as exc:  # noqa: BLE001 -- the ruling is saved; a job can be re-added
-        logger.warning("Could not add a stage job for the approved photograph %s: %s",
-                       image_id, exc)
-
-
 def _decide(image_id: str, approved: bool, reviewer: str,
-            note: str) -> Optional[Dict[str, Any]]:
+            note: str, subject: str = "") -> Optional[Dict[str, Any]]:
     """`ReviewStore.decide` with its keyword arguments bound.
 
     `run_in_threadpool` passes positional arguments only, and `decide` takes
@@ -813,7 +787,7 @@ def _decide(image_id: str, approved: bool, reviewer: str,
     service that records a human decision is worth the four extra lines.
     """
     return get_review_store().decide(
-        image_id, approved=approved, reviewer=reviewer, note=note
+        image_id, approved=approved, reviewer=reviewer, note=note, subject=subject
     )
 
 
@@ -821,6 +795,7 @@ def _decide(image_id: str, approved: bool, reviewer: str,
              status_code=status.HTTP_200_OK, tags=[TAG])
 async def reopen_review(
     image_id: str,
+    subject: str = "",
     reason: str = Query(
         "",
         description="An extra ground to file the reopening under, widened into the grounds "
@@ -866,7 +841,7 @@ async def reopen_review(
         )
     try:
         reopened = await run_in_threadpool(
-            _reopen, image_id, str(reason or "").strip()
+            _reopen, image_id, str(reason or "").strip(), subject
         )
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
@@ -880,9 +855,9 @@ async def reopen_review(
     return _item(reopened, dossier)
 
 
-def _reopen(image_id: str, reason: str) -> Optional[Dict[str, Any]]:
+def _reopen(image_id: str, reason: str, subject: str = "") -> Optional[Dict[str, Any]]:
     """`ReviewStore.reopen` with its keyword-only `reason` bound. See `_decide`."""
-    return get_review_store().reopen(image_id, reason=reason)
+    return get_review_store().reopen(image_id, reason=reason, subject=subject)
 
 
 def _move_pipeline(image_id: str, state: str) -> None:

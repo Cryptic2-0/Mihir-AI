@@ -1,3 +1,4 @@
+import EvidenceImage from "../components/EvidenceImage.jsx";
 /**
  * One person's or one dealer's filing history.
  *
@@ -257,7 +258,7 @@ function CoverageLine({ coverage, kind }) {
 function Thumb({ row, height = 32 }) {
   if (!row.source_url) return <span className="text-muted-foreground">{EMPTY}</span>;
   return (
-    <img
+    <EvidenceImage
       src={row.source_url}
       alt=""
       loading="lazy"
@@ -300,7 +301,7 @@ function VisitGrid({ rows, onOpen, emptyMessage, named }) {
         >
           <div className="relative w-full aspect-4/3 bg-subtle overflow-hidden">
             {row.source_url ? (
-              <img
+              <EvidenceImage
                 src={row.source_url}
                 alt=""
                 loading="lazy"

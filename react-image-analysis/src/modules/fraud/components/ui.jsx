@@ -1,3 +1,4 @@
+import EvidenceImage from "./EvidenceImage.jsx";
 /**
  * The small pieces every screen is built out of.
  *
@@ -1714,7 +1715,7 @@ export function ImageFrame({
       style={{ aspectRatio: ratio, maxHeight }}
     >
       {src ? (
-        <img
+        <EvidenceImage
           src={src}
           alt={alt || ""}
           onLoad={(event) =>

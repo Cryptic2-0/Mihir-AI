@@ -82,6 +82,7 @@ class IntakeResult:
     message: Optional[str] = None
     answer_temperature: float = 0.0
     truncated: bool = False
+    rate_limited: bool = False
     schema_problems: List[str] = field(default_factory=list)
     usage: Usage = field(default_factory=lambda: Usage(estimated=False))
 
@@ -161,6 +162,7 @@ async def check_intake(image_bytes: bytes, mime_type: str = "image/jpeg",
         logger.warning("Intake check failed: %s", exc)
         return IntakeResult(
             status="error",
+            rate_limited=exc.status_code == 429,
             stage=STAGE_MODEL,
             quality=quality_metadata,
             message=str(exc),

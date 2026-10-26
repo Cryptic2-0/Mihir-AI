@@ -111,7 +111,7 @@ NEAR_COPY_BUCKET = "near_copy"
 # photographs that may RESEMBLE the upload; this is the upload's own file, found
 # under another link, and it is identity rather than a way of looking.
 IDENTITY_BUCKET = "same_file"
-_BUCKET_WORDS[IDENTITY_BUCKET] = "this very file, filed under another link"
+_BUCKET_WORDS[IDENTITY_BUCKET] = "this very file, filed in another visit or under another link"
 
 # The most other filings of one file that are carried. Each becomes a saved pair
 # and none of them costs a call, so this bounds rows on a screen, not money.
@@ -149,6 +149,7 @@ class Candidate:
     visit_date: Optional[str] = None
     dealer_id: Optional[str] = None
     post_user: Optional[str] = None
+    dh_id: Optional[int] = None
     # All fifty-five, out of `image_scenes`. Empty when the row is missing, which
     # is reported rather than filled in.
     fields: Dict[str, Any] = field(default_factory=dict)
@@ -236,6 +237,7 @@ def gather(
     longitude: Optional[float] = None,
     visit_date: Optional[str] = None,
     post_user: Optional[str] = None,
+    dh_id: Optional[int] = None,
     report=None,
     account_type_id: Optional[int] = None,
     settings=None,
@@ -296,6 +298,7 @@ def gather(
         visit_date=_day(visit_date),
         dealer_id=(dealer_id or "").strip() or None,
         post_user=(post_user or "").strip() or None,
+        dh_id=dh_id,
     )
 
     # --- 1 & 2. the account's own visits, by recency and by date distance ----
@@ -347,7 +350,8 @@ def gather(
     # second time, and it is what the lookup above is for.
     picks.pop(upload.source_url, None)
 
-    if not picks:
+    previous_filings = _previous_filings(upload, settings, gaps)
+    if not picks and not previous_filings:
         gaps.append(
             "no other photograph the corpus holds was picked by any of the four ways of "
             "looking, so there was nothing to set this one against"
@@ -373,6 +377,10 @@ def gather(
         )
 
     candidates = _assemble(picks, ids, upload)
+    # A URL alone cannot distinguish visits. Prefer the ledger's immutable
+    # image/visit association where it supplies the same candidate link.
+    filed_links = {one.source_url for one in previous_filings}
+    candidates = previous_filings + [one for one in candidates if one.source_url not in filed_links]
     candidates = _dedup(candidates, upload)
     cap = max(0, int(settings.candidate_max))
     if cap and len(candidates) > cap:
@@ -680,6 +688,37 @@ def _by_identity(
     return [(link, {"image_id": upload.image_id}) for link in links]
 
 
+def _previous_filings(upload: Candidate, settings, gaps: List[str]) -> List[Candidate]:
+    """Find prior visits of the same bytes even when they reused the same URL.
+
+    The current CRM visit must be known to avoid accusing a retry of its own
+    filing. Historical URL mappings alone cannot prove which bytes were filed.
+    """
+    from app.core.record_db import record_db_enabled
+    if upload.dh_id is None or not upload.image_id or not record_db_enabled(settings):
+        return []
+    try:
+        from app.core.submission_verdict import SubmissionVerdictStore
+        rows = SubmissionVerdictStore().db.select(
+            "SELECT source_url, dealer_id, visit_date, dh_id FROM submission_verdicts "
+            "WHERE image_id = %s AND dh_id IS NOT NULL AND dh_id <> %s "
+            "AND source_url <> '' ORDER BY "
+            "CASE WHEN dealer_id <> %s AND dealer_id <> '' THEN 0 ELSE 1 END, "
+            "judged_at, subject LIMIT %s",
+            (upload.image_id, upload.dh_id, upload.dealer_id or "", _IDENTITY_LIMIT),
+        )
+    except Exception as exc:
+        _read_error(gaps, "Could not read earlier filings of this image", exc)
+        gaps.append("earlier filings of this image could not be read")
+        return []
+    return [Candidate(
+        index=0, source_url=row["source_url"], image_id=upload.image_id,
+        buckets=[IDENTITY_BUCKET], same_image=True, similarity=1.0,
+        dealer_id=row.get("dealer_id") or None, visit_date=_day(row.get("visit_date")),
+        dh_id=row["dh_id"],
+    ) for row in rows]
+
+
 def _from_visits(rows: Sequence[Any], limit: int) -> List[Tuple[str, Dict[str, Any]]]:
     """Visit rows as (link, hint) pairs, skipping the ones with no photograph.
 
@@ -893,7 +932,7 @@ def _attach_visits(
             "photographs were taken is not known"
         )
         return
-    missing = [one.source_url for one in candidates if one.visit_date is None]
+    missing = [one.source_url for one in candidates if one.visit_date is None and one.dh_id is None]
     # A photograph filed into the decoy table as a file has a `decoy://` link and
     # no row in `dealerhistory`. Its visit row is the decoy's own, and without it
     # the candidate has no account -- which `_of_kind` then drops. That is how a
@@ -911,7 +950,7 @@ def _attach_visits(
             gaps.append("some candidates' visit rows could not be read")
 
     for candidate in candidates:
-        detail = details.get(candidate.source_url)
+        detail = details.get(candidate.source_url) if candidate.dh_id is None else None
         if detail is not None:
             candidate.visit_date = candidate.visit_date or _day(detail.visit_date)
             candidate.dealer_id = candidate.dealer_id or (detail.dealer_id or None)

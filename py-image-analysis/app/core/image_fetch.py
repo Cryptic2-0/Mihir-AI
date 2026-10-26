@@ -10,6 +10,7 @@ and -- unless switched off -- a rejection of any address that is not globally
 routable, which is what stops a request for `http://169.254.169.254/` or
 `http://localhost:8000/` from being answered out of the internal network.
 """
+import asyncio
 import io
 import ipaddress
 import logging
@@ -92,26 +93,61 @@ def sniff_mime(data: bytes) -> str:
     return mime
 
 
-def _resolve_and_guard(host: str) -> None:
-    """Refuse hosts that resolve to anything not on the public internet.
-
-    Best effort, and honestly so: this resolves the name, and the HTTP client
-    resolves it again a moment later, so a DNS entry that changes in between
-    would defeat it. It stops the ordinary cases -- loopback, link-local,
-    RFC1918, the cloud metadata endpoint -- not a determined rebinding attack.
-    Set IMAGE_FETCH_ALLOWED_HOSTS to close that gap properly.
-    """
+def _resolve_and_guard(host: str, block_private: bool = True) -> List[str]:
+    """Resolve once and return only the addresses that were checked."""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
         raise ImageFetchError(f"Could not resolve host '{host}'") from None
 
+    addresses = []
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
-        if not address.is_global:
+        if block_private and not address.is_global:
             raise ImageFetchError(
                 f"Refusing to fetch '{host}': it resolves to the non-public address {address}"
             )
+        if str(address) not in addresses:
+            addresses.append(str(address))
+    if not addresses:
+        raise ImageFetchError(f"Could not resolve host '{host}'")
+    return addresses
+
+
+class _PinnedTransport(httpx.AsyncBaseTransport):
+    """Connect to checked numeric addresses, retaining the URL's HTTP/TLS host.
+
+    HTTPX/httpcore's `sni_hostname` extension controls both SNI and certificate
+    hostname verification. Host stays on the original request. Keepalive is
+    disabled so different names sharing an IP never reuse one another's TLS
+    connection after the URL host is replaced with that IP.
+    """
+
+    def __init__(self, verify, block_private: bool):
+        self._block_private = block_private
+        self._transport = httpx.AsyncHTTPTransport(
+            verify=verify, trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = guard_url(str(request.url))
+        addresses = await run_in_threadpool(_resolve_and_guard, host, self._block_private)
+        for index, address in enumerate(addresses):
+            pinned = httpx.Request(
+                request.method, request.url.copy_with(host=address),
+                headers=request.headers, stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": request.url.raw_host.decode("ascii")},
+            )
+            try:
+                return await self._transport.handle_async_request(pinned)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if index == len(addresses) - 1:
+                    raise
+        raise ImageFetchError(f"Could not resolve host '{host}'")  # defensive
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
 
 
 def guard_url(url: str) -> str:
@@ -159,13 +195,23 @@ def _decoy_photo(url: str) -> Optional[Tuple[bytes, str]]:
 
 
 async def fetch_image(url: str) -> Tuple[bytes, str]:
+    """Fetch within one deadline covering DNS, connections and the whole body."""
+    settings = get_settings()
+    try:
+        async with asyncio.timeout(settings.image_fetch_timeout_seconds):
+            return await _fetch_image(url, settings)
+    except TimeoutError:
+        # Do not include signed URLs or underlying network exception text.
+        raise ImageFetchError("Could not download the image: timeout") from None
+
+
+async def _fetch_image(url: str, settings) -> Tuple[bytes, str]:
     """Download an image and return (bytes, mime_type).
 
     Redirects are followed by hand rather than by httpx, because each new
     location is a new host that has to pass the same checks -- an allow-listed
     URL that 302s to `http://127.0.0.1/` must not be followed.
     """
-    settings = get_settings()
     max_bytes = settings.max_upload_bytes
     verify = settings.ssl_ca_bundle or settings.ssl_verify
 
@@ -178,19 +224,18 @@ async def fetch_image(url: str) -> Tuple[bytes, str]:
     # loopback, which the private-address guard below exists to refuse -- and
     # relaxing that guard so one feature can reach itself would give every
     # caller-supplied URL the same reach. See `app/core/decoy_db.py`.
-    local = _decoy_photo(current)
+    local = await run_in_threadpool(_decoy_photo, current)
     if local is not None:
         return local
 
+    # Loading trust roots reads files and builds the SSL context synchronously.
+    transport = await run_in_threadpool(_PinnedTransport, verify, settings.image_fetch_block_private)
     async with httpx.AsyncClient(
-        timeout=settings.image_fetch_timeout_seconds, verify=verify, follow_redirects=False
+        timeout=settings.image_fetch_timeout_seconds, follow_redirects=False,
+        trust_env=False,
+        transport=transport,
     ) as client:
         for _ in range(settings.image_fetch_max_redirects + 1):
-            host = guard_url(current)
-            if settings.image_fetch_block_private:
-                # getaddrinfo blocks, so it does not belong on the event loop.
-                await run_in_threadpool(_resolve_and_guard, host)
-
             declared = ""
             chunks: List[bytes] = []
             total = 0

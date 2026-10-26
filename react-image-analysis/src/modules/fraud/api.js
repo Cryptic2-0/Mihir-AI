@@ -659,8 +659,8 @@ export function getReviewQueue(base, params, signal) {
  * only honest account of what happened -- including the case where the ruling
  * stands and the funnel row could not be written.
  */
-export function getReviewItem(base, imageId, signal) {
-  return send(v1(base, `/review/${encodeURIComponent(imageId)}`), {
+export function getReviewItem(base, imageId, signal, subject = "") {
+  return send(v1(base, `/review/${encodeURIComponent(imageId)}${query({ subject })}`), {
     method: "GET",
     signal,
   });
@@ -694,11 +694,11 @@ export function getReviewItem(base, imageId, signal) {
  *
  * The answer is the freshly-read review row.
  */
-export function decideReview(base, imageId, { approved, reviewer = "", note = "" }) {
+export function decideReview(base, imageId, { approved, reviewer = "", note = "", subject = "" }) {
   return send(v1(base, `/review/${encodeURIComponent(imageId)}`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ approved: Boolean(approved), reviewer, note }),
+    body: JSON.stringify({ approved: Boolean(approved), reviewer, note, subject }),
   });
 }
 
@@ -726,9 +726,9 @@ export function decideReview(base, imageId, { approved, reviewer = "", note = ""
  * reopening would put it, and touching it would send a row queued since Tuesday
  * to the back of the line for nothing.
  */
-export function reopenReview(base, imageId, reason = "") {
+export function reopenReview(base, imageId, reason = "", subject = "") {
   return send(
-    v1(base, `/review/${encodeURIComponent(imageId)}/reopen${query({ reason })}`),
+    v1(base, `/review/${encodeURIComponent(imageId)}/reopen${query({ reason, subject })}`),
     { method: "POST" },
   );
 }
@@ -846,9 +846,15 @@ export function fileDecoyUpload(base, fields) {
 // the one identity every stage shares. See app/core/workflow_build.py.
 
 /** Everything the pipeline made of ONE photograph. */
+function workflowQuery(params) {
+  const suffix = query(params);
+  // An explicit empty subject requests legacy data; omission selects the latest filing.
+  return params?.subject === "" ? `${suffix}${suffix ? "&" : "?"}subject=` : suffix;
+}
+
 export function getWorkflow(base, imageId, params, signal) {
   return send(
-    v1(base, `/workflow/${encodeURIComponent(imageId)}${query(params)}`),
+    v1(base, `/workflow/${encodeURIComponent(imageId)}${workflowQuery(params)}`),
     { method: "GET", signal },
   );
 }
@@ -864,7 +870,7 @@ export function getWorkflow(base, imageId, params, signal) {
  */
 export function getWorkflowByLink(base, sourceUrl, params, signal) {
   return send(
-    v1(base, `/workflow/by-link${query({ source_url: sourceUrl, ...(params || {}) })}`),
+    v1(base, `/workflow/by-link${workflowQuery({ source_url: sourceUrl, ...(params || {}) })}`),
     { method: "GET", signal },
   );
 }
@@ -1143,8 +1149,8 @@ export function getFloorReadings(base, params, signal) {
 /**
  * Get a single image's floor stage reading by its image_id.
  */
-export function getFloorReading(base, imageId, signal) {
-  return send(v1(base, `/progress/floor-readings/${encodeURIComponent(imageId)}`), {
+export function getFloorReading(base, imageId, signal, subject = "") {
+  return send(v1(base, `/progress/floor-readings/${encodeURIComponent(imageId)}${query({ subject })}`), {
     method: "GET",
     signal,
   });

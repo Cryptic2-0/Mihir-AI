@@ -101,6 +101,7 @@ from app.core.judgement import (
     worst_case_cost,
 )
 from app.core.pipeline_record import (
+    STATE_CLOSED,
     STATE_CLEARED,
     STATE_IN_REVIEW,
     STATE_QUEUED_FRAUD,
@@ -260,6 +261,7 @@ async def check_fraud(
     dealer_id: str = "",
     post_user: str = "",
     visit_date: str = "",
+    dh_id: Optional[int] = None,
     latitude: Optional[float] = None,
     longitude: Optional[float] = None,
     embed_allowance: int = 0,
@@ -309,7 +311,7 @@ async def check_fraud(
     try:
         return await _check(
             image_id, source_url=source_url, dealer_id=dealer_id, post_user=post_user,
-            visit_date=visit_date, latitude=latitude, longitude=longitude,
+            visit_date=visit_date, dh_id=dh_id, latitude=latitude, longitude=longitude,
             embed_allowance=embed_allowance, note=note, settings=settings,
             ceiling=ceiling, budget=budget,
         )
@@ -323,7 +325,7 @@ async def check_fraud(
 
 
 async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date, latitude,
-                 longitude, embed_allowance, note, settings, ceiling, budget) -> FraudCheck:
+                 longitude, embed_allowance, note, settings, ceiling, budget, dh_id=None) -> FraudCheck:
     """`check_fraud`'s steps, spending under a `budget` the caller holds."""
     loop = asyncio.get_running_loop()
     link = _text(source_url)
@@ -352,6 +354,7 @@ async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date,
             latitude=latitude,
             longitude=longitude,
             visit_date=_text(visit_date) or None,
+            dh_id=dh_id,
             post_user=_text(post_user) or None,
             # None when no circle could be drawn: the place bucket is then empty.
             report=report,
@@ -860,6 +863,8 @@ def _open_review(
     found: "FraudCheck",
     intake_id: str,
     settings=None,
+    *, subject: str = "", source_url: str = "", dealer_id: str = "",
+    dh_id=None, visit_date: str = "",
 ) -> bool:
     """Put one photograph in front of head office. True if the row is there.
 
@@ -898,6 +903,8 @@ def _open_review(
     try:
         get_review_store().open({
             "image_id": image_id,
+            "subject": subject, "source_url": source_url, "dealer_id": dealer_id,
+            "dh_id": dh_id, "visit_date": visit_date,
             "reason": grounds,
             "comparison_id": found.named_comparison_id,
             "intake_id": intake_id,
@@ -908,7 +915,18 @@ def _open_review(
         return False
 
 
-def _decided_review(image_id: str, settings=None) -> Optional[Dict[str, Any]]:
+def _reviews_kept(settings) -> bool:
+    """Whether a flagged photograph should have a review row at all.
+
+    `_open_review` answers False both when its write failed and when no row was
+    wanted (`REVIEW_QUEUE_ENABLED` off, no record database). Only the first is
+    worth a retry: the second has nowhere to write however often it is asked, and
+    every retry of a verdict pays the judge again.
+    """
+    return bool(getattr(settings, "review_queue_enabled", True)) and record_db_enabled(settings)
+
+
+def _decided_review(image_id: str, settings=None, *, subject: str = "") -> Optional[Dict[str, Any]]:
     """This photograph's head office review, if somebody has already ruled on it.
 
     None when there is no review, when it is still open, or when it cannot be
@@ -921,7 +939,8 @@ def _decided_review(image_id: str, settings=None) -> Optional[Dict[str, Any]]:
     if not record_db_enabled(settings):
         return None
     try:
-        row = get_review_store().get(image_id)
+        row = (get_review_store().get(image_id, subject=subject) if subject
+               else get_review_store().get(image_id))
     except Exception as exc:  # noqa: BLE001 -- a lookup must not stop the verdict
         logger.warning("Could not read the head office review of %s: %s", image_id, exc)
         return None
@@ -1337,6 +1356,7 @@ class IngestQueueWorker:
                 dealer_id=_text(meta.get("dealer_id")),
                 post_user=_text(meta.get("post_user")),
                 visit_date=_text(meta.get("visit_date")),
+                dh_id=meta.get("dh_id"),
                 latitude=latitude,
                 longitude=longitude,
                 settings=settings,
@@ -1387,27 +1407,40 @@ class IngestQueueWorker:
             if found.flagged:
                 grounds.append(REASON_FRAUD)
 
+            from app.core.job_store import visit_subject
+            from app.core.submission_verdict import SubmissionVerdictStore
+            subject = _text(item.get("subject")) or visit_subject(meta.get("dh_id"), link, image_id)
+            if found.candidates and not found.saved and link and record_db_enabled(settings):
+                raise RuntimeError("Compared candidates but no comparison row could be saved")
+            decided = await asyncio.to_thread(_decided_review, image_id, settings, subject=subject)
             note = found.message
-            if grounds:
-                opened = _open_review(image_id, grounds, found, intake_id, settings=settings)
+            refused = bool(found.ceiling_refused) and not found.flagged
+            if refused:
+                grounds.append(REASON_FRAUD)
+            if decided is not None:
+                routed = STATE_CLEARED if decided["decision"] else STATE_CLOSED
+            elif grounds:
+                opened = await asyncio.to_thread(
+                    _open_review, image_id, grounds, found, intake_id, settings,
+                    subject=subject, source_url=link, dealer_id=_text(meta.get("dealer_id")),
+                    dh_id=meta.get("dh_id"), visit_date=_text(meta.get("visit_date")),
+                )
                 if not opened:
-                    # The review could not be written, and this is the one place
-                    # in this file where a failed write changes the answer. The
-                    # photograph still goes to `in_review`, so nothing downstream
-                    # treats it as cleared and no stage reading is taken from it,
-                    # but there is no row in front of head office -- so it is
-                    # said in the queue row, which is the only other place a
-                    # person is looking. Failing CLOSED: a flagged photograph
-                    # stuck visibly is recoverable, a flagged photograph quietly
-                    # cleared is not.
-                    note = (
-                        f"{note} The head office review could NOT be opened, so this "
-                        f"photograph is held out of gate 5 with nothing queued for a "
-                        f"reviewer; open it by hand."
-                    )
-                self._mark(image_id, STATE_IN_REVIEW, item, found, last_error="")
+                    if _reviews_kept(settings):
+                        raise RuntimeError("The head office review could not be saved; retrying")
+                    note = (f"{note} The head office queue is switched off, so this "
+                            f"photograph is held with nothing queued for a reviewer.")
+                routed = STATE_IN_REVIEW
             else:
-                self._mark(image_id, STATE_CLEARED, item, found, last_error="")
+                routed = STATE_CLEARED
+            await asyncio.to_thread(SubmissionVerdictStore().put, {
+                "image_id": image_id, "subject": subject, "state": routed,
+                "fraud": found.fraud, "verdict": found.verdict,
+                "comparison_id": found.named_comparison_id,
+                "source_url": link, "dealer_id": _text(meta.get("dealer_id")),
+                "dh_id": meta.get("dh_id"), "visit_date": _text(meta.get("visit_date")),
+            })
+            self._mark(image_id, routed, item, found, last_error="")
             if released:
                 self._relink(link, image_id)
 

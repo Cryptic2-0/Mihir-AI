@@ -610,10 +610,16 @@ async def _run_briefly(watch, monkeypatch, db):
     watch.state.watermark = 100
     watch.state.running = True
     task = asyncio.create_task(watch._loop())
-    # Long enough for a couple of polls at the 0.01s interval in the fixture.
-    await asyncio.sleep(0.12)
-    watch._stopping = True
-    await asyncio.wait_for(task, timeout=5)
+    # Wait for the observable outcome, not a 120 ms scheduling assumption.
+    # The machine may also be running a corpus fill while this suite runs.
+    target = max((row.dh_id for row in db.rows), default=100)
+    try:
+        async with asyncio.timeout(5):
+            while not task.done() and watch.state.watermark < target:
+                await asyncio.sleep(0.01)
+    finally:
+        watch._stopping = True
+        await asyncio.wait_for(task, timeout=5)
 
 
 async def test_the_watermark_advances_past_each_accounted_upload(watcher, monkeypatch):

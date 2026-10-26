@@ -365,7 +365,41 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     try:
         from app.core.review_record import get_review_store
 
-        reviews = get_review_store().for_ids(set(ids.values()))
+        filings = get_review_store().for_filings(set(ids.values()))
+        by_photo = {}
+        for filing in filings:
+            by_photo.setdefault(filing["image_id"], []).append(filing)
+        reviews = {}
+        for row in rows:
+            comparison = str(row.get("comparison_id") or "")
+            image_id = ids.get(comparison)
+            scoped = [one for one in by_photo.get(image_id, []) if one.get("subject")]
+            matching = []
+            for one in scoped:
+                named = str(one.get("comparison_id") or "").strip()
+                source = str(one.get("source_url") or "").strip()
+                if named and named != comparison:
+                    continue
+                if source and source != str(row.get("left_url") or "").strip():
+                    continue
+                if not named and not source:
+                    continue
+                dealer = str(row.get("left_dealer_id") or "").strip()
+                day = str(row.get("left_visit_date") or "")[:10]
+                if one.get("dealer_id") and dealer and one["dealer_id"] != dealer:
+                    continue
+                if one.get("visit_date") and day and str(one["visit_date"])[:10] != day:
+                    continue
+                matching.append(one)
+            if len(matching) == 1:
+                reviews[comparison] = matching[0]
+            elif not scoped:
+                legacy = [one for one in by_photo.get(image_id, []) if not one.get("subject")]
+                if len(legacy) == 1:
+                    reviews[comparison] = legacy[0]
+            # No arbitrary choice between two filings of the same pair. Their
+            # exact review items remain independently accessible by subject.
+
     except Exception as exc:  # noqa: BLE001 -- the queue must not fail a list
         logger.debug("Could not read the head office queue for this page: %s", exc)
         return {}
@@ -394,8 +428,8 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     keys = {str(row.get("comparison_id") or ""): str(row.get("left_url_sha256") or "").strip()
             for row in rows}
     unnamed = [keys.get(comparison, "") for comparison, image_id in ids.items()
-               if image_id in reviews
-               and not str(reviews[image_id].get("comparison_id") or "").strip()]
+               if comparison in reviews
+               and not str(reviews[comparison].get("comparison_id") or "").strip()]
     lead: Dict[str, str] = {}
     if unnamed:
         try:
@@ -405,7 +439,7 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 
     answer: Dict[str, Dict[str, Any]] = {}
     for comparison, image_id in ids.items():
-        review = reviews.get(image_id)
+        review = reviews.get(comparison)
         if review is None:
             continue
         named = str(review.get("comparison_id") or "").strip()
@@ -563,6 +597,7 @@ def _from_row(row: Dict[str, Any], *, approval: Optional[Dict[str, Any]] = None,
         review_state=state,
         needs_approval=state == "awaiting",
         review_image_id=review.get("image_id") or None,
+        review_subject=review.get("subject") or "",
         review_decided_by=review.get("reviewer") or None,
         review_decided_at=review.get("decided_at"),
         review_note=review.get("note") or None,

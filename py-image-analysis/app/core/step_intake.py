@@ -44,8 +44,28 @@ def _metadata(job: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
 
 async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> StepResult:
     link = job["source_url"]
+    meta = job.get("meta") or {}
+    expected = meta.get("expected_content_id")
+    legacy_id = str(job.get("image_id") or "")
+    if not expected and legacy_id.startswith("img-") and len(legacy_id) == 36:
+        expected = legacy_id
     try:
-        image_bytes, mime_type = await fetch_image(link)
+        kept = None
+        if meta.get("intake_id") and expected:
+            from app.core.intake_photo import get_intake_photo_store
+            from app.core.record_db import RecordDatabaseError
+
+            try:
+                kept = await asyncio.to_thread(
+                    lambda: get_intake_photo_store().get(meta["intake_id"], original=True)
+                )
+            except RecordDatabaseError:
+                # The checked hash still protects a fetch when the cache is unavailable.
+                pass
+        if kept and kept.get("served") == "original":
+            image_bytes, mime_type = kept["content"], kept["content_type"]
+        else:
+            image_bytes, mime_type = await fetch_image(link)
         validate_image(image_bytes)
     except (ImageFetchError, UploadValidationError) as exc:
         raise StepFailure(f"photo could not be downloaded: {exc}") from exc
@@ -55,15 +75,19 @@ async def run_intake(job: Dict[str, Any], *, settings=None, service=None) -> Ste
 
         service = EmbeddingService()
 
-    meta = job.get("meta") or {}
+    if expected and content_id(image_bytes) != expected:
+        raise StepFailure("The source photo changed after intake; submit the new photo again.")
+    # Legacy jobs without a checked hash must ask the gate again.
+    door_answered = bool(meta.get("door_answered") and expected)
     metadata = _metadata(job, image_bytes)
     result = await service.ingest_image(
         image_bytes=image_bytes,
         mime_type=mime_type,
+        image_id=job.get("image_id") or None,
         metadata=metadata,
         # An answered door is not asked again; otherwise INTAKE_GATE_INGEST decides,
         # as it did for the watcher. Never True: that would bypass the setting.
-        with_intake=False if meta.get("door_answered") else None,
+        with_intake=False if door_answered else None,
     )
     result.source_url = link
     # Whatever the outcome, the link is logged so it resolves to its image and no

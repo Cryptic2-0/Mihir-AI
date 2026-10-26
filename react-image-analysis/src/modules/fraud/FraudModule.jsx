@@ -14,6 +14,7 @@ import StageDetectionPage from "./pages/StageDetectionPage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
 import WorkflowPage from "./pages/WorkflowPage.jsx";
 import { SubjectProvider } from "./components/Subject.jsx";
+import { EvidenceImageProvider } from "./components/EvidenceImage.jsx";
 import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
 import { routeFor, screenFromLocation } from "./routes.js";
@@ -189,6 +190,7 @@ export default function FraudModule() {
   }
 
   return (
+    <EvidenceImageProvider baseUrl={DEFAULT_BASE}>
     <SubjectProvider baseUrl={DEFAULT_BASE} onNavigate={navigate}>
       <div className="flex min-w-0 flex-col gap-5">
         {/* The panel's page toolbar: one white strip with the screen's name, its
@@ -264,5 +266,6 @@ export default function FraudModule() {
         )}
       </div>
     </SubjectProvider>
+    </EvidenceImageProvider>
   );
 }

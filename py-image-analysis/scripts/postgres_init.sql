@@ -584,6 +584,11 @@ CREATE INDEX IF NOT EXISTS image_approvals_idx_approved ON image_approvals (appr
 
 CREATE TABLE IF NOT EXISTS image_reviews (
   image_id       VARCHAR(128)   NOT NULL,
+  subject        TEXT           NOT NULL DEFAULT '',
+  source_url     TEXT           NOT NULL DEFAULT '',
+  dealer_id      TEXT           NOT NULL DEFAULT '',
+  dh_id          BIGINT         NULL,
+  visit_date     TEXT           NOT NULL DEFAULT '',
   reason         TEXT           NOT NULL DEFAULT '',
   comparison_id  CHAR(64)       NOT NULL DEFAULT '',
   intake_id      CHAR(64)       NOT NULL DEFAULT '',
@@ -592,7 +597,7 @@ CREATE TABLE IF NOT EXISTS image_reviews (
   reviewer       VARCHAR(64)    NOT NULL DEFAULT '',
   note           VARCHAR(1024)  NOT NULL DEFAULT '',
   decided_at     TIMESTAMP      NULL,
-  PRIMARY KEY (image_id)
+  PRIMARY KEY (image_id, subject)
 );
 CREATE INDEX IF NOT EXISTS image_reviews_idx_decision ON image_reviews (decision, opened_at);
 CREATE INDEX IF NOT EXISTS image_reviews_idx_opened_at ON image_reviews (opened_at);
@@ -1930,3 +1935,21 @@ SELECT COUNT(*) AS image_reviews_undecided FROM image_reviews WHERE decision IS 
 -- is either the gate doing its job or refusing too much -- which only the reason
 -- mix on image_intake can tell apart.
 SELECT state, COUNT(*) AS photographs FROM image_pipeline GROUP BY state ORDER BY photographs DESC;
+
+
+-- Verdict routing belongs to each filing, including checks with no comparison pair.
+CREATE TABLE IF NOT EXISTS submission_verdicts (
+  image_id VARCHAR(128) NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  fraud TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  dealer_id TEXT NOT NULL DEFAULT '',
+  dh_id BIGINT NULL,
+  visit_date TEXT NOT NULL DEFAULT '',
+  comparison_id CHAR(64) NOT NULL DEFAULT '',
+  judged_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (image_id, subject)
+);
+CREATE INDEX IF NOT EXISTS submission_verdicts_idx_state ON submission_verdicts (state, judged_at);

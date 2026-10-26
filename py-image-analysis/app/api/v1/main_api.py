@@ -288,58 +288,47 @@ async def _ingest_at_the_door(
 ) -> EmbedResult:
     """Phase one of a deferred ingest: decide, record, queue, and answer.
 
-    Everything the caller waits for, and nothing it does not. The order is the
-    economy, and each step is there to stop the next one being paid for:
+    Everything the caller waits for, and nothing it does not:
 
-        already in the corpus?   -> `reused`, zero bill, nothing queued
-        the door, ONCE ever      -> one model call, $0.000776
-        refused                  -> `refused`, and NOT queued
-        accepted, or errored     -> queued, `queued`
-        the queue will not take  -> ingested in line, with the door skipped
+        the door, once per bytes   -> one model call, $0.000776; a stored verdict
+                                      is reused free by `check_intake_once`
+        refused                    -> `refused`, and NOT queued
+        errored (429, 503)         -> `error`, NOT queued; the caller retries
+        accepted                   -> queued, `queued`, with the checked hash
+        the queue will not take    -> ingested in line
 
-    **The corpus is asked with the service's own method, not a copy of it.**
-    `_already_held` and `_reused` are reached into deliberately. The question
-    "does this photograph already have a vector and a scene" has one right
-    answer and one implementation, and the failure mode of a second copy here is
-    not a crash but a slow drift in which the route and the service disagree
-    about what the corpus holds. Calling `ingest_image` instead would give the
-    same answer -- it returns `_reused` before spending anything -- but it would
-    ask the two stores a second time, and that lookup is
-    a remote call against an egress cap this project has already exhausted once.
-    One lookup, two private methods, and the coupling stated rather than hidden.
+    **Every visit is queued, even for a photograph the corpus holds.** This used to
+    answer `reused` and queue nothing when the vector and scene were stored. The
+    analysis of the bytes is reusable, but a verdict is about a VISIT, and an
+    identical file filed again on another account is the reuse this service exists
+    to catch -- that path never reached a verdict at all. `_already_held` is still
+    asked, through the service's own method rather than a copy, so the route and
+    the service cannot drift on what the corpus holds.
 
-    **A half-held photograph skips the door.** Vector present, scene missing:
-    `ingest_image` runs the probe and not the embed, and the gate does not run
-    at all because the image is not new to the corpus (`_intake(new=...)`). That
-    outstanding probe is the expensive, slow half, so it is queued like any
-    other work -- under `scene_fill`, because nothing about the door was decided
-    here and a queue row claiming otherwise would be a lie in an audit column.
+    **An errored check is neither refused nor accepted.** A refusal is a finding
+    about the photograph; an outage is a finding about the network. Filing it as a
+    refusal turns a bad afternoon into a corpus of "bad photography" that somebody
+    later re-fits thresholds against; filing it as an accept, as this did until
+    2026-10-26, let photographs past the door unjudged
+    (docs/audits/2026-10-26-system-review.md, finding 2). So it is an error the
+    caller retries, carrying `rate_limited` on a 429.
 
-    **An errored check is queued, not refused.** `check_intake_once` turns a
-    Gemini outage into `status="error"` with no verdict, and this treats that
-    exactly as an accept. A refusal is a finding about the photograph; an outage
-    is a finding about the network, and filing the second as the first is how a
-    bad afternoon becomes a corpus of supposedly bad photography that somebody
-    later re-fits thresholds against.
+    **The door's answer is bound to the bytes it saw.** The job carries
+    `expected_content_id`, and the intake step refuses to reuse the answer for
+    anything else it downloads from the link (finding 4). `door_answered` is set
+    only on a real answer, so a job without one asks the door again.
 
-    **A queue that will not take the job must not lose the photograph.** If
-    adding the intake job raises -- no record database, `pipeline_jobs`
-    unreachable -- this falls back to a full in-line ingest with
-    `with_intake=False`, because the door has already run and been paid for and
-    running it again would spend $0.000776 to be told the same thing. The caller
-    then waits longer than it asked to, which is the right way round: a slow
-    answer is recoverable and a photograph nobody ever embeds is not.
+    **A queue that will not take the job must not lose the photograph.** If adding
+    the intake job raises -- no record database, `pipeline_jobs` unreachable --
+    this falls back to a full in-line ingest, skipping the door only when it
+    answered here: running it again would spend $0.000776 to be told the same
+    thing. A slow answer is recoverable; a photograph nobody embeds is not.
 
     **One pending intake job per visit.** The job is keyed on the visit
-    (`visit_subject`), so a re-submission while one waits is the same job, and a
-    re-submission after it finished adds a new one -- which the corpus check
-    above has already shown is needed, because the photograph is not held.
+    (`visit_subject`), so a re-submission while one waits is the same job.
 
-    The returned `EmbedResult` is the service's own shape for three of the four
-    outcomes -- `_reused` and `_refused` build them -- so no caller sees a new
-    shape for an old outcome. Only `queued` is minted here, and it carries
-    `embedded=False`, no `dimensions` and no `scene`, because none of those
-    exists yet.
+    `_refused` builds the refusal in the service's own shape; `queued` and `error`
+    are minted here, with `embedded=False`, no `dimensions` and no `scene`.
     """
     # Two ids, and they are not always the same one. `resolved_id` is what the
     # corpus and the queue file this photograph under, which honours a caller's
@@ -358,13 +347,8 @@ async def _ingest_at_the_door(
     # as work outstanding.
     want_scene = with_scene is not False and bool(settings.scene_analysis_enabled)
     held, stored_scene = await service._already_held(resolved_id, want_scene)
-    if held is not None and (stored_scene is not None or not want_scene):
-        # Nothing to queue and nothing to buy. Answered off what is stored,
-        # exactly as an in-line ingest answers it.
-        return service._reused(resolved_id, held, stored_scene, want_scene)
-
     intake = None
-    if held is None and settings.intake_gate_ingest:
+    if settings.intake_gate_ingest:
         # The gate in front of the corpus, on bytes new to it. `check_intake_once`
         # is the difference between this and the in-line path: the same
         # photograph arriving under a second link is answered from the stored
@@ -389,6 +373,14 @@ async def _ingest_at_the_door(
                 service._record_intake, intake, image_bytes, mime_type, metadata
             )
 
+    if intake is not None and intake.status == "error":
+        return EmbedResult(
+            image_id=resolved_id, status="error", embedded=False,
+            message=intake.message or "The intake check is unavailable; retry this photo.",
+            rate_limited=intake.rate_limited,
+            usage=usage_report(Usage(estimated=False) + intake.usage, settings),
+        )
+
     if intake is not None and intake.reupload_required:
         # The photograph stops here. Not an error -- the check ran, answered, and
         # the answer was no -- and NOT queued: it waits behind the door until
@@ -400,9 +392,11 @@ async def _ingest_at_the_door(
     usage = Usage(estimated=False)
     if intake is not None:
         usage = usage + intake.usage
-    # `held is not None` at this point means vector-yes, scene-no: the door was
-    # never asked, so the row must not claim it was.
-    released_by = _RELEASED_BY_SCENE_FILL if held is not None else _RELEASED_BY_DOOR
+    # An audit label for what let the job on: the door, when it was asked. Only a
+    # held photograph with INTAKE_GATE_INGEST off was never asked, and its row
+    # must not claim it was.
+    released_by = (_RELEASED_BY_SCENE_FILL if intake is None and held is not None
+                   else _RELEASED_BY_DOOR)
     intake_id = ""
     if intake is not None:
         intake_id = await run_in_threadpool(_stored_intake_id, content_key)
@@ -418,7 +412,8 @@ async def _ingest_at_the_door(
             if metadata.get(key) not in (None, "")
         }
         job_meta.update({
-            "door_answered": True,
+            "door_answered": bool(intake is not None and intake.status == "ok"),
+            "expected_content_id": content_key,
             "intake_id": intake_id,
             "released_by": released_by,
             "source": "direct",
@@ -451,21 +446,12 @@ async def _ingest_at_the_door(
             # still new to the corpus, so the `not new` guard does not save us --
             # and on a released photograph it would refuse the very image
             # somebody has just won an argument about.
-            with_intake=False,
+            with_intake=False if intake is not None and intake.status == "ok" else None,
         )
 
     state = str((row or {}).get("state") or STATE_WAITING)
     logger.info("image_id=%s queued for the second phase (%s, %s)", resolved_id, state, released_by)
     message = None
-    if intake is not None and intake.status == "error":
-        # The one queued outcome a person has to be told about: the door could not
-        # be run at all. Said on the result rather than only in a log, because the
-        # photograph is going into the corpus unjudged and whoever reads this
-        # answer is the last person in a position to notice.
-        message = (
-            "The intake check could not be run (%s); the photograph was queued anyway."
-            % (intake.message or "no reason given")
-        )
     return EmbedResult(
         image_id=resolved_id,
         status="queued",

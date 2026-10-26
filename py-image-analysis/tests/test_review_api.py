@@ -175,13 +175,11 @@ def wired(client, record_tables, intake_records, monkeypatch):
     monkeypatch.setattr(get_settings(), "pipeline_state_enabled", True)
     # The job queue and the verdict log, on the test database too: an approval
     # adds a stage job and the review reads the photo's logged verdict.
-    from app.core.job_store import JobStore
     from app.core.verdict_record import VerdictRecordStore
 
     verdict_log = VerdictRecordStore(record_tables)
     verdict_log.db  # noqa: B018
     record_tables.execute("DELETE FROM image_verdicts")
-    monkeypatch.setattr(module, "get_job_store", lambda: JobStore(record_tables))
     monkeypatch.setattr(module, "get_verdict_record_store", lambda: verdict_log)
 
     yield module, reviews, pipeline, challenges
@@ -324,7 +322,7 @@ def test_approving_clears_the_photograph_and_rejecting_closes_it(wired, client):
 
     assert ticked.status_code == 200
     assert ticked.json()["decision"] is True
-    assert ticked.json()["reviewer"] == "ho.desk"
+    assert ticked.json()["reviewer"] == "test-admin", "the verified CAS identity owns the decision"
     assert crossed.status_code == 200
     assert crossed.json()["decision"] is False
 
@@ -338,11 +336,13 @@ def test_approving_clears_the_photograph_and_rejecting_closes_it(wired, client):
     )
 
 
-def test_approval_adds_a_stage_job(wired, client, record_tables):
-    """An approval sends the photo on to the stage step; a rejection adds nothing."""
+def test_each_decision_adds_a_stage_reconciliation_job(wired, client, record_tables):
+    """Approvals materialize; rejections retract. Both actions need durable work."""
     _, reviews, pipeline, _ = wired
     for key, dh_id in (("img-yes", 501), ("img-no", 502)):
-        reviews.open({"image_id": key, "reason": REASON_FRAUD, "comparison_id": A_PAIR})
+        reviews.open({"image_id": key, "reason": REASON_FRAUD, "comparison_id": A_PAIR,
+                      "dh_id": dh_id, "dealer_id": "D-9001",
+                      "source_url": f"https://example.invalid/{key}.jpg"})
         pipeline.mark(key, STATE_IN_REVIEW, dealer_id="D-9001", dh_id=dh_id,
                       source_url=f"https://example.invalid/{key}.jpg", post_user="ravi.k")
 
@@ -352,15 +352,14 @@ def test_approval_adds_a_stage_job(wired, client, record_tables):
         assert done.status_code == 200
 
     rows = record_tables.select("SELECT * FROM pipeline_jobs", [])
-    assert len(rows) == 1, "only the approval adds a job"
-    job = rows[0]
-    assert (job["step"], job["subject"], job["image_id"]) == ("stage", "dh:501", "img-yes")
-    assert job["source_url"] == "https://example.invalid/img-yes.jpg"
-    assert (job["dealer_id"], job["post_user"]) == ("D-9001", "ravi.k")
-    from app.core.job_store import JobStore
-
-    assert JobStore(record_tables).pending_for("stage", "dh:501")["meta"] == {
-        "released_by": "review"}
+    assert len(rows) == 2
+    assert {job["image_id"] for job in rows} == {"img-yes", "img-no"}
+    import json
+    for job in rows:
+        assert job["step"] == "stage" and job["subject"].startswith("review:")
+        assert job["source_url"] == f"https://example.invalid/{job['image_id']}.jpg"
+        assert job["dealer_id"] == "D-9001"
+        assert json.loads(job["meta"])["review_subject"] == ""
 
 
 def test_two_approvals_of_linkless_photos_are_two_stage_jobs(wired, client, record_tables):
@@ -373,8 +372,9 @@ def test_two_approvals_of_linkless_photos_are_two_stage_jobs(wired, client, reco
             "approved": True, "reviewer": "ho.desk", "note": "Ruled on the evidence."})
         assert done.status_code == 200
     rows = record_tables.select("SELECT step, subject FROM pipeline_jobs ORDER BY job_id", [])
-    assert [(r["step"], r["subject"]) for r in rows] == [
-        ("stage", "img:img-a"), ("stage", "img:img-b")]
+    assert len(rows) == 2
+    assert all(row["step"] == "stage" and row["subject"].startswith("review:") for row in rows)
+    assert len({row["subject"] for row in rows}) == 2
 
 
 def test_a_review_carries_its_verdict(wired, client, record_tables):

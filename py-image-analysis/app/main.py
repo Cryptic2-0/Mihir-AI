@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.v1.router import api_router
 from app.config import get_settings
 from app.core import query_count
+from app.core.auth import CASAuthMiddleware
 from app.core.gemini_client import GeminiAPIError, get_gemini_client
 from app.core.vector_store import VectorStoreError
 from app.core.vector_store_pg import TABLE as VECTOR_TABLE
@@ -217,6 +218,9 @@ def create_app() -> FastAPI:
         version="2.0.0",
         lifespan=lifespan
     )
+
+    # Added before CORS so authentication errors receive CORS response headers.
+    app.add_middleware(CASAuthMiddleware)
 
     # CORS
     app.add_middleware(

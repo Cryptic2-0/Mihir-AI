@@ -5,6 +5,7 @@ import { casLogin, casLogout, CasAuthError, type CasSession, type CasUser } from
 // is employee-only: a valid token for a dealer or customer is rejected here even
 // though CAS would happily authenticate it.
 const REQUIRED_USER_TYPE = 'EMPLOYEE';
+const ADMIN_ROLES = new Set(['ADMIN', 'SUPER_ADMIN']);
 const STORAGE_KEY = 'console-crm-auth';
 // The last username to prefill on the login screen, saved only when "Keep me signed
 // in" is ticked. Never the password — storing a raw password in the browser is unsafe.
@@ -34,7 +35,8 @@ function parseSession(raw: string | null): StoredSession | null {
     const s = JSON.parse(raw) as StoredSession;
     // Drop an expired session on load so a stale token never gates the console.
     if (s.expiresAt && s.expiresAt <= Date.now()) return null;
-    if (!s.token || !s.user) return null;
+    if (!s.token || !s.user || s.user.userType !== REQUIRED_USER_TYPE ||
+        !ADMIN_ROLES.has(s.user.roleKey ?? '')) return null;
     return s;
   } catch {
     return null;
@@ -103,6 +105,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (result.user.userType !== REQUIRED_USER_TYPE) {
       // Authenticated, but not an employee — this console is not for them.
       throw new CasAuthError('This console is for employees only. Use the app your account is registered for.');
+    }
+    if (!ADMIN_ROLES.has(result.user.roleKey ?? '')) {
+      throw new CasAuthError('This console requires a CAS administrator or super administrator account.');
     }
     const stored: StoredSession = {
       token: result.token,

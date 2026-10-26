@@ -58,6 +58,7 @@ TABLE = "image_workflow"
 # has two of them, and the intake check is recorded against the first.
 COLUMNS: List[str] = [
     "image_id",
+    "subject",
     "built_at",
     # --- what it is -----------------------------------------------------------
     "source_url",

@@ -1026,12 +1026,13 @@ async def test_the_intake_keys_do_not_collide_with_the_questionnaire(gated, fake
 
 
 @pytest.mark.anyio
-async def test_a_failed_check_lets_the_image_through(gated, fake_intake, fake_gemini):
-    """An outage must not read as a corpus of bad photography."""
+async def test_a_failed_check_reports_an_error(gated, fake_intake, fake_gemini):
+    """An outage requires a retry, without claiming an admission or refusal."""
     fake_intake(error=GeminiAPIError("Gemini API returned 503", status_code=503))
     result = await gated.ingest_image(detailed_image(), "image/png")
 
-    assert result.status == "success"
+    assert result.status == "error"
+    assert result.rate_limited is False
     assert len(fake_gemini.image_calls) == 1
 
 

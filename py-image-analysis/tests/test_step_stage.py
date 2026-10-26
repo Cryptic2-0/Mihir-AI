@@ -16,7 +16,7 @@ from tests.test_floor_stage_source import FakeReadingStore, _row, gate_db
 def _job():
     return {"job_id": 9, "step": "stage", "subject": "dh:900000002", "image_id": "img-1",
             "dh_id": 900000002, "source_url": "https://example.invalid/a.jpg",
-            "dealer_id": "D1", "post_user": "U1", "state": "running", "attempts": 1, "meta": {}}
+            "dealer_id": "D1", "post_user": "U1", "state": "running", "attempts": 1, "meta": {"review_subject": ""}}
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def marks(monkeypatch):
 
 def _use(monkeypatch, **stores):
     real = floor_stage_source.refresh_for_image
-    monkeypatch.setattr(step_stage, "refresh_for_image", lambda image_id: real(image_id, **stores))
+    monkeypatch.setattr(step_stage, "refresh_for_image", lambda image_id, **scope: real(image_id, **scope, **stores))
 
 
 async def test_a_passing_photo_gets_its_reading(monkeypatch, marks):
@@ -70,7 +70,7 @@ async def test_a_photo_the_gate_refuses_is_done_without_a_reading(monkeypatch, m
 
 
 async def test_a_database_error_is_retried(monkeypatch, marks):
-    def down(image_id):
+    def down(image_id, *, subject):
         raise RecordDatabaseError("connection refused")
 
     monkeypatch.setattr(step_stage, "refresh_for_image", down)

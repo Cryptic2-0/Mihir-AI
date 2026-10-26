@@ -364,7 +364,8 @@ async def test_the_derived_half_comes_from_the_stored_questionnaires(judging):
     assert result.get("progress") == "no_earlier_photograph"
     assert result.get("site_activity") == "active_work"
     assert result.get("workers_visible") == 3
-    assert result.get("ppe") == "not_worn"
+    assert result.get("safety_compliance") == "gaps_visible"
+    assert result.get("ppe") is None  # PPE is a scene observation, not a fraud verdict.
     assert "reinforcement bar" in result.get("structural_observations")
 
 

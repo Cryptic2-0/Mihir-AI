@@ -76,46 +76,31 @@ CREATE DATABASE uzi_stage_detection
 -- --------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS floor_readings (
-  image_id            VARCHAR(128) NOT NULL,
-  read_at             TIMESTAMP NULL,
-  source_url          VARCHAR(2048) NOT NULL DEFAULT '',
-  comparison_id       CHAR(64) NOT NULL DEFAULT '',
-  -- HOW the photograph got through the gate, and who said so.
-  --
-  -- `passed_gate` is `ho_approved` when a reviewer ticked the comparison and
-  -- `model_pass` when layer three reached a verdict and found nothing. A tick
-  -- OVERRULES the model, so an upload the model called `suspected` can be here
-  -- with `passed_gate = 'ho_approved'`.
-  --
-  -- `approved` is three-state, and only two of the three can reach this table:
-  -- TRUE a reviewer ticked it, NULL nobody decided. FALSE never arrives -- a
-  -- reviewer's cross vetoes the PHOTOGRAPH on every comparison of it, not just
-  -- the pair it was recorded against, so a crossed upload produces no reading at
-  -- all. See `app/core/floor_stage_source._disapproved_images`.
-  --
-  -- Copied onto the reading rather than looked up through `comparison_id`: the
-  -- verdict row can be re-judged or removed afterwards, and "which of these did a
-  -- person clear" has to stay answerable from this table alone.
-  passed_gate         TEXT NOT NULL DEFAULT '',
-  approved            SMALLINT NULL,
-  approved_by         VARCHAR(64) NOT NULL DEFAULT '',
-  dealer_id           VARCHAR(64) NOT NULL DEFAULT '',
-  visit_date          DATE NULL,
-  project_id          BIGINT NULL,
-  floors_estimated    SMALLINT NULL,
-  floor_estimate_raw  SMALLINT NULL,
-  floor_estimate_alt  SMALLINT NULL,
-  project_count       SMALLINT NULL,
-  crm_current_stage   SMALLINT NULL,
-  floors_observed     SMALLINT NULL,
-  headline_floor      SMALLINT NULL,
-  headline_stage      TEXT NOT NULL DEFAULT '',
-  headline_basis      TEXT NOT NULL DEFAULT '',
-  beyond_estimate     SMALLINT NULL,
-  floor_stages        TEXT NOT NULL DEFAULT '',
+  image_id VARCHAR(128) NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  read_at TIMESTAMP NULL,
+  source_url VARCHAR(2048) NOT NULL DEFAULT '',
+  comparison_id CHAR(64) NOT NULL DEFAULT '',
+  passed_gate TEXT NOT NULL DEFAULT '',
+  approved SMALLINT NULL,
+  approved_by VARCHAR(64) NOT NULL DEFAULT '',
+  dealer_id VARCHAR(64) NOT NULL DEFAULT '',
+  visit_date DATE NULL,
+  project_id BIGINT NULL,
+  floors_estimated SMALLINT NULL,
+  floor_estimate_raw SMALLINT NULL,
+  floor_estimate_alt SMALLINT NULL,
+  project_count SMALLINT NULL,
+  crm_current_stage SMALLINT NULL,
+  floors_observed SMALLINT NULL,
+  headline_floor SMALLINT NULL,
+  headline_stage TEXT NOT NULL DEFAULT '',
+  headline_basis TEXT NOT NULL DEFAULT '',
+  beyond_estimate SMALLINT NULL,
+  floor_stages TEXT NOT NULL DEFAULT '',
   whole_building_stage TEXT NOT NULL DEFAULT '',
-  note                TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (image_id)
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (image_id, subject)
 );
 CREATE INDEX IF NOT EXISTS floor_readings_idx_dealer_id ON floor_readings (dealer_id);
 CREATE INDEX IF NOT EXISTS floor_readings_idx_headline_stage ON floor_readings (headline_stage);

@@ -8,15 +8,27 @@ for the queue:
     a store could not be read           -> StepFailure (retried)
     the judge call failed               -> StepFailure, or RateLimited on a 429
     candidates, but no pair row saved   -> StepFailure (retried)
-    head office already ruled on it     -> the ruling stands; nothing is moved
-    flagged, or challenged by a person  -> a head office review, `in_review`
+    head office ruled on THIS filing    -> the ruling stands; an approval goes on
+                                           to the stage step
+    flagged, or challenged by a person  -> a head office review, `in_review`; a
+                                           review that could not be written is
+                                           retried, unless the queue is off
     otherwise                           -> `cleared`, and on to the stage step
+
+Every routed outcome first writes the filing's verdict to `submission_verdicts`,
+zero candidates included, and a failed write is retried: it is what the stage
+gate reads (app/core/floor_stage_source.py), so a verdict that is not kept is a
+photo that can never be read.
+
+**A ruling belongs to one filing.** Reviews are keyed on the photograph AND the
+job's `subject` (the visit), so an approval given to one visit does not clear
+another visit that reused the same bytes; that visit gets its own review.
 
 A job with no position (a challenge release, a direct upload) has its visit row's
 fix looked up by link, so the circle can still be drawn.
 
-Re-running is safe: the review is keyed on the photo and opens once, and the
-comparison rows are replaced, not duplicated.
+Re-running is safe: the review is keyed on the filing and opens once, the verdict
+row is replaced, and the comparison rows are replaced, not duplicated.
 """
 from __future__ import annotations
 
@@ -25,7 +37,13 @@ import logging
 from typing import Any, Dict, Optional
 
 from app.config import get_settings
-from app.core.ingest_worker import _decided_review, _fix_for, _open_review, check_fraud
+from app.core.ingest_worker import (
+    _decided_review,
+    _fix_for,
+    _open_review,
+    _reviews_kept,
+    check_fraud,
+)
 from app.core.pipeline_record import (
     STATE_CLEARED,
     STATE_CLOSED,
@@ -34,6 +52,7 @@ from app.core.pipeline_record import (
 )
 from app.core.record_db import record_db_enabled
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD
+from app.core.submission_verdict import SubmissionVerdictStore
 from app.core.steps import RateLimited, StepFailure, StepResult
 
 logger = logging.getLogger(__name__)
@@ -100,6 +119,7 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         dealer_id=_text(job.get("dealer_id")),
         post_user=_text(job.get("post_user")),
         visit_date=_text(meta.get("visit_date")),
+        dh_id=job.get("dh_id") or meta.get("dh_id"),
         latitude=latitude,
         longitude=longitude,
         embed_allowance=_allowance(job, settings),
@@ -121,14 +141,16 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
             f"{found.candidates} candidate(s) were compared but no comparison row could "
             f"be saved. {found.message}".strip()), found.cost_usd)
 
-    decided = await asyncio.to_thread(_decided_review, image_id, settings)
+    decided = await asyncio.to_thread(_decided_review, image_id, settings,
+                                      subject=_text(job.get("subject")))
     if decided is not None:
         # Head office ruled before this verdict ran (a challenge decided quickly).
         # The ruling stands: nothing is reopened and the row is not moved. An
         # approval has already queued the stage job.
         approved = bool(decided.get("decision"))
         ruled = "approved" if approved else "upheld"
-        return StepResult(None, STATE_CLEARED if approved else STATE_CLOSED,
+        await _save_verdict(job, found, STATE_CLEARED if approved else STATE_CLOSED)
+        return StepResult("stage" if approved else None, STATE_CLEARED if approved else STATE_CLOSED,
                           image_id=image_id, cost_usd=found.cost_usd,
                           note=f"Head office had already {ruled} this photo, so the ruling "
                                f"stands. {found.message}".strip())
@@ -136,6 +158,7 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
     challenged = _text(meta.get("released_by")).lower() == RELEASED_BY_CHALLENGE
     refused = bool(found.ceiling_refused) and not found.flagged
     if not (found.flagged or challenged or refused):
+        await _save_verdict(job, found, STATE_CLEARED)
         await asyncio.to_thread(_mark, image_id, STATE_CLEARED, job, challenged, settings)
         return StepResult("stage", STATE_CLEARED, image_id=image_id,
                           cost_usd=found.cost_usd, note=found.message)
@@ -151,14 +174,40 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         note = f"{CEILING_NOTE}. {note}".strip()
     opened = await asyncio.to_thread(
         lambda: _open_review(image_id, grounds, found, _text(meta.get("intake_id")),
-                             settings=settings))
+                             settings=settings, subject=_text(job.get("subject")),
+                             source_url=link, dealer_id=_text(job.get("dealer_id")),
+                             dh_id=job.get("dh_id"), visit_date=_text(meta.get("visit_date"))))
     if not opened:
-        # Failing closed: held visibly at `in_review`, and said where a person looks.
-        note = (f"{note} The head office review could NOT be opened, so this photo is "
-                f"held with nothing queued for a reviewer; open it by hand.")
+        if not _reviews_kept(settings):
+            # REVIEW_QUEUE_ENABLED off, or no record database: nothing is reviewed,
+            # by choice. Held at `in_review`, never retried -- a retry pays the judge
+            # again and still has nowhere to write.
+            note = (f"{note} The head office queue is switched off, so this photo is "
+                    f"held with nothing queued for a reviewer.")
+        else:
+            raise _failure(StepFailure(
+                "The head office review could not be saved; retrying the verdict transition."
+            ), found.cost_usd)
+    await _save_verdict(job, found, STATE_IN_REVIEW)
     await asyncio.to_thread(_mark, image_id, STATE_IN_REVIEW, job, challenged, settings)
     return StepResult(None, STATE_IN_REVIEW, image_id=image_id,
                       cost_usd=found.cost_usd, note=note)
+
+
+async def _save_verdict(job, found, state):
+    """A successful check is durable even when there was no comparison pair."""
+    meta = job.get("meta") or {}
+    try:
+        await asyncio.to_thread(SubmissionVerdictStore().put, {
+            "image_id": _text(job.get("image_id")), "subject": _text(job.get("subject")),
+            "state": state, "fraud": found.fraud, "verdict": found.verdict,
+            "comparison_id": found.named_comparison_id,
+            "source_url": _text(job.get("source_url")), "dealer_id": _text(job.get("dealer_id")),
+            "dh_id": job.get("dh_id"), "visit_date": _text(meta.get("visit_date")),
+        })
+    except Exception as exc:
+        raise _failure(StepFailure(f"The submission verdict could not be saved: {exc}"),
+                       found.cost_usd) from exc
 
 
 def _mark(image_id: str, state: str, job: Dict[str, Any], challenged: bool, settings) -> None:

@@ -245,8 +245,8 @@ async def test_a_failed_check_is_not_a_verdict(intake_records, reuse_settings,
     `image_intake` is append-only and nothing ever supersedes a row, so reusing
     an `error` row would freeze one outage into a non-verdict for that photograph
     for the life of the corpus -- and the shape of the whole pipeline is that a
-    failed check lets the image through rather than refusing it, which means the
-    error row is not even a decision to be preserved.
+    failed check requires a retry rather than an admission or refusal, so the
+    error row is not a decision to be preserved.
     """
     image = detailed_image()
     key = content_id(image)

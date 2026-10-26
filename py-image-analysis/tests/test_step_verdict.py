@@ -50,7 +50,14 @@ def _one_earlier_photo(link, image_id, **kwargs):
 @pytest.fixture
 def writes(monkeypatch):
     """Every write the step could make, recorded instead of made."""
-    seen = {"marks": [], "reviews": [], "saved": [], "judged": 0}
+    seen = {"marks": [], "reviews": [], "saved": [], "judged": 0, "verdicts": []}
+
+    class Verdicts:
+        def put(self, record):
+            seen["verdicts"].append(record)
+            return record
+
+    monkeypatch.setattr(step_verdict, "SubmissionVerdictStore", Verdicts)
 
     class Pipeline:
         def mark(self, image_id, state, **fields):
@@ -62,7 +69,7 @@ def writes(monkeypatch):
             seen["reviews"].append(record)
             return dict(record)
 
-        def get(self, image_id):
+        def get(self, image_id, subject=""):
             return None  # nobody has ruled on it yet
 
     def compare(left, right, dealer_id=None, **kwargs):
@@ -259,9 +266,9 @@ async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
     would stick: an approval has already queued the stage job."""
     reviews = ingest_worker.get_review_store()
     pipeline = step_verdict.get_pipeline_store()
-    reviews.open({"image_id": "img-upload", "reason": ["challenge"],
+    reviews.open({"image_id": "img-upload", "subject": _job()["subject"], "reason": ["challenge"],
                   "comparison_id": "", "intake_id": ""})
-    reviews.decide("img-upload", approved=approved, reviewer="head office",
+    reviews.decide("img-upload", subject=_job()["subject"], approved=approved, reviewer="head office",
                    note="looked at the site")
     pipeline.mark("img-upload", state)
 
@@ -273,8 +280,8 @@ async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
 
     result = await step_verdict.run_verdict(_job(released_by="challenge"))
 
-    assert (result.next_step, result.pipeline_state, result.cost_usd) == (None, state, 0.002)
-    row = reviews.get("img-upload")
+    assert (result.next_step, result.pipeline_state, result.cost_usd) == ("stage" if approved else None, state, 0.002)
+    row = reviews.get("img-upload", _job()["subject"])
     assert row["decision"] is approved and row["reasons"] == ["challenge"]
     assert pipeline.get("img-upload")["state"] == state
 
@@ -306,6 +313,23 @@ async def test_no_candidates_is_thin_evidence_not_a_failure(writes, monkeypatch)
 
     result = await step_verdict.run_verdict(_job(), settings=settings)
     assert result.pipeline_state == "cleared" and writes["saved"] == []
+
+
+async def test_with_the_review_queue_switched_off_a_flagged_photo_is_held_not_retried(
+        writes, monkeypatch):
+    """REVIEW_QUEUE_ENABLED off means nothing is reviewed, not that a flagged photo
+    goes round the queue again: every retry pays the judge, and none can succeed."""
+    async def flagged(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, answered=True, fraud="fraud")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", flagged)
+    settings = get_settings().model_copy(update={"review_queue_enabled": False})
+
+    result = await step_verdict.run_verdict(_job(), settings=settings)
+
+    assert result.pipeline_state == "in_review" and result.next_step is None
+    assert writes["reviews"] == []
+    assert [v["state"] for v in writes["verdicts"]] == ["in_review"]
 
 
 async def test_the_record_writes_run_off_the_event_loop(writes, monkeypatch):

@@ -787,7 +787,7 @@ def _pipeline_mark(image_id: str, state: str, **fields) -> None:
         logger.warning("Could not move %s to pipeline state %s: %s", key, state, exc)
 
 
-def _open_challenge_review(image_id: str, intake_id: str) -> None:
+def _open_challenge_review(image_id: str, intake_id: str, *, subject: str = "", provenance=None) -> None:
     """Put a released photograph on the head office queue. Never fatal.
 
     **This is a VETO being created, which is why it is written before the queue
@@ -835,15 +835,18 @@ def _open_challenge_review(image_id: str, intake_id: str) -> None:
         return
     store = get_review_store()
     try:
-        existing = store.get(image_id)
+        existing = store.get(image_id, subject=subject)
         if (
             existing is not None
             and existing.get("decision") is not None
             and str(existing.get("note") or "").strip() == REVIEW_WITHDRAWN_NOTE
         ):
-            store.reopen(image_id, reason=REASON_CHALLENGE)
+            store.reopen(image_id, reason=REASON_CHALLENGE, subject=subject)
         store.open({
             "image_id": image_id,
+            "subject": subject,
+            **{key: (provenance or {}).get(key) for key in
+               ("source_url", "dealer_id", "dh_id", "visit_date")},
             "reason": REASON_CHALLENGE,
             "intake_id": intake_id,
             # No `comparison_id`, and there may never be one. A dealer with no
@@ -858,7 +861,7 @@ def _open_challenge_review(image_id: str, intake_id: str) -> None:
         )
 
 
-def _close_challenge_review(image_id: str) -> Optional[str]:
+def _close_challenge_review(image_id: str, subject: str = "") -> Optional[str]:
     """Take a withdrawn objection's review back off the queue. Never fatal.
 
     Returns what happened in one word, for the withdrawal's message: `closed`,
@@ -895,7 +898,7 @@ def _close_challenge_review(image_id: str) -> Optional[str]:
         return None
     store = get_review_store()
     try:
-        existing = store.get(key)
+        existing = store.get(key, subject=subject)
         if existing is None:
             return None
         if existing.get("decision") is not None:
@@ -906,7 +909,7 @@ def _close_challenge_review(image_id: str) -> Optional[str]:
         grounds = [one for one in (existing.get("reasons") or []) if one]
         if grounds != [REASON_CHALLENGE]:
             return "kept"
-        store.decide(key, approved=False, reviewer="", note=REVIEW_WITHDRAWN_NOTE)
+        store.decide(key, approved=False, reviewer="", note=REVIEW_WITHDRAWN_NOTE, subject=subject)
     except Exception as exc:  # noqa: BLE001 -- the withdrawal already stands
         logger.warning("Withdrew the objection on %s but could not close its review: %s",
                        key, exc)
@@ -1092,7 +1095,8 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
     # photograph that then fails to enqueue is a row in front of head office for
     # a photograph nobody will ingest, which is visible on the queue screen and
     # is closed by withdrawing the objection.
-    _open_challenge_review(image_id, intake_id)
+    subject = visit_subject(row.get("dh_id"), source_url, image_id)
+    _open_challenge_review(image_id, intake_id, subject=subject, provenance=row)
     # And the cursor, so the funnel shows the photograph leaving `held` at the
     # moment somebody objects rather than whenever the verdict worker gets to it.
     _pipeline_mark(
@@ -1130,17 +1134,11 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
                 meta={**carried, "released_by": "challenge", "intake_id": intake_id},
                 **fields,
             )
-        elif not source_url:
-            # Nothing for an intake job to fetch: only a kept original, which no
-            # worker reads. Said honestly as "not released" rather than a job that
-            # can only fail.
-            logger.warning("Cannot release %s: undescribed and no link to fetch", intake_id)
-            return store.release(intake_id, released=False)
         else:
             queued = get_job_store().add(
                 "intake",
                 meta={**carried, "door_answered": True, "released_by": "challenge",
-                      "intake_id": intake_id},
+                      "intake_id": intake_id, "expected_content_id": image_id},
                 **fields,
             )
     except Exception as exc:  # noqa: BLE001 -- an objection outlives a queue row
@@ -1375,7 +1373,10 @@ async def withdraw_challenge(intake_id: str):
     # on is left alone, and one that ALSO carries a fraud ground stays open on that
     # ground -- the two are independent, and a withdrawn objection says nothing
     # about a duplicate photograph. It answers in one word which of those happened.
-    review = _close_challenge_review(image_id) if image_id else None
+    review = (await run_in_threadpool(
+        _close_challenge_review, image_id,
+        visit_subject((raw or {}).get("dh_id"), (raw or {}).get("source_url") or "", image_id),
+    )) if image_id else None
     if review == "kept":
         # Worth saying plainly rather than leaving the reviewer to wonder why a
         # withdrawn objection is still in front of them.

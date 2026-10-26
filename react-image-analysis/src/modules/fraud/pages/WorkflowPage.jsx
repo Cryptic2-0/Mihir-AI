@@ -1,3 +1,4 @@
+import EvidenceImage from "../components/EvidenceImage.jsx";
 /**
  * Workflow — an interactive, end-to-end visualization of what happens to a visit photo.
  *
@@ -15,6 +16,7 @@ import JudgementPanel from "../components/JudgementPanel.jsx";
 import PairView from "../components/PairView.jsx";
 import FloorReadingView, { FloorReadingHeading } from "../components/FloorReadingView.jsx";
 import { liveStage, rememberLadder } from "../lib/stages.js";
+import { decideWorkflowPhotoReview } from "../lib/workflowReview.js";
 
 import {
   challengeIntake,
@@ -22,6 +24,7 @@ import {
   getDecoyUploads,
   getFloorReadings,
   getIntakeChecks,
+  getReviewItem,
   getStageLadder,
   getVerdict,
   getWatcherStatus,
@@ -29,7 +32,6 @@ import {
   getWorkflowByLink,
   getWorkflows,
   intakePhotoUrl,
-  setApproval,
 } from "../api.js";
 
 /** Hand a ladder answer to `lib/stages.js` on its way into state, and pass it on. */
@@ -283,6 +285,9 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [writeNote, setWriteNote] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
+  const [decisionPending, setDecisionPending] = useState(false);
+  const decisionPendingRef = useRef(false);
   // Whether a photograph is being filed. ONE flag, because Deploy and Upload are
   // now one code path -- both pick a file and both go through `uploadOne`. They
   // were two, and the Deploy half posted a request the route answers with a 400.
@@ -317,16 +322,18 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       // real anchor rather than "the newest of something": the row already knows
       // which photograph it is about.
       let flow = null;
+      const requestedSubject = subject?.subject
+        ?? (subject?.dh_id != null ? `dh:${subject.dh_id}` : undefined);
       if (subject?.image_id) {
         // `refresh` because the screen is usually opened right after something
         // happened, and re-deriving is four indexed reads and no spend.
-        flow = await getWorkflow(baseUrl, subject.image_id, { refresh: true }).catch(() => null);
+        flow = await getWorkflow(baseUrl, subject.image_id, { refresh: true, subject: requestedSubject }).catch(() => null);
       } else if (subject?.source_url) {
         // A subject that is only a LINK. The decoy list is keyed by `dh_id` and a
         // photograph has no corpus id until it has been read, so a screen holding
         // an upload can only name it this way. The server resolves it; see
         // `workflow_build.image_id_for_link`.
-        flow = await getWorkflowByLink(baseUrl, subject.source_url, { refresh: true })
+        flow = await getWorkflowByLink(baseUrl, subject.source_url, { refresh: true, subject: requestedSubject })
           .catch(() => null);
       }
 
@@ -356,11 +363,14 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       // The detail behind each step, fetched by the EXACT ids the assembled row
       // carries. They cannot describe another photograph, because the ids came
       // from one server-side row about this one.
-      const [intake, verdict, floors] = await Promise.allSettled([
+      const [intake, verdict, floors, review] = await Promise.allSettled([
         imageId ? getIntakeChecks(baseUrl, { limit: 1, image_id: imageId }) : Promise.resolve(null),
         runIds.length ? getVerdict(baseUrl, runIds[0]) : Promise.resolve(null),
         imageId
           ? getFloorReadings(baseUrl, { limit: 1, image_id: imageId })
+          : Promise.resolve(null),
+        imageId
+          ? getReviewItem(baseUrl, imageId, undefined, flow?.subject ?? requestedSubject ?? "")
           : Promise.resolve(null),
       ]);
 
@@ -404,6 +414,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         anchor,
         subject: subject || null,
         flow,
+        review: value(review),
         mismatched,
         intake: agrees(intakeRow?.image_id) ? intakeRow : null,
         verdict: verdictAgrees ? verdictRow : null,
@@ -419,6 +430,8 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       setLoading(false);
     }
   }, [baseUrl, subject]);
+
+  useEffect(() => setReviewNote(""), [real?.flow?.image_id, real?.flow?.subject]);
 
   // What the real rows say, in the shape the animation asks questions in.
   //
@@ -439,6 +452,9 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
     const verdict = real?.verdict || null;
     const refused = String(intake?.verdict || "").toLowerCase() === "reupload";
     const flagged = Boolean(verdict?.flagged);
+    const needsReview = real?.review
+      ? real.review.decision == null
+      : flagged;
     return {
       intake,
       verdict,
@@ -459,7 +475,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       // stage has since been renamed from still marks its rung on the ladder.
       floorStage:
         liveStage(real?.floor?.headline_stage || real?.floor?.whole_building_stage) || null,
-      gates: [refused ? 1 : -1, flagged ? 2 : -1].filter((one) => one > 0),
+      gates: [refused ? 1 : -1, needsReview ? 2 : -1].filter((one) => one > 0),
       // The ANCHOR's identity, so the card under station 01 names the same
       // photograph the other three steps are about. It used to prefer the intake
       // row's id and fall back to the newest run's `dh_id`, which is how two
@@ -732,47 +748,46 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
    *            which is what makes the objections queue a list the rules can be
    *            re-fitted from.
    *   step 03  head office clearing a flag raised about somebody ELSE's
-   *            photograph -> POST /compare/{id}/approve. A person cannot clear a
+   *            photograph -> POST /review/{image_id}. A person cannot clear a
    *            flag about themselves, which is why these are not one button.
    *
-   * A write that fails does not block the animation. The screen says so and
-   * carries on: a demonstration that freezes because a record could not be
-   * written tells the viewer nothing about the pipeline.
+   * The animation advances only after the decision and its authoritative read
+   * succeed. A pair approval does not release a photograph from head office.
    */
-  const handleApprove = useCallback(async () => {
+  const handleDecision = useCallback(async (approved) => {
+    if (decisionPendingRef.current) return;
     const at = held;
+    const run = tokenRef.current;
     setWriteNote("");
+    if (at === 2 && !reviewNote.trim()) {
+      setWriteNote("Enter a reason for the review decision.");
+      return;
+    }
+    decisionPendingRef.current = true;
+    setDecisionPending(true);
     try {
-      if (at === 1 && facts.intake?.intake_id) {
+      if (at === 2) {
+        const result = await decideWorkflowPhotoReview({
+          baseUrl,
+          imageId: real?.flow?.image_id || real?.anchor?.image_id,
+          subject: real?.flow?.subject ?? subject?.subject ?? "",
+          approved,
+          note: reviewNote,
+        });
+        if (run !== tokenRef.current) return;
+        setReal((current) => ({ ...current, flow: result.flow, review: result.review }));
+        setWriteNote(approved ? "Photo approval recorded." : "Flag upheld and decision recorded.");
+        setReviewNote("");
+      } else if (at === 1 && approved && facts.intake?.intake_id) {
         await challengeIntake(
           baseUrl,
           facts.intake.intake_id,
           "Challenged from the Workflow screen: the photograph is of the site as filed.",
           "field executive",
         );
+        if (run !== tokenRef.current) return;
         setWriteNote("Objection recorded against the refusal. The verdict itself stands.");
-      } else if (at === 2 && facts.verdict?.comparison_id) {
-        await setApproval(baseUrl, facts.verdict.comparison_id, true, "head office");
-        setWriteNote("Approval recorded. It shows on the Verdict screen.");
-      } else {
-        setWriteNote("Nothing to write against — no saved row for this step yet.");
-      }
-    } catch (exc) {
-      setWriteNote(`Could not record that: ${exc.message || exc}`);
-    }
-    settle(true);
-  }, [baseUrl, facts, held, settle]);
-
-  const handleReject = useCallback(async () => {
-    const at = held;
-    setWriteNote("");
-    try {
-      if (at === 2 && facts.verdict?.comparison_id) {
-        // Upholding a flag is a decision too, and the cross is how it is
-        // recorded -- not the absence of a tick, which means undecided.
-        await setApproval(baseUrl, facts.verdict.comparison_id, false, "head office");
-        setWriteNote("Flag upheld, and that decision is on the row.");
-      } else if (at === 1) {
+      } else if (at === 1 && !approved) {
         // Nothing is written, and that is correct: a refusal the FE accepts is
         // not a record to amend, it is a photograph to retake. What this cannot
         // do is re-run the SAME one -- see the note in `play`.
@@ -781,12 +796,20 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             + "the same check twice.",
         );
         pickRef.current?.click();
+      } else {
+        throw new Error("No saved row is available for this step.");
       }
+      settle(approved);
     } catch (exc) {
       setWriteNote(`Could not record that: ${exc.message || exc}`);
+    } finally {
+      decisionPendingRef.current = false;
+      setDecisionPending(false);
     }
-    settle(false);
-  }, [baseUrl, facts, held, settle]);
+  }, [baseUrl, facts, held, real, reviewNote, settle, subject]);
+
+  const handleApprove = useCallback(() => handleDecision(true), [handleDecision]);
+  const handleReject = useCallback(() => handleDecision(false), [handleDecision]);
 
   /**
    * Deploy: the one control on this screen that spends money.
@@ -1272,18 +1295,35 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 <p className="text-xs text-muted-foreground leading-relaxed m-0">
                   {gateInfo.body}
                 </p>
+                {held === 2 && (
+                  <label className="text-xs text-muted-foreground">
+                    Reason for this decision
+                    <textarea
+                      value={reviewNote}
+                      onChange={(event) => setReviewNote(event.target.value)}
+                      disabled={decisionPending}
+                      required
+                      maxLength={1024}
+                      rows={3}
+                      placeholder="Explain why this photograph is approved or the flag is upheld."
+                      className="mt-1 w-full rounded-xl border border-border bg-background p-2 text-foreground"
+                    />
+                  </label>
+                )}
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={handleApprove}
-                    className="flex-1 h-8 rounded-2xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                    disabled={decisionPending || (held === 2 && !reviewNote.trim())}
+                    className="flex-1 h-8 rounded-2xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {gateInfo.yes}
                   </button>
                   <button
                     type="button"
                     onClick={handleReject}
-                    className="flex-1 h-8 rounded-2xl border border-border bg-card text-muted-foreground text-xs font-medium hover:bg-muted transition-colors cursor-pointer"
+                    disabled={decisionPending || (held === 2 && !reviewNote.trim())}
+                    className="flex-1 h-8 rounded-2xl border border-border bg-card text-muted-foreground text-xs font-medium hover:bg-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {gateInfo.no}
                   </button>
@@ -1447,7 +1487,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             <div className="flex flex-col gap-2">
               <div className="w-full aspect-4/3 rounded-2xl border border-border bg-muted grid place-items-center text-muted-foreground overflow-hidden">
                 {facts.intake?.has_photo ? (
-                  <img
+                  <EvidenceImage
                     src={intakePhotoUrl(baseUrl, facts.intake.intake_id)}
                     alt="The photograph the front door looked at"
                     className="w-full h-full object-cover"

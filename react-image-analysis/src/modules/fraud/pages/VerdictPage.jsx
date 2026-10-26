@@ -1,3 +1,4 @@
+import EvidenceImage from "../components/EvidenceImage.jsx";
 /**
  * Verdict — a worklist of flagged photo pairs, with an overlay for the open row.
  *
@@ -182,7 +183,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
                   className={`relative block bg-subtle overflow-hidden ${single ? "aspect-3/2" : "aspect-3/4"}`}
                 >
                   {url ? (
-                    <img src={url} alt="" loading="lazy" className="w-full h-full object-cover" />
+                    <EvidenceImage src={url} alt="" loading="lazy" className="w-full h-full object-cover" />
                   ) : (
                     <span className="absolute inset-0 grid place-items-center text-[11px] text-muted-foreground">
                       no photo
@@ -257,7 +258,7 @@ function ReviewDecision({ row, busy, onDecide, baseUrl }) {
     if (!imageId || !baseUrl) return undefined;
     const controller = new AbortController();
     setVerdict(null);
-    getReviewItem(baseUrl, imageId, controller.signal)
+    getReviewItem(baseUrl, imageId, controller.signal, row.subject ?? row.review_subject ?? "")
       .then((item) =>
         setVerdict({ rules: item.rules || [], reason: item.judge_reason || "" }),
       )
@@ -265,7 +266,7 @@ function ReviewDecision({ row, busy, onDecide, baseUrl }) {
         /* the ruling does not depend on it; the section simply stays out */
       });
     return () => controller.abort();
-  }, [baseUrl, imageId]);
+  }, [baseUrl, imageId, row.subject, row.review_subject]);
   const waiting = row.review_state === "awaiting";
   const grounds = (row.review_reason || []).join(", ");
   return (
@@ -700,12 +701,13 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       const answer = await decideReview(baseUrl, imageId, {
         approved,
         reviewer: "head office",
+        subject: row.subject ?? row.review_subject ?? "",
         note,
       });
       setData((current) => ({
         ...current,
         rows: current.rows.map((one) =>
-          one.review_image_id === imageId
+          one.review_image_id === imageId && (one.subject ?? one.review_subject ?? "") === (row.subject ?? row.review_subject ?? "")
             ? {
                 ...one,
                 review_state: approved ? "approved" : "upheld",

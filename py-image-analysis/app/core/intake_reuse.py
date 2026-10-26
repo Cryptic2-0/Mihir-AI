@@ -52,6 +52,8 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from starlette.concurrency import run_in_threadpool
+
 from app.config import get_settings
 from app.core.costing import Usage
 from app.core.image_id import content_id
@@ -496,7 +498,7 @@ async def check_intake_once(
     if not reuse or not settings.intake_enabled:
         return await check_intake(image_bytes, mime_type, settings), False
 
-    row = last_check(resolved_id, store=store)
+    row = await run_in_threadpool(last_check, resolved_id, store=store)
     if row is not None and _text(row.get("status")) == _REUSABLE_STATUS:
         max_age = _number(
             getattr(settings, "intake_reuse_max_age_days", _DEFAULT_REUSE_MAX_AGE_DAYS)

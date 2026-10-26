@@ -151,7 +151,9 @@ def test_a_door_refusal_is_held(live_photo):
 
 def test_an_answered_door_is_not_asked_again(live_photo):
     service = _Ingest(EmbedResult(image_id="img-1", status="success"))
-    _run(service, {**JOB, "meta": {"door_answered": True}})
+    from app.core.image_id import content_id
+    _run(service, {**JOB, "meta": {"door_answered": True,
+                                  "expected_content_id": content_id(b"bytes")}})
     assert service.calls[0]["with_intake"] is False
     _run(service)
     # None, not True: INTAKE_GATE_INGEST decides, as it did for the watcher.

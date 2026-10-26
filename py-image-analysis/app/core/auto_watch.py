@@ -1160,6 +1160,7 @@ class AutoWatcher:
             lambda: gather(
                 link,
                 report.reference_image_id,
+                dh_id=getattr(visit, "dh_id", None),
                 dealer_id=visit.dealer_id,
                 latitude=visit.latitude,
                 longitude=visit.longitude,

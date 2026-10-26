@@ -4,7 +4,7 @@ CRM lookup.
 Two tables in the stage database (`uzi_stage_detection`), each with its own
 store class:
 
-  * **`floor_readings`** — keyed by `image_id`. Every photograph that passed
+  * **`floor_readings`** — keyed by `(image_id, subject)`. Every photograph that passed
     the verdict gate gets a row here carrying the per-floor reading, the
     headline, and the CRM context that frames it. Re-processing the same
     photograph replaces the row (INSERT ... ON CONFLICT DO UPDATE), which is
@@ -77,6 +77,7 @@ FLOOR_READINGS_TABLE = "floor_readings"
 
 FLOOR_READINGS_COLUMNS = [
     "image_id",
+    "subject",
     "read_at",
     "source_url",
     "comparison_id",
@@ -175,7 +176,7 @@ def _column_type(column: str) -> str:
 CREATE_FLOOR_READINGS_SQL = (
     f"CREATE TABLE IF NOT EXISTS {FLOOR_READINGS_TABLE} (\n"
     + "".join(f"  {col} {_column_type(col)},\n" for col in FLOOR_READINGS_COLUMNS)
-    + "  PRIMARY KEY (image_id)\n"
+    + "  PRIMARY KEY (image_id, subject)\n"
     + ");\n"
     + f"CREATE INDEX IF NOT EXISTS {FLOOR_READINGS_TABLE}_idx_dealer_id"
     + f" ON {FLOOR_READINGS_TABLE} (dealer_id);\n"
@@ -187,17 +188,37 @@ CREATE_FLOOR_READINGS_SQL = (
 
 # INSERT ... ON CONFLICT DO UPDATE — last write wins on a stable key.
 # `image_id` is the conflict target. Every other column is overwritten.
-_FR_UPDATED = [c for c in FLOOR_READINGS_COLUMNS if c != "image_id"]
+_FR_UPDATED = [c for c in FLOOR_READINGS_COLUMNS if c not in ("image_id", "subject")]
 
 _FR_INSERT_SQL = (
     f"INSERT INTO {FLOOR_READINGS_TABLE} ({', '.join(FLOOR_READINGS_COLUMNS)}) "
     f"VALUES ({', '.join(['%s'] * len(FLOOR_READINGS_COLUMNS))}) "
-    f"ON CONFLICT (image_id) DO UPDATE SET "
+    f"ON CONFLICT (image_id, subject) DO UPDATE SET "
     + ", ".join(f"{col} = EXCLUDED.{col}" for col in _FR_UPDATED)
 )
 
 # Newest first — the reading a caller wants is the one just saved.
-_FR_ORDER_BY = "ORDER BY read_at IS NULL, read_at DESC, image_id ASC"
+_FR_ORDER_BY = "ORDER BY read_at IS NULL, read_at DESC, image_id ASC, subject ASC"
+
+
+def _reading_filters(dealer_id=None, headline_stage=None, image_id=None,
+                     source_url=None, subject=None):
+    """The same scope for counts, key projections and full reading pages."""
+    clauses, params = [], []
+    if subject is not None:
+        clauses.append("subject = %s")
+        params.append(subject)
+    for column, value in (("image_id", image_id), ("source_url", source_url), ("dealer_id", dealer_id)):
+        if value:
+            clauses.append(f"{column} = %s")
+            params.append(str(value).strip())
+    if headline_stage:
+        from app.core.stage_ladder import stage_filter
+
+        clause, names = stage_filter("headline_stage", headline_stage)
+        clauses.append(clause)
+        params.extend(names)
+    return clauses, params
 
 
 # ---------------------------------------------------------------------------
@@ -536,7 +557,7 @@ def stage_db_enabled(settings=None) -> bool:
 # ---------------------------------------------------------------------------
 
 class FloorReadingStore:
-    """The `floor_readings` table, keyed by `image_id`."""
+    """The `floor_readings` table, keyed by `(image_id, subject)`."""
 
     def __init__(self, db=None):
         self._db = db
@@ -546,6 +567,8 @@ class FloorReadingStore:
         if self._db is None:
             self._db = get_stage_db()
         self._db.ensure_table(FLOOR_READINGS_TABLE, CREATE_FLOOR_READINGS_SQL)
+        from app.core.submission_verdict import ensure_subject_key
+        ensure_subject_key(self._db, FLOOR_READINGS_TABLE)
         return self._db
 
     # --- writing ------------------------------------------------------------
@@ -565,14 +588,14 @@ class FloorReadingStore:
         )
         return row
 
-    def delete(self, image_id: str) -> bool:
+    def delete(self, image_id: str, subject: str = "") -> bool:
         """Remove one reading by its image_id."""
         if not image_id:
             return False
         return bool(
             self.db.execute(
-                f"DELETE FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s",
-                (image_id,),
+                f"DELETE FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s AND subject = %s",
+                (image_id, subject),
             )
         )
 
@@ -584,13 +607,13 @@ class FloorReadingStore:
 
     # --- reading ------------------------------------------------------------
 
-    def get(self, image_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, image_id: str, subject: str = "") -> Optional[Dict[str, Any]]:
         """One reading by its image_id, or None."""
         if not image_id:
             return None
         row = self.db.select_one(
-            f"SELECT * FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s",
-            (image_id,),
+            f"SELECT * FROM {FLOOR_READINGS_TABLE} WHERE image_id = %s AND subject = %s",
+            (image_id, subject),
         )
         return normalise_floor_reading(row) if row is not None else None
 
@@ -602,6 +625,7 @@ class FloorReadingStore:
         headline_stage: Optional[str] = None,
         image_id: Optional[str] = None,
         source_url: Optional[str] = None,
+        subject: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """All readings, newest first, optionally narrowed.
 
@@ -613,6 +637,9 @@ class FloorReadingStore:
         """
         clauses: List[str] = []
         params: List[Any] = []
+        if subject is not None:
+            clauses.append("subject = %s")
+            params.append(subject)
         if image_id:
             clauses.append("image_id = %s")
             params.append(str(image_id).strip())
@@ -651,10 +678,14 @@ class FloorReadingStore:
         headline_stage: Optional[str] = None,
         image_id: Optional[str] = None,
         source_url: Optional[str] = None,
+        subject: Optional[str] = None,
     ) -> int:
         """How many readings, optionally narrowed. Same clauses as `all`."""
         clauses: List[str] = []
         params: List[Any] = []
+        if subject is not None:
+            clauses.append("subject = %s")
+            params.append(subject)
         if image_id:
             clauses.append("image_id = %s")
             params.append(str(image_id).strip())
@@ -685,6 +716,60 @@ class FloorReadingStore:
                 0,
             )
         )
+
+    def key_page(self, limit: int = 500, after=None, *, dealer_id=None,
+                 headline_stage=None, image_id=None, source_url=None,
+                 subject=None) -> List[Dict[str, Any]]:
+        """A bounded projection in stable reading order, without JSON payloads.
+
+        `after` is the last projected row from the preceding page. Keyset
+        pagination avoids repeatedly skipping an ever-growing SQL OFFSET while
+        the API checks all filing keys for its authorized count.
+        """
+        clauses, params = _reading_filters(
+            dealer_id, headline_stage, image_id, source_url, subject,
+        )
+        if after is not None:
+            key = (after["image_id"], after.get("subject") or "")
+            if after.get("read_at") is None:
+                clauses.append("(read_at IS NULL AND (image_id, subject) > (%s, %s))")
+                params.extend(key)
+            else:
+                clauses.append(
+                    "(read_at < %s OR read_at IS NULL OR "
+                    "(read_at = %s AND (image_id, subject) > (%s, %s)))"
+                )
+                params.extend((after["read_at"], after["read_at"], *key))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return self.db.select(
+            f"SELECT image_id, subject, read_at FROM {FLOOR_READINGS_TABLE} "
+            f"{where} {_FR_ORDER_BY} LIMIT %s",
+            [*params, max(1, min(500, int(limit)))],
+        )
+
+    def get_many(self, keys, *, dealer_id=None, headline_stage=None,
+                 image_id=None, source_url=None, subject=None) -> List[Dict[str, Any]]:
+        """Materialize exact (image_id, subject) keys in the requested order.
+
+        Filters are applied again so a source/dealer/stage change between the
+        projection and payload reads cannot escape the request's scope.
+        """
+        wanted = list(dict.fromkeys((str(key[0]), str(key[1] or "")) for key in keys))
+        found = {}
+        for start in range(0, len(wanted), 500):
+            batch = wanted[start:start + 500]
+            clauses, params = _reading_filters(
+                dealer_id, headline_stage, image_id, source_url, subject,
+            )
+            clauses.append("(image_id, subject) IN (" + ", ".join(["(%s, %s)"] * len(batch)) + ")")
+            params.extend(value for key in batch for value in key)
+            rows = self.db.select(
+                f"SELECT * FROM {FLOOR_READINGS_TABLE} WHERE {' AND '.join(clauses)}",
+                params,
+            )
+            for row in rows:
+                found[(row["image_id"], row.get("subject") or "")] = normalise_floor_reading(row)
+        return [found[key] for key in wanted if key in found]
 
     def stage_history(self, dealer_ids) -> Dict[str, List[Dict[str, Any]]]:
         """Every reading's date and headline stage, per account, for many accounts.

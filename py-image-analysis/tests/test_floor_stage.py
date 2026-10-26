@@ -381,6 +381,11 @@ class FakeRecordDb:
         self.comparisons = comparisons
         self.disapproved = list(disapproved)
         self.queries = []
+        self._submission_scope_tables = {"image_reviews"}
+
+    def ensure_table(self, table, ddl):
+        """This fake models rows only; real migrations run in PostgreSQL regressions."""
+        return None
 
     def _ids_where(self, ok):
         return [
@@ -391,6 +396,8 @@ class FakeRecordDb:
 
     def select(self, sql, params=None):
         self.queries.append(sql)
+        if "FROM submission_verdicts" in sql or "SELECT image_id, reviewer FROM image_reviews" in sql:
+            return []
         if "a.approved = 0" in sql:
             return [{"left_image_id": one} for one in self.disapproved]
         if "a.approved = 1 AND" in sql:
@@ -557,9 +564,8 @@ def test_one_photograph_is_one_candidate_however_many_verdicts_it_carries():
     assert got[0].comparison_id == "new"
 
 
-def test_an_unreadable_approvals_table_fails_open_and_does_not_blank_the_corpus():
-    """A broken veto read silently excluding every photograph would report
-    "nothing to do" as though the corpus were clean, which is the worse failure."""
+def test_an_unreadable_approvals_table_fails_closed_and_reports_failure():
+    """An unreadable veto cannot authorize a stage; the worker must retry."""
 
     class Broken(FakeRecordDb):
         def select(self, sql, params=None):
@@ -569,9 +575,11 @@ def test_an_unreadable_approvals_table_fails_open_and_does_not_blank_the_corpus(
                 raise RecordDatabaseError("approvals unavailable")
             return super().select(sql, params)
 
-    got = candidates(db=Broken([comparison("img-a")]))
+    failures = []
+    got = candidates(db=Broken([comparison("img-a")]), failures=failures)
 
-    assert [one.image_id for one in got] == ["img-a"]
+    assert got == []
+    assert failures == ["approvals unavailable"]
 
 
 # --- the schema is written down twice, and has to agree ----------------------------

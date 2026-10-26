@@ -15,6 +15,34 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture
+def eligible_readings(record_tables, monkeypatch):
+    """Real persisted readings with a real authoritative verdict gate."""
+    from app.core.floor_stage_record import FloorReadingStore
+    from app.core.submission_verdict import SubmissionVerdictStore
+    from app.core.review_record import ReviewStore
+
+    store = FloorReadingStore(record_tables)
+    store.clear()
+    ReviewStore(record_tables).db
+    record_tables.execute("DELETE FROM image_reviews")
+    monkeypatch.setattr("app.core.record_db.get_record_db", lambda: record_tables)
+    monkeypatch.setattr("app.api.v1.endpoints.stage_detection.get_floor_reading_store", lambda: store)
+    monkeypatch.setattr("app.api.v1.endpoints.stage_detection.stage_db_enabled", lambda: True)
+    monkeypatch.setattr("app.api.v1.endpoints.stage_detection.reconcile_stage_readings", lambda: {})
+
+    def seed(rows):
+        for row in rows:
+            store.put(row)
+            SubmissionVerdictStore(record_tables).put({
+                "image_id": row["image_id"], "subject": row.get("subject", ""),
+                "state": "cleared", "dealer_id": row.get("dealer_id", ""),
+                "source_url": row.get("source_url", ""),
+            })
+        return store
+    return seed
+
+
 def test_post_run_floor_readings(client, monkeypatch):
     mock_report = RunReport(
         candidates=5,
@@ -78,7 +106,7 @@ def test_list_floor_readings_db_disabled(client, monkeypatch):
     assert "Stage database is not configured" in resp.json()["detail"]
 
 
-def test_list_floor_readings_db_enabled(client, monkeypatch):
+def test_list_floor_readings_db_enabled(client, monkeypatch, eligible_readings):
     mock_store = MagicMock()
     mock_store.count.return_value = 1
     mock_store.list.return_value = [
@@ -109,10 +137,7 @@ def test_list_floor_readings_db_enabled(client, monkeypatch):
         "app.api.v1.endpoints.stage_detection.stage_db_enabled",
         lambda: True,
     )
-    monkeypatch.setattr(
-        "app.api.v1.endpoints.stage_detection.get_floor_reading_store",
-        lambda: mock_store,
-    )
+    eligible_readings(mock_store.list.return_value)
 
     resp = client.get("/api/v1/progress/floor-readings?limit=10")
     assert resp.status_code == 200
@@ -122,7 +147,7 @@ def test_list_floor_readings_db_enabled(client, monkeypatch):
     assert data["items"][0]["image_id"] == "img-001"
 
 
-def test_get_single_floor_reading(client, monkeypatch):
+def test_get_single_floor_reading(client, monkeypatch, eligible_readings):
     mock_store = MagicMock()
     mock_store.get.return_value = {
         "image_id": "img-001",
@@ -137,10 +162,7 @@ def test_get_single_floor_reading(client, monkeypatch):
         "app.api.v1.endpoints.stage_detection.stage_db_enabled",
         lambda: True,
     )
-    monkeypatch.setattr(
-        "app.api.v1.endpoints.stage_detection.get_floor_reading_store",
-        lambda: mock_store,
-    )
+    eligible_readings([mock_store.get.return_value])
 
     # Found
     resp = client.get("/api/v1/progress/floor-readings/img-001")
@@ -153,7 +175,7 @@ def test_get_single_floor_reading(client, monkeypatch):
     assert resp_404.status_code == 404
 
 
-def test_the_crm_lookups_for_a_page_of_readings_run_off_the_event_loop(client, monkeypatch):
+def test_the_crm_lookups_for_a_page_of_readings_run_off_the_event_loop(client, monkeypatch, eligible_readings):
     """Both decorations open a connection to the CRM's MySQL. Made on the event
     loop, an unreachable CRM stopped every other request -- /v1/health included --
     for as long as the connect took. A worker thread has no running loop."""
@@ -176,7 +198,7 @@ def test_the_crm_lookups_for_a_page_of_readings_run_off_the_event_loop(client, m
 
     module = "app.api.v1.endpoints.stage_detection"
     monkeypatch.setattr(f"{module}.stage_db_enabled", lambda: True)
-    monkeypatch.setattr(f"{module}.get_floor_reading_store", lambda: mock_store)
+    eligible_readings(mock_store.list.return_value)
     monkeypatch.setattr(f"{module}.reconcile_stage_readings", lambda: {})
     monkeypatch.setattr(f"{module}._with_declared_stage", lookup)
     monkeypatch.setattr(f"{module}._with_tmt", lookup)

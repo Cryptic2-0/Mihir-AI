@@ -30,7 +30,8 @@ async def run_stage(job: Dict[str, Any], *, settings=None) -> StepResult:
     """Write the floor reading of one cleared photo. See the module docstring."""
     image_id = str(job.get("image_id") or "").strip()
     try:
-        out = await run_in_threadpool(refresh_for_image, image_id)
+        scope = (job.get("meta") or {}).get("review_subject", job.get("subject") or "")
+        out = await run_in_threadpool(refresh_for_image, image_id, subject=scope)
     except (RecordDatabaseError, StageDatabaseError, VisitDatabaseError) as exc:
         raise StepFailure(f"stage reading: {exc}") from exc
 

@@ -1,3 +1,4 @@
+import EvidenceImage from "../components/EvidenceImage.jsx";
 /**
  * Stage detection — multi-storey construction stages for uploads that passed the verdict stage.
  *
@@ -91,7 +92,7 @@ function Thumb({ reading, height = 32 }) {
   const src = reading.source_url;
   if (!src) return <span className="text-muted-foreground">{EMPTY}</span>;
   return (
-    <img
+    <EvidenceImage
       src={src}
       alt=""
       loading="lazy"
@@ -131,7 +132,7 @@ function StageGrid({ readings, onOpen, emptyMessage }) {
           >
             <div className="relative w-full aspect-4/3 bg-subtle overflow-hidden">
               {reading.source_url ? (
-                <img
+                <EvidenceImage
                   src={reading.source_url}
                   alt=""
                   loading="lazy"

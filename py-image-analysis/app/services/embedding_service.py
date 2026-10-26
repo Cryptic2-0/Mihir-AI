@@ -387,10 +387,11 @@ class EmbeddingService:
             want_scene = with_scene is not False and bool(self.settings.scene_analysis_enabled)
             held, stored_scene = await self._already_held(resolved_id, want_scene)
 
-            # Set only by the laundering guard below, and only when it could not
-            # find out whether this photograph is held. It forfeits the `_reused`
-            # shortcut so the door gets to rule; see `_standing_refusal`.
-            must_rule = False
+            # A vector may precede an errored or disabled gate. Only an accepted
+            # intake verdict (or a release below) permits the reuse shortcut.
+            must_rule = self.settings.intake_enabled and self._gate_applies(with_intake) and held is not None and (
+                held.get("intake_verdict") != "accept"
+            )
 
             # ---- the laundering guard ----------------------------------------
             #
@@ -425,8 +426,9 @@ class EmbeddingService:
             # gate and must never be handed back its own overruled refusal.
             release: Optional[Dict[str, Any]] = None
             if probe_first and self._gate_applies(with_intake):
-                release = self._release(gate_id)
+                release = await run_in_threadpool(self._release, gate_id)
                 if release is not None:
+                    must_rule = False
                     # The cursor is moved here rather than only at gate 2,
                     # because a released photograph whose vector is already held
                     # returns out of `_reused` two lines below and never reaches
@@ -435,7 +437,7 @@ class EmbeddingService:
                     # guard immediately above refuses on.
                     if self._cursor_on():
                         if identity is None:
-                            identity = self._visit_identity(metadata, link)
+                            identity = await run_in_threadpool(self._visit_identity, metadata, link)
                         await self._mark(
                             gate_id, STATE_RELEASED, released=1, source_url=link,
                             intake_id=str(release.get("intake_id") or ""), **identity,
@@ -458,10 +460,43 @@ class EmbeddingService:
                     elif standing is not None:
                         return self._refused(resolved_id, standing, usage)
 
-            if not must_rule and held is not None and (
+            if held is not None and (
                 stored_scene is not None or not want_scene
             ):
-                return self._reused(resolved_id, held, stored_scene, want_scene)
+                result = self._reused(resolved_id, held, stored_scene, want_scene)
+                if not must_rule:
+                    return result
+                # Gate 1 is already paid for. Retry only the missing admission,
+                # retaining the original scene, vector and their recorded cost.
+                intake, intake_key = await self._intake(
+                    image_bytes, mime_type, with_intake, new=True, metadata=metadata,
+                    release=release if probe_first else _UNRESOLVED, identity=identity,
+                )
+                if intake is not None:
+                    usage = usage + intake.usage
+                tamper = None
+                if intake is None or (intake.status != "error" and not intake.reupload_required):
+                    tamper, spent = await self._tamper(
+                        image_bytes, mime_type, gate_id, link, new=False,
+                    )
+                    usage = usage + spent
+                await self._refresh_cached_intake(resolved_id, held, stored_scene, usage, intake)
+                if intake is not None and intake.status == "error":
+                    return self._intake_error(resolved_id, intake, usage)
+                if intake is not None and intake.reupload_required:
+                    if probe_first:
+                        await self._mark(gate_id, STATE_HELD, intake_id=intake_key or "")
+                    return self._refused(resolved_id, intake, usage)
+                if probe_first and self._cursor_on():
+                    if identity is None:
+                        identity = await run_in_threadpool(self._visit_identity, metadata, link)
+                    await self._mark(
+                        gate_id, STATE_DESCRIBED, source_url=link,
+                        intake_id=intake_key or "", **identity,
+                    )
+                result.usage = usage_report(usage, self.settings)
+                result.tamper = self._tamper_summary(tamper)
+                return result
 
             # ---- gate 0: the free local look, and an auto reject --------------
             #
@@ -487,12 +522,13 @@ class EmbeddingService:
             # which is why those two messages were made identical to begin with.
             gate_zero: Optional[QualityCheck] = None
             if probe_first and release is None and self._gate_applies(with_intake):
-                gate_zero = self._local_gate(image_bytes)
+                gate_zero = await run_in_threadpool(self._local_gate, image_bytes)
                 if gate_zero is not None and gate_zero.status == "reject":
                     refusal = self._local_refusal(gate_zero)
                     if identity is None:
-                        identity = self._visit_identity(metadata, link)
-                    intake_key = self._record_intake(
+                        identity = await run_in_threadpool(self._visit_identity, metadata, link)
+                    intake_key = await run_in_threadpool(
+                        self._record_intake,
                         refusal, image_bytes, mime_type, metadata, identity=identity
                     )
                     await self._mark(
@@ -506,13 +542,10 @@ class EmbeddingService:
             intake = None
             intake_key = ""
             if not probe_first:
-                # The gate in front of the corpus. Only for an image that is NEW to
-                # it: a photograph already holding a vector is past this door, and
-                # re-checking it would spend $0.000582 to be told what the corpus
-                # already acted on. A refusal stops here -- nothing is embedded,
-                # nothing is probed, and the only trace is the row in `image_intake`.
+                # A stored vector alone is not evidence that the door succeeded.
+                # check_intake_once reuses a successful stored verdict for free.
                 intake, intake_key = await self._intake(
-                    image_bytes, mime_type, with_intake, new=held is None, metadata=metadata
+                    image_bytes, mime_type, with_intake, new=True, metadata=metadata
                 )
                 if intake is not None:
                     # A reused verdict adds a genuine zero: `stored_result` hands back
@@ -522,6 +555,8 @@ class EmbeddingService:
                     # therefore right unchanged for both kinds of answer, which is why
                     # it is still one line.
                     usage = usage + intake.usage
+                    if intake.status == "error":
+                        return self._intake_error(resolved_id, intake, usage)
                     if intake.reupload_required:
                         return self._refused(resolved_id, intake, usage)
 
@@ -579,6 +614,10 @@ class EmbeddingService:
                 usage = usage + spent
 
             meta = sanitize_metadata(dict(metadata or {}))
+            # Admission evidence is written only by this service's gate. A
+            # caller's metadata must not turn a failed intake into a reusable
+            # acceptance on the next request.
+            meta.pop("intake_verdict", None)
             meta["mime_type"] = mime_type
             meta["content_sha256"] = content_id(image_bytes, prefix="sha")[4:]
             meta["size_bytes"] = len(image_bytes)
@@ -646,7 +685,7 @@ class EmbeddingService:
                 await self._file_with_corpus(gate_id, link)
             elif self._cursor_on():
                 if identity is None:
-                    identity = self._visit_identity(metadata, link)
+                    identity = await run_in_threadpool(self._visit_identity, metadata, link)
                 await self._mark(gate_id, settled_state, source_url=link, **identity)
 
             # ---- gate 2: the door, with the money already spent ---------------
@@ -667,6 +706,11 @@ class EmbeddingService:
             )
             if intake is not None:
                 usage = usage + intake.usage
+                if intake.status == "error":
+                    # Keep paid gate-1 work and its bill, but do not run tamper
+                    # or report an admission without a successful gate.
+                    await self._settle(resolved_id, embedding, meta, scene, report, usage, intake)
+                    return self._intake_error(resolved_id, intake, usage)
 
             # ---- the tamper check: only a photograph the door let through ------
             #
@@ -819,7 +863,10 @@ class EmbeddingService:
         # `content_id(image_bytes)` by `_record_intake` below -- so the hash of
         # the bytes is the only key under which the two tables actually meet.
         image_id = content_id(image_bytes)
-        released = self._release(image_id) if release is _UNRESOLVED else release
+        released = (
+            await run_in_threadpool(self._release, image_id)
+            if release is _UNRESOLVED else release
+        )
         if released:
             logger.info(
                 "Ingesting a refused image_id=%s on the challenge by %s "
@@ -836,8 +883,10 @@ class EmbeddingService:
         )
         if result.status == "disabled":
             return None, ""
-        key = self._record_intake(result, image_bytes, mime_type, metadata,
-                                  reused=reused, identity=identity)
+        key = await run_in_threadpool(
+            self._record_intake, result, image_bytes, mime_type, metadata,
+            reused=reused, identity=identity,
+        )
         return result, key
 
     def _record_intake(self, result, image_bytes: bytes, mime_type: str = "",
@@ -992,6 +1041,15 @@ class EmbeddingService:
             "post_user": getattr(found, "post_user", None),
             "visit_date": getattr(found, "visit_date", None),
         }
+
+    def _intake_error(self, image_id: str, intake, usage: Usage) -> EmbedResult:
+        """An unavailable gate is retryable work, never an accepted photograph."""
+        return EmbedResult(
+            image_id=image_id, status="error", embedded=False,
+            message=intake.message or "The intake check could not be completed",
+            rate_limited=getattr(intake, "rate_limited", False),
+            usage=usage_report(usage, self.settings),
+        )
 
     def _refused(self, image_id: str, intake, usage: Usage) -> EmbedResult:
         """The third outcome: the photograph was not allowed into the corpus.
@@ -1370,6 +1428,43 @@ class EmbeddingService:
                 )
         await self._record_scene(image_id, scene, report, usage, meta)
 
+    async def _refresh_cached_intake(self, image_id: str, held: Dict[str, Any],
+                                     stored_scene: Optional[Dict[str, Any]],
+                                     usage: Usage, intake) -> None:
+        """Add retry spend and admission evidence without rewriting scene answers.
+
+        Results report only this attempt's spend. Stored totals retain the paid
+        embedding/probe and earlier failed gates, plus what this attempt spent.
+        """
+        extra = sanitize_metadata(intake.to_metadata()) if intake is not None else {}
+        if not extra and not usage.total_tokens:
+            return
+        spent = usage.to_dict(self.settings)
+
+        def updated(row):
+            row = dict(row)
+            for name, amount in spent.items():
+                if name.endswith("_tokens"):
+                    row[name] = int(row.get(name) or 0) + amount
+            row["cost_usd"] = round(float(row.get("cost_usd") or 0) + spent["cost_usd"], 8)
+            return row
+
+        try:
+            embedding = await self._stored_vector(image_id)
+            if embedding is not None:
+                meta = updated(held)
+                meta.update(extra)
+                await run_in_threadpool(
+                    self.store.upsert, ids=[image_id], embeddings=[embedding], metadatas=[meta],
+                )
+        except Exception as exc:
+            logger.warning("Could not refresh cached intake for image_id=%s: %s", image_id, exc)
+        if self.settings.scene_log_enabled and stored_scene is not None:
+            try:
+                await run_in_threadpool(lambda: self.records.put(updated(stored_scene)))
+            except Exception as exc:
+                logger.warning("Could not add intake retry cost for image_id=%s: %s", image_id, exc)
+
     # --- the pipeline cursor --------------------------------------------------
 
     def _cursor_on(self) -> bool:
@@ -1405,7 +1500,7 @@ class EmbeddingService:
         if not self._cursor_on():
             return
         try:
-            row = await run_in_threadpool(get_pipeline_store().get, image_id)
+            row = await run_in_threadpool(lambda: get_pipeline_store().get(image_id))
         except Exception as exc:  # noqa: BLE001 -- a cursor must not fail an ingest
             logger.warning("Could not read the pipeline row of %s: %s", image_id, exc)
             return
@@ -1435,7 +1530,7 @@ class EmbeddingService:
                 fingerprint, image_bytes, int(getattr(self.settings, "near_copy_thumb_px", 640))
             )
             if found is not None:
-                await run_in_threadpool(get_print_record_store().put, image_id, source_url, found)
+                await run_in_threadpool(lambda: get_print_record_store().put(image_id, source_url, found))
         except Exception as exc:  # noqa: BLE001 -- never fatal, see above
             logger.warning("Could not keep the print of %s: %s", image_id, exc)
 
@@ -1466,7 +1561,7 @@ class EmbeddingService:
         if not self._cursor_on():
             return
         try:
-            await run_in_threadpool(get_pipeline_store().mark, image_id, state, **fields)
+            await run_in_threadpool(lambda: get_pipeline_store().mark(image_id, state, **fields))
         except Exception as exc:  # noqa: BLE001 -- a cursor must not fail an ingest
             logger.warning("Could not move %s to %s in the pipeline: %s", image_id, state, exc)
 
@@ -1494,7 +1589,7 @@ class EmbeddingService:
         if not self._cursor_on():
             return None
         try:
-            return await run_in_threadpool(get_pipeline_store().get, image_id)
+            return await run_in_threadpool(lambda: get_pipeline_store().get(image_id))
         except Exception as exc:  # noqa: BLE001 -- a cursor must not fail an ingest
             logger.warning("Could not read the pipeline row for %s: %s", image_id, exc)
             return UNREADABLE
@@ -1535,7 +1630,7 @@ class EmbeddingService:
             # ever answered, and that is the whole of what is knowable here.
             return held, (held if held.get("scene_status") == "success" else None)
         try:
-            row = await run_in_threadpool(self.records.get, image_id)
+            row = await run_in_threadpool(lambda: self.records.get(image_id))
         except Exception as exc:
             logger.warning("Could not read the scene row for image_id=%s: %s", image_id, exc)
             return held, None
@@ -1555,7 +1650,12 @@ class EmbeddingService:
         caller tells that apart from work having been done. The usage is a
         genuine zero, not an omission.
         """
-        report = scene_report_from_record(stored_scene) if stored_scene else None
+        report = None
+        if want_scene:
+            report = self._merge_scenes(
+                scene_report_from_record(stored_scene) if self.settings.scene_log_enabled else None,
+                self._scene_from_metadata(held),
+            )
         if report is not None:
             report.status = "reused"
         elif not want_scene:
@@ -1699,7 +1799,7 @@ class EmbeddingService:
             if not record_db_enabled(self.settings):
                 return None, nothing
             ask = bool(getattr(self.settings, "tamper_ask_model", False))
-            store = get_tamper_record_store()
+            store = await run_in_threadpool(get_tamper_record_store)
             if not new:
                 earlier = await run_in_threadpool(store.latest, image_id)
                 # A row kept for the shape alone does not stand in for an answer
@@ -1940,7 +2040,7 @@ class EmbeddingService:
             "content_sha256": image_meta.get("content_sha256"),
         }
         try:
-            await run_in_threadpool(self.records.put, row)
+            await run_in_threadpool(lambda: self.records.put(row))
             report.recorded = True
         except Exception as exc:
             logger.warning("Could not write the scene record for image_id=%s: %s", image_id, exc)
@@ -1977,7 +2077,7 @@ class EmbeddingService:
             "metadata_json": json.dumps(metadata or {}, sort_keys=True, separators=(",", ":")),
         }
         try:
-            await run_in_threadpool(self.urls.put, row)
+            await run_in_threadpool(lambda: self.urls.put(row))
         except Exception as exc:
             logger.warning("Could not write the URL record for %s: %s", source_url, exc)
 

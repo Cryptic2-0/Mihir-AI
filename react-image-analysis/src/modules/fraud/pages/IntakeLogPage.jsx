@@ -1,3 +1,4 @@
+import EvidenceImage from "../components/EvidenceImage.jsx";
 /**
  * Turned away — the photos that never entered the corpus.
  *
@@ -161,7 +162,7 @@ function Thumb({ check, baseUrl, height = 32 }) {
   const src = photoSrc(check, baseUrl);
   if (!src) return <span className="text-muted-foreground">{EMPTY}</span>;
   return (
-    <img
+    <EvidenceImage
       src={src}
       alt=""
       loading="lazy"
@@ -210,7 +211,7 @@ function PhotoGrid({ checks, baseUrl, onOpen, emptyMessage }) {
           >
             <div className="relative w-full aspect-4/3 bg-subtle overflow-hidden">
               {src ? (
-                <img
+                <EvidenceImage
                   src={src}
                   alt=""
                   loading="lazy"

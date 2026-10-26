@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.core.record_db import RecordDatabaseError, record_db_enabled
-from app.core.workflow_build import build_for, image_id_for_link, rebuild
+from app.core.workflow_build import build_for, image_id_for_link, rebuild, subject_for_link
 from app.core.workflow_record import get_workflow_store
 
 logger = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ async def list_workflows(
 async def one_workflow_by_link(
     source_url: str = Query(..., description="The link the photograph was filed under."),
     refresh: bool = Query(False),
+    subject: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The workflow for the photograph filed under a link.
 
@@ -99,7 +100,9 @@ async def one_workflow_by_link(
                    f"and no workflow. A photograph that has only just been filed is the "
                    f"ordinary case for this.",
         )
-    return await one_workflow(found, refresh=refresh)
+    if subject is None:
+        subject = await run_in_threadpool(subject_for_link, link, found)
+    return await one_workflow(found, refresh=refresh, subject=subject)
 
 
 @router.get("/{image_id}", status_code=status.HTTP_200_OK, tags=[TAG])
@@ -111,6 +114,7 @@ async def one_workflow(
                     "Free -- four indexed reads, no model call -- so it is the honest default "
                     "for a screen that has just watched something happen.",
     ),
+    subject: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Everything the pipeline made of ONE photograph.
 
@@ -127,8 +131,10 @@ async def one_workflow(
 
     try:
         row = None if refresh else await run_in_threadpool(store.get, key)
+        if row is not None and subject is not None and row.get("subject", "") != subject:
+            row = None
         if row is None:
-            built = await run_in_threadpool(build_for, key)
+            built = await run_in_threadpool(build_for, key, subject=subject)
             if built is None:
                 raise HTTPException(
                     status_code=404,

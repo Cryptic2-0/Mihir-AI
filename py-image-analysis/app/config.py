@@ -1703,6 +1703,13 @@ class Settings(BaseSettings):
     fraud_mismatch_threshold: float = 0.55
     fraud_top_k: int = 10
 
+    # --- Server authentication ----------------------------------------------
+    # Explicit full HTTPS URL for THIS environment, including any CAS context
+    # path. No stage/production fallback: blank fails closed with HTTP 503.
+    cas_profile_url: str = ""
+    cas_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    cas_ca_bundle: Optional[str] = None
+
     # --- Server -------------------------------------------------------------
     app_host: str = "0.0.0.0"
     app_port: int = 8000

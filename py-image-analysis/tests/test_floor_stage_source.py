@@ -33,8 +33,11 @@ def gate_db(comparisons, disapproved=(), fraudulent=()):
     candidate vetoed, every assertion `== []`.
     """
     db = MagicMock()
+    db._submission_scope_tables = {"image_reviews"}
 
     def route(sql, params=None):
+        if "FROM submission_verdicts" in sql or "SELECT image_id, reviewer FROM image_reviews" in sql:
+            return []
         if "a.approved = 0" in sql:
             return [{"left_image_id": one} for one in disapproved]
         if "a.approved = 1 AND" in sql:
@@ -766,7 +769,7 @@ def test_the_safety_net_adds_a_stage_job_for_each_photo_without_a_reading():
     assert (fields["dh_id"], fields["source_url"], fields["dealer_id"], fields["post_user"]) == (
         42, "https://example.com/img-2.jpg", "D1", "field user")
     # The meta shape the feeder starts and the verdict step hands on.
-    assert set(fields["meta"]) == {"visit_date", "latitude", "longitude", "location", "source"}
+    assert set(fields["meta"]) == {"visit_date", "latitude", "longitude", "location", "source", "review_subject"}
     assert fields["meta"]["visit_date"] == "2026-08-20"
     assert by_photo["img-3"][1] == "url:https://example.com/img-3.jpg"
     # It writes no reading: that is the stage worker's job.

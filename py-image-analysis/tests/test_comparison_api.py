@@ -1400,3 +1400,61 @@ def test_the_join_finds_the_photograph_by_link_when_the_id_column_is_blank(wired
     assert row["review_reason"] == ["fraud"]
     assert row["review_image_id"] == "img-left"
     assert client.get("/api/v1/compare", params={"awaiting": True}).json()["total"] == 1
+
+
+def test_scoped_review_is_exposed_with_its_exact_decision_subject(client, monkeypatch):
+    from app.core.review_record import get_review_store
+    saved = save(client)
+    store = get_review_store()
+    from app.api.v1.endpoints import review as endpoint
+    monkeypatch.setattr(endpoint, "get_review_store", lambda: store)
+    monkeypatch.setattr(endpoint, "_move_pipeline", lambda *args: None)
+    monkeypatch.setattr(endpoint, "_dossier", lambda rows: {
+        "verdicts": {}, "logged": {}, "intakes": {}, "objections": {},
+        "pipeline": {}, "names": {}, "photos": set(), "tampers": {},
+    })
+    store.open({"image_id": "img-left", "subject": "dh:101", "reason": "fraud",
+                "comparison_id": saved["comparison_id"], "source_url": LEFT,
+                "dealer_id": "D1", "visit_date": "2026-08-01"})
+    store.open({"image_id": "img-left", "subject": "dh:202", "reason": "fraud",
+                "source_url": "https://example.invalid/another-visit.png"})
+    body = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert body["review_image_id"] == "img-left"
+    assert body["review_subject"] == "dh:101"
+    assert body["review_state"] == "awaiting"
+    response = client.post("/api/v1/review/img-left", json={
+        "subject": body["review_subject"], "approved": True, "note": "this visit verified"})
+    assert response.status_code == 200, response.text
+    assert store.get("img-left", "dh:101")["decision"] is True
+    assert store.get("img-left", "dh:202")["decision"] is None
+
+
+def test_comparison_never_selects_an_arbitrary_review_when_filing_is_ambiguous(client, monkeypatch):
+    from app.core.review_record import get_review_store
+    saved = save(client)
+    store = get_review_store()
+    from app.api.v1.endpoints import review as endpoint
+    monkeypatch.setattr(endpoint, "get_review_store", lambda: store)
+    monkeypatch.setattr(endpoint, "_move_pipeline", lambda *args: None)
+    monkeypatch.setattr(endpoint, "_dossier", lambda rows: {
+        "verdicts": {}, "logged": {}, "intakes": {}, "objections": {},
+        "pipeline": {}, "names": {}, "photos": set(), "tampers": {},
+    })
+    for subject in ("dh:101", "dh:202"):
+        store.open({"image_id": "img-left", "subject": subject, "reason": "fraud",
+                    "comparison_id": saved["comparison_id"], "source_url": LEFT})
+    body = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    assert body["review_image_id"] is None
+    assert body["needs_approval"] is False
+    for subject in ("dh:101", "dh:202"):
+        response = client.get("/api/v1/review/img-left", params={"subject": subject})
+        assert response.status_code == 200 and response.json()["subject"] == subject
+
+
+def test_scoped_review_of_another_visit_does_not_put_this_pair_in_awaiting_list(client):
+    from app.core.review_record import get_review_store
+    save(client)
+    get_review_store().open({"image_id": "img-left", "subject": "dh:202", "reason": "fraud",
+                            "source_url": "https://example.invalid/another-visit.png"})
+    body = client.get("/api/v1/compare", params={"awaiting": "true"}).json()
+    assert body["total"] == 0 and body["verdicts"] == []
