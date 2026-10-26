@@ -9,17 +9,29 @@ photographs a check actually picks (`app/core/candidate_reads.py`).
 
 Which photos: the visit location index (`visit_points`) -- every IHB visit with a
 photograph and a position, filed on or after DB_MIN_DATE -- newest first. A link
-the corpus already logged is skipped, so a run can be stopped and started again.
+the corpus already holds is skipped, so a run can be stopped and started again;
+one that failed (a dead link, Gemini's retries run out) is tried again next run.
 The front door is skipped: this is history, not an upload being admitted.
+
+**Lanes.** One lane is about 4 s a photo, so the 113,000 photos since 1 April
+would take five days. `--lanes N` runs N copies of this script side by side,
+each filling the photos whose dh_id leaves remainder i when divided by N, still
+one photo at a time, with 1/N of the count and of the cap. A fill compares
+nothing, so lanes cannot race the way the batch check's did; every write is an
+upsert, so the worst two lanes meeting the same bytes can do is buy that embed twice.
 
     python scripts/fill_corpus.py --count 20 --dry-run
     python scripts/fill_corpus.py --count 20 --max-inr 5
     python scripts/fill_corpus.py --count 10000 --max-inr 400
+    python scripts/fill_corpus.py --count 100000 --max-inr 2400 --lanes 10
 """
 import argparse
 import asyncio
 import os
+import re
+import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,29 +47,36 @@ def say(text: str) -> None:
     print(text, flush=True)
 
 
-def newest_links(count: int, page: int = 5000):
-    """The newest `count` visit photos the corpus has not logged yet, from the index."""
+def newest_links(count: int, page: int = 5000, lane=None, db=None, urls=None):
+    """The newest `count` visit photos the corpus has not logged yet, from the index.
+
+    `lane` is `(i, n)`: only the photos whose dh_id leaves remainder i mod n.
+    """
     from app.core.record_db import get_record_db
     from app.core.url_record import get_url_record_store
 
-    db = get_record_db()
-    urls = get_url_record_store()
+    db = db or get_record_db()
+    urls = urls or get_url_record_store()
+    share, share_params = "", ()
+    if lane is not None:
+        share, share_params = " AND mod(dh_id, %s) = %s", (lane[1], lane[0])
     found, after = [], None
     while len(found) < count:
         if after is None:
             rows = db.select(
-                "SELECT dh_id, source_url FROM visit_points WHERE source_url <> '' "
-                "ORDER BY dh_id DESC LIMIT %s", (page,))
+                f"SELECT dh_id, source_url FROM visit_points WHERE source_url <> ''{share} "
+                "ORDER BY dh_id DESC LIMIT %s", (*share_params, page))
         else:
             rows = db.select(
-                "SELECT dh_id, source_url FROM visit_points WHERE source_url <> '' AND dh_id < %s "
-                "ORDER BY dh_id DESC LIMIT %s", (after, page))
+                f"SELECT dh_id, source_url FROM visit_points WHERE source_url <> ''{share} "
+                "AND dh_id < %s ORDER BY dh_id DESC LIMIT %s", (*share_params, after, page))
         if not rows:
             break
         after = rows[-1]["dh_id"]
         links = list(dict.fromkeys(row["source_url"] for row in rows))
-        known = urls.known(links)
-        found += [link for link in links if link not in known]
+        # Stored, not merely logged: a link that failed is tried again.
+        held = urls.image_ids_for_urls(links)
+        found += [link for link in links if link not in held]
     return found[:count]
 
 
@@ -78,12 +97,82 @@ def mark_corpus(pipeline, image_id: str, link: str) -> bool:
     return True
 
 
+# --- lanes ---------------------------------------------------------------------
+
+_FINISHED = re.compile(r"finished: (\d+) stored, (\d+) failed, \$([0-9.]+)")
+
+
+def lane_commands(count: int, max_inr: float, lanes: int, dry_run: bool):
+    """One command per lane: this script on its share, 1/lanes of the count and cap."""
+    share_count = -(-count // lanes)
+    # Rounded down, so the shares never add up to more than the cap.
+    share_inr = int(max_inr / lanes * 10000) / 10000
+    return [[sys.executable, os.path.abspath(__file__), "--count", str(share_count),
+             "--max-inr", f"{share_inr:.4f}", "--lane", f"{i}/{lanes}"]
+            + (["--dry-run"] if dry_run else [])
+            for i in range(lanes)]
+
+
+def add_up(lines):
+    """Stored, failed and dollars across the lanes' `finished:` lines."""
+    stored = failed = 0
+    usd = 0.0
+    for line in lines:
+        match = _FINISHED.search(line)
+        if match:
+            stored += int(match.group(1))
+            failed += int(match.group(2))
+            usd += float(match.group(3))
+    return stored, failed, usd
+
+
+def run_lanes(args) -> int:
+    """Start the lanes, pass their lines through tagged with the lane, add them up."""
+    started = time.time()
+    finished, lock = [], threading.Lock()
+    children = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, encoding="utf-8", errors="replace",
+                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                for command in lane_commands(args.count, args.max_inr, args.lanes, args.dry_run)]
+
+    def relay(number, child):
+        for line in child.stdout:
+            line = line.rstrip()
+            say(f"[lane {number:2d}] {line}")
+            if line.startswith("finished:"):
+                with lock:
+                    finished.append(line)
+
+    readers = [threading.Thread(target=relay, args=(n, c), daemon=True) for n, c in enumerate(children)]
+    for reader in readers:
+        reader.start()
+    codes = [child.wait() for child in children]
+    for reader in readers:
+        reader.join()
+    stored, failed, usd = add_up(finished)
+    say(f"all {args.lanes} lanes: {stored} stored, {failed} failed, ${usd:.4f} "
+        f"(Rs {usd * INR_PER_USD:.1f}) in {(time.time() - started) / 60:.1f} min")
+    return max(codes)
+
+
+def _lane(text: str):
+    i, n = (int(part) for part in text.split("/"))
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f"lane {text} is not i/n with 0 <= i < n")
+    return i, n
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--max-inr", type=float, default=5.0)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--lanes", type=int, default=1,
+                        help="run this many lanes side by side, each one photo at a time")
+    parser.add_argument("--lane", type=_lane, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.lanes > 1 and args.lane is None:
+        return run_lanes(args)
 
     from app.core.costing import Usage
     from app.core.image_fetch import fetch_image
@@ -91,7 +180,7 @@ async def main() -> int:
     from app.core.uploads import validate_image
     from app.services.embedding_service import EmbeddingService, _usage_from_report
 
-    links = newest_links(args.count)
+    links = newest_links(args.count, lane=args.lane)
     cap = args.max_inr / INR_PER_USD
     say(f"{len(links)} visit photo(s) not yet in the corpus; cap ${cap:.4f} (Rs {args.max_inr:.0f}); "
         f"estimate at most ${len(links) * WORST_USD:.4f}")

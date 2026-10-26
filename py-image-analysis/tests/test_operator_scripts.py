@@ -56,6 +56,69 @@ def test_a_photo_further_along_keeps_its_state(pipeline, state):
     assert pipeline.get("img-upload")["state"] == state
 
 
+# --- fill_corpus: lanes, each one photo at a time ----------------------------------
+
+
+@pytest.fixture
+def points(record_tables):
+    """Thirty visit photos, dh_id 100..129, none of them in the corpus yet."""
+    from app.core import visit_index
+
+    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
+    record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
+    record_tables.execute_many(
+        f"INSERT INTO {visit_index.TABLE} (dh_id, source_url, latitude, longitude) VALUES (%s, %s, 0, 0)",
+        [(dh_id, f"https://example.invalid/{dh_id}.jpg") for dh_id in range(100, 130)])
+    yield record_tables
+    record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
+
+
+def test_lanes_share_the_photos_out_with_none_left_over_and_none_twice(points):
+    from app.core.url_record import UrlRecordStore
+
+    urls = UrlRecordStore(points)
+    everything = fill.newest_links(100, db=points, urls=urls)
+    lanes = [fill.newest_links(100, lane=(i, 4), db=points, urls=urls) for i in range(4)]
+
+    assert len(everything) == 30
+    assert sorted(sum(lanes, [])) == sorted(everything)
+    # Each lane newest first, like the whole run.
+    assert lanes[1] == [f"https://example.invalid/{dh_id}.jpg" for dh_id in range(129, 100, -4)]
+
+
+def test_a_photo_that_failed_is_offered_again_and_a_stored_one_is_not(points):
+    """With ten lanes Gemini answers 429 at times; a photo whose retries ran out
+    must come back on the next run, not stay out of the corpus for good."""
+    from app.core.url_record import UrlRecordStore
+
+    urls = UrlRecordStore(points)
+    urls.put({"source_url": "https://example.invalid/129.jpg", "image_id": "img-129", "status": "success"})
+    urls.put({"source_url": "https://example.invalid/128.jpg", "image_id": "", "status": "error"})
+
+    offered = fill.newest_links(3, db=points, urls=urls)
+
+    assert offered == [f"https://example.invalid/{dh_id}.jpg" for dh_id in (128, 127, 126)]
+
+
+def test_each_lane_gets_its_share_of_the_count_and_the_cap():
+    commands = fill.lane_commands(count=1001, max_inr=250.0, lanes=10, dry_run=False)
+
+    def value(command, flag):
+        return command[command.index(flag) + 1]
+
+    assert [value(c, "--lane") for c in commands] == [f"{i}/10" for i in range(10)]
+    assert {value(c, "--count") for c in commands} == {"101"}
+    assert sum(float(value(c, "--max-inr")) for c in commands) <= 250.0
+    assert not any("--dry-run" in c for c in commands)
+
+
+def test_the_lanes_totals_add_up():
+    lines = ["finished: 3 stored, 1 failed, $0.0010 (Rs 0.1) in 1.0 min",
+             "[  50.0 min] 50/100 done 50 failed 0 spent $0.0120 (Rs 1.1) 4.0 s a photo",
+             "finished: 2 stored, 0 failed, $0.0005 (Rs 0.0) in 1.0 min"]
+    assert fill.add_up(lines) == (5, 1, pytest.approx(0.0015))
+
+
 # --- refill_last_uploads: intake jobs, the feeder's shape --------------------------
 
 
