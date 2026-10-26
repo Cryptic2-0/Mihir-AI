@@ -26,7 +26,7 @@ def test_the_watchers_feed_never_returns_a_visit_before_the_floor():
     sql, params = statements[0]
     assert "`dh_id` > %s" in sql
     assert "`entry_timestamp` >= %s" in sql
-    assert params == (100, date(2026, 4, 1), 50)
+    assert params == (100, date(2026, 4, 1), date(2026, 4, 1), 50)
 
 
 def test_the_feed_with_no_floor_is_unchanged():
@@ -42,4 +42,4 @@ def test_counting_uploads_back_stops_at_the_floor():
     assert db.dh_id_back(500) == 14050000
     sql, params = statements[0]
     assert "`entry_timestamp` >= %s" in sql
-    assert params == (date(2026, 4, 1), 500)
+    assert params == (date(2026, 4, 1), date(2026, 4, 1), 500)

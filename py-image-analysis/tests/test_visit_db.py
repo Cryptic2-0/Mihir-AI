@@ -444,7 +444,7 @@ def test_the_floor_bounds_a_dealers_own_visits():
 
     sql, params = statements[0]
     assert "`entry_timestamp` >= %s" in sql
-    assert params == ("D1", date(2025, 6, 1))
+    assert params == ("D1", date(2025, 6, 1), date(2025, 6, 1))
 
 
 def test_the_floor_bounds_the_bounding_box():
@@ -453,7 +453,20 @@ def test_the_floor_bounds_the_bounding_box():
 
     sql, params = statements[0]
     assert "`entry_timestamp` >= %s" in sql
-    assert params == (22.4, 22.6, 88.2, 88.4, date(2025, 6, 1))
+    assert params == (22.4, 22.6, 88.2, 88.4, date(2025, 6, 1), date(2025, 6, 1))
+
+
+def test_the_floor_bounds_the_visit_date_as_well_as_the_filing_time():
+    """The stage CRM rewrote `entry_timestamp` on 2026-10-13: visits from 2023
+    now read as filed that afternoon, so a floor on the filing time alone let
+    them back in. A visit is inside the floor only when its own date is too."""
+    db, statements, _ = floored([_visit_row("https://x/a.png", "22.5", "88.3")])
+    db.visits_in_box(22.4, 22.6, 88.2, 88.4)
+
+    sql, params = statements[0]
+    assert "`entry_timestamp` >= %s" in sql
+    assert "`date` >= %s" in sql
+    assert params == (22.4, 22.6, 88.2, 88.4, date(2025, 6, 1), date(2025, 6, 1))
 
 
 def test_the_floor_does_not_touch_a_lookup_by_link():
@@ -519,7 +532,8 @@ def test_dealers_of_type_offers_only_dealers_with_a_photograph_to_search():
     # The floor applies inside the EXISTS too: a dealer whose only visits are
     # from 2022 has nothing this service will search.
     assert "h.`entry_timestamp` >= %s" in sql
-    assert params == (4, date(2025, 6, 1), 200)
+    assert "h.`date` >= %s" in sql
+    assert params == (4, date(2025, 6, 1), date(2025, 6, 1), 200)
     assert found[0].dealer_id == "52830"
     assert found[0].dealer_name == "M/S DHOODHNATH GUPTA"
 
@@ -655,8 +669,8 @@ def test_the_floor_bounds_a_site_read_and_raises_a_lower_date_to_it():
     db, statements, _ = db_with_rows([], db_min_date="2025-06-01")
     db.site_visits("D1", date_from="2024-01-01")
     _, params = statements[0]
-    # The floor clause and the raised window, both bound, neither below the floor.
-    assert params == ("D1", date(2025, 6, 1), date(2025, 6, 1))
+    # The two floor clauses and the raised window, all bound, none below the floor.
+    assert params == ("D1", date(2025, 6, 1), date(2025, 6, 1), date(2025, 6, 1))
 
 
 def test_a_blank_dealer_is_refused_by_the_site_read_too():
@@ -695,7 +709,7 @@ def test_new_since_applies_the_date_floor():
     db.new_since(0)
     sql, params = statements[0]
     assert "`entry_timestamp` >= %s" in sql
-    assert params == (0, date(2026, 4, 1), 500)
+    assert params == (0, date(2026, 4, 1), date(2026, 4, 1), 500)
 
 
 def test_new_since_reads_the_twelve_site_visit_columns():

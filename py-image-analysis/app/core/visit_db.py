@@ -619,6 +619,11 @@ class VisitDatabase:
         no longer serves -- so they are excluded in SQL rather than left to
         whoever fills in a date field.
 
+        Two clauses: when the row was filed, and the visit's own date. The
+        filing time alone stopped holding on 2026-10-13, when the stage CRM
+        rewrote `entry_timestamp` to that afternoon on rows filed back to 2023;
+        684,697 older visits then passed it. A visit with no date is outside.
+
         `details_for_urls` deliberately does not use it. That one is a lookup
         of links already chosen; filtering it would strip the date and distance
         off a match rather than narrow anything.
@@ -626,7 +631,10 @@ class VisitDatabase:
         if self.min_date is None:
             return [], []
         prefix = f"{alias}." if alias else ""
-        return [f"{prefix}`{self.order_column}` >= %s"], [self.min_date]
+        return (
+            [f"{prefix}`{self.order_column}` >= %s", f"{prefix}`{self.date_column}` >= %s"],
+            [self.min_date, self.min_date],
+        )
 
     def _kind(self, alias: str = "") -> Tuple[List[str], List[Any]]:
         """The clause that keeps every selection to one kind of account.

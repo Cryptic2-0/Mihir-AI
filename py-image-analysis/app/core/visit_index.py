@@ -232,6 +232,12 @@ class VisitIndex:
     def _box_rows(self, min_lat, max_lat, min_lon, max_lon, limit, ids=None) -> List[VisitDetail]:
         where = "latitude BETWEEN %s AND %s AND longitude BETWEEN %s AND %s"
         params: List[Any] = [min_lat, max_lat, min_lon, max_lon]
+        floor = self.signature()["min_date"]
+        if floor:
+            # Rows a build under the filing-time floor let in stay in the table
+            # until the next build; a search never hands them to the circle.
+            where += " AND visit_date >= %s"
+            params.append(floor)
         if ids is not None:
             where = "dh_id = ANY(%s) AND " + where
             params.insert(0, list(ids))
