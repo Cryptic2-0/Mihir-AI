@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core import ingest_queue, job_store, pipeline_record, url_record, verdict_record
 from app.core.ingest_queue import IngestQueueStore
 from app.core.job_store import JobStore
 from app.core.pipeline_record import PipelineStore
@@ -15,13 +16,16 @@ _spec = importlib.util.spec_from_file_location("migrate_step_queues", _SCRIPT)
 migrate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(migrate)
 
-_TABLES = ("image_ingest_queue", "image_pipeline", "image_verdicts", "image_urls", "pipeline_jobs")
+_TABLES = (ingest_queue, pipeline_record, verdict_record, url_record, job_store)
 
 
 @pytest.fixture
 def db(record_tables):
-    for name in _TABLES:
-        record_tables.execute(f"DELETE FROM {name}")
+    # Created here, not assumed: on a fresh test schema nothing earlier in the
+    # run has made image_ingest_queue or image_pipeline yet.
+    for module in _TABLES:
+        record_tables.ensure_table(module.TABLE, module.CREATE_TABLE_SQL)
+        record_tables.execute(f"DELETE FROM {module.TABLE}")
     return record_tables
 
 
