@@ -870,18 +870,24 @@ async def list_verdicts(
         # `awaiting_total` is counted separately from `flagged_total`: a
         # challenged photograph can raise no reason of its own, so adding it in
         # would report work under a heading that does not describe it.
+        # `needs_person_total` is the two together, counted the way the "Needs a
+        # look" list is filtered -- the number printed under that name.
         counters = await run_in_threadpool(
-            cache.cached, f"compare:counters:{cache.key([number, ids])}", None,
+            # `counts`, not `counters`: a block cached before `needs_person_total`
+            # existed is never read back.
+            cache.cached, f"compare:counts:{cache.key([number, ids])}", None,
             lambda: {
                 "flag_mix": store.flag_mix(number, ids),
                 "flagged_total": store.count(None, number, ids, None, True),
                 "awaiting_total": store.count(None, number, ids, None, None, None, True),
+                "needs_person_total": store.count(None, number, ids, None, None, None, None, True),
                 "checked_total": store.count(None, number, ids, None, None),
             },
         )
         flag_mix = counters["flag_mix"]
         flagged_total = counters["flagged_total"]
         awaiting_total = counters["awaiting_total"]
+        needs_person_total = counters["needs_person_total"]
         checked_total = counters["checked_total"]
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
@@ -924,6 +930,7 @@ async def list_verdicts(
         recent_dealers=recent_dealers,
         flagged_total=flagged_total,
         awaiting_total=awaiting_total,
+        needs_person_total=needs_person_total,
         checked_total=checked_total,
         limit=limit,
         offset=offset,

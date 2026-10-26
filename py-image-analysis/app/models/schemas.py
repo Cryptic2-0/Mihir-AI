@@ -2676,6 +2676,12 @@ class ComparisonVerdictsResponse(BaseModel):
                     "beside `flagged_total` rather than inside it: a challenged photograph "
                     "can raise no reason of its own and still be work.",
     )
+    needs_person_total: int = Field(
+        default=0,
+        description="Rows raising a reason OR waiting on a person -- the length of the "
+                    "\"Needs a look\" list (`needs_person=true`), and the number printed "
+                    "under that name. Narrowed by `dealer_id` only, like the other totals.",
+    )
     state_mix: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="The states the saved rows' dealers are registered in, commonest first: "

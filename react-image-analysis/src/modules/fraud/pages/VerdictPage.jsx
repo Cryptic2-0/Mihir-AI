@@ -553,7 +553,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   });
   const [data, setData] = useState({
     rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
-    flaggedTotal: 0, awaitingTotal: 0, checkedTotal: 0, saving: true,
+    flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, checkedTotal: 0, saving: true,
     // Which page `rows` actually holds. Not the same as `filters.offset`, which
     // changes the moment somebody pages: the two differ for as long as a fetch
     // is out, and that gap tells a pending page turn whether its rows landed.
@@ -646,6 +646,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             recentDealers: body.recent_dealers || [],
             flaggedTotal: body.flagged_total || 0,
             awaitingTotal: body.awaiting_total || 0,
+            needsPersonTotal: body.needs_person_total || 0,
             checkedTotal: body.checked_total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
@@ -770,7 +771,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   }
 
   const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
-          checkedTotal, saving,
+          needsPersonTotal, checkedTotal, saving,
           loadedOffset } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
   // stepper needs the neighbours. Recomputed from `rows`, so an approval or a
@@ -948,29 +949,37 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           // not move while paging or filtering. Counters, not controls: the
           // reasons are the "All reasons" menu in the band below, and "needs a
           // look" is the segmented control beside it.
+          // "Needs a look" is the length of the list of that name: a reason, OR a
+          // photograph waiting on head office. It printed the flagged count alone,
+          // 1 against a list of 2 on stage (2026-10-26).
           <Dropdown
             label="Summary"
-            tone={flaggedTotal > 0 ? "danger" : "default"}
+            tone={needsPersonTotal > 0 ? "danger" : "default"}
             panelClass="w-64"
           >
             <SummaryLine
               label="Needs a look"
+              value={count(needsPersonTotal)}
+              note="a reason, or waiting on a person"
+              danger={needsPersonTotal > 0}
+            />
+            <SummaryLine
+              label="Awaiting approval"
+              value={count(awaitingTotal)}
+              note="waiting on head office"
+              danger={awaitingTotal > 0}
+              active={show === "challenged"}
+              onClick={() => narrow({ show: show === "challenged" ? "flagged" : "challenged" })}
+            />
+            <SummaryLine
+              label="Raising a reason"
               value={count(flaggedTotal)}
               note="rows with a reason"
-              danger={flaggedTotal > 0}
             />
             <SummaryLine
               label="Nothing flagged"
               value={count(Math.max(checkedTotal - flaggedTotal, 0))}
               note="no reason raised"
-            />
-            <SummaryLine
-              label="Awaiting approval"
-              value={count(awaitingTotal)}
-              note="waiting on a person"
-              danger={awaitingTotal > 0}
-              active={show === "challenged"}
-              onClick={() => narrow({ show: show === "challenged" ? "flagged" : "challenged" })}
             />
             <SummaryLine label="Checked" value={count(checkedTotal)} note="pairs saved" />
             <SummaryLine

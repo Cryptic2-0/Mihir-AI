@@ -1308,6 +1308,19 @@ def test_a_review_that_names_its_pair_sits_on_that_pair(client):
     assert client.get(f"/api/v1/compare/{close['comparison_id']}").json()["needs_approval"] is False
 
 
+def test_the_needs_a_look_count_is_the_length_of_that_list(client):
+    """The Summary printed `flagged_total` under "Needs a look" while the list of
+    that name also holds photographs waiting on a ruling: 1 against a list of 2
+    on stage, 2026-10-26."""
+    save(client)  # raises no reason
+    _review_on()  # and waits on head office
+
+    body = client.get("/api/v1/compare").json()
+    work = client.get("/api/v1/compare", params={"needs_person": True}).json()
+    assert body["flagged_total"] == 0
+    assert body["needs_person_total"] == work["total"] == 1
+
+
 def test_a_pair_whose_photograph_never_reached_the_queue_says_so(client):
     """Null and false, not a missing key: "nobody ruled" is a real answer."""
     save(client)
