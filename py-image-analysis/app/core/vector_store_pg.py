@@ -141,6 +141,18 @@ _INDEX_NAME = f"{TABLE}_idx_{INDEX_COLUMN}"
 # a search asking for more raises it for that one query, up to pgvector's ceiling.
 _EF_SEARCH_DEFAULT = 40
 _EF_SEARCH_MAX = 1000
+# The planner prices a scan by the pages it reads, not by the 1,536-dimension
+# distance it works out for every row, so it keeps choosing scan-and-sort long
+# after the index is faster: stage at 10,500 rows, 36-80 ms against 1.4-2.1 ms.
+# Switched off for the one query, in its own transaction, with ef_search.
+_PLAN_SQL = ("SELECT set_config('enable_seqscan', 'off', true), "
+             "set_config('enable_bitmapscan', 'off', true), "
+             "set_config('enable_sort', 'off', true), set_config('hnsw.ef_search', %s, true)")
+# pgvector 0.8 on. HNSW gathers `ef_search` candidates and then drops the rows the
+# query cannot return -- a deleted or updated row's entry stays until vacuum -- so
+# without this a search returns fewer than it asked for. Relaxed order is sorted
+# back in Python.
+_ITERATIVE_SQL = ", set_config('hnsw.iterative_scan', 'relaxed_order', true)"
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 # How long a process searches before it looks again for rows written without the
 # column. One query that finds nothing, the rest of the time.
@@ -153,12 +165,18 @@ def vector_literal(values: Sequence[float]) -> str:
 
 
 class _Index:
-    """pgvector as one process set it up: the extension's schema, and when the
-    column was last filled for rows written without it (never, at first)."""
+    """pgvector as one process set it up: the extension's schema, whether it can
+    scan iteratively (0.8 on), and when the column was last filled for rows
+    written without it (never, at first)."""
 
-    def __init__(self, schema: str):
+    def __init__(self, schema: str, iterative: bool = False):
         self.schema = schema
+        self.iterative = iterative
         self.filled_at = float("-inf")
+
+
+def _version(text) -> Tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", str(text or ""))[:2])
 
 
 # --- the bytes ----------------------------------------------------------------
@@ -339,9 +357,10 @@ class PgVectorStore(VectorStore):
     def _set_up_index(self, db) -> Optional[_Index]:
         """The pgvector column and its index, each made only if missing. None to
         search by scan: no extension, or a column of another width."""
-        schema = db.scalar(
-            "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n "
-            "ON n.oid = e.extnamespace WHERE e.extname = 'vector'", (), None)
+        found = db.select(
+            "SELECT n.nspname AS schema, e.extversion AS version FROM pg_extension e "
+            "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'", ())
+        schema, version = (found[0]["schema"], found[0]["version"]) if found else (None, None)
         if not schema:
             return None
         if not _SCHEMA_NAME.match(str(schema)):
@@ -364,7 +383,7 @@ class PgVectorStore(VectorStore):
                          (TABLE, _INDEX_NAME), 0):
             db.execute(f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON {TABLE} "
                        f"USING hnsw ({INDEX_COLUMN} {schema}.vector_cosine_ops)")
-        return _Index(str(schema))
+        return _Index(str(schema), iterative=_version(version) >= (0, 8))
 
     def _refill_if_due(self) -> None:
         """Fill the column for rows written without it, at most every `refill_s`.
@@ -604,9 +623,9 @@ class PgVectorStore(VectorStore):
         schema = self._index.schema
         distance = f"{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
         literal = vector_literal(query)
+        plan = _PLAN_SQL + (_ITERATIVE_SQL if self._index.iterative else "")
         with self.db.transaction() as cursor:
-            cursor.execute(f"SET LOCAL hnsw.ef_search = "
-                           f"{min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))}")
+            cursor.execute(plan, (str(min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))),))
             cursor.execute(
                 f"SELECT doc_id, metadata_json, {distance} AS distance FROM {TABLE} "
                 f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
@@ -614,8 +633,9 @@ class PgVectorStore(VectorStore):
                 (literal, self.namespace, self.dimension, literal, top_k),
             )
             rows = cursor.fetchall()
-        return [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
+        hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
                  _metadata_of(row)) for row in rows]
+        return sorted(hits, key=lambda hit: -hit[1])
 
     def _scan(self) -> Iterator[List[Dict[str, Any]]]:
         """The namespace in batches, oldest key first.

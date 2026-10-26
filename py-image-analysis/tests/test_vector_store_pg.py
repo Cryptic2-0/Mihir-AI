@@ -227,6 +227,56 @@ def test_an_indexed_search_returns_more_than_the_index_default_when_asked(indexe
     assert len(indexed.search(unit(1, 0, 0, 0), top_k=50)) == 50
 
 
+def test_an_indexed_search_returns_as_many_as_asked_past_rows_it_cannot_return(indexed, record_tables):
+    """The index keeps a deleted or updated row's entry until vacuum. HNSW gathers
+    `ef_search` candidates, dead ones included, so without an iterative scan the
+    nearest thirty being gone left ten of the twenty asked for."""
+    indexed.upsert([f"v{n:02d}" for n in range(60)], [unit(1, n / 100 + 0.001, 0, 0) for n in range(60)])
+    record_tables.execute(f"DELETE FROM {VECTOR_TABLE} WHERE doc_id < 'v30'")
+
+    hits = indexed.search(unit(1, 0, 0, 0), top_k=20)
+
+    assert [doc_id for doc_id, _score, _meta in hits] == [f"v{n:02d}" for n in range(30, 50)]
+
+
+class _Explaining:
+    """A cursor that also asks for the plan of each search, in the same transaction."""
+
+    def __init__(self, cursor, plans):
+        self._cursor, self._plans = cursor, plans
+
+    def execute(self, sql, params=None):
+        if sql.lstrip().startswith("SELECT doc_id"):
+            self._cursor.execute("EXPLAIN " + sql, params)
+            self._plans.append(" ".join(str(next(iter(row.values()))) for row in self._cursor.fetchall()))
+        return self._cursor.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+
+def test_an_indexed_search_goes_through_the_index_where_the_planner_would_scan(
+        indexed, record_tables, monkeypatch):
+    """The planner prices a scan by pages, not by the distance it works out for
+    every row. Stage, 10,500 rows: it chose scan-and-sort, 36-80 ms, over the
+    index at 1.4-2.1 ms. Fifty rows is where it would scan too."""
+    from contextlib import contextmanager
+
+    indexed.upsert([f"v{n:02d}" for n in range(50)], [unit(1, n / 50, 0, 0) for n in range(50)])
+    plans, real = [], record_tables.transaction
+
+    @contextmanager
+    def explaining():
+        with real() as cursor:
+            yield _Explaining(cursor, plans)
+
+    monkeypatch.setattr(record_tables, "transaction", explaining)
+    hits = indexed.search(unit(1, 0, 0, 0), top_k=5)
+
+    assert hits[0][0] == "v00"
+    assert plans and f"{VECTOR_TABLE}_idx_embedding_v" in plans[-1], plans
+
+
 def test_a_store_wider_than_the_index_column_searches_by_scan(indexed, record_tables):
     """The column is fixed at one width; a store of another width must still answer."""
     wide = _indexed_store(record_tables, dimension=8)
