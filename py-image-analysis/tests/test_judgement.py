@@ -1007,6 +1007,21 @@ def test_a_reason_that_fits_is_left_alone():
     assert _clip_reason("", 300) == ""
 
 
+def test_a_flag_reason_is_cut_at_a_sentence_not_mid_word():
+    """`fraud_reasons` keeps 120 characters a reason; the reason is up to 300. A raised
+    flag's row on stage (2026-10-26) read "... Candidate 1 is 20.2 metr"."""
+    from app.core.verdict_model import merge
+
+    reason = ("It lines up with a photo of the same view filed on another account. "
+              "The model said (overruled): Candidate 1 is 20.2 metres away and 5 days apart "
+              "from the upload, both logged by the same field user.")
+    row = merge({"reason": reason, "fraud": "suspected", "fraud_kind": "wrong_place"}, {})
+
+    assert row["fraud_reasons"] == [
+        "It lines up with a photo of the same view filed on another account. …"]
+    assert row["pair_reason"] == reason, "the 300-character column keeps it whole"
+
+
 def _long_model_sentence():
     """Long enough that a 300-character cut lands inside it, dated throughout."""
     return " ".join(

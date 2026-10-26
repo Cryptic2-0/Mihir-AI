@@ -683,6 +683,34 @@ def validate_asked(answer: Dict[str, Any]) -> List[str]:
     return validate_against(ASKED_FIELDS, answer)
 
 
+def clip_reason(text: Any, limit: int) -> str:
+    """`text` within `limit` characters, cut where a reader can see it was cut.
+
+    A plain slice cut job 75's reason at "2026-10-". This cuts after the last
+    sentence end (". ") that fits, else at the last space, and ends with an
+    ellipsis whenever it cut anything. A sentence end that would keep less than
+    half the room is not taken ("Candidate no. 3 shows" is not a sentence); the
+    cut is then at a word.
+    """
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text
+    head = text[: max(0, limit - 1)]
+    stop = head.rfind(". ")
+    if stop > 0 and stop + 1 >= limit // 2:
+        return head[: stop + 1] + " …"
+    space = head.rfind(" ")
+    if space > 0:
+        return head[:space].rstrip() + "…"
+    return head + "…"
+
+
+# How long one `fraud_reasons` entry may be, off its declaration above. The reason
+# it is written from may be longer, so `merge` clips it rather than leaving
+# `coerce` to slice it mid-word ("Candidate 1 is 20.2 metr", stage, 2026-10-26).
+_REASON_ITEM_MAX = next(spec["max_len"] for spec in FIELDS if spec["name"] == "fraud_reasons")
+
+
 def merge(asked: Dict[str, Any], derived: Dict[str, Any]) -> Dict[str, Any]:
     """The model's six and the stored seventeen, as one verdict row.
 
@@ -703,9 +731,8 @@ def merge(asked: Dict[str, Any], derived: Dict[str, Any]) -> Dict[str, Any]:
     row: Dict[str, Any] = dict(derived)
     row.update({name: asked.get(name) for name in ASKED if name != "reason"})
     row["pair_reason"] = reason
-    row["fraud_reasons"] = [reason] if reason and row.get("fraud") not in (
-        "no_evidence", "indeterminate"
-    ) else []
+    row["fraud_reasons"] = [clip_reason(reason, _REASON_ITEM_MAX)] if reason and row.get(
+        "fraud") not in ("no_evidence", "indeterminate") else []
     return coerce(row)
 
 

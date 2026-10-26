@@ -74,6 +74,7 @@ from app.core.verdict_model import (
     PROMPT,
     STRUCTURAL_CALCULATION_BASIS,
     VERDICT_FIELDS,
+    clip_reason,
     merge,
     validate_asked,
 )
@@ -771,25 +772,8 @@ _OVERRULED = "The model said (overruled):"
 
 
 def _clip_reason(text: Any, limit: int = _REASON_LIMIT) -> str:
-    """`text` within `limit` characters, cut where a reader can see it was cut.
-
-    A plain slice cut job 75's reason at "2026-10-". This cuts after the last
-    sentence end (". ") that fits, else at the last space, and ends with an
-    ellipsis whenever it cut anything. A sentence end that would keep less than
-    half the room is not taken ("Candidate no. 3 shows" is not a sentence); the
-    cut is then at a word.
-    """
-    text = str(text or "").strip()
-    if len(text) <= limit:
-        return text
-    head = text[: max(0, limit - 1)]
-    stop = head.rfind(". ")
-    if stop > 0 and stop + 1 >= limit // 2:
-        return head[: stop + 1] + " …"
-    space = head.rfind(" ")
-    if space > 0:
-        return head[:space].rstrip() + "…"
-    return head + "…"
+    """`verdict_model.clip_reason`, at the reason column's length by default."""
+    return clip_reason(text, limit)
 
 
 def _with_model(lead: str, was: Any, *, overruled: bool, limit: int = _REASON_LIMIT) -> str:
