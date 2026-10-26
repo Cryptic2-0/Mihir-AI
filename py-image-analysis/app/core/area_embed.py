@@ -146,6 +146,8 @@ async def ingest_one(
         mime_type=mime_type,
         metadata=metadata,
         with_scene=with_scene,
+        # A neighbour is history, not an upload: no door, and off the funnel.
+        history=True,
     )
     result.source_url = link
     # `record` releases this image's reservation and replaces it with the real

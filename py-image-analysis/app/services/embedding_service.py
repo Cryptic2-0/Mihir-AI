@@ -17,13 +17,15 @@ from app.core.image_quality import QualityCheck, inspect_image
 from app.core.intake_record import get_intake_record_store
 from app.core.intake_record import to_row as to_intake_row
 from app.core.match_record import get_match_record_store
-# The four states this file writes, and the only four it should. Imported rather
-# than spelled again: `app/core/pipeline_record.py` defines the vocabulary once
-# because a state name typed twice is a funnel that silently loses a column. The
-# five this service does NOT write -- `queued_fraud`, `in_review`, `cleared`,
+# The four states this file writes for an upload, and the only four it should,
+# plus `corpus` for a photograph read as history (see `ingest_image`). Imported
+# rather than spelled again: `app/core/pipeline_record.py` defines the vocabulary
+# once because a state name typed twice is a funnel that silently loses a column.
+# The five this service does NOT write -- `queued_fraud`, `in_review`, `cleared`,
 # `closed` and `staged` -- belong to gates 3, 4 and 5, and nothing here has any
 # business claiming a photograph reached somewhere it has not looked.
 from app.core.pipeline_record import (
+    STATE_CORPUS,
     STATE_DESCRIBED,
     STATE_HELD,
     STATE_REJECTED_LOCAL,
@@ -238,7 +240,7 @@ class EmbeddingService:
 
     # --- ingestion ----------------------------------------------------------
 
-    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, with_scene: Optional[bool] = None, with_intake: Optional[bool] = None) -> EmbedResult:
+    async def ingest_image(self, image_bytes: bytes, mime_type: str, image_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, with_scene: Optional[bool] = None, with_intake: Optional[bool] = None, history: bool = False) -> EmbedResult:
         """Embed an image, read its scene, and index the one vector.
 
         One vector, and only one: the image. The scene answers ride along as
@@ -263,6 +265,13 @@ class EmbeddingService:
         being a per-request decision rather than a deployment-wide one. It can
         only ever switch the probe *off*: a run cannot turn on a vision client
         the install was started without.
+
+        `history` is a photograph read as history rather than admitted as an
+        upload -- a candidate being read, a neighbour the circle buys. It is never
+        put through the door, and it never enters the upload funnel: one new to
+        the pipeline is filed as `corpus`, one already there keeps its state.
+        Without it the circle sent 42 neighbours through the door on stage
+        (2026-10-26) and the reads left 52 corpus photographs `described`.
 
         **Nothing is ever bought twice.** `image_id` is a hash of the bytes, so
         the same photograph arriving under a second link resolves to the same id
@@ -356,6 +365,9 @@ class EmbeddingService:
         # and an error result that says nothing about what it spent is how a
         # run of nothing but failures reports itself as free.
         usage = Usage(estimated=False)
+        if history:
+            # History is never admitted, so the door has nothing to rule on.
+            with_intake = False
         # Which of the two orders this ingest runs in, read ONCE, at the top.
         # Not re-read at each branch: a setting reloaded mid-request would
         # otherwise be able to embed under one order and gate under the other,
@@ -630,7 +642,9 @@ class EmbeddingService:
             # waiting on the door; `released` is through it on a person's word
             # and bound for head office whatever the fraud check concludes.
             settled_state = STATE_RELEASED if release is not None else STATE_DESCRIBED
-            if self._cursor_on():
+            if history:
+                await self._file_with_corpus(gate_id, link)
+            elif self._cursor_on():
                 if identity is None:
                     identity = self._visit_identity(metadata, link)
                 await self._mark(gate_id, settled_state, source_url=link, **identity)
@@ -1384,6 +1398,19 @@ class EmbeddingService:
         except Exception as exc:  # noqa: BLE001 -- never fatal, see `_mark`
             logger.debug("Could not tell whether the record database is configured: %s", exc)
             return False
+
+    async def _file_with_corpus(self, image_id: str, link: str) -> None:
+        """A photograph read as history: `corpus` when the pipeline has no row for
+        it, left as it is when it has one. Never fatal, like `_mark`."""
+        if not self._cursor_on():
+            return
+        try:
+            row = await run_in_threadpool(get_pipeline_store().get, image_id)
+        except Exception as exc:  # noqa: BLE001 -- a cursor must not fail an ingest
+            logger.warning("Could not read the pipeline row of %s: %s", image_id, exc)
+            return
+        if row is None:
+            await self._mark(image_id, STATE_CORPUS, source_url=link)
 
     async def _record_print(self, image_id: str, image_bytes: bytes, source_url: str) -> None:
         """The near-copy check's print of this photograph. Best effort, like the scene row.

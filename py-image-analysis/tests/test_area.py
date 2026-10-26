@@ -851,13 +851,16 @@ class FakeIngest:
 
     def __init__(self):
         self.calls = []
+        self.history = []
         self.recorded = []
 
-    async def ingest_image(self, image_bytes, mime_type, metadata=None, with_scene=None):
+    async def ingest_image(self, image_bytes, mime_type, metadata=None, with_scene=None,
+                           history=False):
         from app.core.budget import expected_image_usage
         from app.services.embedding_service import usage_report
 
         self.calls.append(with_scene)
+        self.history.append(history)
         spent = usage_report(expected_image_usage(with_scene is not False), Settings())
 
         class Result:
@@ -916,6 +919,21 @@ async def test_the_embed_step_runs_a_full_ingest(embed_step):
     assert service.recorded == ["s3://a.jpg", "s3://b.jpg"]
 
 
+async def test_a_neighbour_the_circle_buys_is_read_as_history(embed_step):
+    """Not an upload: no door, and never on the upload funnel. On stage on
+    2026-10-26 the circle asked the door about 42 neighbours, and the 10 it
+    refused landed on Turned away."""
+    endpoint, service = embed_step
+    from app.core.dealer_area import AreaReport
+
+    report = AreaReport(dealer_id="D1", radius_m=500, top_k=5)
+    report.missing_links = ["s3://a.jpg", "s3://b.jpg"]
+
+    await endpoint.embed_missing(report, max_cost=0)
+
+    assert service.history == [True, True]
+
+
 async def test_the_embed_step_follows_scene_analysis_enabled(embed_step, monkeypatch):
     """An install with no vision client is not asked for a vision call -- and is
     not quoted for one either, because the estimate reads the same flag."""
@@ -970,7 +988,8 @@ class CountingIngest(FakeIngest):
         self.in_flight = 0
         self.peak = 0
 
-    async def ingest_image(self, image_bytes, mime_type, metadata=None, with_scene=None):
+    async def ingest_image(self, image_bytes, mime_type, metadata=None, with_scene=None,
+                           history=False):
         import asyncio
 
         self.in_flight += 1
@@ -979,7 +998,8 @@ class CountingIngest(FakeIngest):
             # Twice, so a lane cannot slip past on a single scheduling turn.
             await asyncio.sleep(0)
             await asyncio.sleep(0)
-            return await super().ingest_image(image_bytes, mime_type, metadata, with_scene)
+            return await super().ingest_image(image_bytes, mime_type, metadata, with_scene,
+                                              history)
         finally:
             self.in_flight -= 1
 

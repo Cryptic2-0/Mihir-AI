@@ -14,9 +14,10 @@ class _Service:
         self.fail = set(fail)
 
     async def ingest_image(self, image_bytes, mime_type, image_id=None, metadata=None,
-                           with_scene=None, with_intake=None):
+                           with_scene=None, with_intake=None, history=False):
         link = metadata["source_url"]
-        assert with_scene is True and with_intake is False
+        # History, not an upload: no door, and never on the upload funnel.
+        assert with_scene is True and history is True
         if link in self.fail:
             raise RuntimeError("the vision model went away")
         self.read.append(link)

@@ -11,8 +11,9 @@ same photograph reads it from the store.
 
 **What it buys is only the missing half.** `EmbeddingService.ingest_image` asks
 the stores first, and for a photograph whose vector is held and whose scene is
-not, it runs the probe and not the embedding. The front door is skipped: a
-candidate is history being read, not an upload being admitted.
+not, it runs the probe and not the embedding. It is read as history
+(`history=True`): a candidate is not an upload being admitted, so the front door
+is skipped and its pipeline state is left as it was.
 
 **Never raises, never fails a check.** A candidate that cannot be fetched or
 read stays as it was, with only its similarity in front of the judge, which is
@@ -123,7 +124,7 @@ async def read_unread(
                 image_id=None,
                 metadata={"source_url": candidate.source_url, "source": "candidate_read"},
                 with_scene=True,
-                with_intake=False,
+                history=True,
             )
         except Exception as exc:  # noqa: BLE001 -- see the module docstring
             logger.warning("Could not read candidate %s: %s", candidate.source_url, exc)

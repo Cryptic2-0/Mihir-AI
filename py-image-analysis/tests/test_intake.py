@@ -705,6 +705,91 @@ async def test_in_the_new_order_a_refusal_is_described_first_and_then_held(
     assert probe_first.store.count() == 1, "the vector is kept, so a challenge is free"
 
 
+# --- a photograph read as history ----------------------------------------------
+#
+# A candidate being read, or a neighbour the circle buys, is history and not an
+# upload. On stage on 2026-10-26 the circle put 42 neighbours through the door (10
+# of them then sat on Turned away), and the reads left 52 corpus photos
+# `described`, waiting on a door nobody was going to ask.
+
+
+class _Pipeline:
+    """The pipeline store in memory, keeping every mark."""
+
+    def __init__(self, rows=None):
+        self.rows = dict(rows or {})
+        self.marks = []
+
+    def get(self, image_id):
+        return self.rows.get(image_id)
+
+    def mark(self, image_id, state, **fields):
+        self.marks.append((image_id, state))
+        self.rows[image_id] = {"image_id": image_id, "state": state, **fields}
+        return self.rows[image_id]
+
+    def for_ids(self, ids):
+        return {i: self.rows[i] for i in ids if i in self.rows}
+
+
+@pytest.fixture()
+def tracked(monkeypatch, probe_first):
+    """The new-order service with the pipeline cursor on, over an in-memory store."""
+    monkeypatch.setattr(probe_first.settings, "pipeline_state_enabled", True)
+    monkeypatch.setattr("app.core.record_db.record_db_enabled", lambda *_a, **_k: True)
+
+    def install(rows=None):
+        pipeline = _Pipeline(rows)
+        monkeypatch.setattr("app.services.embedding_service.get_pipeline_store", lambda: pipeline)
+        return pipeline
+
+    return probe_first, install
+
+
+@pytest.mark.anyio
+async def test_a_history_read_is_never_put_through_the_door(tracked, fake_intake):
+    service, install = tracked
+    install()
+    door = fake_intake(fields=answer(selfie_framing="selfie"))
+
+    result = await service.ingest_image(detailed_image(), "image/png", history=True,
+                                        metadata={"source_url": "https://x.test/n.jpg"})
+
+    assert result.status == "success", "history is described whatever the door would say"
+    assert door.calls == 0
+
+
+@pytest.mark.anyio
+async def test_a_history_read_leaves_a_corpus_photo_at_corpus(tracked, fake_intake):
+    from app.core.image_id import content_id
+    from app.core.pipeline_record import STATE_CORPUS
+
+    service, install = tracked
+    key = content_id(detailed_image())
+    pipeline = install({key: {"image_id": key, "state": STATE_CORPUS}})
+
+    await service.ingest_image(detailed_image(), "image/png", history=True,
+                               metadata={"source_url": "https://x.test/c.jpg"})
+
+    assert pipeline.marks == []
+    assert pipeline.rows[key]["state"] == STATE_CORPUS
+
+
+@pytest.mark.anyio
+async def test_a_new_photo_read_as_history_is_filed_with_the_corpus(tracked, fake_intake):
+    """Never `described` on the way: that state means an upload waiting on the door."""
+    from app.core.image_id import content_id
+    from app.core.pipeline_record import STATE_CORPUS
+
+    service, install = tracked
+    pipeline = install()
+
+    await service.ingest_image(detailed_image(), "image/png", history=True,
+                               metadata={"source_url": "https://x.test/n.jpg"})
+
+    assert pipeline.marks == [(content_id(detailed_image()), STATE_CORPUS)]
+
+
 @pytest.mark.anyio
 async def test_a_refusal_is_not_laundered_into_an_accept_by_submitting_twice(
     probe_first, fake_intake, fake_gemini, fake_vision, monkeypatch
