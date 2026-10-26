@@ -36,6 +36,18 @@ def test_the_newest_process_takes_the_queues_and_the_old_one_stands_by(lease_for
     assert old.holds() is False
 
 
+def test_a_lease_whose_row_disappeared_is_taken_again(lease_for, record_tables):
+    """Stage, 2026-10-26: the database was rebuilt under a running task, which had
+    taken the lease in the old one and then renewed a row that no longer existed.
+    Nobody held the queues, and every worker stood by."""
+    holder = lease_for("running task")
+    assert holder.holds() is True
+
+    record_tables.execute(f"DELETE FROM {TABLE}")
+
+    assert holder.holds() is True
+
+
 def test_a_holder_that_stopped_renewing_is_taken_over(lease_for, record_tables):
     """A holder that died, or a laptop pointed at stage and closed, must not leave
     the queues unworked."""

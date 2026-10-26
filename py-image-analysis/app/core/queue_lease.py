@@ -48,6 +48,12 @@ _TAKE_SQL = (
     "ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, started_at = now(), "
     "renewed_at = now()"
 )
+# A row that is not there is anybody's: the table was emptied or rebuilt under a
+# running process (stage, 2026-10-26), which must not then stand by for ever.
+_RESTORE_SQL = (
+    f"INSERT INTO {TABLE} (name, holder, started_at, renewed_at) VALUES (%s, %s, now(), now()) "
+    "ON CONFLICT (name) DO NOTHING"
+)
 _RENEW_SQL = (
     f"UPDATE {TABLE} SET holder = %s, renewed_at = now() WHERE name = %s "
     "AND (holder = %s OR renewed_at < now() - make_interval(secs => %s)) RETURNING holder"
@@ -91,6 +97,8 @@ class QueueLease:
             if not self._taken:
                 self.db.execute(_TAKE_SQL, (NAME, self.holder))
                 self._taken = True
+            else:
+                self.db.execute(_RESTORE_SQL, (NAME, self.holder))
             known = bool(self.db.select(_RENEW_SQL, (self.holder, NAME, self.holder, self.lease_s)))
         except Exception as exc:  # noqa: BLE001 -- a lease read reports, never raises
             logger.warning("Could not ask the queue lease: %s", exc)
