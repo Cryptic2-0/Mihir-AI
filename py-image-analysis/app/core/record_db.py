@@ -40,7 +40,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
@@ -193,6 +193,8 @@ class RecordDatabase:
         # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
         # not free, and an ingest run would otherwise pay for it 59,000 times.
         self._ensured: set = set()
+        # What `ensure_once` set up, and what each setup answered.
+        self._prepared: Dict[str, Any] = {}
         self._clock = time.monotonic
         # A short pool stays short for a while: one line a minute, with a count.
         # Read through `self._clock` at call time, so a test that swaps it moves this too.
@@ -472,10 +474,25 @@ class RecordDatabase:
                 self.execute(statement)
             self._ensured.add(table)
 
+    def ensure_once(self, key: str, setup: Callable[[], Any]) -> Any:
+        """Run `setup()` once per process and keep what it returned.
+
+        For schema work `IF NOT EXISTS` cannot express -- the pgvector column,
+        whose answer is which schema the extension is in, or none. A setup that
+        raises is not kept, so the next caller tries again.
+        """
+        if key in self._prepared:
+            return self._prepared[key]
+        with self._schema_lock:
+            if key not in self._prepared:
+                self._prepared[key] = setup()
+            return self._prepared[key]
+
     def forget_schema(self) -> None:
         """Drop the memo of which tables were checked. Used by tests that wipe."""
         with self._schema_lock:
             self._ensured.clear()
+            self._prepared.clear()
 
 
 _record_db: Optional[RecordDatabase] = None

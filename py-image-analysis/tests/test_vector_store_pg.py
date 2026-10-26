@@ -119,9 +119,13 @@ def test_no_filter_matches_everything():
 # --- against a real table -----------------------------------------------------
 
 
-@pytest.fixture
-def store(record_tables):
+@pytest.fixture(params=["scan", "pgvector"])
+def store(request, record_tables):
     """A `PgVectorStore` over the real `image_vectors` table. Skips with no server.
+
+    Every search test runs twice: once by the exact scan, once through the
+    pgvector index (skipped where the server has no pgvector), so the two answer
+    the same questions the same way.
 
     This used to run over a throwaway SQLite file, which is why it ran anywhere.
     That backend is gone, so it needs the container -- and the statements it
@@ -139,10 +143,96 @@ def store(record_tables):
     from app.config import get_settings
 
     settings = get_settings().model_copy(update={"embedding_dimension": 4})
-    store = PgVectorStore(namespace="", database=record_tables, settings=settings)
+    indexed = request.param == "pgvector"
+    store = PgVectorStore(namespace="", database=record_tables, settings=settings,
+                          use_pgvector=indexed)
     record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+    if indexed and not store.indexed:
+        pytest.skip("this server has no pgvector")
     yield store
     record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+
+
+def _indexed_store(record_tables, dimension=4):
+    from app.config import get_settings
+
+    settings = get_settings().model_copy(update={"embedding_dimension": dimension})
+    return PgVectorStore(namespace="", database=record_tables, settings=settings,
+                         use_pgvector=True)
+
+
+@pytest.fixture
+def indexed(record_tables):
+    """A store searching through pgvector; skipped where the server has none."""
+    store = _indexed_store(record_tables)
+    record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+    if not store.indexed:
+        pytest.skip("this server has no pgvector")
+    yield store
+    record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+
+
+def test_a_written_vector_is_in_the_index_too(indexed, record_tables):
+    indexed.upsert(["a"], [unit(1, 0, 0, 0)])
+    assert record_tables.scalar(
+        f"SELECT count(*) FROM {VECTOR_TABLE} WHERE embedding_v IS NOT NULL", (), 0) == 1
+
+
+def _write_without_the_column(record_tables, doc_id, vector):
+    """A row as code from before pgvector writes it."""
+    record_tables.execute(
+        f"INSERT INTO {VECTOR_TABLE} (namespace, doc_id, dimension, embedding) "
+        "VALUES ('', %s, 4, %s)", (doc_id, encode_vector(vector)))
+
+
+def test_a_vector_written_without_the_index_is_found_by_the_next_process(indexed, record_tables):
+    """Rows from code that predates pgvector must not be invisible to an indexed search."""
+    _write_without_the_column(record_tables, "old", unit(1, 0, 0, 0))
+
+    record_tables.forget_schema()   # what a new process knows
+    later = _indexed_store(record_tables)
+    assert later.indexed
+    assert [doc_id for doc_id, _score, _meta in later.search(unit(1, 0, 0, 0), top_k=1)] == ["old"]
+
+
+def test_a_vector_an_older_task_wrote_meanwhile_is_found_at_the_next_refill(indexed, record_tables):
+    """Through a deploy the old task finishes the job it was in, and writes that
+    vector without the column after this process has filled it."""
+    indexed.upsert(["near"], [unit(1, 1, 0, 0)])
+    _write_without_the_column(record_tables, "old", unit(1, 0, 0, 0))
+
+    indexed.refill_s = 0
+    assert [doc_id for doc_id, _score, _meta in indexed.search(unit(1, 0, 0, 0), top_k=1)] == ["old"]
+
+
+def test_a_second_store_sets_nothing_up_again(indexed, record_tables, monkeypatch):
+    """Every /compare builds a store, and `ALTER TABLE` takes the table's strongest
+    lock even when the column is already there: the setup is once per process."""
+    statements = []
+    for name in ("execute", "execute_many", "select", "scalar"):
+        real = getattr(record_tables, name)
+        monkeypatch.setattr(record_tables, name,
+                            lambda sql, *args, _real=real, **kwargs:
+                            statements.append(sql) or _real(sql, *args, **kwargs))
+
+    again = _indexed_store(record_tables)
+    assert again.indexed
+    assert statements == []
+
+
+def test_an_indexed_search_returns_more_than_the_index_default_when_asked(indexed):
+    """pgvector's HNSW search stops at `hnsw.ef_search` (40) rows unless told."""
+    indexed.upsert([f"v{n:03d}" for n in range(60)],
+                   [unit(1, n / 100 + 0.001, 0, 0) for n in range(60)])
+    assert len(indexed.search(unit(1, 0, 0, 0), top_k=50)) == 50
+
+
+def test_a_store_wider_than_the_index_column_searches_by_scan(indexed, record_tables):
+    """The column is fixed at one width; a store of another width must still answer."""
+    wide = _indexed_store(record_tables, dimension=8)
+    assert wide.indexed is False
+    wide.upsert(["w"], [unit(1, 0, 0, 0, 0, 0, 0, 0)])
+    assert [doc_id for doc_id, _score, _meta in wide.search(unit(1, 0, 0, 0, 0, 0, 0, 0))] == ["w"]
 
 
 def unit(*values):

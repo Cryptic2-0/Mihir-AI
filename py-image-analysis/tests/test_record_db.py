@@ -748,6 +748,48 @@ def test_the_new_names_win_over_the_old_ones(monkeypatch):
     assert Settings().url_log_enabled is True
 
 
+# --- schema work that needs more than IF NOT EXISTS, once per process ---------
+
+
+def test_setup_run_once_is_not_run_again_and_its_answer_is_kept(monkeypatch):
+    """Every /compare builds a vector store, and the pgvector column check takes the
+    table's strongest lock even when the column is there: once per process."""
+    database = _pooled(monkeypatch)
+    calls = []
+
+    def setup():
+        calls.append(1)
+        return None   # "no pgvector here" is an answer too
+
+    assert database.ensure_once("probe", setup) is None
+    assert database.ensure_once("probe", setup) is None
+    assert len(calls) == 1
+
+
+def test_setup_that_raised_is_tried_again(monkeypatch):
+    """A dropped connection must not leave the process scanning until it restarts."""
+    from app.core.record_db import RecordDatabaseError
+
+    database = _pooled(monkeypatch)
+
+    def gone():
+        raise RecordDatabaseError("the server went away")
+
+    with pytest.raises(RecordDatabaseError):
+        database.ensure_once("probe", gone)
+    assert database.ensure_once("probe", lambda: "public") == "public"
+
+
+def test_forgetting_the_schema_runs_setup_again(monkeypatch):
+    """A test that drops a table forgets it; what was set up on it goes too."""
+    database = _pooled(monkeypatch)
+    calls = []
+    database.ensure_once("probe", lambda: calls.append(1))
+    database.forget_schema()
+    database.ensure_once("probe", lambda: calls.append(1))
+    assert len(calls) == 2
+
+
 # --- a schema keeps the suite out of the live tables -------------------------
 
 

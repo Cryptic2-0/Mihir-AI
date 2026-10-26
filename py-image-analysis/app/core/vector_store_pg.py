@@ -22,22 +22,34 @@ about seven significant figures and storing sixteen doubles the disk to record
 noise; explicitly little-endian rather than native so a database file copied
 between machines still decodes.
 
-**Searching is a scan, and that is the trade.** There is no `pgvector` here --
-the extension is not present on the target server, and PostgreSQL has no
-built-in distance operator -- so a search reads the namespace in batches and
-takes the dot product of each against the query in numpy. Every stored vector is
-unit length (`_l2_normalize` in app/core/gemini_client.py), so that dot product
-IS the cosine similarity, and the answer is exact rather than approximate: this
-scan cannot miss a neighbour the way an ANN index can. What it costs is time
-proportional to the corpus -- roughly a second per 100,000 vectors of 1,536
-dimensions, against a managed index's few milliseconds.
+**Searching: through pgvector where the server has it, else a scan.** Where
+the `vector` extension is installed (stage, since 2026-10-26), the store adds
+an `embedding_v vector(<dimension>)` column beside the bytes, an HNSW index on
+it, and fills the column for any row written without it. An unfiltered search
+is then one `ORDER BY embedding_v <=> query LIMIT k` -- a few milliseconds and
+a few kilobytes, where the scan pulled every vector across the VPN (about 700 MB
+an upload at the 113,000 photos since 1 April). The index is approximate (HNSW);
+a reused photograph sits far closer to its original than anything else does,
+which is the case such an index gets right.
 
-Exactness is the compensation for the scan, and the scan is bounded by
-`VECTOR_SCAN_BATCH` so a 1M-row namespace is never held in memory at once.
-Install `pgvector` and this becomes an indexed search with an `ALTER TABLE`.
+The setup runs once per process (`RecordDatabase.ensure_once`): every /compare
+builds a store, and `ALTER TABLE` takes the table's strongest lock even when the
+column is already there. Rows written without the column after that -- by the
+old task finishing its job through a deploy -- are filled by the next search
+once `REFILL_S` has passed.
+
+A search with a metadata filter still scans, because filtering after an index
+`LIMIT` would silently drop matches. So does every search where the extension is
+missing or the column is another width. The scan reads the namespace in
+batches of `VECTOR_SCAN_BATCH` and takes the dot product of each against the
+query in numpy. Every stored vector is unit length (`_l2_normalize` in
+app/core/gemini_client.py), so that dot product IS the cosine similarity, and
+the answer is exact.
 """
 import json
 import logging
+import re
+import time
 from datetime import datetime
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -107,6 +119,46 @@ ON CONFLICT (namespace, doc_id) DO UPDATE SET
   metadata_json = EXCLUDED.metadata_json,
   updated_at = EXCLUDED.updated_at
 """
+
+# The same, writing the pgvector column too. `{vector}` is the extension's
+# schema-qualified type: the test schema's search path does not include `public`.
+_INSERT_INDEXED_SQL = f"""\
+INSERT INTO {TABLE} (namespace, doc_id, dimension, embedding, embedding_v, metadata_json, updated_at)
+VALUES (%s, %s, %s, %s, %s::{{vector}}, %s, %s)
+ON CONFLICT (namespace, doc_id) DO UPDATE SET
+  dimension = EXCLUDED.dimension,
+  embedding = EXCLUDED.embedding,
+  embedding_v = EXCLUDED.embedding_v,
+  metadata_json = EXCLUDED.metadata_json,
+  updated_at = EXCLUDED.updated_at
+"""
+
+# The pgvector column and its index. Added by the store rather than written into
+# CREATE_TABLE_SQL, so a server without the extension still gets a working table.
+INDEX_COLUMN = "embedding_v"
+_INDEX_NAME = f"{TABLE}_idx_{INDEX_COLUMN}"
+# pgvector's HNSW search returns at most `hnsw.ef_search` rows (40 by default);
+# a search asking for more raises it for that one query, up to pgvector's ceiling.
+_EF_SEARCH_DEFAULT = 40
+_EF_SEARCH_MAX = 1000
+_SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+# How long a process searches before it looks again for rows written without the
+# column. One query that finds nothing, the rest of the time.
+REFILL_S = 300.0
+
+
+def vector_literal(values: Sequence[float]) -> str:
+    """A vector as pgvector's text form, `[0.1,0.2,...]`."""
+    return "[" + ",".join(repr(float(value)) for value in values) + "]"
+
+
+class _Index:
+    """pgvector as one process set it up: the extension's schema, and when the
+    column was last filled for rows written without it (never, at first)."""
+
+    def __init__(self, schema: str):
+        self.schema = schema
+        self.filled_at = float("-inf")
 
 
 # --- the bytes ----------------------------------------------------------------
@@ -235,7 +287,8 @@ class PgVectorStore(VectorStore):
     are two objects over one table, told apart by the `namespace` column.
     """
 
-    def __init__(self, namespace: Optional[str] = None, database=None, settings=None):
+    def __init__(self, namespace: Optional[str] = None, database=None, settings=None,
+                 use_pgvector: Optional[bool] = None):
         self.settings = settings or get_settings()
         self.namespace = self.settings.vector_namespace if namespace is None else namespace
         if len(self.namespace) > MAX_NAMESPACE_LENGTH:
@@ -246,6 +299,11 @@ class PgVectorStore(VectorStore):
         self.batch_size = max(1, int(self.settings.vector_scan_batch))
         self._db = database
         self._ensured = False
+        # None: pgvector wherever the server has it. False: always scan.
+        self._use_pgvector = use_pgvector
+        # The process's pgvector setup on this table, or None to scan.
+        self._index: Optional[_Index] = None
+        self.refill_s = REFILL_S
 
     @property
     def db(self):
@@ -261,7 +319,84 @@ class PgVectorStore(VectorStore):
         if not self._ensured:
             self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
             self._ensured = True
+            if self._use_pgvector is not False:
+                try:
+                    self._index = self._db.ensure_once(
+                        f"{TABLE}.{INDEX_COLUMN}.{self.dimension}",
+                        lambda: self._set_up_index(self._db))
+                except Exception as exc:  # noqa: BLE001 -- a scan is slower, never wrong
+                    # Not kept: the next store tries again.
+                    logger.warning("pgvector could not be set up on %s; searching by scan: %s",
+                                   TABLE, exc)
         return self._db
+
+    @property
+    def indexed(self) -> bool:
+        """Whether unfiltered searches go through the pgvector index."""
+        self.db
+        return self._index is not None
+
+    def _set_up_index(self, db) -> Optional[_Index]:
+        """The pgvector column and its index, each made only if missing. None to
+        search by scan: no extension, or a column of another width."""
+        schema = db.scalar(
+            "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n "
+            "ON n.oid = e.extnamespace WHERE e.extname = 'vector'", (), None)
+        if not schema:
+            return None
+        if not _SCHEMA_NAME.match(str(schema)):
+            logger.warning("pgvector lives in schema %r, which is not quoted here; "
+                           "searching by scan", schema)
+            return None
+        width_sql = ("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass "
+                     "AND attname = %s AND NOT attisdropped")
+        width = db.scalar(width_sql, (TABLE, INDEX_COLUMN), None)
+        if width is None:
+            db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {INDEX_COLUMN} "
+                       f"{schema}.vector({self.dimension})")
+            width = db.scalar(width_sql, (TABLE, INDEX_COLUMN), None)
+        if width is None or int(width) != self.dimension:
+            logger.warning("The %s column holds %s dimensions and this store %s; "
+                           "searching by scan", INDEX_COLUMN, width, self.dimension)
+            return None
+        if not db.scalar("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                         "WHERE i.indrelid = %s::regclass AND c.relname = %s",
+                         (TABLE, _INDEX_NAME), 0):
+            db.execute(f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON {TABLE} "
+                       f"USING hnsw ({INDEX_COLUMN} {schema}.vector_cosine_ops)")
+        return _Index(str(schema))
+
+    def _refill_if_due(self) -> None:
+        """Fill the column for rows written without it, at most every `refill_s`.
+        A failure is reported and the search goes on: those rows wait for the next."""
+        index = self._index
+        if time.monotonic() - index.filled_at < self.refill_s:
+            return
+        index.filled_at = time.monotonic()  # first, so a concurrent search skips it
+        try:
+            self._backfill(self.db, index.schema)
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            logger.warning("Could not fill %s for rows written without it: %s", INDEX_COLUMN, exc)
+
+    def _backfill(self, db, schema: str) -> None:
+        """Fill the column for rows written without it: by code from before
+        pgvector, by the old task through a deploy, or by a store that was scanning."""
+        select = (f"SELECT namespace, doc_id, embedding FROM {TABLE} "
+                  f"WHERE {INDEX_COLUMN} IS NULL AND dimension = %s LIMIT %s")
+        update = (f"UPDATE {TABLE} SET {INDEX_COLUMN} = %s::{schema}.vector "
+                  "WHERE namespace = %s AND doc_id = %s")
+        filled = 0
+        while True:
+            rows = db.select(select, (self.dimension, self.batch_size))
+            if not rows:
+                break
+            db.execute_many(update, [(vector_literal(decode_vector(row["embedding"])),
+                                      row["namespace"], row["doc_id"]) for row in rows])
+            filled += len(rows)
+            if len(rows) < self.batch_size:
+                break
+        if filled:
+            logger.info("Filled %s for %d vector(s) written without it", INDEX_COLUMN, filled)
 
     # --- writing -------------------------------------------------------------
 
@@ -274,6 +409,8 @@ class PgVectorStore(VectorStore):
             )
         metadatas = list(metadatas) if metadatas is not None else [{} for _ in ids]
 
+        db = self.db  # first: it decides whether the index column is written
+        schema = self._index.schema if self._index else None
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         rows: List[Tuple[Any, ...]] = []
         for doc_id, embedding, metadata in zip(ids, embeddings, metadatas):
@@ -288,17 +425,20 @@ class PgVectorStore(VectorStore):
                 raise VectorStoreError(
                     f"Vector id '{doc_id}' is longer than {MAX_ID_LENGTH} characters"
                 )
+            indexed = (vector_literal(values),) if schema else ()
             rows.append(
                 (
                     self.namespace,
                     str(doc_id),
                     self.dimension,
                     encode_vector(values),
+                    *indexed,
                     json.dumps(dict(metadata or {}), ensure_ascii=False, default=str),
                     now,
                 )
             )
-        self.db.execute_many(_INSERT_SQL, rows)
+        sql = _INSERT_INDEXED_SQL.format(vector=f"{schema}.vector") if schema else _INSERT_SQL
+        db.execute_many(sql, rows)
 
     def delete(self, ids):
         ids = [str(doc_id) for doc_id in ids]
@@ -400,7 +540,8 @@ class PgVectorStore(VectorStore):
         return found
 
     def search(self, query_embedding, top_k=5, filter_metadata=None):
-        """Exact nearest neighbours, by scanning the namespace.
+        """Nearest neighbours: through the pgvector index when unfiltered and
+        available, else by scanning the namespace (see the module docstring).
 
         Returns `(id, score, metadata)` triples with the score as cosine
         similarity clamped to [0, 1] -- the scale the fraud thresholds in
@@ -424,6 +565,8 @@ class PgVectorStore(VectorStore):
         top_k = max(0, int(top_k))
         if top_k == 0:
             return []
+        if not filter_metadata and self.indexed:
+            return self._search_indexed([float(value) for value in query], top_k)
 
         best: List[SearchHit] = []
         for batch in self._scan():
@@ -454,6 +597,25 @@ class PgVectorStore(VectorStore):
                 best = sorted(best, key=lambda hit: -hit[1])[:top_k]
 
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
+
+    def _search_indexed(self, query: List[float], top_k: int) -> List[SearchHit]:
+        """One indexed query. The operator is schema-qualified, as the type is."""
+        self._refill_if_due()
+        schema = self._index.schema
+        distance = f"{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
+        literal = vector_literal(query)
+        with self.db.transaction() as cursor:
+            cursor.execute(f"SET LOCAL hnsw.ef_search = "
+                           f"{min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))}")
+            cursor.execute(
+                f"SELECT doc_id, metadata_json, {distance} AS distance FROM {TABLE} "
+                f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+                f"ORDER BY {distance} LIMIT %s",
+                (literal, self.namespace, self.dimension, literal, top_k),
+            )
+            rows = cursor.fetchall()
+        return [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
+                 _metadata_of(row)) for row in rows]
 
     def _scan(self) -> Iterator[List[Dict[str, Any]]]:
         """The namespace in batches, oldest key first.
