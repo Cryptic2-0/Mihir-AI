@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 import httpx
 
 from app.config import get_settings
+from app.core import spend_meter
 
 logger = logging.getLogger(__name__)
 
@@ -152,11 +153,14 @@ class GeminiHTTPClient:
                 ) from None
 
             try:
-                return response.json()
+                body = response.json()
             except ValueError:
                 raise GeminiAPIError(
                     f"Gemini API returned an unreadable body for model '{self.model}'"
                 ) from None
+            # Billed whether or not the caller can use the answer.
+            spend_meter.record_call(self.settings, self.model, method, body)
+            return body
 
         # Unreachable: the final attempt always returns or raises.
         raise GeminiAPIError("Gemini API request failed after retries")

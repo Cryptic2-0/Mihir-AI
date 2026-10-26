@@ -98,3 +98,5 @@ backups/
 
 # Live-test spend ledger
 py-image-analysis/tests_live/.spend.json
+
+py-image-analysis/.spend_meter*.jsonl
