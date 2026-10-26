@@ -322,6 +322,92 @@ def test_the_switches_are_kept_warm_even_while_every_worker_is_busy():
     assert read == ["intake", "verdict", "stage"] and waits == [30.0]
 
 
+class Lease:
+    """`QueueLease`, answering one way."""
+
+    def __init__(self, holds):
+        self._holds = holds
+
+    def holds(self):
+        return self._holds
+
+
+def test_a_worker_whose_process_does_not_hold_the_queues_claims_nothing(store, clock):
+    """The old task in a rolling deploy stands by: it claims nothing, and it sweeps
+    nothing either -- a job that looks stale to it may be one the holder is running."""
+    store.add("intake", subject="dh:1")
+    store.claim("intake")
+    store.add("intake", subject="dh:2")
+    clock.advance(1000)  # past the 900 s sweep
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult(None, "x")
+
+    worker = QueueWorker("intake", run, store=store, switches=Switches(), settings=Settings(),
+                         boundary=lambda: "2000-01-01 00:00:00", lease=Lease(False))
+    assert go(worker.tick()) == "standby"
+    assert calls == []
+    summary = store.summary("intake")
+    assert (summary["running"], summary["waiting"]) == (1, 1)
+
+
+def test_the_process_holding_the_queues_works_them(store):
+    store.add("intake", subject="dh:1")
+
+    async def run(job):
+        return StepResult(None, "x")
+
+    worker = QueueWorker("intake", run, store=store, switches=Switches(), settings=Settings(),
+                         boundary=lambda: "2000-01-01 00:00:00", lease=Lease(True))
+    assert go(worker.tick()) == "done"
+
+
+def test_the_api_workers_answer_to_the_process_lease(monkeypatch):
+    """The workers the API starts at boot are the ones a deploy overlaps."""
+    from app.core import queue_worker
+
+    lease = Lease(False)
+    started = []
+    monkeypatch.setattr("app.core.queue_lease.get_queue_lease", lambda: lease)
+    monkeypatch.setattr(queue_worker, "_workers", {})
+    monkeypatch.setattr(queue_worker, "_warmer", None)
+    monkeypatch.setattr(QueueWorker, "start", lambda self: started.append(self))
+
+    async def no_warmer(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(queue_worker, "keep_switches_warm", no_warmer)
+
+    async def boot():
+        queue_worker.start_workers(Settings())
+
+    go(boot())
+    assert sorted(worker.step for worker in started) == ["intake", "stage", "verdict"]
+    assert all(worker._lease is lease for worker in started)
+
+
+def test_a_standing_by_worker_waits_like_a_switched_off_one():
+    sleeps = []
+    outcomes = ["standby"]
+
+    class Worker(QueueWorker):
+        async def tick(self):
+            if not outcomes:
+                raise asyncio.CancelledError
+            return outcomes.pop(0)
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    worker = Worker("verdict", None, store=object(), switches=Switches(), settings=Settings())
+    worker._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        go(worker._loop())
+    assert sleeps == [worker.paused_sleep_s]
+
+
 def test_midnight_ist_in_local_naive_time():
     value = midnight_ist_local()
     assert datetime.strptime(value, "%Y-%m-%d %H:%M:%S")

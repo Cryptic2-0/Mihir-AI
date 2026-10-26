@@ -5,15 +5,18 @@ A worker does ONE job at a time, so a slow verdict never stops intake. One `tick
   1. the step's switch is off                      -> "off"
   2. today's spend (since midnight IST) has reached
      the step's daily cap                          -> "capped"
-  3. `release_stale` (at most once a minute), then `claim` -> "idle" when nothing is ready
-  4. run the step on the claimed job
-  5. success: `finish` and add the next step's job -> "done"
+  3. another process holds the queue lease         -> "standby"
+  4. `release_stale` (at most once a minute), then `claim` -> "idle" when nothing is ready
+  5. run the step on the claimed job
+  6. success: `finish` and add the next step's job -> "done"
      RateLimited: wait, no attempt used            -> "retry"
      StepFailure / any other error: `fail`         -> "retry" or "failed"
 
-The switch, not the process, decides whether a worker works: the workers start at
-boot. The store and the switches are synchronous, so every call to them goes
-through `asyncio.to_thread`.
+The switch decides whether the queues are worked; the lease (`queue_lease.py`)
+decides which process works them, so the old task in a rolling deploy stops
+claiming once the new one starts. The workers start at boot. The store, the
+switches and the lease are synchronous, so every call to them goes through
+`asyncio.to_thread`.
 """
 import asyncio
 import logging
@@ -85,11 +88,15 @@ class QueueWorker:
         switches=None,
         settings=None,
         boundary: Callable[[], str] = midnight_ist_local,
+        lease=None,
     ):
         self.step = step
         self._run = run
         self._store = store
         self._switches = switches
+        # None works whatever other processes do: a worker built on its own (the
+        # tests, a script). `start_workers` passes the process's lease.
+        self._lease = lease
         self._boundary = boundary
         self._settings = settings
         self._idle_s = float(getattr(settings, "queue_idle_sleep_s", 2.0))
@@ -139,6 +146,10 @@ class QueueWorker:
             spent = await asyncio.to_thread(self.store.spent_since, step, self._boundary())
             if spent * INR_PER_USD >= cap:
                 return "capped"
+        # Before the sweep as well as the claim: a job that looks stale from a
+        # standing-by process may be one the holder is still running.
+        if self._lease is not None and not await asyncio.to_thread(self._lease.holds):
+            return "standby"
         if time.monotonic() - self._last_stale_check >= STALE_CHECK_EVERY_S:
             self._last_stale_check = time.monotonic()
             await asyncio.to_thread(self.store.release_stale, self._stale_after_s)
@@ -249,7 +260,7 @@ class QueueWorker:
                 await self._sleep(self._backoff_s)
                 continue
             self._backoff_s = 0.0
-            if result in ("off", "capped"):
+            if result in ("off", "capped", "standby"):
                 await self._sleep(self.paused_sleep_s)
             elif result == "idle":
                 await self._sleep(self._idle_s)
@@ -307,10 +318,14 @@ async def keep_switches_warm(switches=None, *, every_s: float = PAUSED_SLEEP_S,
 def start_workers(settings) -> None:
     """Start the three workers and the switch warmer. Idempotent."""
     global _warmer
+    from app.core.queue_lease import get_queue_lease
+
+    lease = get_queue_lease()
     for step, run in RUNNERS.items():
         if step not in _workers:
             _workers[step] = QueueWorker(
-                step, lambda job, _run=run: _run(job, settings=settings), settings=settings)
+                step, lambda job, _run=run: _run(job, settings=settings), settings=settings,
+                lease=lease)
         _workers[step].start()
     if _warmer is None or _warmer.done():
         _warmer = asyncio.get_running_loop().create_task(

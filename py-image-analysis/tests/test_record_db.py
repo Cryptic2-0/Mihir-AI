@@ -31,6 +31,8 @@ from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
 from app.core.job_store import TABLE as JOB_TABLE
 from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL
 from app.core.feeder import FEED_TABLE
+from app.core.queue_lease import CREATE_TABLE_SQL as LEASE_DDL
+from app.core.queue_lease import TABLE as LEASE_TABLE
 from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
 from app.core.image_project import TABLE as IMAGE_PROJECT_TABLE
 from app.core.print_record import CREATE_TABLE_SQL as PRINT_DDL
@@ -173,11 +175,14 @@ def migration_sql():
         (JOB_TABLE, JOB_DDL),
         # The feeder's place in each source.
         (FEED_TABLE, FEED_DDL),
+        # Which process works the step queues.
+        (LEASE_TABLE, LEASE_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
-         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE],
+         STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
+         LEASE_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)

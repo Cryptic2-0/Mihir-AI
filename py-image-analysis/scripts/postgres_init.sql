@@ -1884,3 +1884,19 @@ CREATE TABLE IF NOT EXISTS pipeline_feed (
   updated_at  TIMESTAMP NULL,
   PRIMARY KEY (source)
 );
+
+-- --------------------------------------------------------------------------
+-- queue_lease -- which API process works the step queues: the newest start,
+-- renewed while it works, taken over when a holder goes quiet for a minute.
+-- Stops the old task in a rolling deploy claiming beside the new one.
+--
+-- Written by app/core/queue_lease.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS queue_lease (
+  name        TEXT        NOT NULL,
+  holder      TEXT        NOT NULL,
+  started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  renewed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (name)
+);
