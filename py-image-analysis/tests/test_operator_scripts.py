@@ -112,6 +112,16 @@ def test_each_lane_gets_its_share_of_the_count_and_the_cap():
     assert not any("--dry-run" in c for c in commands)
 
 
+def test_a_lane_runs_numpy_on_one_thread():
+    """One photo at a time gains nothing from a math thread per core, and each one
+    reserves memory: 453 MB committed a lane, 99 MB on one thread. Sixty lanes
+    committed 28 GB and took the laptop to 54.7 of its 61.2 GB."""
+    env = fill.lane_env({"PATH": "x"})
+
+    assert env["PATH"] == "x"
+    assert env["OPENBLAS_NUM_THREADS"] == env["OMP_NUM_THREADS"] == env["MKL_NUM_THREADS"] == "1"
+
+
 def test_the_lanes_totals_add_up():
     lines = ["finished: 3 stored, 1 failed, $0.0010 (Rs 0.1) in 1.0 min",
              "[  50.0 min] 50/100 done 50 failed 0 spent $0.0120 (Rs 1.1) 4.0 s a photo",

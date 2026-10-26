@@ -100,6 +100,15 @@ def mark_corpus(pipeline, image_id: str, link: str) -> bool:
 # --- lanes ---------------------------------------------------------------------
 
 _FINISHED = re.compile(r"finished: (\d+) stored, (\d+) failed, \$([0-9.]+)")
+# A lane works one photo at a time, so numpy's math library gains nothing from a
+# thread per core, and each reserves memory: 453 MB committed a lane, 99 MB on one
+# thread, the same 85 MB resident. Sixty lanes committed 28 GB on a 61 GB laptop.
+_ONE_THREAD = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+
+
+def lane_env(base=None):
+    """A lane's environment: this one, UTF-8 output, numpy on one thread."""
+    return {**(os.environ if base is None else base), "PYTHONIOENCODING": "utf-8", **_ONE_THREAD}
 
 
 def lane_commands(count: int, max_inr: float, lanes: int, dry_run: bool):
@@ -132,7 +141,7 @@ def run_lanes(args) -> int:
     finished, lock = [], threading.Lock()
     children = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, encoding="utf-8", errors="replace",
-                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                                 env=lane_env())
                 for command in lane_commands(args.count, args.max_inr, args.lanes, args.dry_run)]
 
     def relay(number, child):
