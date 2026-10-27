@@ -183,7 +183,7 @@ def _decoy_photo(url: str) -> Optional[Tuple[bytes, str]]:
         return None
     dh_id = photo_dh_id(url)
     if dh_id is None:
-        return None
+        return _crm_decoy_photo(url)
     from app.core.decoy_db import get_decoy_store
 
     data, mime = get_decoy_store().photo(dh_id)
@@ -192,6 +192,23 @@ def _decoy_photo(url: str) -> Optional[Tuple[bytes, str]]:
             f"Decoy upload {dh_id} was filed as a file, but its photograph is no longer stored."
         )
     return data, (mime or "image/jpeg")
+
+
+def _crm_decoy_photo(url: str) -> Optional[Tuple[bytes, str]]:
+    """The bytes behind a decoy the Decoy screen filed into the CRM, or None.
+
+    Its CRM row links to this service's own photo route, and the bytes are on our
+    row (`app/core/decoy_crm.py`) -- read from there for the reason `decoy://` is.
+    Only the exact link that store wrote; a cheap pattern test first, so an S3
+    link never reaches the database.
+    """
+    try:
+        from app.core.decoy_crm import get_decoy_crm_store, upload_id_of
+    except Exception:  # pragma: no cover - the record layer is optional
+        return None
+    if upload_id_of(url) is None:
+        return None
+    return get_decoy_crm_store().photo_for_link(url)
 
 
 async def fetch_image(url: str) -> Tuple[bytes, str]:

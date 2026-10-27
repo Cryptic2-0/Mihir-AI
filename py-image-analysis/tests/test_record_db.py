@@ -28,6 +28,8 @@ from app.core.ingest_queue import QUEUE_COLUMNS
 from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
 from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
+from app.core.decoy_crm import CREATE_TABLE_SQL as DECOY_CRM_DDL
+from app.core.decoy_crm import TABLE as DECOY_CRM_TABLE
 from app.core.decoy_presets import CREATE_EMPLOYEES_SQL as DECOY_EMPLOYEES_DDL
 from app.core.decoy_presets import CREATE_IHBS_SQL as DECOY_IHBS_DDL
 from app.core.decoy_presets import EMPLOYEE_TABLE as DECOY_EMPLOYEES_TABLE
@@ -147,6 +149,8 @@ def migration_sql():
         # The Decoy screen's two lists, registered the day they were written.
         (DECOY_IHBS_TABLE, DECOY_IHBS_DDL),
         (DECOY_EMPLOYEES_TABLE, DECOY_EMPLOYEES_DDL),
+        # And the decoys it files into the CRM itself.
+        (DECOY_CRM_TABLE, DECOY_CRM_DDL),
         # Gate 4's queue and the cursor over the whole pipeline. Registered here
         # the day they were written rather than the day they first drifted: both
         # are created by `ensure_table` on first access from the application AND
@@ -186,7 +190,7 @@ def migration_sql():
         (LEASE_TABLE, LEASE_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, REVIEW_TABLE,
+         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, DECOY_CRM_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
          STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
          LEASE_TABLE],
@@ -223,6 +227,8 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         # The Decoy screen's two lists, registered the day they were written.
         (DECOY_IHBS_TABLE, DECOY_IHBS_DDL),
         (DECOY_EMPLOYEES_TABLE, DECOY_EMPLOYEES_DDL),
+        # And the decoys it files into the CRM itself.
+        (DECOY_CRM_TABLE, DECOY_CRM_DDL),
         # Three indexes each, and each set is the three ways its table is read:
         # for `image_reviews` the open queue in its wait order, the log
         # newest-first, and the join back from a verdict screen; for
@@ -247,7 +253,7 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         (JOB_TABLE, JOB_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE,
+         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, DECOY_CRM_TABLE,
          REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
          PRINT_TABLE, JOB_TABLE],
 )

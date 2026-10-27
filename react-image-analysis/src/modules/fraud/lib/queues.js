@@ -133,14 +133,16 @@ export function feederText(name, feeder) {
  * the decoy feeder has read. `tone` is a Notice tone: `ok` only when intake is on
  * and readable, `warn` otherwise.
  */
-export function decoyStatus(data) {
+export function decoyStatus(data, source = "decoy") {
   const intake = data?.queues?.intake;
   if (!intake) return { text: "Reading the queue status…", tone: "ok" };
-  const decoy = data.feeder?.decoy;
+  const feeder = data.feeder?.[source];
   const text =
-    "Filed decoys are picked up by the intake queue. " +
+    (source === "crm"
+      ? "Visits filed into the CRM are picked up by the feeder and the intake queue. "
+      : "Filed decoys are picked up by the intake queue. ") +
     `Intake: ${switchText(intake)}. ` +
-    (decoy ? `${feederText("decoy", decoy)}. ` : "") +
+    (feeder ? `${feederText(source, feeder)}. ` : "") +
     "Switches are in config-manager.";
   const live = intake.switch?.source === "config-manager" && intake.switch?.enabled;
   return { text, tone: live ? "ok" : "warn" };

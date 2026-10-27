@@ -902,6 +902,21 @@ export function suggestDecoyEmployee(base, postUser) {
   return send(v1(base, `/decoy/employees/suggest/${encodeURIComponent(postUser)}`), { method: "GET" });
 }
 
+/** File a photograph INTO THE CRM as a real visit (app/core/decoy_crm.py). */
+export function fileDecoyIntoCrm(base, fields) {
+  return send(v1(base, "/decoy/crm"), { method: "POST", body: form(fields) });
+}
+
+/** The visits filed into the CRM, newest first, with each one's latest job and verdict. */
+export function getDecoyCrmUploads(base, { limit = 50 } = {}, signal) {
+  return send(v1(base, `/decoy/crm${query({ limit })}`), { method: "GET", signal });
+}
+
+/** Take one back out of the CRM. */
+export function deleteDecoyCrmUpload(base, id) {
+  return send(v1(base, `/decoy/crm/${encodeURIComponent(id)}`), { method: "DELETE" });
+}
+
 /** Real IHB accounts to file a decoy under, each at its latest visit's place. */
 export function findRealDecoyIhbs(base, q, signal, limit = 20) {
   return send(v1(base, `/decoy/real/ihbs${query({ q, limit })}`), { method: "GET", signal });

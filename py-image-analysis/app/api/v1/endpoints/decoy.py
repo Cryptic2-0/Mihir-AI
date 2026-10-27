@@ -1,5 +1,11 @@
 """The decoy visit table: file an upload by hand, and the step queues pick it up.
 
+    POST   /decoy/crm            file a photograph INTO THE CRM as a real visit --
+                                 what the Decoy screen does (app/core/decoy_crm.py)
+    GET    /decoy/crm            those, newest first, with what the queues made of each
+    GET    /decoy/crm/{id}/photo the photograph: the link the CRM row carries
+    DELETE /decoy/crm/{id}       take one back out of the CRM
+
     POST   /decoy/uploads        file one photograph link as if the CRM had
     GET    /decoy/uploads        every decoy filed, and what became of each
     DELETE /decoy/uploads/{id}   take one off the list
@@ -38,13 +44,14 @@ import logging
 from datetime import date
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.endpoints.auto import safe_queue_status
 from app.config import get_settings
 from app.core.auto_watch_record import get_auto_run_store
+from app.core.decoy_crm import DecoyCrmError, get_decoy_crm_store
 from app.core.decoy_db import get_decoy_store, photo_url
 from app.core.decoy_presets import (
     MAX_FOUND,
@@ -61,6 +68,10 @@ from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
+    DecoyCrmFiled,
+    DecoyCrmOutcome,
+    DecoyCrmUpload,
+    DecoyCrmUploadsResponse,
     DecoyEmployee,
     DecoyEmployeeIn,
     DecoyEmployeesResponse,
@@ -791,3 +802,124 @@ async def find_real_employees(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=
         employees=[DecoyRealEmployee(**row) for row in found],
         message="" if found else f"No field employee with an IHB visit since the date floor matches {q!r}.",
     )
+
+
+# --- filing into the CRM itself -----------------------------------------------------
+#
+# What the Decoy screen does (app/core/decoy_crm.py): the photograph becomes a real
+# `dealerhistory` visit, and the feeder takes it from the CRM like any upload. The
+# /uploads routes above, which file into the decoy table, are kept for the API.
+
+
+def _public_base(request: Request, settings) -> str:
+    """Where the CRM's screens reach this service: PUBLIC_BASE_URL, else the host
+    the request came in on."""
+    configured = str(getattr(settings, "public_base_url", "") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    return f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}"
+
+
+def _crm_call(fn, *args, **kwargs):
+    """Run a CRM decoy store call off the loop, as the HTTP answer it deserves."""
+    try:
+        return fn(*args, **kwargs)
+    except DecoyCrmError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except (RecordDatabaseError, VisitDatabaseError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+def _require_crm(settings) -> None:
+    _require_enabled(settings)
+    if not settings.db_host:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="DB_HOST is not set, so there is no CRM to file a visit into.")
+
+
+def _with_outcomes(rows: List[Dict[str, Any]]) -> List[DecoyCrmUpload]:
+    found = get_decoy_crm_store().outcomes([row.get("crm_dh_id") for row in rows])
+    return [
+        DecoyCrmUpload(**row, queue=DecoyCrmOutcome(**found[row["crm_dh_id"]])
+                       if row.get("crm_dh_id") in found else None)
+        for row in rows
+    ]
+
+
+@router.post("/crm", response_model=DecoyCrmFiled, tags=[TAG])
+async def file_into_crm(
+    request: Request,
+    file: UploadFile = File(..., description="The photograph, as the field employee took it"),
+    dealer_id: str = Form(..., description="A real IHB account: the feeder takes IHB visits only"),
+    post_user: str = Form(..., description="A real field employee"),
+    visit_date: str = Form("", description="YYYY-MM-DD, not before the date floor; blank is today"),
+    latitude: Optional[float] = Form(None, description="Blank: the IHB's latest visit's place"),
+    longitude: Optional[float] = Form(None),
+    location: str = Form(""),
+    note: str = Form("", description="Shown in the visit's remarks after \"Decoy test\""),
+):
+    """File a photograph into the CRM as a real visit of a real IHB, by a real employee.
+
+    The row is the one the Retail CRM app would have written, so the feeder picks
+    it up off the CRM within seconds and the queues check it exactly as they check
+    any upload. Its photo link is this service's photo route; the photograph is
+    kept here.
+    """
+    settings = get_settings()
+    _require_crm(settings)
+    try:
+        photo = await read_upload(file)
+        validate_image(photo)
+    except UploadValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    row = await run_in_threadpool(
+        _crm_call, get_decoy_crm_store().file,
+        photo=photo, photo_mime=(file.content_type or "").split(";")[0].strip() or "image/jpeg",
+        dealer_id=dealer_id, post_user=post_user, visit_date=visit_date, latitude=latitude,
+        longitude=longitude, location=location, note=note,
+        base_url=_public_base(request, settings),
+    )
+    return DecoyCrmFiled(
+        upload=DecoyCrmUpload(**row),
+        message=(f"Filed into the CRM as visit {row['crm_dh_id']} -- IHB {row['dealer_id']}, "
+                 f"employee {row['post_user']}, {row['visit_date']}. The feeder picks it up within "
+                 f"seconds and the queues check it like any other upload."),
+    )
+
+
+@router.get("/crm", response_model=DecoyCrmUploadsResponse, tags=[TAG])
+async def list_crm_uploads(limit: int = Query(50, ge=1, le=MAX_PAGE), offset: int = Query(0, ge=0)):
+    """Every decoy filed into the CRM, newest first, with its latest job and verdict."""
+    settings = get_settings()
+    if not getattr(settings, "decoy_enabled", True) or not record_db_enabled(settings):
+        return DecoyCrmUploadsResponse(
+            enabled=False, message="Decoys are off: DECOY_ENABLED and RECORD_DB_HOST are both needed.")
+    store = get_decoy_crm_store()
+    rows = await run_in_threadpool(_crm_call, store.all, limit, offset)
+    return DecoyCrmUploadsResponse(
+        uploads=await run_in_threadpool(_with_outcomes, rows),
+        total=await run_in_threadpool(_crm_call, store.count),
+    )
+
+
+@router.get("/crm/{upload_id}/photo", tags=[TAG])
+async def crm_upload_photo(upload_id: int):
+    """The photograph: the link the CRM row carries, for the CRM's own screens."""
+    _require_enabled(get_settings())
+    data, mime = await run_in_threadpool(_crm_call, get_decoy_crm_store().photo, upload_id)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"No decoy {upload_id} filed into the CRM.")
+    return Response(content=data, media_type=mime,
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@router.delete("/crm/{upload_id}", response_model=DecoyCrmUploadsResponse, tags=[TAG])
+async def remove_crm_upload(upload_id: int):
+    """Take one back out of the CRM: the visit row, its visit-index copy, its waiting
+    jobs and our record. Verdicts already reached stay."""
+    _require_crm(get_settings())
+    if not await run_in_threadpool(_crm_call, get_decoy_crm_store().remove, upload_id):
+        raise HTTPException(status_code=404, detail=f"No decoy {upload_id} filed into the CRM.")
+    return await list_crm_uploads(limit=50, offset=0)

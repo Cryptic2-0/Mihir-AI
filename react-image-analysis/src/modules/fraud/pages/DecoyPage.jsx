@@ -1,5 +1,5 @@
 /**
- * Decoy upload: make a visit photo arrive, so the step queues have something to do.
+ * Decoy upload: file a visit photo into the CRM, so the step queues have something to do.
  *
  * ─── Why this screen exists ──────────────────────────────────────────────────
  *
@@ -9,28 +9,25 @@
  * empty and there is nothing to tell a pipeline working perfectly from one that
  * is broken.
  *
- * This screen is the missing half. Paste a visit photo link, press the button,
- * and a row lands in a stand-in table the service owns; the feeder reads that
- * table beside the CRM and adds an intake job for it within seconds.
+ * ─── What it does ─────────────────────────────────────────────────────────────
  *
- * ─── What is real about it, and what is not ──────────────────────────────────
+ * **It files a real visit.** Choose the photo, the field employee who took it and
+ * the IHB it is for — real ones, out of the CRM — and Upload writes the
+ * `dealerhistory` row the Retail CRM app would have written (app/core/decoy_crm.py).
+ * The feeder picks it up off the CRM like any upload, and everything after is the
+ * ordinary pipeline: the door, the circle round the IHB's place, the photos filed
+ * near it, the same verdict, saved to the same place.
  *
- * **Only the arrival is staged.** Everything after it is the ordinary pipeline:
- * the door, the circle drawn where the photo was actually taken, the photos
- * actually filed near it, the same comparison, the same verdict, saved to the
- * same place. So paste a **real** visit photo link and the finding is a real
- * finding — it shows up on **Verdict** beside every other one.
- *
- * A link from somewhere else is filable and will simply have no neighbours.
+ * The photo itself is kept by this service; the CRM row links to it. Remove takes
+ * the visit back out of the CRM.
  *
  * ─── What the button commits to ──────────────────────────────────────────────
  *
- * Filing is free, and it is all the button does. The feeder carries the row onto
- * the step queues and the money is spent as each queue's worker reaches it, under
- * that queue's daily cap. There is no start and no stop: the switches are in
+ * Filing writes the row and nothing else. The money is spent as each queue's
+ * worker reaches it, under that queue's daily cap; the switches are in
  * config-manager (queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   Badge,
@@ -42,26 +39,24 @@ import {
   Select,
   Stat,
   StatRow,
-  Toggle,
   fieldClass,
 } from "../components/ui.jsx";
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { useQueues } from "../components/QueuesPanel.jsx";
 import { decoyStatus } from "../lib/queues.js";
-import { DealerName } from "../components/Subject.jsx";
+import { DealerName, UserName } from "../components/Subject.jsx";
 import {
   addDecoyEmployee,
   addDecoyIhb,
-  clearDecoyUploads,
+  deleteDecoyCrmUpload,
   deleteDecoyEmployee,
   deleteDecoyIhb,
-  deleteDecoyUpload,
-  fileDecoyUpload,
+  fileDecoyIntoCrm,
   findRealDecoyEmployees,
   findRealDecoyIhbs,
+  getDecoyCrmUploads,
   getDecoyEmployees,
   getDecoyIhbs,
-  getDecoyUploads,
   suggestDecoyEmployee,
   suggestDecoyIhb,
 } from "../api.js";
@@ -71,19 +66,18 @@ import {
   decoyVisitFields,
   employeeLabel,
   ihbLabel,
-  missingRealChoice,
+  missingChoice,
   realEmployeeLabel,
   realIhbLabel,
 } from "../lib/decoyForm.js";
-import { EMPTY, count, shortUrl } from "../lib/format.js";
+import { EMPTY, count } from "../lib/format.js";
 
-
-/** And how often to re-read the filed rows. A database query, so slower. */
+/** How often to re-read the filed visits while one is still going through. */
 const ROWS_EVERY_MS = 4000;
 
 const PAGE = 50;
 
-/** The empty forms that add a decoy IHB and a decoy employee. */
+/** The empty forms that save an IHB and an employee to the two lists. */
 const BLANK_IHB = { dealer_id: "", name: "", latitude: "", longitude: "", location: "" };
 const BLANK_EMPLOYEE = { post_user: "", name: "" };
 
@@ -94,6 +88,50 @@ const REAL_EMPLOYEES = {
   rows: (body) => body.employees || [],
   key: (one) => one.post_user,
 };
+
+/**
+ * The finding, in the Verdict screen's own words.
+ *
+ * Copied rather than shared on purpose: a reviewer who learned to read a flag
+ * there must not have to learn it again here, and `no_evidence` stays outlined
+ * because "nothing said fraud" is not a finding that the visit was genuine.
+ */
+const FLAG_TONE = {
+  fraud: "flagged",
+  suspected: "near",
+  no_evidence: "clear",
+  indeterminate: "none",
+};
+
+const FLAG_WORD = {
+  fraud: "Flagged",
+  suspected: "Suspected",
+  no_evidence: "Nothing found",
+  indeterminate: "Cannot tell",
+};
+
+/** What each step's outcome means, worded for this list. */
+const OUTCOME_WORD = {
+  rejected_local: ["near", "unreadable"],
+  held: ["near", "refused at intake"],
+  queued_fraud: ["clear", "passed intake"],
+  in_review: ["flagged", "sent for review"],
+  cleared: ["clear", "cleared"],
+  staged: ["clear", "stage read"],
+};
+
+/** Where a filed visit is: not yet fed, on a queue, finished at a step, or failed. */
+function whereItIs(queue) {
+  if (!queue?.step) return "waiting for the feeder";
+  if (queue.state === "waiting" || queue.state === "running") return `${queue.step}: ${queue.state}`;
+  if (queue.state === "failed") return `${queue.step}: failed`;
+  return `${queue.step}: done`;
+}
+
+/** Still going through: the list keeps re-reading while any row is. */
+function inFlight(row) {
+  return !row.queue?.step || row.queue.state === "waiting" || row.queue.state === "running";
+}
 
 /**
  * Search the visit index for a real IHB or employee, and pick one. Debounced: each
@@ -181,48 +219,6 @@ function RealPicker({ baseUrl, live, search, labelOf, placeholder, chosen, onCho
   );
 }
 
-/**
- * The finding, in the Verdict screen's own words.
- *
- * Copied rather than shared on purpose: a reviewer who learned to read a flag
- * there must not have to learn it again here, and `no_evidence` stays outlined
- * because "nothing said fraud" is not a finding that the visit was genuine.
- */
-const FLAG_TONE = {
-  fraud: "flagged",
-  suspected: "near",
-  no_evidence: "clear",
-  indeterminate: "none",
-};
-
-const FLAG_WORD = {
-  fraud: "Flagged",
-  suspected: "Suspected",
-  no_evidence: "Nothing found",
-  indeterminate: "Cannot tell",
-};
-
-const STATUS_WORD = {
-  done: ["clear", "went through"],
-  no_circle: ["none", "nothing to compare"],
-  held: ["near", "held at the front door"],
-  stopped: ["near", "ceiling stopped it"],
-  failed: ["flagged", "failed"],
-};
-
-/** One filed row, flattened so the table can sort on what the watcher concluded. */
-function toRow(upload) {
-  const run = upload.run || null;
-  return {
-    ...upload,
-    run_status: run?.status || null,
-    worst_fraud: run?.worst_fraud || null,
-    compared: run?.compared ?? null,
-    cost_usd: run?.cost_usd ?? null,
-    __upload: upload,
-  };
-}
-
 export default function DecoyPage({
   baseUrl,
   live,
@@ -232,65 +228,45 @@ export default function DecoyPage({
   onReturn,
   onNavigate,
 }) {
-  // The queues, read-only: the intake switch and the decoy feeder's place.
+  // The queues, read-only: the intake switch and the CRM feeder's place.
   const queues = useQueues(baseUrl, live);
   const [uploads, setUploads] = useState([]);
   const [total, setTotal] = useState(0);
-  const [pending, setPending] = useState(0);
   const [enabled, setEnabled] = useState(true);
-  const [saving, setSaving] = useState(true);
   const [listMessage, setListMessage] = useState("");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [said, setSaid] = useState("");
 
-  // The form. `lookup` reads the visit behind the link and fills the rest in;
-  // the three overrides are for the link the CRM has no row for, and for the
-  // deliberate "what if this had been taken thirty kilometres away".
-  const [url, setUrl] = useState("");
-  // A photograph off this machine rather than a link. The two are alternatives:
-  // whichever is set is what gets filed, and picking a file clears the link so
-  // the form cannot say two things at once.
+  // The form: the photo, who took it, which IHB it is for, when, and a note.
   const [file, setFile] = useState(null);
-  // Run it whatever account it lands on, and let it borrow a real dealer and a
-  // real fix when it has none. On by default for a file, because a photograph
-  // off a phone has neither and without them the watcher records `no_circle`
-  // and stops before anything is compared.
-  const [force, setForce] = useState(true);
-  const [lookup, setLookup] = useState(true);
-  // Who filed it, under which IHB, and when: one of the ten decoy employees and one
-  // of the ten decoy IHBs (app/core/decoy_presets.py), or a real one searched out
-  // of the visit index (REAL), sent as the visit's own. None chosen: the link's
-  // visit row, or the home site when forced. A blank date is today.
   const [employeeId, setEmployeeId] = useState(NONE);
   const [ihbId, setIhbId] = useState(NONE);
   const [realEmployee, setRealEmployee] = useState(null);
   const [realIhb, setRealIhb] = useState(null);
   const [visitDate, setVisitDate] = useState("");
-  const notReady = missingRealChoice({ ihbId, employeeId, realIhb, realEmployee });
+  const [note, setNote] = useState("");
+  const notReady = file ? missingChoice({ ihbId, employeeId, realIhb, realEmployee }) : "Choose the photo.";
 
-  // The two lists, and the small forms that add to them.
+  // The two saved lists, and the small forms that add to them.
   const [ihbs, setIhbs] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [presetMax, setPresetMax] = useState(10);
   const [newIhb, setNewIhb] = useState(BLANK_IHB);
   const [newEmployee, setNewEmployee] = useState(BLANK_EMPLOYEE);
   const [presetError, setPresetError] = useState("");
-  const [note, setNote] = useState("");
 
   const [sort, setSort] = useState({ key: null, dir: "desc" });
 
   const loadUploads = useCallback(
     (signal) => {
       if (!live) return;
-      getDecoyUploads(baseUrl, { limit: PAGE }, signal)
+      getDecoyCrmUploads(baseUrl, { limit: PAGE }, signal)
         .then((body) => {
           setUploads(body.uploads || []);
           setTotal(body.total || 0);
-          setPending(body.pending || 0);
           setEnabled(body.enabled !== false);
-          setSaving(body.saving !== false);
           setListMessage(body.message || "");
           setError("");
         })
@@ -306,6 +282,14 @@ export default function DecoyPage({
     loadUploads(controller.signal);
     return () => controller.abort();
   }, [loadUploads, revision]);
+
+  // Re-read while anything filed is still going through, so the list follows it.
+  const moving = uploads.some(inFlight);
+  useEffect(() => {
+    if (!moving) return undefined;
+    const timer = setInterval(() => loadUploads(), ROWS_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [moving, loadUploads]);
 
   const loadPresets = useCallback(
     (signal) => {
@@ -329,7 +313,7 @@ export default function DecoyPage({
     return () => controller.abort();
   }, [loadPresets]);
 
-  // Fill a new IHB's place and name from the CRM, when it is a real one.
+  // Fill an IHB's place and name from the CRM before saving it.
   async function fillIhb() {
     setPresetError("");
     try {
@@ -399,33 +383,24 @@ export default function DecoyPage({
   }
 
   async function send() {
-    if (busy || (!url.trim() && !file) || notReady) return;
+    if (busy || notReady) return;
     setBusy(true);
     setError("");
     setSaid("");
     try {
-      const body = await fileDecoyUpload(baseUrl, {
-        // Sent as multipart the moment a File is in here — `form()` builds a
-        // FormData, and a File appended to one is an upload. The endpoint takes
-        // either, and refuses only when neither is given.
-        file: file || undefined,
-        url: url.trim() || undefined,
-        force,
-        lookup,
-        // Only the visit fields that were answered. An empty box is a field
-        // nobody filled in, and sending it would blank what the lookup found.
+      const body = await fileDecoyIntoCrm(baseUrl, {
+        // Multipart, because a File is in here: `form()` builds a FormData.
+        file,
         ...decoyVisitFields({ ihbId, employeeId, ihbs, employees, visitDate, realIhb, realEmployee }),
         note: note.trim() || undefined,
       });
       setSaid(body.message || "");
-      setUrl("");
+      setFile(null);
       loadUploads();
       // Verdicts start landing on the other screens the moment it is picked up.
       onChanged?.();
       // Somebody who came here from the Workflow screen came to file a photo and
-      // then watch it go through. Leaving them on this list would be leaving the
-      // errand half done -- so go back, and let that screen read the row that
-      // now exists. Only when a screen actually asked to be returned to.
+      // then watch it go through, so go back once it is filed.
       if (returnTo && onReturn) onReturn(returnTo);
     } catch (exc) {
       setError(exc.message);
@@ -434,70 +409,50 @@ export default function DecoyPage({
     }
   }
 
-  async function remove(dhId) {
-    setError("");
-    try {
-      await deleteDecoyUpload(baseUrl, dhId);
-      loadUploads();
-    } catch (exc) {
-      setError(exc.message);
-    }
-  }
-
-  async function clearAll() {
-    if (!window.confirm("Remove every filed photo from the list? Verdicts already reached stay.")) {
+  async function remove(row) {
+    if (!window.confirm(`Take visit ${row.crm_dh_id} back out of the CRM? Verdicts already reached stay.`)) {
       return;
     }
     setError("");
     try {
-      await clearDecoyUploads(baseUrl);
-      loadUploads();
+      const body = await deleteDecoyCrmUpload(baseUrl, row.id);
+      setUploads(body.uploads || []);
+      setTotal(body.total || 0);
     } catch (exc) {
       setError(exc.message);
     }
   }
 
-  const queueLine = decoyStatus(queues.data);
-  const rows = uploads.map(toRow);
-  const checked = total - pending;
+  const queueLine = decoyStatus(queues.data, "crm");
+  const rows = uploads.map((upload) => ({
+    ...upload,
+    where: whereItIs(upload.queue),
+    outcome: upload.queue?.outcome || "",
+    fraud: upload.queue?.fraud || "",
+  }));
+  const going = rows.filter(inFlight).length;
+  const failed = rows.filter((row) => row.queue?.state === "failed").length;
 
-  // The first column carries the link and the remove control; the rest is what
-  // the watcher made of the row.
   const columns = [
     [
-      "dh_id",
+      "crm_dh_id",
       "id",
-      "Filed as",
+      "CRM visit",
       (row) => (
         <span className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-[11px] text-muted-foreground">{row.dh_id}</span>
-          <GhostButton size="sm" onClick={() => remove(row.dh_id)} title="Take it off the list">
+          <span className="font-mono text-[11px] text-muted-foreground">{row.crm_dh_id ?? EMPTY}</span>
+          <GhostButton size="sm" onClick={() => remove(row)} title="Take it back out of the CRM">
             Remove
           </GhostButton>
-          {/* The same photograph, followed through the whole pipeline -- the same
-              handover Verdict, Stage detection and Turned away offer.
-
-              Handed over as a LINK and not a corpus id, because this table has
-              not got one: it is keyed by `dh_id`, and a photograph has no
-              `image_id` until it has been READ. The server resolves the link
-              against the comparisons and then the intake log, which keeps the
-              browser out of the business of guessing which corpus row a link
-              belongs to.
-
-              Only once the watcher has run it. Before that there is genuinely
-              nothing to follow, and offering the link would promise a pipeline
-              that has not happened. */}
-          {onNavigate && row.run_status && row.source_url && (
+          {/* The same photograph, followed through the whole pipeline -- once the
+              feeder has picked it up, so there is something to follow. */}
+          {onNavigate && row.queue?.step && (
             <GhostButton
               size="sm"
               title="Follow this photograph through the pipeline"
               onClick={() =>
                 onNavigate("workflow", {
-                  subject: {
-                    source_url: row.source_url,
-                    comparison_ids: row.run?.comparison_ids || [],
-                    label: `Decoy ${row.dh_id}`,
-                  },
+                  subject: { source_url: row.photo_url, comparison_ids: [], label: `Visit ${row.crm_dh_id}` },
                 })
               }
             >
@@ -508,58 +463,56 @@ export default function DecoyPage({
       ),
     ],
     [
-      "run_status",
+      "where",
+      "id",
+      "Queue",
+      (row) => (
+        <span className="text-[11px]" title={row.queue?.error || ""}>
+          {row.where}
+        </span>
+      ),
+    ],
+    [
+      "outcome",
       "badge",
       "Outcome",
       (row) => {
-        if (!row.run_status) {
-          return (
-            <span className="text-[11px] text-muted-foreground">
-              not checked yet
-            </span>
-          );
-        }
-        const found = STATUS_WORD[row.run_status];
-        return found ? <Badge word={found[0]}>{found[1]}</Badge> : <Badge word="none">{row.run_status}</Badge>;
+        if (!row.outcome) return <span className="text-[11px] text-muted-foreground">{EMPTY}</span>;
+        const found = OUTCOME_WORD[row.outcome];
+        return found ? <Badge word={found[0]}>{found[1]}</Badge> : <Badge word="none">{row.outcome}</Badge>;
       },
     ],
     [
-      "worst_fraud",
+      "fraud",
       "badge",
       "Finding",
       (row) =>
-        row.worst_fraud ? (
-          <Badge word={FLAG_TONE[row.worst_fraud] || "none"}>
-            {FLAG_WORD[row.worst_fraud] || "Not judged"}
-          </Badge>
+        row.fraud ? (
+          <Badge word={FLAG_TONE[row.fraud] || "none"}>{FLAG_WORD[row.fraud] || row.fraud}</Badge>
         ) : (
           <span className="text-[11px] text-muted-foreground">{EMPTY}</span>
         ),
     ],
-    ["compared", "num", "Compared against"],
-    ["dealer_id", "id", "Dealer", (row) => (
-      <DealerName id={row.dealer_id} name={row.dealer_name} />
-    )],
+    ["dealer_id", "id", "IHB", (row) => <DealerName id={row.dealer_id} />],
+    ["post_user", "id", "Employee", (row) => <UserName id={row.post_user} />],
+    ["visit_date", "date", "Visited"],
+    ["filed_at", "date", "Filed"],
     [
-      "source_url",
+      "photo_url",
       "id",
       "Photo",
       (row) => (
         <a
-          href={row.source_url}
+          href={row.photo_url}
           target="_blank"
           rel="noreferrer"
-          title={row.source_url}
-          className="font-mono text-[11px] text-primary hover:underline"
+          title={row.photo_url}
+          className="text-[11px] text-primary hover:underline"
         >
-          {shortUrl(row.source_url)}
+          open
         </a>
       ),
     ],
-    ["filled_from", "id", "Filled from"],
-    ["visit_date", "date", "Visited"],
-    ["filed_at", "date", "Filed"],
-    ["location", "id", "Where"],
     ["note", "id", "Note"],
   ];
 
@@ -576,88 +529,35 @@ export default function DecoyPage({
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(340px,420px)_minmax(0,1fr)] gap-6 items-start">
         <div className="flex flex-col gap-6 min-w-0">
         {/* ── The form ─────────────────────────────────────────────────────── */}
-        <Section
-          title="Make a photo arrive"
-        >
-          {/* A photograph off this machine. First, because it is the one that
-              needs nothing else filled in: forced, it borrows a real dealer and
-              a real fix and goes straight through the same pipeline. */}
+        <Section title="File a visit into the CRM">
           <Field
-            label="Photo from this computer"
-            hint={
-              file
-                ? `${file.name} — ${Math.round(file.size / 1024)} KB`
-                : "Any image. It is stored on the row, so it needs no public link."
-            }
-          >
-            <div className="flex items-center gap-2">
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(event) => {
-                  const chosen = event.target.files?.[0] || null;
-                  setFile(chosen);
-                  // One or the other, never both: the endpoint takes either and
-                  // a form showing a link beside a chosen file says two things.
-                  if (chosen) setUrl("");
-                }}
-                className="block w-full text-[11px] text-muted-foreground
-                  file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border file:border-border
-                  file:text-[11px] file:font-medium file:bg-card file:text-foreground
-                  hover:file:bg-muted file:cursor-pointer cursor-pointer"
-              />
-              {file && (
-                <GhostButton size="sm" onClick={() => setFile(null)} title="Clear the file">
-                  Clear
-                </GhostButton>
-              )}
-            </div>
-          </Field>
-
-          <Field
-            label={file ? "Visit photo link (using the file instead)" : "Visit photo link"}
-            hint="A real one — the check that follows is real."
+            label="Photo"
+            hint={file ? `${file.name} — ${Math.round(file.size / 1024)} KB` : "As the field employee took it."}
           >
             <input
-              value={url}
-              onChange={(event) => {
-                setUrl(event.target.value);
-                if (event.target.value.trim()) setFile(null);
-              }}
-              placeholder="https://…/image/…"
-              spellCheck="false"
-              disabled={Boolean(file)}
-              className={`${fieldClass} font-mono text-[11px] disabled:opacity-50`}
+              type="file"
+              accept="image/*"
+              onChange={(event) => setFile(event.target.files?.[0] || null)}
+              className="block w-full text-[11px] text-muted-foreground
+                file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border file:border-border
+                file:text-[11px] file:font-medium file:bg-card file:text-foreground
+                hover:file:bg-muted file:cursor-pointer cursor-pointer"
             />
           </Field>
-
-          <Toggle
-            label="Force it through"
-            note="Runs whatever account it lands on, and borrows a real dealer and fix when it has none of its own."
-            checked={force}
-            onChange={setForce}
-          />
-
-          <Toggle
-            label="Look up the visit behind this link"
-            note="Fills in the dealer, the fix, the date and the field user."
-            checked={lookup}
-            onChange={setLookup}
-          />
 
           <Field
             label="Employee"
             hint={
               employeeId === REAL
                 ? "A real field employee who files IHB visits, by id or name."
-                : "Who filed it: a decoy employee, or a real one."
+                : "Who took it: a saved one, or any real one."
             }
           >
             <Select
               value={employeeId}
               onChange={setEmployeeId}
               options={[
-                { value: NONE, label: "From the link's visit, or the home site" },
+                { value: NONE, label: "Choose an employee…" },
                 ...employees.map((one) => ({ value: String(one.id), label: employeeLabel(one) })),
                 { value: REAL, label: "A real employee from the CRM…" },
               ]}
@@ -681,14 +581,14 @@ export default function DecoyPage({
             hint={
               ihbId === REAL
                 ? "A real IHB with a visit since 1 April, filed at its latest visit's place."
-                : "The account it is filed under, and where it is: a decoy IHB, or a real one."
+                : "The account it is filed under, at its place: a saved one, or any real one."
             }
           >
             <Select
               value={ihbId}
               onChange={setIhbId}
               options={[
-                { value: NONE, label: "From the link's visit, or the home site" },
+                { value: NONE, label: "Choose an IHB…" },
                 ...ihbs.map((one) => ({ value: String(one.id), label: ihbLabel(one) })),
                 { value: REAL, label: "A real IHB from the CRM…" },
               ]}
@@ -705,7 +605,7 @@ export default function DecoyPage({
               onChoose={setRealIhb}
             />
           )}
-          <Field label="Visit date" hint="Blank: today. Set an earlier date to mimic a gap between visits.">
+          <Field label="Visit date" hint="Blank: today. Not before 1 April, and not in the future.">
             <input
               type="date"
               value={visitDate}
@@ -714,7 +614,7 @@ export default function DecoyPage({
             />
           </Field>
 
-          <Field label="Note">
+          <Field label="Note" hint={'Shown in the visit\'s remarks, after "Decoy test".'}>
             <input
               value={note}
               onChange={(event) => setNote(event.target.value)}
@@ -723,11 +623,7 @@ export default function DecoyPage({
             />
           </Field>
 
-          <PrimaryButton
-            onClick={send}
-            busy={busy}
-            disabled={!live || (!url.trim() && !file) || !enabled || Boolean(notReady)}
-          >
+          <PrimaryButton onClick={send} busy={busy} disabled={!live || !enabled || Boolean(notReady)}>
             {busy ? "Uploading…" : "Upload"}
           </PrimaryButton>
           {notReady && <p className="m-0 text-[11px] text-muted-foreground">{notReady}</p>}
@@ -738,23 +634,14 @@ export default function DecoyPage({
             </p>
           )}
 
-          {!enabled && (
-            <Notice tone="warn">
-              Switched off. Set <strong>DECOY_ENABLED</strong>.
-            </Notice>
-          )}
-          {enabled && !saving && (
-            <Notice tone="warn">
-              No record database. Set <strong>RECORD_DB_HOST</strong>.
-            </Notice>
-          )}
+          {!enabled && <Notice tone="warn">{listMessage || "Switched off."}</Notice>}
           {!live && <Notice tone="warn">Not answering — nothing can be filed.</Notice>}
           {error && <Notice tone="bad">{error}</Notice>}
         </Section>
 
-        {/* ── The ten decoy IHBs and the ten decoy employees ─────────────────── */}
+        {/* ── The two saved lists ───────────────────────────────────────────── */}
         <Section
-          title="Decoy IHBs"
+          title="Saved IHBs"
           aside={<span className="text-xs text-muted-foreground">{ihbs.length} of {presetMax}</span>}
         >
           {ihbs.length > 0 && (
@@ -786,7 +673,7 @@ export default function DecoyPage({
                 <GhostButton
                   onClick={fillIhb}
                   disabled={!live || !newIhb.dealer_id.trim()}
-                  title="Fill the name and place from the CRM, for a real IHB"
+                  title="Fill the name and place from the CRM"
                 >
                   Fill from CRM
                 </GhostButton>
@@ -837,7 +724,7 @@ export default function DecoyPage({
         </Section>
 
         <Section
-          title="Decoy employees"
+          title="Saved employees"
           aside={<span className="text-xs text-muted-foreground">{employees.length} of {presetMax}</span>}
         >
           {employees.length > 0 && (
@@ -875,7 +762,7 @@ export default function DecoyPage({
               <GhostButton
                 onClick={fillEmployee}
                 disabled={!live || !newEmployee.post_user.trim()}
-                title="Fill the name from the CRM, for a real employee"
+                title="Fill the name from the CRM"
               >
                 Fill from CRM
               </GhostButton>
@@ -891,21 +778,17 @@ export default function DecoyPage({
         {/* ── What is happening to them ─────────────────────────────────────── */}
         <div className="flex flex-col gap-4 min-w-0">
           <StatRow min="150px">
-            <Stat label="Filed" value={count(total)} note="photos on the list" />
+            <Stat label="Filed" value={count(total)} note="visits in the CRM" />
             <Stat
-              label="Checked"
-              value={count(checked)}
-              note="been through the pipeline"
+              label="Going through"
+              value={count(going)}
+              note="not yet fed, or on a queue"
+              tone={going > 0 ? "muted" : "default"}
             />
-            <Stat
-              label="Waiting"
-              value={count(pending)}
-              note="filed, no run yet"
-              tone={pending > 0 ? "muted" : "default"}
-            />
+            <Stat label="Failed" value={count(failed)} note="a step gave up" tone={failed > 0 ? "muted" : "default"} />
           </StatRow>
 
-          {/* What picks the rows up: the intake queue, read from /queues. */}
+          {/* What picks the rows up: the CRM feeder and the intake queue, from /queues. */}
           <Section title="Queue status">
             <Notice tone={queueLine.tone}>{queueLine.text}</Notice>
             {queues.error && <Notice tone="bad">{queues.error}</Notice>}
@@ -915,15 +798,12 @@ export default function DecoyPage({
 
       {/* ── The list ───────────────────────────────────────────────────────── */}
       <Section
-        title="Photos filed here"
+        title="Visits filed into the CRM"
         aside={
           <span className="flex items-center gap-3">
             <span className="text-xs text-muted-foreground">{count(total)} filed</span>
             <GhostButton size="sm" onClick={() => loadUploads()}>
               Refresh
-            </GhostButton>
-            <GhostButton size="sm" onClick={clearAll} disabled={!total}>
-              Clear list
             </GhostButton>
           </span>
         }
@@ -934,19 +814,16 @@ export default function DecoyPage({
           rows={rows}
           sort={sort}
           onSort={(key) => setSort((current) => nextSort(current, key))}
-          rowKey={(row) => row.dh_id}
+          rowKey={(row) => row.id}
           maxHeight="55vh"
           plain
-          emptyMessage={
-            listMessage ||
-            "Nothing filed yet. Paste a visit photo link above to make one arrive."
-          }
+          emptyMessage={listMessage || "Nothing filed yet. Choose a photo, an employee and an IHB above."}
         />
 
         <div className="px-6 py-3.5 border-t border-divider">
           <span className="text-[11px] text-muted-foreground">
-            <strong>Not checked yet</strong> is not <strong>nothing found</strong>. Verdicts are
-            on <strong>Verdict</strong>.
+            Each is a real CRM visit, so it also shows on <strong>Verdict</strong> and in the CRM
+            itself. <strong>Remove</strong> takes it back out.
           </span>
         </div>
       </Section>

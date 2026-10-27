@@ -6,7 +6,7 @@ import {
   decoyVisitFields,
   employeeLabel,
   ihbLabel,
-  missingRealChoice,
+  missingChoice,
   realEmployeeLabel,
   realIhbLabel,
 } from "./decoyForm.js";
@@ -83,11 +83,13 @@ describe("decoy form", () => {
     expect(decoyVisitFields({ ihbId: "3", ihbs, employees, realIhb }).dealer_id).toBe("233154296");
   });
 
-  it("will not upload with Real chosen and nobody searched out", () => {
-    expect(missingRealChoice({ ihbId: REAL, employeeId: NONE })).toMatch(/real IHB/);
-    expect(missingRealChoice({ employeeId: REAL })).toMatch(/real employee/);
-    expect(missingRealChoice({ ihbId: REAL, employeeId: REAL, realIhb, realEmployee })).toBe("");
-    expect(missingRealChoice({ ihbId: "3", employeeId: NONE })).toBe("");
+  it("will not upload until both are chosen, a Real one searched out", () => {
+    expect(missingChoice({ ihbId: "3", employeeId: NONE })).toMatch(/employee who filed it/);
+    expect(missingChoice({ ihbId: NONE, employeeId: "1" })).toMatch(/IHB it is filed under/);
+    expect(missingChoice({ ihbId: "3", employeeId: REAL })).toMatch(/real employee/);
+    expect(missingChoice({ ihbId: REAL, employeeId: "1" })).toMatch(/real IHB/);
+    expect(missingChoice({ ihbId: REAL, employeeId: REAL, realIhb, realEmployee })).toBe("");
+    expect(missingChoice({ ihbId: "3", employeeId: "1" })).toBe("");
   });
 
   it("labels a real one with how busy it is", () => {

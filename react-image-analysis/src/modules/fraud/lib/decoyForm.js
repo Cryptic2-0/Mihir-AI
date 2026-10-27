@@ -1,9 +1,9 @@
 // What the Decoy screen sends with an upload: the chosen employee and IHB as the
-// visit's own fields -- one of the ten decoy ones, or a real one from the visit
-// index. See app/core/decoy_presets.py and app/api/v1/endpoints/decoy.py -- a value
-// sent here is typed, and typed beats both the link's visit row and the home site.
+// visit's own fields -- one of the saved ones, or a real one searched out of the
+// visit index. The visit is filed into the CRM (app/core/decoy_crm.py), so both
+// must be real; the server refuses anything the CRM would never feed.
 
-/** No employee or IHB chosen: the link's visit row, or the home site when forced. */
+/** Nothing chosen yet. */
 export const NONE = "";
 
 /** A real one, searched for rather than picked from the ten. */
@@ -35,9 +35,15 @@ export function realEmployeeLabel(employee) {
   return `${employeeLabel(employee)} · ${visitsWord(employee.visits ?? 0)}`;
 }
 
-/** Why the form cannot upload yet: "Real" chosen and nobody searched out. */
-export function missingRealChoice({ ihbId = NONE, employeeId = NONE, realIhb = null, realEmployee = null }) {
+/**
+ * Why the form cannot upload yet. Filing into the CRM needs both: a visit is
+ * always somebody's, under some account -- and "Real" with nobody searched out
+ * is still no choice.
+ */
+export function missingChoice({ ihbId = NONE, employeeId = NONE, realIhb = null, realEmployee = null }) {
+  if (employeeId === NONE) return "Choose the employee who filed it.";
   if (employeeId === REAL && !realEmployee) return "Search for the real employee, or choose another.";
+  if (ihbId === NONE) return "Choose the IHB it is filed under.";
   if (ihbId === REAL && !realIhb) return "Search for the real IHB, or choose another.";
   return "";
 }

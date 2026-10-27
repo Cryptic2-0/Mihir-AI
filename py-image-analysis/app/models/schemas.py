@@ -5169,3 +5169,43 @@ class DecoyRealEmployeesResponse(BaseModel):
     query: str = ""
     employees: List[DecoyRealEmployee] = Field(default_factory=list)
     message: str = ""
+
+
+class DecoyCrmOutcome(BaseModel):
+    """What the queues made of a decoy filed into the CRM: its latest job and verdict."""
+
+    step: str = ""
+    state: str = ""
+    outcome: str = ""
+    error: str = ""
+    verdict_state: str = ""
+    fraud: str = ""
+
+
+class DecoyCrmUpload(BaseModel):
+    """A photograph the Decoy screen filed into the CRM as a real visit."""
+
+    id: int
+    crm_dh_id: Optional[int] = Field(None, description="The visit's `dealerhistory.dh_id`")
+    dealer_id: str
+    post_user: str
+    visit_date: str
+    latitude: float
+    longitude: float
+    location: str = ""
+    note: str = ""
+    photo_url: str = Field("", description="The link on the CRM row: this service's photo route")
+    filed_at: str = ""
+    queue: Optional[DecoyCrmOutcome] = None
+
+
+class DecoyCrmUploadsResponse(BaseModel):
+    uploads: List[DecoyCrmUpload] = Field(default_factory=list)
+    total: int = 0
+    enabled: bool = True
+    message: str = ""
+
+
+class DecoyCrmFiled(BaseModel):
+    upload: DecoyCrmUpload
+    message: str = ""

@@ -1191,6 +1191,32 @@ CREATE TABLE IF NOT EXISTS decoy_uploads (
 CREATE INDEX IF NOT EXISTS decoy_uploads_idx_filed_at ON decoy_uploads (filed_at);
 
 -- --------------------------------------------------------------------------
+-- decoy_crm_uploads -- decoys the Decoy screen filed INTO THE CRM
+--
+-- Each is a real `dealerhistory` visit; this row keeps its photograph (the CRM
+-- row links to this service's photo route), the CRM `dh_id` and the link, so it
+-- can be taken back out. Written by app/core/decoy_crm.py, whose
+-- CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS decoy_crm_uploads (
+  id          SERIAL            NOT NULL,
+  crm_dh_id   BIGINT            NULL,
+  dealer_id   VARCHAR(64)       NOT NULL,
+  post_user   VARCHAR(64)       NOT NULL,
+  visit_date  VARCHAR(10)       NOT NULL,
+  latitude    DOUBLE PRECISION  NOT NULL,
+  longitude   DOUBLE PRECISION  NOT NULL,
+  location    TEXT              NOT NULL DEFAULT '',
+  note        TEXT              NOT NULL DEFAULT '',
+  photo       BYTEA             NOT NULL,
+  photo_mime  VARCHAR(64)       NOT NULL DEFAULT 'image/jpeg',
+  photo_url   TEXT              NOT NULL DEFAULT '',
+  filed_at    TIMESTAMP         NULL,
+  PRIMARY KEY (id)
+);
+
+-- --------------------------------------------------------------------------
 -- decoy_ihbs, decoy_employees -- the Decoy screen's two lists of ten
 --
 -- Filing a decoy picks one employee (who filed it) and one IHB (the account and

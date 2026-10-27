@@ -146,6 +146,15 @@ describe("decoyStatus", () => {
     );
   });
 
+  it("speaks of the CRM feeder for visits filed into the CRM", () => {
+    const { text } = decoyStatus(
+      { feeder: { crm: { position: 14111209, last_poll_at: "2026-10-27 09:00:00" } }, queues: { intake: queue() } },
+      "crm",
+    );
+    expect(text).toMatch(/^Visits filed into the CRM are picked up by the feeder/);
+    expect(text).toContain("Feeder: up to date with the CRM, last visit 14111209");
+  });
+
   it("adds the decoy feeder's place when /queues has one", () => {
     const { text, tone } = decoyStatus(
       data(queue(), { position: 900000012, last_poll_at: "2026-10-15 09:00:00" }),
