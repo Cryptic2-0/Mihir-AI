@@ -260,7 +260,9 @@ FIELDS: List[Dict[str, Any]] = [
            note="the best cosine against any of the dealer's other photographs"),
     number("dealer_scene_agreement", low=0.0, high=1.0, null=True,
            note="the best questionnaire agreement against any of the dealer's other photographs"),
-    items("dealer_compared", max_len=400, max_items=5,
+    # Not scrubbed: the links are this service's own, and an S3 name's timestamp
+    # (SELFI_3768-1783433029-...) reads as a phone number to the scrub.
+    items("dealer_compared", max_len=400, max_items=5, scrub=False,
           note="the dealer's photos Gemini's building check was shown, newest first, each "
                "'YYYY-MM-DD link'. Empty when it was not asked"),
 

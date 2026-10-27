@@ -782,3 +782,18 @@ def test_the_best_of_each_signal_is_taken_over_every_photo():
     assert got.scene_agreement == 1.0
     assert got.closest == 2
     assert got.reading == "matches"
+
+
+def test_the_building_checks_photo_links_are_not_scrubbed_as_phone_numbers():
+    """An S3 name carries a ten-digit timestamp (SELFI_3768-1783433029-...), which the
+    phone scrub reads as a number: scrubbed, the link points at nothing and the screen
+    draws a broken photo. The model's own text is still scrubbed."""
+    from app.core.verdict_model import coerce
+
+    link = ("2026-06-18 https://ssilcrmimage.s3.ap-south-1.amazonaws.com/image/"
+            "SELFI_3768-1783433029-1467.png")
+    out = coerce({"dealer_compared": [link], "pair_reason": "Board reads 9876543210.",
+                  "fraud_reasons": ["call 9876543210"]})
+
+    assert out["dealer_compared"] == [link]
+    assert "[phone]" in out["pair_reason"] and out["fraud_reasons"] == ["call [phone]"]

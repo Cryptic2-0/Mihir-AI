@@ -107,9 +107,12 @@ def text(name, *, max_len, note=""):
             "max_len": max_len, "note": note}
 
 
-def items(name, values=None, *, max_len=None, max_items=None, note=""):
+def items(name, values=None, *, max_len=None, max_items=None, note="", scrub=True):
+    """A list of strings. Free text is scrubbed of phone and GST numbers; `scrub=False`
+    is for a list the service writes itself -- photo links, whose timestamps read
+    as phone numbers -- and never for anything a model wrote."""
     return {"name": name, "kind": "list", "values": values, "null": False,
-            "max_len": max_len, "max_items": max_items, "note": note}
+            "max_len": max_len, "max_items": max_items, "note": note, "scrub": scrub}
 
 
 def objects(name, fields, *, max_items=8, note=""):
@@ -903,7 +906,8 @@ def coerce_with(fields: List[Dict[str, Any]], answer: Dict[str, Any]) -> Dict[st
         else:
             out[name] = _as_text(value, spec.get("max_len"))
     text_names = [spec["name"] for spec in fields
-                  if spec["kind"] == "text" or (spec["kind"] == "list" and not spec["values"])]
+                  if spec["kind"] == "text"
+                  or (spec["kind"] == "list" and not spec["values"] and spec.get("scrub", True))]
     return scrub_fields(out, text_names)
 
 
