@@ -57,13 +57,24 @@ import {
   deleteDecoyIhb,
   deleteDecoyUpload,
   fileDecoyUpload,
+  findRealDecoyEmployees,
+  findRealDecoyIhbs,
   getDecoyEmployees,
   getDecoyIhbs,
   getDecoyUploads,
   suggestDecoyEmployee,
   suggestDecoyIhb,
 } from "../api.js";
-import { NONE, decoyVisitFields, employeeLabel, ihbLabel } from "../lib/decoyForm.js";
+import {
+  NONE,
+  REAL,
+  decoyVisitFields,
+  employeeLabel,
+  ihbLabel,
+  missingRealChoice,
+  realEmployeeLabel,
+  realIhbLabel,
+} from "../lib/decoyForm.js";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 
 
@@ -75,6 +86,100 @@ const PAGE = 50;
 /** The empty forms that add a decoy IHB and a decoy employee. */
 const BLANK_IHB = { dealer_id: "", name: "", latitude: "", longitude: "", location: "" };
 const BLANK_EMPLOYEE = { post_user: "", name: "" };
+
+/** How the two real searches answer, and what keys a row. Stable, for the effect. */
+const REAL_IHBS = { find: findRealDecoyIhbs, rows: (body) => body.ihbs || [], key: (one) => one.dealer_id };
+const REAL_EMPLOYEES = {
+  find: findRealDecoyEmployees,
+  rows: (body) => body.employees || [],
+  key: (one) => one.post_user,
+};
+
+/**
+ * Search the visit index for a real IHB or employee, and pick one. Debounced: each
+ * keystroke would otherwise be a query.
+ */
+function RealPicker({ baseUrl, live, search, labelOf, placeholder, chosen, onChoose }) {
+  const [term, setTerm] = useState("");
+  const [options, setOptions] = useState([]);
+  const [message, setMessage] = useState("");
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    const text = term.trim();
+    if (!live || !text) {
+      setOptions([]);
+      setMessage("");
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setSearching(true);
+      search
+        .find(baseUrl, text, controller.signal)
+        .then((body) => {
+          setOptions(search.rows(body));
+          setMessage(body.message || "");
+        })
+        .catch((exc) => {
+          if (exc.name !== "AbortError") setMessage(exc.message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearching(false);
+        });
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [baseUrl, live, term, search]);
+
+  if (chosen) {
+    return (
+      <div className="flex items-center gap-2 text-xs">
+        <span className="min-w-0 truncate">{labelOf(chosen)}</span>
+        <span className="ml-auto">
+          <GhostButton size="sm" onClick={() => onChoose(null)} title="Search for another">
+            Change
+          </GhostButton>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <input
+        value={term}
+        onChange={(event) => setTerm(event.target.value)}
+        placeholder={placeholder}
+        spellCheck="false"
+        className={fieldClass}
+      />
+      {options.length > 0 && (
+        <ul className="m-0 p-0 list-none flex flex-col max-h-56 overflow-auto rounded-xl border border-border">
+          {options.map((one) => (
+            <li key={search.key(one)}>
+              <button
+                type="button"
+                onClick={() => {
+                  onChoose(one);
+                  setTerm("");
+                  setOptions([]);
+                }}
+                className="w-full text-left px-3 py-1.5 text-xs hover:bg-muted truncate"
+              >
+                {labelOf(one)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {(searching || message) && (
+        <span className="text-[11px] text-muted-foreground">{searching ? "Searching…" : message}</span>
+      )}
+    </div>
+  );
+}
 
 /**
  * The finding, in the Verdict screen's own words.
@@ -155,12 +260,15 @@ export default function DecoyPage({
   const [force, setForce] = useState(true);
   const [lookup, setLookup] = useState(true);
   // Who filed it, under which IHB, and when: one of the ten decoy employees and one
-  // of the ten decoy IHBs (app/core/decoy_presets.py), sent as the visit's own.
-  // None chosen: the link's visit row, or the home site when forced. A blank date
-  // is today.
+  // of the ten decoy IHBs (app/core/decoy_presets.py), or a real one searched out
+  // of the visit index (REAL), sent as the visit's own. None chosen: the link's
+  // visit row, or the home site when forced. A blank date is today.
   const [employeeId, setEmployeeId] = useState(NONE);
   const [ihbId, setIhbId] = useState(NONE);
+  const [realEmployee, setRealEmployee] = useState(null);
+  const [realIhb, setRealIhb] = useState(null);
   const [visitDate, setVisitDate] = useState("");
+  const notReady = missingRealChoice({ ihbId, employeeId, realIhb, realEmployee });
 
   // The two lists, and the small forms that add to them.
   const [ihbs, setIhbs] = useState([]);
@@ -291,7 +399,7 @@ export default function DecoyPage({
   }
 
   async function send() {
-    if (busy || (!url.trim() && !file)) return;
+    if (busy || (!url.trim() && !file) || notReady) return;
     setBusy(true);
     setError("");
     setSaid("");
@@ -306,7 +414,7 @@ export default function DecoyPage({
         lookup,
         // Only the visit fields that were answered. An empty box is a field
         // nobody filled in, and sending it would blank what the lookup found.
-        ...decoyVisitFields({ ihbId, employeeId, ihbs, employees, visitDate }),
+        ...decoyVisitFields({ ihbId, employeeId, ihbs, employees, visitDate, realIhb, realEmployee }),
         note: note.trim() || undefined,
       });
       setSaid(body.message || "");
@@ -539,7 +647,11 @@ export default function DecoyPage({
 
           <Field
             label="Employee"
-            hint={employees.length ? "Who filed it." : "Add decoy employees below to choose one."}
+            hint={
+              employeeId === REAL
+                ? "A real field employee who files IHB visits, by id or name."
+                : "Who filed it: a decoy employee, or a real one."
+            }
           >
             <Select
               value={employeeId}
@@ -547,12 +659,30 @@ export default function DecoyPage({
               options={[
                 { value: NONE, label: "From the link's visit, or the home site" },
                 ...employees.map((one) => ({ value: String(one.id), label: employeeLabel(one) })),
+                { value: REAL, label: "A real employee from the CRM…" },
               ]}
             />
           </Field>
+          {/* Beside the field, not in it: the field is a <label>, and a label
+              holds one control. */}
+          {employeeId === REAL && (
+            <RealPicker
+              baseUrl={baseUrl}
+              live={live}
+              search={REAL_EMPLOYEES}
+              labelOf={realEmployeeLabel}
+              placeholder="4049, or Sachin"
+              chosen={realEmployee}
+              onChoose={setRealEmployee}
+            />
+          )}
           <Field
             label="IHB"
-            hint={ihbs.length ? "The account it is filed under, and where it is." : "Add decoy IHBs below to choose one."}
+            hint={
+              ihbId === REAL
+                ? "A real IHB with a visit since 1 April, filed at its latest visit's place."
+                : "The account it is filed under, and where it is: a decoy IHB, or a real one."
+            }
           >
             <Select
               value={ihbId}
@@ -560,9 +690,21 @@ export default function DecoyPage({
               options={[
                 { value: NONE, label: "From the link's visit, or the home site" },
                 ...ihbs.map((one) => ({ value: String(one.id), label: ihbLabel(one) })),
+                { value: REAL, label: "A real IHB from the CRM…" },
               ]}
             />
           </Field>
+          {ihbId === REAL && (
+            <RealPicker
+              baseUrl={baseUrl}
+              live={live}
+              search={REAL_IHBS}
+              labelOf={realIhbLabel}
+              placeholder="233154296, or a name"
+              chosen={realIhb}
+              onChoose={setRealIhb}
+            />
+          )}
           <Field label="Visit date" hint="Blank: today. Set an earlier date to mimic a gap between visits.">
             <input
               type="date"
@@ -584,10 +726,11 @@ export default function DecoyPage({
           <PrimaryButton
             onClick={send}
             busy={busy}
-            disabled={!live || (!url.trim() && !file) || !enabled}
+            disabled={!live || (!url.trim() && !file) || !enabled || Boolean(notReady)}
           >
             {busy ? "Uploading…" : "Upload"}
           </PrimaryButton>
+          {notReady && <p className="m-0 text-[11px] text-muted-foreground">{notReady}</p>}
 
           {said && (
             <p className="m-0 text-xs text-foreground/85 leading-relaxed border-l-2 border-border pl-3">

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { NONE, decoyVisitFields, employeeLabel, ihbLabel } from "./decoyForm.js";
+import {
+  NONE,
+  REAL,
+  decoyVisitFields,
+  employeeLabel,
+  ihbLabel,
+  missingRealChoice,
+  realEmployeeLabel,
+  realIhbLabel,
+} from "./decoyForm.js";
 
 const ihbs = [
   { id: 3, dealer_id: "233154296", name: "Vijay Ji", latitude: 22.5726, longitude: 88.3639, location: "Salt Lake" },
@@ -51,5 +60,38 @@ describe("decoy form", () => {
     expect(ihbLabel(ihbs[1])).toBe("233119732 · 22.5958, 88.2636");
     expect(employeeLabel(employees[0])).toBe("4049 · Sachin Kumar");
     expect(employeeLabel(employees[1])).toBe("2659");
+  });
+
+  const realIhb = {
+    dealer_id: "233120949", name: "Adeeb Anjum", latitude: 26.0906, longitude: 87.9386, location: "", visits: 50,
+  };
+  const realEmployee = { post_user: "4014", name: "Deepak Kumar Yadav", visits: 764 };
+
+  it("files as a real IHB at its place, by a real employee, when Real is chosen", () => {
+    expect(
+      decoyVisitFields({ ihbId: REAL, employeeId: REAL, ihbs, employees, realIhb, realEmployee }),
+    ).toEqual({ dealer_id: "233120949", latitude: 26.0906, longitude: 87.9386, post_user: "4014" });
+  });
+
+  it("mixes a real IHB with a decoy employee, and ignores a real one not chosen", () => {
+    expect(decoyVisitFields({ ihbId: REAL, employeeId: "1", ihbs, employees, realIhb })).toEqual({
+      dealer_id: "233120949",
+      latitude: 26.0906,
+      longitude: 87.9386,
+      post_user: "4049",
+    });
+    expect(decoyVisitFields({ ihbId: "3", ihbs, employees, realIhb }).dealer_id).toBe("233154296");
+  });
+
+  it("will not upload with Real chosen and nobody searched out", () => {
+    expect(missingRealChoice({ ihbId: REAL, employeeId: NONE })).toMatch(/real IHB/);
+    expect(missingRealChoice({ employeeId: REAL })).toMatch(/real employee/);
+    expect(missingRealChoice({ ihbId: REAL, employeeId: REAL, realIhb, realEmployee })).toBe("");
+    expect(missingRealChoice({ ihbId: "3", employeeId: NONE })).toBe("");
+  });
+
+  it("labels a real one with how busy it is", () => {
+    expect(realIhbLabel(realIhb)).toBe("233120949 · Adeeb Anjum · 26.0906, 87.9386 · 50 visits");
+    expect(realEmployeeLabel({ post_user: "4013", name: "", visits: 1 })).toBe("4013 · 1 visit");
   });
 });

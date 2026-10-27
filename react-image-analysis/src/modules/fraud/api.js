@@ -902,6 +902,16 @@ export function suggestDecoyEmployee(base, postUser) {
   return send(v1(base, `/decoy/employees/suggest/${encodeURIComponent(postUser)}`), { method: "GET" });
 }
 
+/** Real IHB accounts to file a decoy under, each at its latest visit's place. */
+export function findRealDecoyIhbs(base, q, signal, limit = 20) {
+  return send(v1(base, `/decoy/real/ihbs${query({ q, limit })}`), { method: "GET", signal });
+}
+
+/** Real field employees, the ones who file IHB visits, to file a decoy as. */
+export function findRealDecoyEmployees(base, q, signal, limit = 20) {
+  return send(v1(base, `/decoy/real/employees${query({ q, limit })}`), { method: "GET", signal });
+}
+
 export function fileDecoyUpload(base, fields) {
   return send(v1(base, "/decoy/uploads"), { method: "POST", body: form(fields) });
 }

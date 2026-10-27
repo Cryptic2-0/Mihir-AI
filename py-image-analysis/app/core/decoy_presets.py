@@ -18,6 +18,11 @@ against that account's real history -- or one made up for a demonstration.
 Likewise an employee.
 
 **Shared, not per browser:** the record database, so the team sees one list.
+
+**Or a real one, not saved.** `search_real_ihbs` and `search_real_employees`
+offer the accounts and field users of real IHB visits -- the visit index, so
+only what a real upload could carry -- for a decoy filed exactly as one of
+theirs: the real account at the place of its latest visit, by a real employee.
 """
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -25,12 +30,16 @@ from typing import Any, Dict, List, Optional
 from app.core.record_db import get_record_db
 
 __all__ = ["IHB_TABLE", "EMPLOYEE_TABLE", "CREATE_IHBS_SQL", "CREATE_EMPLOYEES_SQL",
-           "MAX_PRESETS", "DecoyPresetsFull", "DecoyIhbStore", "DecoyEmployeeStore",
-           "suggest_ihb", "suggest_employee"]
+           "MAX_PRESETS", "MAX_FOUND", "DecoyPresetsFull", "DecoyIhbStore", "DecoyEmployeeStore",
+           "suggest_ihb", "suggest_employee", "search_real_ihbs", "search_real_employees"]
 
 IHB_TABLE = "decoy_ihbs"
 EMPLOYEE_TABLE = "decoy_employees"
 MAX_PRESETS = 10
+# A search box's worth of real accounts or employees.
+MAX_FOUND = 50
+# How many directory names a name search narrows the visit index by.
+_NAMED = 500
 
 # Kept in step with `scripts/postgres_init.sql` by hand; tests/test_record_db.py
 # compares the two.
@@ -168,16 +177,102 @@ class DecoyEmployeeStore(_PresetStore):
         return self._insert({"post_user": employee, "name": _text(name, 120)})
 
 
-def _directory_name(kind: str, key: str) -> str:
-    """A name from the CRM directory, or "". Never fatal."""
+def _directory_names(kind: str, keys: List[str]) -> Dict[str, str]:
+    """Names from the CRM directory, by key. Never fatal: missing ones are absent."""
+    if not keys:
+        return {}
     try:
         from app.core.crm_directory import get_crm_directory
 
         directory = get_crm_directory()
-        names = directory.dealer_names([key]) if kind == "dealer" else directory.user_names([key])
-        return str(names.get(key) or "")
+        names = directory.dealer_names(keys) if kind == "dealer" else directory.user_names(keys)
+        return {str(key): str(name) for key, name in names.items() if name}
     except Exception:  # noqa: BLE001 -- a name is a courtesy
-        return ""
+        return {}
+
+
+def _directory_name(kind: str, key: str) -> str:
+    """A name from the CRM directory, or "". Never fatal."""
+    return _directory_names(kind, [key]).get(key, "")
+
+
+def _named(kind: str, text: str) -> List[str]:
+    """Keys whose directory name contains `text`. The directory is our own copy,
+    so this is a Postgres read, not a scan of the CRM."""
+    from app.core.crm_directory import get_crm_directory
+
+    directory = get_crm_directory()
+    if kind == "dealer":
+        return [str(row["dealer_id"]) for row in directory.search_dealers(text, _NAMED)]
+    return [str(row["emp_id"]) for row in directory.search_users(text, _NAMED)]
+
+
+def _busiest(db, column: str, text: str, limit: int) -> List[Dict[str, Any]]:
+    """`column` values in the visit index the text refers to, most visits first.
+
+    All digits is a number matched as a prefix; anything else is a name, looked
+    up in the directory -- never both, for the reason `crm_directory` gives.
+    """
+    if text.isdigit():
+        where, params = f"{column} LIKE %s", (f"{text}%",)
+    else:
+        keys = _named("dealer" if column == "dealer_id" else "user", text)
+        if not keys:
+            return []
+        where, params = f"{column} = ANY(%s)", (keys,)
+    return db.select(
+        f"SELECT {column} AS key, count(*) AS visits FROM visit_points WHERE {where} "
+        f"GROUP BY {column} ORDER BY visits DESC, {column} LIMIT %s",
+        (*params, limit),
+    )
+
+
+def search_real_ihbs(query: str, limit: int = 20, *, db=None) -> List[Dict[str, Any]]:
+    """Real IHB accounts the text refers to, each at the place of its latest visit.
+
+    Only accounts in the visit index -- IHB visits since the date floor -- because
+    those are the ones a real upload comes from, and each has a real place: the
+    account's stored point, which every real upload for it carries.
+    """
+    db = db or get_record_db()
+    text = _text(query, 120)
+    if not text:
+        return []
+    found = _busiest(db, "dealer_id", text, max(1, min(int(limit), MAX_FOUND)))
+    keys = [str(row["key"]) for row in found]
+    if not keys:
+        return []
+    places = {
+        str(row["dealer_id"]): row
+        for row in db.select(
+            "SELECT DISTINCT ON (dealer_id) dealer_id, latitude, longitude, location "
+            "FROM visit_points WHERE dealer_id = ANY(%s) ORDER BY dealer_id, dh_id DESC",
+            (keys,),
+        )
+    }
+    names = _directory_names("dealer", keys)
+    return [
+        {"dealer_id": key, "name": names.get(key, ""), "latitude": float(places[key]["latitude"]),
+         "longitude": float(places[key]["longitude"]),
+         "location": str(places[key]["location"] or ""), "visits": int(row["visits"])}
+        for key, row in zip(keys, found)
+        if key in places
+    ]
+
+
+def search_real_employees(query: str, limit: int = 20, *, db=None) -> List[Dict[str, Any]]:
+    """Real field employees the text refers to: the ones who file IHB visits."""
+    db = db or get_record_db()
+    text = _text(query, 120)
+    if not text:
+        return []
+    found = _busiest(db, "post_user", text, max(1, min(int(limit), MAX_FOUND)))
+    keys = [str(row["key"]) for row in found]
+    names = _directory_names("user", keys)
+    return [
+        {"post_user": key, "name": names.get(key, ""), "visits": int(row["visits"])}
+        for key, row in zip(keys, found)
+    ]
 
 
 def suggest_ihb(dealer_id: str, *, db=None) -> Optional[Dict[str, Any]]:

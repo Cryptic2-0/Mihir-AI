@@ -5145,3 +5145,27 @@ class DecoyEmployee(DecoyEmployeeIn):
 class DecoyEmployeesResponse(BaseModel):
     employees: List[DecoyEmployee] = Field(default_factory=list)
     max: int = 10
+
+
+class DecoyRealIhb(DecoyIhbIn):
+    """A real IHB account, at the place of its latest visit."""
+
+    visits: int = Field(0, description="Its IHB visits since the date floor")
+
+
+class DecoyRealIhbsResponse(BaseModel):
+    query: str = ""
+    ihbs: List[DecoyRealIhb] = Field(default_factory=list)
+    message: str = ""
+
+
+class DecoyRealEmployee(DecoyEmployeeIn):
+    """A real field employee who files IHB visits."""
+
+    visits: int = Field(0, description="Their IHB visits since the date floor")
+
+
+class DecoyRealEmployeesResponse(BaseModel):
+    query: str = ""
+    employees: List[DecoyRealEmployee] = Field(default_factory=list)
+    message: str = ""

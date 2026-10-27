@@ -8,6 +8,8 @@
     GET    /decoy/employees      the ten decoy employees
     POST   /decoy/{ihbs|employees}         save one; DELETE .../{id} removes it
     GET    /decoy/{ihbs|employees}/suggest/{key}  fill one in from the CRM
+    GET    /decoy/real/{ihbs|employees}?q=        a real IHB or field employee
+                                                   to file as, from the visit index
 
 **Why this exists.** The feeder is the one part of this service nobody can
 demonstrate on demand. It polls `dealerhistory` for new visit photographs, and
@@ -45,10 +47,13 @@ from app.config import get_settings
 from app.core.auto_watch_record import get_auto_run_store
 from app.core.decoy_db import get_decoy_store, photo_url
 from app.core.decoy_presets import (
+    MAX_FOUND,
     MAX_PRESETS,
     DecoyEmployeeStore,
     DecoyIhbStore,
     DecoyPresetsFull,
+    search_real_employees,
+    search_real_ihbs,
     suggest_employee,
     suggest_ihb,
 )
@@ -63,6 +68,10 @@ from app.models.schemas import (
     DecoyIhb,
     DecoyIhbIn,
     DecoyIhbsResponse,
+    DecoyRealEmployee,
+    DecoyRealEmployeesResponse,
+    DecoyRealIhb,
+    DecoyRealIhbsResponse,
     DecoyUpload,
     DecoyUploadsResponse,
     WatcherRun,
@@ -747,3 +756,38 @@ async def suggest_one_employee(post_user: str):
     if found is None:
         raise HTTPException(status_code=404, detail="No employee of that id in the CRM directory.")
     return DecoyEmployeeIn(**found)
+
+
+# --- or a real one ------------------------------------------------------------------
+#
+# Not saved anywhere: the screen sends the chosen account or employee with the upload
+# as typed values, exactly as it does a decoy one, and the decoy is then filed as one
+# of theirs -- compared against their real history.
+
+_REAL_Q = Query(..., min_length=1, max_length=120,
+                description="All digits: a number matched as a prefix. Otherwise part of a name.")
+
+
+@router.get("/real/ihbs", response_model=DecoyRealIhbsResponse, tags=[TAG])
+async def find_real_ihbs(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=MAX_FOUND)):
+    """Real IHB accounts with a visit since the date floor, busiest first, each at
+    the place of its latest visit."""
+    _require_enabled(get_settings())
+    found = await run_in_threadpool(_presets_call, search_real_ihbs, q, limit)
+    return DecoyRealIhbsResponse(
+        query=q,
+        ihbs=[DecoyRealIhb(**row) for row in found],
+        message="" if found else f"No IHB with a visit since the date floor matches {q!r}.",
+    )
+
+
+@router.get("/real/employees", response_model=DecoyRealEmployeesResponse, tags=[TAG])
+async def find_real_employees(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=MAX_FOUND)):
+    """Real field employees who file IHB visits, busiest first."""
+    _require_enabled(get_settings())
+    found = await run_in_threadpool(_presets_call, search_real_employees, q, limit)
+    return DecoyRealEmployeesResponse(
+        query=q,
+        employees=[DecoyRealEmployee(**row) for row in found],
+        message="" if found else f"No field employee with an IHB visit since the date floor matches {q!r}.",
+    )
