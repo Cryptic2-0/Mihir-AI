@@ -415,6 +415,26 @@ export default function VerdictRulesPanel({ baseUrl, live }) {
         </div>
       </Section>
 
+      <Section title="The uploader's own photos">
+        <p className="m-0 text-xs text-muted-foreground leading-relaxed">
+          Every verdict also compares the photo with this many of the uploading employee's own
+          photos: the ones most like it, on any account. The employee is the likeliest to reuse a
+          picture. 0 turns it off.
+        </p>
+        <Field label="Photos compared">
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={draft.settings.same_user_matches ?? 3}
+            onChange={(event) => setDraft({
+              ...draft, settings: { ...draft.settings, same_user_matches: Number(event.target.value) },
+            })}
+            className={`${sized("w-28")} h-8`}
+          />
+        </Field>
+      </Section>
+
       <Section title="Front door">
         <p className="m-0 text-xs text-muted-foreground leading-relaxed">
           Until this day (included) the front door lets a selfie through instead of sending it back,

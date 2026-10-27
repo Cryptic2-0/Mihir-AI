@@ -509,3 +509,26 @@ def test_the_namespace_defaults_to_the_image_corpus():
     """One live namespace, under the empty string. The column stays in the key
     because the retired `scene` rows are still under the same ids."""
     assert settings_with().vector_namespace == ""
+
+
+# --- the closest among one set: the verdict's same_user bucket ------------------------
+
+
+def test_nearest_among_scores_only_the_set_it_is_given(store):
+    """One employee's photos, not the corpus: closer vectors outside the set are not
+    in the answer, and the set's own best come back in order."""
+    store.upsert(["a", "b", "c", "d"],
+                 [unit(1, 0, 0, 0), unit(0.9, 0.1, 0, 0), unit(0, 1, 0, 0), unit(0.99, 0.01, 0, 0)],
+                 [{"source_url": f"s3://{one}.jpg"} for one in "abcd"])
+
+    assert [hit[0] for hit in store.nearest_among(unit(1, 0, 0, 0), ["b", "c"], top_k=1)] == ["b"]
+    hits = store.nearest_among(unit(1, 0, 0, 0), ["b", "c", "d"], top_k=2)
+    assert [hit[0] for hit in hits] == ["d", "b"]
+    assert all(0.0 <= hit[1] <= 1.0 for hit in hits)
+
+
+def test_nearest_among_an_empty_set_or_none_wanted_is_nothing(store):
+    store.upsert(["a"], [unit(1, 0, 0, 0)])
+    assert store.nearest_among(unit(1, 0, 0, 0), [], top_k=3) == []
+    assert store.nearest_among(unit(1, 0, 0, 0), ["a"], top_k=0) == []
+    assert store.nearest_among(unit(1, 0, 0, 0), ["missing"], top_k=3) == []

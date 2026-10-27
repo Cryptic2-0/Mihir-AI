@@ -47,6 +47,7 @@ __all__ = [
     "has_condition",
     "replay",
     "rule",
+    "setting",
     "validate",
     "worst",
 ]
@@ -190,12 +191,21 @@ STARTING_RULE_SET: Dict[str, Any] = {
     "settings": {"no_progress_days": 60, "no_progress_visits": 3,
                  # The last day the front door lets a selfie through (flagged by
                  # `selfie_let_through`). Blank: never. Read by intake_model.
-                 "selfie_pass_until": "2026-10-15"},
+                 "selfie_pass_until": "2026-10-15",
+                 # How many of the uploading employee's own photos, the ones most
+                 # like the upload, every verdict compares it with: the employee is
+                 # the likeliest to reuse a picture (2026-10-27). 0 turns it off.
+                 # Read by candidates.gather.
+                 "same_user_matches": 3},
 }
 
 # Settings that are a date (YYYY-MM-DD, or blank for off) rather than a count.
 # Optional, so a version published before one existed is still valid.
 DATE_SETTINGS = ("selfie_pass_until",)
+# Counts added after versions were already stored. Optional for the same reason
+# -- a stored version that fails `validate` is dropped for the starting rules --
+# and 0 is allowed, as "off". Missing reads as the starting value.
+OPTIONAL_COUNT_SETTINGS = ("same_user_matches",)
 
 # A starting rule can be switched off and its numbers changed. It cannot be
 # removed, because the wording and the settle step in `judgement` are tied to it.
@@ -303,6 +313,11 @@ def validate(rule_set: Any) -> List[str]:
         if name in DATE_SETTINGS:
             if value not in (None, "") and not _is_day(value):
                 problems.append(f"The setting {name} must be a date as YYYY-MM-DD, or blank.")
+            continue
+        if name in OPTIONAL_COUNT_SETTINGS:
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)
+                                      or value < 0):
+                problems.append(f"The setting {name} must be a whole number of 0 or more.")
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             problems.append(f"The setting {name} must be a whole number of 1 or more.")
@@ -422,6 +437,12 @@ def _condition(rule_set: Dict[str, Any], rule_id: str, fact: str) -> Optional[Di
 def has_condition(rule_set: Dict[str, Any], rule_id: str, fact: str) -> bool:
     """Whether a live rule tests this fact at all."""
     return _condition(rule_set, rule_id, fact) is not None
+
+
+def setting(rule_set: Optional[Dict[str, Any]], name: str) -> Any:
+    """One of a rule set's settings, or the starting value when it has none."""
+    held = ((rule_set or {}).get("settings") or {}).get(name)
+    return STARTING_RULE_SET["settings"].get(name) if held is None else held
 
 
 def bar(rule_set: Dict[str, Any], rule_id: str, fact: str, default: Any) -> Any:

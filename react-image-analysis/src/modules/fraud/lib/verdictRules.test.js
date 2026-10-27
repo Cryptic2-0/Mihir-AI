@@ -103,6 +103,17 @@ describe("problems said early", () => {
     expect(problems).toMatch(/appears twice/);
     expect(problems).toMatch(/no_progress_days must be a whole number/);
   });
+
+  it("lets the uploader's own photos be switched off with 0, but not negative", () => {
+    const withCount = (same_user_matches) => problemsOf(
+      { rules: [rule({ outcome: "note" })], settings: { no_progress_days: 60, no_progress_visits: 3, same_user_matches } },
+      FACTS, OPERATORS,
+    );
+    expect(withCount(0)).toEqual([]);
+    expect(withCount(3)).toEqual([]);
+    expect(withCount(-1).join(" ")).toMatch(/same_user_matches must be a whole number, 0 or more/);
+    expect(withCount(1.5).join(" ")).toMatch(/same_user_matches/);
+  });
 });
 
 describe("the rest", () => {

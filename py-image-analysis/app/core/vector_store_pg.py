@@ -617,6 +617,56 @@ class PgVectorStore(VectorStore):
 
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
 
+    def nearest_among(self, query_embedding, doc_ids: Iterable[Any], top_k: int = 3) -> List[SearchHit]:
+        """The `top_k` of these ids closest to the query. Not part of `VectorStore`.
+
+        For the verdict's `same_user` bucket: one field employee's photos, scored
+        against an upload. Not through the corpus-wide index -- asked to order the
+        whole corpus and keep the ones in a set, an approximate index can come
+        back short -- but over the set alone: in the database through the pgvector
+        column, so a few thousand vectors are never moved, and from the stored
+        vectors for any row the column has not been filled for yet.
+        """
+        import numpy
+
+        wanted = list(dict.fromkeys(str(one).strip() for one in doc_ids if str(one).strip()))
+        top_k = max(0, int(top_k))
+        query = numpy.asarray(list(query_embedding), dtype=_DTYPE)
+        norm = float(numpy.linalg.norm(query)) if query.size else 0.0
+        if not wanted or top_k == 0 or query.size != self.dimension or norm == 0.0:
+            return []
+        query = query / norm
+
+        hits: List[SearchHit] = []
+        unscored = wanted
+        if self.indexed:
+            self._refill_if_due()
+            schema = self._index.schema
+            distance = f"{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
+            # OFFSET 0 keeps the inner query from being folded into the outer
+            # one, so the ORDER BY cannot be planned onto the HNSW index.
+            rows = self.db.select(
+                f"SELECT doc_id, metadata_json, distance FROM ("
+                f"SELECT doc_id, metadata_json, {distance} AS distance FROM {TABLE} "
+                f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+                f"AND doc_id = ANY(%s) OFFSET 0) AS one_set ORDER BY distance LIMIT %s",
+                (vector_literal([float(value) for value in query]), self.namespace,
+                 self.dimension, wanted, top_k),
+            )
+            hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
+                     _metadata_of(row)) for row in rows]
+            filled = {str(row["doc_id"]) for row in self.db.select(
+                f"SELECT doc_id FROM {TABLE} WHERE namespace = %s AND dimension = %s "
+                f"AND {INDEX_COLUMN} IS NOT NULL AND doc_id = ANY(%s)",
+                (self.namespace, self.dimension, wanted))}
+            unscored = [one for one in wanted if one not in filled]
+        for doc_id, vector in self.get_vectors(unscored).items():
+            row = numpy.asarray(vector, dtype=_DTYPE)
+            size = float(numpy.linalg.norm(row))
+            if row.size == self.dimension and size > 0.0:
+                hits.append((doc_id, max(0.0, min(1.0, float(row @ query) / size)), {}))
+        return sorted(hits, key=lambda hit: -hit[1])[:top_k]
+
     def _search_indexed(self, query: List[float], top_k: int) -> List[SearchHit]:
         """One indexed query. The operator is schema-qualified, as the type is."""
         self._refill_if_due()

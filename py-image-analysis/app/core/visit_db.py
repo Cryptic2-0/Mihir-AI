@@ -1937,6 +1937,32 @@ class VisitDatabase:
 
     # --- the visits of one site ----------------------------------------------
 
+    def links_by_user(self, post_user: Any, limit: int = 5000) -> List[str]:
+        """Every photo link one field employee filed, newest first.
+
+        For the verdict's `same_user` bucket (`candidates._by_user`), which scores
+        these against the upload: the employee filing a visit is the one most
+        likely to reuse a picture of their own. Within the floor and on accounts
+        of this service's kind, like every read here -- so none of the photos it
+        picks is one the account filter would drop afterwards. `post_user` is
+        indexed on `dealerhistory`, so this is a lookup and not a scan.
+        """
+        wanted = _to_int(post_user)
+        if wanted is None:
+            return []
+        clauses = [f"`{self.user_column}` = %s", f"`{self.url_column}` <> ''"]
+        params: List[Any] = [wanted]
+        floor_clauses, floor_params = self._floor()
+        kind_clauses, kind_params = self._kind()
+        clauses += floor_clauses + kind_clauses
+        params += floor_params + kind_params
+        rows = self._select(
+            f"SELECT `{self.url_column}` FROM `{self.table}` WHERE {' AND '.join(clauses)} "
+            f"ORDER BY `dh_id` DESC LIMIT %s",
+            (*params, max(1, int(limit))),
+        )
+        return [link for link in (_to_text(row[0]) for row in rows) if link]
+
     def site_visits(
         self,
         dealer_id: str,

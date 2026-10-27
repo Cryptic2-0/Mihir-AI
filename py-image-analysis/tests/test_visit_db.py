@@ -993,3 +993,28 @@ def test_dealers_of_kind_asks_for_nothing_when_no_kind_is_wanted():
 
     assert db.dealers_of_kind(["A", "B"], 0) == {"A", "B"}
     assert statements == []
+
+
+# --- one employee's links, for the verdict's same_user bucket ------------------------
+
+
+def test_links_by_user_reads_one_employees_links_newest_first():
+    db, statements, _ = db_with_rows([("https://s3/a.png",), ("",), ("https://s3/b.png",)])
+    assert db.links_by_user("4049", limit=50) == ["https://s3/a.png", "https://s3/b.png"]
+    sql, params = statements[0]
+    assert sql.startswith("SELECT `selfieimage_s3` FROM `dealerhistory` WHERE `post_user` = %s")
+    assert "ORDER BY `dh_id` DESC LIMIT %s" in sql
+    assert params == (4049, 50)
+
+
+def test_links_by_user_keeps_to_the_floor_and_the_account_kind():
+    db, statements, _ = db_with_rows([], db_min_date="2026-04-01", account_type_id=10)
+    db.links_by_user("4049")
+    sql, params = statements[0]
+    assert "`date` >= %s" in sql and "EXISTS (SELECT 1 FROM `dealer_master`" in sql
+    assert params[0] == 4049 and 10 in params
+
+
+def test_links_by_user_needs_a_numeric_employee():
+    db, statements, _ = db_with_rows([])
+    assert db.links_by_user("not-a-number") == [] and statements == []

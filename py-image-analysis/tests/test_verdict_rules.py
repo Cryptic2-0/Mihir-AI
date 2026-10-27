@@ -12,6 +12,7 @@ from app.core.verdict_rules import (
     has_condition,
     replay,
     rule,
+    setting,
     validate,
     worst,
 )
@@ -60,7 +61,8 @@ def test_the_starting_rule_set_is_valid_and_is_the_eleven_in_the_design():
     assert validate(STARTING_RULE_SET) == []
     assert [one["id"] for one in STARTING_RULE_SET["rules"]] == SPEC_IDS
     assert STARTING_RULE_SET["settings"] == {"no_progress_days": 60, "no_progress_visits": 3,
-                                             "selfie_pass_until": "2026-10-15"}
+                                             "selfie_pass_until": "2026-10-15",
+                                             "same_user_matches": 3}
 
 
 def test_at_rest_nothing_fires():
@@ -309,3 +311,25 @@ def test_the_selfie_date_is_a_day_or_blank(value, ok):
     rules["settings"]["selfie_pass_until"] = value
     problems = validate(rules)
     assert (problems == []) is ok, problems
+
+
+# --- the uploading employee's own photos ---------------------------------------------
+
+
+def test_same_user_matches_starts_at_three_and_an_older_version_stays_valid():
+    """A stored version that fails `validate` is dropped for the starting rules, so a
+    setting added later must not make every version stored before it invalid."""
+    assert setting(STARTING_RULE_SET, "same_user_matches") == 3
+    older = copy.deepcopy(STARTING_RULE_SET)
+    del older["settings"]["same_user_matches"]
+    assert validate(older) == []
+    assert setting(older, "same_user_matches") == 3
+    assert setting(None, "same_user_matches") == 3
+
+
+@pytest.mark.parametrize("value, valid", [(0, True), (5, True), (-1, False), (1.5, False),
+                                          (True, False), ("3", False)])
+def test_same_user_matches_is_a_whole_number_and_zero_turns_it_off(value, valid):
+    rules = copy.deepcopy(STARTING_RULE_SET)
+    rules["settings"]["same_user_matches"] = value
+    assert (validate(rules) == []) is valid

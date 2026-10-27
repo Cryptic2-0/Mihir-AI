@@ -56,6 +56,12 @@ lined up against the upload by its pixels (`near_copy.match`), and `same_frame`
 is identity again. A fifth way of looking, `near_copy`, searches every stored
 print by hash for a copy the four above did not pick. See app/core/near_copy.py
 and docs/near_copy.md.
+
+**And the uploader's own photos, since 2026-10-27.** The employee filing a visit
+is the likeliest to reuse a picture -- one of their own, on this account or
+another -- so `same_user` adds the few of their photos most like the upload,
+however far away or long ago. How many is the verdict rule set's
+`same_user_matches` setting (3 to start, 0 off), so it changes without a deploy.
 """
 from __future__ import annotations
 
@@ -75,6 +81,7 @@ __all__ = [
     "Candidate",
     "CandidateSet",
     "IDENTITY_BUCKET",
+    "SAME_USER_BUCKET",
     "gather",
 ]
 
@@ -112,6 +119,12 @@ NEAR_COPY_BUCKET = "near_copy"
 # under another link, and it is identity rather than a way of looking.
 IDENTITY_BUCKET = "same_file"
 _BUCKET_WORDS[IDENTITY_BUCKET] = "this very file, filed in another visit or under another link"
+
+# The uploading employee's own photos most like the upload, on any account. Not
+# one of the four: they pick by account, date, place and the whole corpus, and an
+# employee's photos are none of those. How many is a rule-set setting.
+SAME_USER_BUCKET = "same_user"
+_BUCKET_WORDS[SAME_USER_BUCKET] = "filed by the same field employee"
 
 # The most other filings of one file that are carried. Each becomes a saved pair
 # and none of them costs a call, so this bounds rows on a screen, not money.
@@ -246,6 +259,7 @@ def gather(
     vector_store=None,
     scene_store=None,
     print_store=None,
+    same_user_matches: Optional[int] = None,
 ) -> CandidateSet:
     """Everything one upload is judged against. Blocking; run it in a threadpool.
 
@@ -270,6 +284,9 @@ def gather(
     none. Up to NEAR_COPY_FETCH_MAX of them are downloaded, printed and stored
     here -- free, but a download each -- so the corpus fills itself in and each
     photograph is fetched once.
+
+    `same_user_matches` is how many of the uploading employee's own photos are
+    added (the `same_user` bucket); None reads the live rule set's setting.
     """
     if settings is None:
         from app.config import get_settings
@@ -330,6 +347,18 @@ def gather(
         ),
     )
     timings["match_search"] = _ms(clock)
+
+    # --- 4b. the uploading employee's own closest photos ---------------------
+    clock = time.perf_counter()
+    # The rules are only read when the bucket can run at all.
+    if same_user_matches is None and upload.post_user and hasattr(visit_db, "links_by_user"):
+        same_user_matches = _same_user_matches(settings)
+    _claim(
+        picks,
+        SAME_USER_BUCKET,
+        _by_user(visit_db, vector_store, url_store, upload, int(same_user_matches or 0), gaps),
+    )
+    timings["user_search"] = _ms(clock)
 
     # --- 5. the pixels: an edited copy of the upload, anywhere in the corpus --
     upload_print = None
@@ -639,6 +668,68 @@ def _by_match(
     return picked
 
 
+def _same_user_matches(settings) -> int:
+    """The live rule set's `same_user_matches`. Never raises: the starting value
+    when the rules cannot be read -- `active_rule_set` says so on its own."""
+    from app.core.verdict_rules import setting
+
+    try:
+        from app.core.verdict_rule_store import active_rule_set
+
+        return max(0, int(setting(active_rule_set(settings)[0], "same_user_matches") or 0))
+    except Exception as exc:  # noqa: BLE001 -- a verdict must not fail on a setting
+        logger.warning("Could not read same_user_matches from the rules: %s", exc)
+        return max(0, int(setting(None, "same_user_matches") or 0))
+
+
+def _by_user(
+    visit_db, vector_store, url_store, upload: Candidate, limit: int, gaps: List[str]
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """The uploading employee's own photos most like the upload, on any account.
+
+    **The likeliest reuse is the uploader's own.** A field employee short of a
+    photograph reaches first for one they took, at this site or another, and the
+    corpus-wide search ranks that among everyone else's; this asks of their
+    photos alone. Their links are one indexed read of the visit table; the
+    scoring is the vector store's, over that set only.
+    """
+    if limit <= 0 or not upload.post_user or not upload.image_id:
+        return []
+    links_of = getattr(visit_db, "links_by_user", None)
+    if links_of is None or vector_store is None or url_store is None:
+        return []
+    try:
+        links = [link for link in links_of(upload.post_user) if link != upload.source_url]
+        ids = url_store.image_ids_for_urls(links) or {} if links else {}
+    except Exception as exc:
+        logger.warning("Could not read the employee's own photos: %s", exc)
+        gaps.append("the uploading employee's own photos could not be read, so none were picked")
+        return []
+    by_id: Dict[str, str] = {}
+    for link in links:
+        image_id = ids.get(link)
+        if image_id and image_id != upload.image_id:
+            by_id.setdefault(image_id, link)
+    if not by_id:
+        return []
+    try:
+        vector = vector_store.get_vector(upload.image_id)
+        if not vector:
+            return []
+        nearest = getattr(vector_store, "nearest_among", None)
+        if nearest is not None:
+            hits = [(str(doc), float(score)) for doc, score, _meta in nearest(vector, list(by_id), limit)]
+        else:
+            vectors = vector_store.get_vectors(list(by_id)) or {}
+            hits = sorted(((doc, _cosine(vector, held)) for doc, held in vectors.items() if held),
+                          key=lambda hit: -hit[1])[:limit]
+    except Exception as exc:
+        logger.warning("Could not score the employee's own photos: %s", exc)
+        gaps.append("the uploading employee's own photos could not be scored, so none were picked")
+        return []
+    return [(by_id[doc], {"image_id": doc, "similarity": score}) for doc, score in hits if doc in by_id]
+
+
 def _by_identity(
     url_store, upload: Candidate, gaps: List[str]
 ) -> List[Tuple[str, Dict[str, Any]]]:
@@ -825,8 +916,10 @@ def _assemble(
     # reused on another account. Until 2026-10-14 they sorted LAST, so once the
     # corpus was full the account's own visits, the nearest dates and the circle
     # filled the cap on their own and cut exactly the finding this bucket is for.
-    order[IDENTITY_BUCKET] = -3
-    order[NEAR_COPY_BUCKET] = -2
+    order[IDENTITY_BUCKET] = -4
+    order[NEAR_COPY_BUCKET] = -3
+    # The uploader's own look-alikes next (2026-10-27): the likeliest reuse.
+    order[SAME_USER_BUCKET] = -2
     order["nearest_match"] = -1
     built.sort(key=lambda one: min(
         (order.get(name, len(BUCKETS)) for name in one.buckets), default=len(BUCKETS)

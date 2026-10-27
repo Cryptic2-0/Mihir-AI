@@ -17,7 +17,7 @@ matter are about money and about not losing a finding:
 import pytest
 
 from app.config import Settings
-from app.core.candidates import BUCKETS, IDENTITY_BUCKET, gather
+from app.core.candidates import BUCKETS, IDENTITY_BUCKET, SAME_USER_BUCKET, gather
 from app.core.dealer_area import AreaCandidate, AreaReport
 from app.core.visit_db import VisitDetail
 
@@ -670,3 +670,73 @@ def test_a_look_alike_from_another_account_survives_the_cap():
     assert len(found.candidates) == 3
     assert found.candidates[0].image_id == "img_far"
     assert found.candidates[0].buckets == ["nearest_match"]
+
+
+# --- the uploading employee's own photos -------------------------------------------
+
+
+class UserVisits(FakeVisits):
+    """The visit table, also answering which links one employee filed."""
+
+    def __init__(self, links, **kwargs):
+        super().__init__(**kwargs)
+        self.links = list(links)
+
+    def links_by_user(self, post_user, limit=5000):
+        self.calls.append(("links_by_user", post_user))
+        return list(self.links)
+
+
+def _employee_world():
+    urls = FakeUrls({"s3://u1.jpg": "img_u1", "s3://u2.jpg": "img_u2", "s3://u3.jpg": "img_u3",
+                     "s3://u4.jpg": "img_u4", "s3://again.jpg": "img_upload"})
+    vectors = FakeVectors({"img_upload": [1.0, 0.0], "img_u1": [0.9, 0.1], "img_u2": [0.0, 1.0],
+                           "img_u3": [0.99, 0.01], "img_u4": [0.6, 0.4]})
+    visits = UserVisits(["s3://u1.jpg", "s3://u2.jpg", "s3://u3.jpg", "s3://u4.jpg",
+                         "s3://upload.jpg", "s3://again.jpg"])
+    return visits, urls, vectors
+
+
+def test_the_uploaders_own_closest_photos_are_compared():
+    """The employee filing the visit is the likeliest to reuse one of their own."""
+    visits, urls, vectors = _employee_world()
+    found = run(visit_db=visits, url_store=urls, vector_store=vectors, same_user_matches=2)
+
+    mine = [one for one in found.candidates if SAME_USER_BUCKET in one.buckets]
+    assert [one.image_id for one in mine] == ["img_u3", "img_u1"]
+    assert ("links_by_user", "U1") in visits.calls
+    # Ahead of the routine buckets, so CANDIDATE_MAX cannot cut them.
+    first_routine = min((found.candidates.index(one) for one in found.candidates
+                         if set(one.buckets) & {"same_dealer", "nearest_date", "nearest_place"}),
+                        default=len(found.candidates))
+    assert all(found.candidates.index(one) < first_routine for one in mine)
+
+
+def test_the_upload_and_its_own_file_are_not_its_own_look_alikes():
+    visits, urls, vectors = _employee_world()
+    found = run(visit_db=visits, url_store=urls, vector_store=vectors, same_user_matches=10)
+    mine = {one.image_id for one in found.candidates if SAME_USER_BUCKET in one.buckets}
+    assert mine == {"img_u1", "img_u2", "img_u3", "img_u4"}
+
+
+def test_no_employee_or_a_setting_of_zero_picks_none_of_theirs():
+    visits, urls, vectors = _employee_world()
+    assert not any(SAME_USER_BUCKET in one.buckets for one in run(
+        visit_db=visits, url_store=urls, vector_store=vectors, same_user_matches=0).candidates)
+    assert not any(SAME_USER_BUCKET in one.buckets for one in run(
+        visit_db=visits, url_store=urls, vector_store=vectors, post_user=None,
+        same_user_matches=3).candidates)
+
+
+def test_a_store_that_scores_a_set_itself_is_asked_to():
+    visits, urls, vectors = _employee_world()
+    asked = []
+
+    def nearest_among(vector, ids, top_k):
+        asked.append((sorted(ids), top_k))
+        return [("img_u4", 0.8, {})]
+
+    vectors.nearest_among = nearest_among
+    found = run(visit_db=visits, url_store=urls, vector_store=vectors, same_user_matches=1)
+    assert asked == [(["img_u1", "img_u2", "img_u3", "img_u4"], 1)]
+    assert [one.image_id for one in found.candidates if SAME_USER_BUCKET in one.buckets] == ["img_u4"]
