@@ -182,11 +182,26 @@ class SameBuildingClient(GeminiHTTPClient):
         return SameBuilding(answer=word, reason=reason, **spent)
 
 
+def _day(value: Any) -> str:
+    return str(value or "").strip()[:10]
+
+
 async def ask(brief, settings=None, client=None) -> SameBuilding:
-    """Put the upload beside the account's most recent earlier photographs. Never raises."""
+    """Put the upload beside the account's most recent earlier photographs. Never raises.
+
+    **Earlier means on or before the upload's own visit.** The prompt calls them
+    earlier, and when a backfill checks an old visit the account's newest photos
+    are months LATER: a foundation set beside the storeys later built on it read
+    as another building -- 56 of 56 "unlike the dealer's photos" flags on the
+    2026-10-27 top-50 run. An upload with no date keeps the newest, as before.
+    Only this question is narrowed; the reuse searches still see every photo.
+    """
     settings = settings or _settings()
     own = [one for one in brief.candidates
            if one.same_dealer is True and not one.same_image and one.source_url]
+    upload_day = _day(brief.upload.visit_date)
+    if upload_day:
+        own = [one for one in own if _day(one.visit_date) and _day(one.visit_date) <= upload_day]
     own.sort(key=lambda one: str(one.visit_date or ""), reverse=True)
     own = own[: max(0, int(settings.same_building_photos))]
     if not own or not brief.upload.source_url:

@@ -438,6 +438,7 @@ CREATE TABLE IF NOT EXISTS image_comparisons (
   dealer_photos BIGINT NULL,
   dealer_similarity DECIMAL(16,8) NULL,
   dealer_scene_agreement DECIMAL(16,8) NULL,
+  dealer_compared TEXT NOT NULL DEFAULT '',
   area_agreement TEXT NOT NULL DEFAULT '',
   area_note TEXT NOT NULL DEFAULT '',
   pair TEXT NOT NULL DEFAULT '',

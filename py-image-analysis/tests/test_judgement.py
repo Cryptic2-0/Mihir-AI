@@ -1223,9 +1223,9 @@ async def test_gemini_saying_different_building_is_suspected(judging, monkeypatc
     asked = _gemini_says(monkeypatch, "different",
                          "The new photo shows a shop front; the earlier one a two-storey house.",
                          compared=(2,), prompt_tokens=1000, output_tokens=40)
+    shown = _same_dealer(2, image_id="img_third", similarity=0.60, fields=scene())
     result = await judge_upload(
-        found(_same_dealer(1, similarity=0.91, fields=scene()),
-              _same_dealer(2, image_id="img_third", similarity=0.60, fields=scene())),
+        found(_same_dealer(1, similarity=0.91, fields=scene()), shown),
         client=FakeJudge(body_for(NOTHING_WRONG)), settings=judging,
     )
 
@@ -1243,6 +1243,9 @@ async def test_gemini_saying_different_building_is_suspected(judging, monkeypatc
     assert "too_different" in [flag["key"] for flag in flags_for(result.fields)]
     # The numbers are still reported; they decided nothing.
     assert result.get("dealer_similarity") == 0.91
+    # And the photo it was shown is on the row, dated, for the screen to draw.
+    assert result.get("dealer_compared") == [
+        f"{str(shown.visit_date or '')[:10] or '?'} {shown.source_url}"]
     # And its call is on the bill.
     expected = (1000 * judging.price_vision_input_per_m + 40 * judging.price_vision_output_per_m) / 1e6
     assert result.cost_usd >= expected

@@ -1059,6 +1059,13 @@ def _dealer_match(brief: Brief, rule_set: Optional[Dict[str, Any]] = None,
         scene_bar=scene_bar,
     )
     said = brief.same_building
+    # Whatever Gemini answered, the photos it was shown go on the row, so the
+    # screen can put them beside its answer.
+    by_index = {one.index: one for one in brief.candidates}
+    for index in getattr(said, "compared", None) or []:
+        shown = by_index.get(index)
+        if shown is not None and shown.source_url:
+            found.compared.append(f"{str(shown.visit_date or '')[:10] or '?'} {shown.source_url}")
     if gemini and getattr(said, "answer", None) == "different":
         found.reading = "too_different"
         if said.compared:

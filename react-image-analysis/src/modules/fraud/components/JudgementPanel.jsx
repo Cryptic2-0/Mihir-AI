@@ -35,6 +35,8 @@
  * it is the qualifier on the confidence figure above it.
  */
 import { Badge, Chip, Notice, Section } from "./ui.jsx";
+import EvidenceImage from "./EvidenceImage.jsx";
+import { comparedPhotos } from "../lib/buildingCheck.js";
 import { EMPTY, humanize } from "../lib/format.js";
 
 /**
@@ -155,6 +157,7 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
   const working = workers(judgement.workers_visible);
   const differences = judgement.scene_differences || [];
   const dealer = judgement.dealer_match || "";
+  const shown = comparedPhotos(judgement.dealer_compared);
 
   return (
     <Section
@@ -209,11 +212,39 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
             </Badge>
             {judgement.dealer_photos > 0 && (
               <>
-                <Chip label="compared">{judgement.dealer_photos}</Chip>
+                <Chip label="dealer photos">{judgement.dealer_photos}</Chip>
                 <Chip label="best image">{share(judgement.dealer_similarity)}</Chip>
                 <Chip label="best scene">{share(judgement.dealer_scene_agreement)}</Chip>
               </>
             )}
+          </div>
+        )}
+        {/* What Gemini's building check actually looked at. The figures above
+            are over every photo of the dealer; the building answer comes from
+            these alone, so they are drawn, with their dates, beside it. */}
+        {shown.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] text-muted-foreground">
+              Gemini's building check was shown {shown.length === 1 ? "this photo" : `these ${shown.length} photos`}{" "}
+              of the dealer, newest first
+            </span>
+            <div className="flex gap-2 flex-wrap">
+              {shown.map((one) => (
+                <a
+                  key={one.url}
+                  href={one.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={one.url}
+                  className="flex flex-col gap-1 w-24 no-underline"
+                >
+                  <span className="block aspect-3/4 rounded-lg overflow-hidden bg-subtle border border-border">
+                    <EvidenceImage src={one.url} alt="" loading="lazy" className="w-full h-full object-cover" />
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">{one.day || "undated"}</span>
+                </a>
+              ))}
+            </div>
           </div>
         )}
       </div>

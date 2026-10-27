@@ -69,7 +69,7 @@ is evidence about whether a *timeline* exists here at all.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -102,6 +102,7 @@ DERIVED_FIELDS: Tuple[str, ...] = (
     "dealer_photos",
     "dealer_similarity",
     "dealer_scene_agreement",
+    "dealer_compared",
     "progress",
     "progress_note",
     "area_agreement",
@@ -839,6 +840,9 @@ class DealerMatch:
     # The candidate index of the closest image match, so a verdict raised on
     # this reading can be filed against a real pair.
     closest: Optional[int] = None
+    # The photos Gemini's building check was shown, newest first, each
+    # "YYYY-MM-DD link": what a reviewer needs to see to judge its answer.
+    compared: List[str] = field(default_factory=list)
 
     def fields(self) -> Dict[str, Any]:
         return {
@@ -847,6 +851,7 @@ class DealerMatch:
             "dealer_photos": self.photos,
             "dealer_similarity": self.similarity,
             "dealer_scene_agreement": self.scene_agreement,
+            "dealer_compared": list(self.compared),
         }
 
 

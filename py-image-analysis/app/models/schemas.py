@@ -2174,6 +2174,11 @@ class ComparisonJudgement(BaseModel):
         default=None,
         description="The best questionnaire agreement against the dealer's other photographs.",
     )
+    dealer_compared: List[str] = Field(
+        default_factory=list,
+        description="The dealer's photos Gemini's building check was shown, newest first, "
+                    "each 'YYYY-MM-DD link'. Empty when it was not asked.",
+    )
 
     # --- 3. has it moved on since the earlier photographs -------------------
     #

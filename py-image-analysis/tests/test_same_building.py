@@ -181,6 +181,42 @@ async def test_it_is_shown_the_accounts_most_recent_photos_only(monkeypatch):
     assert found.answer == "same"
 
 
+async def test_an_old_visit_is_shown_only_photos_from_on_or_before_it(monkeypatch):
+    """A backfill checks an April visit: the account's October photos are later,
+    not earlier, and must not be put in front of a question that calls them earlier."""
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        return _jpeg(), "image/jpeg"
+
+    monkeypatch.setattr("app.core.image_fetch.fetch_image", fetch)
+    upload = _side(0, "upload", dealer_id="40219", visit_date="2026-04-06")
+    brief = build_brief(CandidateSet(upload=upload, candidates=[
+        _side(1, "october", same_dealer=True, visit_date="2026-10-03"),
+        _side(2, "september", same_dealer=True, visit_date="2026-09-29"),
+        _side(3, "same_day", same_dealer=True, visit_date="2026-04-06"),
+        _side(4, "march", same_dealer=True, visit_date="2026-03-20"),
+        _side(5, "undated", same_dealer=True),
+    ]), get_settings())
+    found = await real_ask(brief, get_settings(), _Fake({"same_building": "same", "reason": "x"}))
+
+    assert [url.rsplit("/", 1)[-1] for url in fetched] == ["upload.jpg", "same_day.jpg", "march.jpg"]
+    assert found.compared == [3, 4]
+
+
+async def test_an_old_visit_with_only_later_photos_is_not_asked(monkeypatch):
+    async def fetch(url):
+        raise AssertionError("nothing should be fetched")
+
+    monkeypatch.setattr("app.core.image_fetch.fetch_image", fetch)
+    upload = _side(0, "upload", dealer_id="40219", visit_date="2026-04-06")
+    brief = build_brief(CandidateSet(upload=upload, candidates=[
+        _side(1, "october", same_dealer=True, visit_date="2026-10-03"),
+    ]), get_settings())
+    assert await real_ask(brief, get_settings(), _Fake({"same_building": "different"})) == SameBuilding()
+
+
 async def test_with_no_earlier_photo_of_its_own_it_is_not_asked(monkeypatch):
     async def fetch(url):
         raise AssertionError("nothing should be fetched")
@@ -199,7 +235,8 @@ async def test_a_photo_that_cannot_be_fetched_is_unsure_not_different(monkeypatc
 
     monkeypatch.setattr("app.core.image_fetch.fetch_image", fetch)
     client = _Fake({"same_building": "different", "reason": "x"})
-    found = await real_ask(_brief(_side(1, "own", same_dealer=True)), get_settings(), client)
+    found = await real_ask(_brief(_side(1, "own", same_dealer=True, visit_date="2026-09-01")),
+                           get_settings(), client)
 
     assert found.answer == "unsure" and "could not be fetched" in found.error
     assert client.payloads == []

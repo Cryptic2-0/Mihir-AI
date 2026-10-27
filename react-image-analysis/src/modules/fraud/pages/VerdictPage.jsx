@@ -447,6 +447,25 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               View in workflow →
             </GhostButton>
           )}
+          {/* Every visit of the dealer, on History: what a reviewer needs to see
+              to judge "unlike the dealer's photos" against the whole account. */}
+          {onNavigate && row.dealer_id && (
+            <GhostButton
+              size="sm"
+              title="Every visit of this dealer, on History"
+              onClick={() =>
+                onNavigate("history", {
+                  subject: {
+                    kind: "dealer",
+                    id: String(row.dealer_id),
+                    label: row.dealer_name || String(row.dealer_id),
+                  },
+                })
+              }
+            >
+              Dealer's visits →
+            </GhostButton>
+          )}
           <GhostButton size="sm" onClick={() => onRemove(row)} title="Remove from list">
             {removing ? "Removing…" : "Remove"}
           </GhostButton>
