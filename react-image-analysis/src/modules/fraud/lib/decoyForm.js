@@ -1,59 +1,43 @@
-// What the Decoy screen's visit fields send with an upload, kept out of the page so
-// it can be tested. See app/api/v1/endpoints/decoy.py: a value sent here is typed,
-// and typed beats both the link's own visit row and the home site.
+// What the Decoy screen sends with an upload: the chosen decoy employee and decoy
+// IHB as the visit's own fields. See app/core/decoy_presets.py and
+// app/api/v1/endpoints/decoy.py -- a value sent here is typed, and typed beats both
+// the link's visit row and the home site.
 
-/** The place comes from the link's visit row, or the home site when forced. */
-export const WHERE_LOOKUP = "";
-/** The coordinates are typed into the form. */
-export const WHERE_TYPED = "typed";
-
-/** The select value for one saved place. */
-export function siteValue(site) {
-  return `site:${site.site_id}`;
-}
-
-export function siteLabel(site) {
-  return `${site.name} · ${site.latitude}, ${site.longitude}`;
-}
+/** No employee or IHB chosen: the link's visit row, or the home site when forced. */
+export const NONE = "";
 
 function filled(value) {
   return String(value ?? "").trim();
 }
 
-/**
- * The upload's visit fields: only the ones answered. A blank box is a field nobody
- * filled in, and sending it would blank what the lookup or the home site supplies.
- */
+export function ihbLabel(ihb) {
+  const where = filled(ihb.location) || `${ihb.latitude}, ${ihb.longitude}`;
+  return [ihb.dealer_id, filled(ihb.name), where].filter(Boolean).join(" · ");
+}
+
+export function employeeLabel(employee) {
+  return [employee.post_user, filled(employee.name)].filter(Boolean).join(" · ");
+}
+
+/** The upload's visit fields, from the choices: only what was chosen or typed. */
 export function decoyVisitFields({
-  where = WHERE_LOOKUP,
-  sites = [],
-  latitude = "",
-  longitude = "",
-  dealerId = "",
-  postUser = "",
+  ihbId = NONE,
+  employeeId = NONE,
+  ihbs = [],
+  employees = [],
   visitDate = "",
-  location = "",
 }) {
   const fields = {};
-  if (where === WHERE_TYPED) {
-    if (filled(latitude) && filled(longitude)) {
-      fields.latitude = filled(latitude);
-      fields.longitude = filled(longitude);
-    }
-  } else if (where.startsWith("site:")) {
-    const site = sites.find((one) => siteValue(one) === where);
-    if (site) {
-      fields.latitude = site.latitude;
-      fields.longitude = site.longitude;
-    }
+  const ihb = ihbs.find((one) => String(one.id) === String(ihbId));
+  if (ihb) {
+    fields.dealer_id = ihb.dealer_id;
+    fields.latitude = ihb.latitude;
+    fields.longitude = ihb.longitude;
+    // A blank address is not an answer; sending it would blank the lookup's.
+    if (filled(ihb.location)) fields.location = filled(ihb.location);
   }
-  for (const [key, value] of [
-    ["dealer_id", dealerId],
-    ["post_user", postUser],
-    ["visit_date", visitDate],
-    ["location", location],
-  ]) {
-    if (filled(value)) fields[key] = filled(value);
-  }
+  const employee = employees.find((one) => String(one.id) === String(employeeId));
+  if (employee) fields.post_user = employee.post_user;
+  if (filled(visitDate)) fields.visit_date = filled(visitDate);
   return fields;
 }

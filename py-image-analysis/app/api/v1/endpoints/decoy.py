@@ -4,9 +4,10 @@
     GET    /decoy/uploads        every decoy filed, and what became of each
     DELETE /decoy/uploads/{id}   take one off the list
     DELETE /decoy/uploads        clear the table
-    GET    /decoy/sites          the saved decoy coordinates (up to ten)
-    POST   /decoy/sites          save one; PUT /decoy/sites/{id} to change it,
-                                 DELETE /decoy/sites/{id} to remove it
+    GET    /decoy/ihbs           the ten decoy IHBs (account and place)
+    GET    /decoy/employees      the ten decoy employees
+    POST   /decoy/{ihbs|employees}         save one; DELETE .../{id} removes it
+    GET    /decoy/{ihbs|employees}/suggest/{key}  fill one in from the CRM
 
 **Why this exists.** The feeder is the one part of this service nobody can
 demonstrate on demand. It polls `dealerhistory` for new visit photographs, and
@@ -43,15 +44,25 @@ from app.api.v1.endpoints.auto import safe_queue_status
 from app.config import get_settings
 from app.core.auto_watch_record import get_auto_run_store
 from app.core.decoy_db import get_decoy_store, photo_url
-from app.core.decoy_sites import MAX_SITES, DecoySitesFull, get_decoy_site_store
+from app.core.decoy_presets import (
+    MAX_PRESETS,
+    DecoyEmployeeStore,
+    DecoyIhbStore,
+    DecoyPresetsFull,
+    suggest_employee,
+    suggest_ihb,
+)
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
+    DecoyEmployee,
+    DecoyEmployeeIn,
+    DecoyEmployeesResponse,
     DecoyFiled,
-    DecoySite,
-    DecoySiteIn,
-    DecoySitesResponse,
+    DecoyIhb,
+    DecoyIhbIn,
+    DecoyIhbsResponse,
     DecoyUpload,
     DecoyUploadsResponse,
     WatcherRun,
@@ -649,60 +660,90 @@ async def clear_uploads():
     return await list_uploads(limit=50, offset=0)
 
 
-# --- saved decoy coordinates ------------------------------------------------------
+
+# --- the ten decoy employees and the ten decoy IHBs ---------------------------------
 #
-# Up to ten named places a decoy can be filed at (app/core/decoy_sites.py). The
-# screen sends the chosen place's coordinates with the upload, as typed ones, so
-# they beat the home site a forced upload would otherwise be put at.
+# What a decoy is filed by and under (app/core/decoy_presets.py). The screen sends
+# the chosen ones with the upload as typed values, so they beat both the link's
+# visit row and the home site.
 
 
-@router.get("/sites", response_model=DecoySitesResponse, tags=[TAG])
-async def list_sites():
-    _require_enabled(get_settings())
+def _presets_call(fn, *args):
+    """Run a preset store call off the loop, as the HTTP answer it deserves."""
     try:
-        sites = await run_in_threadpool(get_decoy_site_store().all)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    return DecoySitesResponse(sites=[DecoySite(**site) for site in sites], max=MAX_SITES)
-
-
-@router.post("/sites", response_model=DecoySite, tags=[TAG])
-async def add_site(site: DecoySiteIn):
-    _require_enabled(get_settings())
-    try:
-        saved = await run_in_threadpool(
-            get_decoy_site_store().add, site.name, site.latitude, site.longitude)
-    except (DecoySitesFull, ValueError) as exc:
+        return fn(*args)
+    except (DecoyPresetsFull, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
-    return DecoySite(**saved)
 
 
-@router.put("/sites/{site_id}", response_model=DecoySite, tags=[TAG])
-async def update_site(site_id: int, site: DecoySiteIn):
+@router.get("/ihbs", response_model=DecoyIhbsResponse, tags=[TAG])
+async def list_ihbs():
     _require_enabled(get_settings())
-    try:
-        saved = await run_in_threadpool(
-            get_decoy_site_store().update, site_id, site.name, site.latitude, site.longitude)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="No saved place with that id.") from None
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    return DecoySite(**saved)
+    rows = await run_in_threadpool(_presets_call, DecoyIhbStore().all)
+    return DecoyIhbsResponse(ihbs=[DecoyIhb(**row) for row in rows], max=MAX_PRESETS)
 
 
-@router.delete("/sites/{site_id}", response_model=DecoySitesResponse, tags=[TAG])
-async def remove_site(site_id: int):
+@router.post("/ihbs", response_model=DecoyIhb, tags=[TAG])
+async def add_ihb(ihb: DecoyIhbIn):
     _require_enabled(get_settings())
-    store = get_decoy_site_store()
-    try:
-        removed = await run_in_threadpool(store.remove, site_id)
-        sites = await run_in_threadpool(store.all)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    if not removed:
-        raise HTTPException(status_code=404, detail="No saved place with that id.")
-    return DecoySitesResponse(sites=[DecoySite(**site) for site in sites], max=MAX_SITES)
+    saved = await run_in_threadpool(_presets_call, DecoyIhbStore().add, ihb.dealer_id, ihb.name,
+                                    ihb.latitude, ihb.longitude, ihb.location)
+    return DecoyIhb(**saved)
+
+
+@router.delete("/ihbs/{ihb_id}", response_model=DecoyIhbsResponse, tags=[TAG])
+async def remove_ihb(ihb_id: int):
+    _require_enabled(get_settings())
+    store = DecoyIhbStore()
+    if not await run_in_threadpool(_presets_call, store.remove, ihb_id):
+        raise HTTPException(status_code=404, detail="No decoy IHB with that id.")
+    rows = await run_in_threadpool(_presets_call, store.all)
+    return DecoyIhbsResponse(ihbs=[DecoyIhb(**row) for row in rows], max=MAX_PRESETS)
+
+
+@router.get("/ihbs/suggest/{dealer_id}", response_model=DecoyIhbIn, tags=[TAG])
+async def suggest_one_ihb(dealer_id: str):
+    """A real IHB's place from its latest visit, and its name, to fill the form."""
+    _require_enabled(get_settings())
+    found = await run_in_threadpool(_presets_call, suggest_ihb, dealer_id)
+    if found is None:
+        raise HTTPException(status_code=404,
+                            detail="No visit of that IHB since the date floor; type its place.")
+    return DecoyIhbIn(**found)
+
+
+@router.get("/employees", response_model=DecoyEmployeesResponse, tags=[TAG])
+async def list_employees():
+    _require_enabled(get_settings())
+    rows = await run_in_threadpool(_presets_call, DecoyEmployeeStore().all)
+    return DecoyEmployeesResponse(employees=[DecoyEmployee(**row) for row in rows], max=MAX_PRESETS)
+
+
+@router.post("/employees", response_model=DecoyEmployee, tags=[TAG])
+async def add_employee(employee: DecoyEmployeeIn):
+    _require_enabled(get_settings())
+    saved = await run_in_threadpool(_presets_call, DecoyEmployeeStore().add,
+                                    employee.post_user, employee.name)
+    return DecoyEmployee(**saved)
+
+
+@router.delete("/employees/{employee_id}", response_model=DecoyEmployeesResponse, tags=[TAG])
+async def remove_employee(employee_id: int):
+    _require_enabled(get_settings())
+    store = DecoyEmployeeStore()
+    if not await run_in_threadpool(_presets_call, store.remove, employee_id):
+        raise HTTPException(status_code=404, detail="No decoy employee with that id.")
+    rows = await run_in_threadpool(_presets_call, store.all)
+    return DecoyEmployeesResponse(employees=[DecoyEmployee(**row) for row in rows], max=MAX_PRESETS)
+
+
+@router.get("/employees/suggest/{post_user}", response_model=DecoyEmployeeIn, tags=[TAG])
+async def suggest_one_employee(post_user: str):
+    """A real employee's name from the CRM directory, to fill the form."""
+    _require_enabled(get_settings())
+    found = await run_in_threadpool(_presets_call, suggest_employee, post_user)
+    if found is None:
+        raise HTTPException(status_code=404, detail="No employee of that id in the CRM directory.")
+    return DecoyEmployeeIn(**found)

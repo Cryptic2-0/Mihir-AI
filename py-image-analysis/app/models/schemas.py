@@ -5112,20 +5112,36 @@ class BreakdownResponse(BaseModel):
     message: str = ""
 
 
-class DecoySiteIn(BaseModel):
-    """A place to save for decoys: a name and a point on the map."""
+class DecoyIhbIn(BaseModel):
+    """A decoy IHB: the account a decoy is filed under, and where it is."""
 
-    name: str = Field(..., min_length=1, max_length=80)
+    dealer_id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field("", max_length=120)
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)
+    location: str = ""
 
 
-class DecoySite(DecoySiteIn):
-    site_id: int
+class DecoyIhb(DecoyIhbIn):
+    id: int
 
 
-class DecoySitesResponse(BaseModel):
-    """The saved places, in the order they were added, and how many may be kept."""
+class DecoyIhbsResponse(BaseModel):
+    ihbs: List[DecoyIhb] = Field(default_factory=list)
+    max: int = 10
 
-    sites: List[DecoySite] = Field(default_factory=list)
+
+class DecoyEmployeeIn(BaseModel):
+    """A decoy employee: who a decoy is filed by."""
+
+    post_user: str = Field(..., min_length=1, max_length=64)
+    name: str = Field("", max_length=120)
+
+
+class DecoyEmployee(DecoyEmployeeIn):
+    id: int
+
+
+class DecoyEmployeesResponse(BaseModel):
+    employees: List[DecoyEmployee] = Field(default_factory=list)
     max: int = 10

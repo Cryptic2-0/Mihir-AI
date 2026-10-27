@@ -856,21 +856,50 @@ export function getPipelineItem(base, imageId, signal) {
  * It never takes over a session already running on the live table; it says so and
  * leaves the row queued.
  */
-/** The saved decoy coordinates: up to ten named places, shared by the team. */
-export function getDecoySites(base, signal) {
-  return send(v1(base, "/decoy/sites"), { method: "GET", signal });
+/** The Decoy screen's two lists of ten: decoy IHBs (account and place) and decoy
+ *  employees. Shared by the team; see app/core/decoy_presets.py. */
+export function getDecoyIhbs(base, signal) {
+  return send(v1(base, "/decoy/ihbs"), { method: "GET", signal });
 }
 
-export function addDecoySite(base, { name, latitude, longitude }) {
-  return send(v1(base, "/decoy/sites"), {
+export function addDecoyIhb(base, { dealer_id, name, latitude, longitude, location }) {
+  return send(v1(base, "/decoy/ihbs"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, latitude: Number(latitude), longitude: Number(longitude) }),
+    body: JSON.stringify({
+      dealer_id, name, location, latitude: Number(latitude), longitude: Number(longitude),
+    }),
   });
 }
 
-export function deleteDecoySite(base, siteId) {
-  return send(v1(base, `/decoy/sites/${encodeURIComponent(siteId)}`), { method: "DELETE" });
+export function deleteDecoyIhb(base, id) {
+  return send(v1(base, `/decoy/ihbs/${encodeURIComponent(id)}`), { method: "DELETE" });
+}
+
+/** A real IHB's place from its latest visit, and its name, to fill the form. */
+export function suggestDecoyIhb(base, dealerId) {
+  return send(v1(base, `/decoy/ihbs/suggest/${encodeURIComponent(dealerId)}`), { method: "GET" });
+}
+
+export function getDecoyEmployees(base, signal) {
+  return send(v1(base, "/decoy/employees"), { method: "GET", signal });
+}
+
+export function addDecoyEmployee(base, { post_user, name }) {
+  return send(v1(base, "/decoy/employees"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ post_user, name }),
+  });
+}
+
+export function deleteDecoyEmployee(base, id) {
+  return send(v1(base, `/decoy/employees/${encodeURIComponent(id)}`), { method: "DELETE" });
+}
+
+/** A real employee's name from the CRM directory, to fill the form. */
+export function suggestDecoyEmployee(base, postUser) {
+  return send(v1(base, `/decoy/employees/suggest/${encodeURIComponent(postUser)}`), { method: "GET" });
 }
 
 export function fileDecoyUpload(base, fields) {

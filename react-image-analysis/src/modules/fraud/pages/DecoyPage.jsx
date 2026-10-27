@@ -50,21 +50,20 @@ import { useQueues } from "../components/QueuesPanel.jsx";
 import { decoyStatus } from "../lib/queues.js";
 import { DealerName } from "../components/Subject.jsx";
 import {
-  addDecoySite,
+  addDecoyEmployee,
+  addDecoyIhb,
   clearDecoyUploads,
-  deleteDecoySite,
+  deleteDecoyEmployee,
+  deleteDecoyIhb,
   deleteDecoyUpload,
   fileDecoyUpload,
-  getDecoySites,
+  getDecoyEmployees,
+  getDecoyIhbs,
   getDecoyUploads,
+  suggestDecoyEmployee,
+  suggestDecoyIhb,
 } from "../api.js";
-import {
-  WHERE_LOOKUP,
-  WHERE_TYPED,
-  decoyVisitFields,
-  siteLabel,
-  siteValue,
-} from "../lib/decoyForm.js";
+import { NONE, decoyVisitFields, employeeLabel, ihbLabel } from "../lib/decoyForm.js";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 
 
@@ -72,6 +71,10 @@ import { EMPTY, count, shortUrl } from "../lib/format.js";
 const ROWS_EVERY_MS = 4000;
 
 const PAGE = 50;
+
+/** The empty forms that add a decoy IHB and a decoy employee. */
+const BLANK_IHB = { dealer_id: "", name: "", latitude: "", longitude: "", location: "" };
+const BLANK_EMPLOYEE = { post_user: "", name: "" };
 
 /**
  * The finding, in the Verdict screen's own words.
@@ -151,24 +154,21 @@ export default function DecoyPage({
   // and stops before anything is compared.
   const [force, setForce] = useState(true);
   const [lookup, setLookup] = useState(true);
-  // Where the visit was, and who filed it when: each blank one is looked up from
-  // the link's visit row, or borrowed from the home site when forced (the date:
-  // today). A saved place sends its coordinates as typed ones. See lib/decoyForm.js.
-  const [where, setWhere] = useState(WHERE_LOOKUP);
-  const [dealerId, setDealerId] = useState("");
-  const [latitude, setLatitude] = useState("");
-  const [longitude, setLongitude] = useState("");
-  const [postUser, setPostUser] = useState("");
+  // Who filed it, under which IHB, and when: one of the ten decoy employees and one
+  // of the ten decoy IHBs (app/core/decoy_presets.py), sent as the visit's own.
+  // None chosen: the link's visit row, or the home site when forced. A blank date
+  // is today.
+  const [employeeId, setEmployeeId] = useState(NONE);
+  const [ihbId, setIhbId] = useState(NONE);
   const [visitDate, setVisitDate] = useState("");
-  const [location, setLocation] = useState("");
 
-  // The saved decoy coordinates, and the form that adds one.
-  const [sites, setSites] = useState([]);
-  const [sitesMax, setSitesMax] = useState(10);
-  const [siteName, setSiteName] = useState("");
-  const [siteLat, setSiteLat] = useState("");
-  const [siteLon, setSiteLon] = useState("");
-  const [siteError, setSiteError] = useState("");
+  // The two lists, and the small forms that add to them.
+  const [ihbs, setIhbs] = useState([]);
+  const [employees, setEmployees] = useState([]);
+  const [presetMax, setPresetMax] = useState(10);
+  const [newIhb, setNewIhb] = useState(BLANK_IHB);
+  const [newEmployee, setNewEmployee] = useState(BLANK_EMPLOYEE);
+  const [presetError, setPresetError] = useState("");
   const [note, setNote] = useState("");
 
   const [sort, setSort] = useState({ key: null, dir: "desc" });
@@ -199,16 +199,17 @@ export default function DecoyPage({
     return () => controller.abort();
   }, [loadUploads, revision]);
 
-  const loadSites = useCallback(
+  const loadPresets = useCallback(
     (signal) => {
       if (!live) return;
-      getDecoySites(baseUrl, signal)
-        .then((body) => {
-          setSites(body.sites || []);
-          setSitesMax(body.max || 10);
+      Promise.all([getDecoyIhbs(baseUrl, signal), getDecoyEmployees(baseUrl, signal)])
+        .then(([ihbBody, employeeBody]) => {
+          setIhbs(ihbBody.ihbs || []);
+          setEmployees(employeeBody.employees || []);
+          setPresetMax(ihbBody.max || 10);
         })
         .catch((exc) => {
-          if (exc.name !== "AbortError") setSiteError(exc.message);
+          if (exc.name !== "AbortError") setPresetError(exc.message);
         });
     },
     [baseUrl, live],
@@ -216,47 +217,78 @@ export default function DecoyPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    loadSites(controller.signal);
+    loadPresets(controller.signal);
     return () => controller.abort();
-  }, [loadSites]);
+  }, [loadPresets]);
 
-  async function saveSite() {
-    setSiteError("");
+  // Fill a new IHB's place and name from the CRM, when it is a real one.
+  async function fillIhb() {
+    setPresetError("");
     try {
-      const site = await addDecoySite(baseUrl, { name: siteName.trim(), latitude: siteLat, longitude: siteLon });
-      setSites((current) => [...current, site]);
-      setSiteName("");
-      setSiteLat("");
-      setSiteLon("");
+      const found = await suggestDecoyIhb(baseUrl, newIhb.dealer_id.trim());
+      setNewIhb((current) => ({
+        ...current,
+        name: current.name || found.name || "",
+        latitude: String(found.latitude),
+        longitude: String(found.longitude),
+        location: current.location || found.location || "",
+      }));
     } catch (exc) {
-      setSiteError(exc.message);
+      setPresetError(exc.message);
     }
   }
 
-  async function removeSite(site) {
-    setSiteError("");
+  async function fillEmployee() {
+    setPresetError("");
     try {
-      const body = await deleteDecoySite(baseUrl, site.site_id);
-      setSites(body.sites || []);
-      if (where === siteValue(site)) setWhere(WHERE_LOOKUP);
+      const found = await suggestDecoyEmployee(baseUrl, newEmployee.post_user.trim());
+      setNewEmployee((current) => ({ ...current, name: current.name || found.name || "" }));
     } catch (exc) {
-      setSiteError(exc.message);
+      setPresetError(exc.message);
     }
   }
 
-  // Re-read the filed rows while any is still waiting for its run; a settled list
-  // is one fixed answer and polling it is asking the same question forever.
-  const rowsRef = useRef(loadUploads);
-  rowsRef.current = loadUploads;
-  useEffect(() => {
-    if (!pending || !live) return undefined;
-    // Skips a tick while the tab is hidden; it catches up when looked at.
-    const timer = window.setInterval(
-      () => document.visibilityState !== "hidden" && rowsRef.current(),
-      ROWS_EVERY_MS,
-    );
-    return () => window.clearInterval(timer);
-  }, [pending, live]);
+  async function saveIhb() {
+    setPresetError("");
+    try {
+      const saved = await addDecoyIhb(baseUrl, { ...newIhb, dealer_id: newIhb.dealer_id.trim() });
+      setIhbs((current) => [...current, saved]);
+      setNewIhb(BLANK_IHB);
+    } catch (exc) {
+      setPresetError(exc.message);
+    }
+  }
+
+  async function saveEmployee() {
+    setPresetError("");
+    try {
+      const saved = await addDecoyEmployee(baseUrl, { ...newEmployee, post_user: newEmployee.post_user.trim() });
+      setEmployees((current) => [...current, saved]);
+      setNewEmployee(BLANK_EMPLOYEE);
+    } catch (exc) {
+      setPresetError(exc.message);
+    }
+  }
+
+  async function removeIhb(ihb) {
+    setPresetError("");
+    try {
+      setIhbs((await deleteDecoyIhb(baseUrl, ihb.id)).ihbs || []);
+      if (String(ihbId) === String(ihb.id)) setIhbId(NONE);
+    } catch (exc) {
+      setPresetError(exc.message);
+    }
+  }
+
+  async function removeEmployee(employee) {
+    setPresetError("");
+    try {
+      setEmployees((await deleteDecoyEmployee(baseUrl, employee.id)).employees || []);
+      if (String(employeeId) === String(employee.id)) setEmployeeId(NONE);
+    } catch (exc) {
+      setPresetError(exc.message);
+    }
+  }
 
   async function send() {
     if (busy || (!url.trim() && !file)) return;
@@ -274,9 +306,7 @@ export default function DecoyPage({
         lookup,
         // Only the visit fields that were answered. An empty box is a field
         // nobody filled in, and sending it would blank what the lookup found.
-        ...decoyVisitFields({
-          where, sites, latitude, longitude, dealerId, postUser, visitDate, location,
-        }),
+        ...decoyVisitFields({ ihbId, employeeId, ihbs, employees, visitDate }),
         note: note.trim() || undefined,
       });
       setSaid(body.message || "");
@@ -508,84 +538,39 @@ export default function DecoyPage({
           />
 
           <Field
-            label="Coordinates"
-            hint={
-              where === WHERE_LOOKUP
-                ? "From the link's visit, or the home site when forced."
-                : "Sent as this visit's own, over the lookup and the home site."
-            }
+            label="Employee"
+            hint={employees.length ? "Who filed it." : "Add decoy employees below to choose one."}
           >
             <Select
-              value={where}
-              onChange={setWhere}
+              value={employeeId}
+              onChange={setEmployeeId}
               options={[
-                { value: WHERE_LOOKUP, label: "From the link's visit, or the home site" },
-                ...sites.map((site) => ({ value: siteValue(site), label: siteLabel(site) })),
-                { value: WHERE_TYPED, label: "Type them" },
+                { value: NONE, label: "From the link's visit, or the home site" },
+                ...employees.map((one) => ({ value: String(one.id), label: employeeLabel(one) })),
               ]}
             />
           </Field>
-          {where === WHERE_TYPED && (
-            <div className="flex gap-2">
-              <Field label="Latitude">
-                <input
-                  value={latitude}
-                  onChange={(event) => setLatitude(event.target.value)}
-                  placeholder="22.5726"
-                  inputMode="decimal"
-                  className={`${fieldClass} tabular-nums`}
-                />
-              </Field>
-              <Field label="Longitude">
-                <input
-                  value={longitude}
-                  onChange={(event) => setLongitude(event.target.value)}
-                  placeholder="88.3639"
-                  inputMode="decimal"
-                  className={`${fieldClass} tabular-nums`}
-                />
-              </Field>
-            </div>
-          )}
-
-          {/* The rest of a real visit row. Blank: looked up from the link, or
-              borrowed from the home site when forced; a blank date is today. */}
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Dealer number">
-              <input
-                value={dealerId}
-                onChange={(event) => setDealerId(event.target.value)}
-                placeholder="233107804"
-                spellCheck="false"
-                className={`${fieldClass} font-mono`}
-              />
-            </Field>
-            <Field label="Employee">
-              <input
-                value={postUser}
-                onChange={(event) => setPostUser(event.target.value)}
-                placeholder="4049"
-                spellCheck="false"
-                className={`${fieldClass} font-mono`}
-              />
-            </Field>
-            <Field label="Visit date">
-              <input
-                type="date"
-                value={visitDate}
-                onChange={(event) => setVisitDate(event.target.value)}
-                className={fieldClass}
-              />
-            </Field>
-            <Field label="Location">
-              <input
-                value={location}
-                onChange={(event) => setLocation(event.target.value)}
-                placeholder="Salt Lake, Sector V"
-                className={fieldClass}
-              />
-            </Field>
-          </div>
+          <Field
+            label="IHB"
+            hint={ihbs.length ? "The account it is filed under, and where it is." : "Add decoy IHBs below to choose one."}
+          >
+            <Select
+              value={ihbId}
+              onChange={setIhbId}
+              options={[
+                { value: NONE, label: "From the link's visit, or the home site" },
+                ...ihbs.map((one) => ({ value: String(one.id), label: ihbLabel(one) })),
+              ]}
+            />
+          </Field>
+          <Field label="Visit date" hint="Blank: today. Set an earlier date to mimic a gap between visits.">
+            <input
+              type="date"
+              value={visitDate}
+              onChange={(event) => setVisitDate(event.target.value)}
+              className={fieldClass}
+            />
+          </Field>
 
           <Field label="Note">
             <input
@@ -601,7 +586,7 @@ export default function DecoyPage({
             busy={busy}
             disabled={!live || (!url.trim() && !file) || !enabled}
           >
-            {busy ? "Filing…" : "File it"}
+            {busy ? "Uploading…" : "Upload"}
           </PrimaryButton>
 
           {said && (
@@ -624,37 +609,18 @@ export default function DecoyPage({
           {error && <Notice tone="bad">{error}</Notice>}
         </Section>
 
-        {/* ── Saved coordinates: up to ten places a decoy can be filed at ───── */}
+        {/* ── The ten decoy IHBs and the ten decoy employees ─────────────────── */}
         <Section
-          title="Decoy coordinates"
-          aside={
-            <span className="text-xs text-muted-foreground">
-              {sites.length} of {sitesMax}
-            </span>
-          }
+          title="Decoy IHBs"
+          aside={<span className="text-xs text-muted-foreground">{ihbs.length} of {presetMax}</span>}
         >
-          <p className="m-0 text-xs text-muted-foreground">
-            Named places to file decoys at, so they come from different sites as real uploads
-            do. Shared by everyone using this console.
-          </p>
-          {sites.length > 0 && (
+          {ihbs.length > 0 && (
             <ul className="m-0 p-0 list-none flex flex-col gap-1.5">
-              {sites.map((site) => (
-                <li key={site.site_id} className="flex items-center gap-2 text-xs">
-                  <span className="font-medium truncate">{site.name}</span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {site.latitude}, {site.longitude}
-                  </span>
-                  <span className="ml-auto flex gap-1.5">
-                    <GhostButton
-                      size="sm"
-                      active={where === siteValue(site)}
-                      onClick={() => setWhere(siteValue(site))}
-                      title="File the next decoy here"
-                    >
-                      Use
-                    </GhostButton>
-                    <GhostButton size="sm" onClick={() => removeSite(site)} title="Remove this place">
+              {ihbs.map((one) => (
+                <li key={one.id} className="flex items-center gap-2 text-xs">
+                  <span className="min-w-0 truncate">{ihbLabel(one)}</span>
+                  <span className="ml-auto">
+                    <GhostButton size="sm" onClick={() => removeIhb(one)} title="Remove this IHB">
                       Remove
                     </GhostButton>
                   </span>
@@ -662,21 +628,38 @@ export default function DecoyPage({
               ))}
             </ul>
           )}
-          {sites.length < sitesMax && (
+          {ihbs.length < presetMax && (
             <div className="flex flex-col gap-2">
+              <div className="flex gap-2 items-end">
+                <Field label="IHB number">
+                  <input
+                    value={newIhb.dealer_id}
+                    onChange={(event) => setNewIhb({ ...newIhb, dealer_id: event.target.value })}
+                    placeholder="233154296"
+                    spellCheck="false"
+                    className={`${fieldClass} font-mono`}
+                  />
+                </Field>
+                <GhostButton
+                  onClick={fillIhb}
+                  disabled={!live || !newIhb.dealer_id.trim()}
+                  title="Fill the name and place from the CRM, for a real IHB"
+                >
+                  Fill from CRM
+                </GhostButton>
+              </div>
               <Field label="Name">
                 <input
-                  value={siteName}
-                  onChange={(event) => setSiteName(event.target.value)}
-                  placeholder="Salt Lake, plot 4"
+                  value={newIhb.name}
+                  onChange={(event) => setNewIhb({ ...newIhb, name: event.target.value })}
                   className={fieldClass}
                 />
               </Field>
-              <div className="flex gap-2 items-end">
+              <div className="flex gap-2">
                 <Field label="Latitude">
                   <input
-                    value={siteLat}
-                    onChange={(event) => setSiteLat(event.target.value)}
+                    value={newIhb.latitude}
+                    onChange={(event) => setNewIhb({ ...newIhb, latitude: event.target.value })}
                     placeholder="22.5726"
                     inputMode="decimal"
                     className={`${fieldClass} tabular-nums`}
@@ -684,23 +667,81 @@ export default function DecoyPage({
                 </Field>
                 <Field label="Longitude">
                   <input
-                    value={siteLon}
-                    onChange={(event) => setSiteLon(event.target.value)}
+                    value={newIhb.longitude}
+                    onChange={(event) => setNewIhb({ ...newIhb, longitude: event.target.value })}
                     placeholder="88.3639"
                     inputMode="decimal"
                     className={`${fieldClass} tabular-nums`}
                   />
                 </Field>
-                <GhostButton
-                  onClick={saveSite}
-                  disabled={!live || !siteName.trim() || siteLat === "" || siteLon === ""}
-                >
-                  Save
-                </GhostButton>
               </div>
+              <Field label="Location">
+                <input
+                  value={newIhb.location}
+                  onChange={(event) => setNewIhb({ ...newIhb, location: event.target.value })}
+                  placeholder="Salt Lake, Sector V"
+                  className={fieldClass}
+                />
+              </Field>
+              <GhostButton
+                onClick={saveIhb}
+                disabled={!live || !newIhb.dealer_id.trim() || newIhb.latitude === "" || newIhb.longitude === ""}
+              >
+                Save IHB
+              </GhostButton>
             </div>
           )}
-          {siteError && <Notice tone="bad">{siteError}</Notice>}
+        </Section>
+
+        <Section
+          title="Decoy employees"
+          aside={<span className="text-xs text-muted-foreground">{employees.length} of {presetMax}</span>}
+        >
+          {employees.length > 0 && (
+            <ul className="m-0 p-0 list-none flex flex-col gap-1.5">
+              {employees.map((one) => (
+                <li key={one.id} className="flex items-center gap-2 text-xs">
+                  <span className="min-w-0 truncate">{employeeLabel(one)}</span>
+                  <span className="ml-auto">
+                    <GhostButton size="sm" onClick={() => removeEmployee(one)} title="Remove this employee">
+                      Remove
+                    </GhostButton>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {employees.length < presetMax && (
+            <div className="flex gap-2 items-end flex-wrap">
+              <Field label="Employee id">
+                <input
+                  value={newEmployee.post_user}
+                  onChange={(event) => setNewEmployee({ ...newEmployee, post_user: event.target.value })}
+                  placeholder="4049"
+                  spellCheck="false"
+                  className={`${fieldClass} font-mono`}
+                />
+              </Field>
+              <Field label="Name">
+                <input
+                  value={newEmployee.name}
+                  onChange={(event) => setNewEmployee({ ...newEmployee, name: event.target.value })}
+                  className={fieldClass}
+                />
+              </Field>
+              <GhostButton
+                onClick={fillEmployee}
+                disabled={!live || !newEmployee.post_user.trim()}
+                title="Fill the name from the CRM, for a real employee"
+              >
+                Fill from CRM
+              </GhostButton>
+              <GhostButton onClick={saveEmployee} disabled={!live || !newEmployee.post_user.trim()}>
+                Save employee
+              </GhostButton>
+            </div>
+          )}
+          {presetError && <Notice tone="bad">{presetError}</Notice>}
         </Section>
         </div>
 

@@ -1191,20 +1191,31 @@ CREATE TABLE IF NOT EXISTS decoy_uploads (
 CREATE INDEX IF NOT EXISTS decoy_uploads_idx_filed_at ON decoy_uploads (filed_at);
 
 -- --------------------------------------------------------------------------
--- decoy_sites -- up to ten named places a decoy can be filed at
+-- decoy_ihbs, decoy_employees -- the Decoy screen's two lists of ten
 --
--- Picked on the Decoy screen so decoys come from many places, as real uploads
--- do, rather than all from the one home site. Shared by the whole team.
--- Written by app/core/decoy_sites.py, whose CREATE_TABLE_SQL this copies.
+-- Filing a decoy picks one employee (who filed it) and one IHB (the account and
+-- where it is), so decoys come from many accounts and employees as real uploads
+-- do. Shared by the whole team. Written by app/core/decoy_presets.py, whose
+-- CREATE_IHBS_SQL and CREATE_EMPLOYEES_SQL these copy.
 -- --------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS decoy_sites (
-  site_id     SERIAL            NOT NULL,
-  name        VARCHAR(80)       NOT NULL,
+CREATE TABLE IF NOT EXISTS decoy_ihbs (
+  id          SERIAL            NOT NULL,
+  dealer_id   VARCHAR(64)       NOT NULL,
+  name        VARCHAR(120)      NOT NULL DEFAULT '',
   latitude    DOUBLE PRECISION  NOT NULL,
   longitude   DOUBLE PRECISION  NOT NULL,
+  location    TEXT              NOT NULL DEFAULT '',
   created_at  TIMESTAMP         NULL,
-  PRIMARY KEY (site_id)
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS decoy_employees (
+  id          SERIAL        NOT NULL,
+  post_user   VARCHAR(64)   NOT NULL,
+  name        VARCHAR(120)  NOT NULL DEFAULT '',
+  created_at  TIMESTAMP     NULL,
+  PRIMARY KEY (id)
 );
 
 -- --------------------------------------------------------------------------
