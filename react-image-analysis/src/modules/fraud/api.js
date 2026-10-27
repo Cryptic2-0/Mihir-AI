@@ -1,4 +1,10 @@
-import { currentToken } from "@/context/AuthContext";
+import { currentToken, currentUser } from "@/context/AuthContext";
+
+/** Who is deciding: the console user signed in, so a decision says who made it. */
+function signedInReviewer() {
+  const user = currentUser();
+  return String(user?.name || user?.username || "").trim();
+}
 
 /**
  * The API, as this app calls it.
@@ -373,7 +379,7 @@ export function deleteVerdict(base, comparisonId) {
  * decided about it. Pressing the same side twice just re-records it with a
  * fresh `approved_at` — the server upserts on `comparison_id`.
  */
-export function setApproval(base, comparisonId, approved, reviewer) {
+export function setApproval(base, comparisonId, approved, reviewer = signedInReviewer()) {
   return send(v1(base, `/compare/${encodeURIComponent(comparisonId)}/approve`), {
     method: "POST",
     body: form({ approved, reviewer }),
@@ -694,7 +700,8 @@ export function getReviewItem(base, imageId, signal, subject = "") {
  *
  * The answer is the freshly-read review row.
  */
-export function decideReview(base, imageId, { approved, reviewer = "", note = "", subject = "" }) {
+export function decideReview(base, imageId,
+                             { approved, reviewer = signedInReviewer(), note = "", subject = "" }) {
   return send(v1(base, `/review/${encodeURIComponent(imageId)}`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },

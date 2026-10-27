@@ -58,13 +58,12 @@ the questionnaire's own field list.
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.core import cache
 from app.core.approval_record import get_approval_record_store
-from app.core.auth import CASPrincipal, get_principal
 from app.core.comparison import (
     Comparison,
     ComparisonError,
@@ -1131,11 +1130,9 @@ async def approve_verdict(
     approved: bool = Form(
         ..., description="True approves the image; false disapproves it."
     ),
-    reviewer: Optional[str] = Form(
-        None, description="Ignored: the reviewer is the signed-in CAS administrator"),
-    principal: CASPrincipal = Depends(get_principal),
+    reviewer: Optional[str] = Form(None, description="Who decided, if anyone is signed in"),
 ):
-    """A reviewer's own tick or cross on a saved verdict. A CAS administrator only.
+    """A reviewer's own tick or cross on a saved verdict.
 
     Kept in `image_approvals`, a table of its own -- see
     `app/core/approval_record.py`. The model's `verdict` is what the pipeline
@@ -1168,7 +1165,7 @@ async def approve_verdict(
             {
                 "comparison_id": comparison_id,
                 "approved": approved,
-                "reviewer": principal.username,
+                "reviewer": reviewer,
             },
         )
     except RecordDatabaseError as exc:
@@ -1182,8 +1179,7 @@ async def approve_verdict(
     status_code=status.HTTP_200_OK,
     tags=["Side by side"],
 )
-async def clear_approval(comparison_id: str, background: BackgroundTasks,
-                         principal: CASPrincipal = Depends(get_principal)):
+async def clear_approval(comparison_id: str, background: BackgroundTasks):
     """Take the tick or cross off a verdict, back to undecided.
 
     Not the same as approving neither side: undecided is the absence of a row

@@ -62,9 +62,6 @@ SERVICE_PREFIX = "py-image-analysis.v1"
 # Adding a key means adding a row in setup/db_scripts/global_config.sql *and* a
 # line here; neither alone does anything.
 CONFIG_KEYS: Dict[str, str] = {
-    # CAS verifies administrator tokens against the current employee profile.
-    "CAS_PROFILE_URL": "casProfileUrl",
-    "CAS_CA_BUNDLE": "casCaBundle",
     # Gemini: embeddings and the vision probe. The one credential with no
     # default anywhere -- Settings refuses to construct without it.
     "GEMINI_API_KEY": "geminiApiKey",

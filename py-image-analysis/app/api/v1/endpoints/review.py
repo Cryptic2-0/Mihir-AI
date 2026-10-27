@@ -60,14 +60,22 @@ deployment's login cannot see, must leave the queue readable with the names
 missing rather than turn it into a 502 over a column. A null joined field always
 means "the row it would have come from is not there", and never a decision.
 
-Decisions use the authenticated CAS principal as reviewer. The request's subject
-selects one filing; omitting it selects only the legacy empty scope. The required
-note and the durable stage reconciliation event are committed with the decision.
+**Nothing here is authenticated, and the note is what stands in for it.** The
+`reviewer` name is what the console sent -- the user signed in to it. A decision
+with no sentence saying why would be untraceable and unarguable, and a rejection
+closes a filing for good. That is why a blank note is a 400 on this route and not
+merely a ValueError inside the store: it is the same rule a challenge is held to,
+for the same reason. In place of authentication this service has `reopen`, an
+explicit undo that somebody has to ask for. (A CAS check is to be added later with
+the CAS team.)
+
+The request's `subject` selects one filing; omitting it selects only the legacy
+empty scope. The note and the stage reconciliation job commit with the decision.
 """
 import logging
 from typing import Any, Dict, Iterable, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -82,7 +90,6 @@ from app.core.pipeline_record import (
     STATE_IN_REVIEW,
     get_pipeline_store,
 )
-from app.core.auth import CASPrincipal, get_principal
 from app.core.verdict_record import get_verdict_record_store
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
 from app.core.review_record import MAX_NOTE_LENGTH, REASONS, get_review_store
@@ -691,8 +698,7 @@ async def get_review(image_id: str, subject: str = ""):
 
 @router.post("/{image_id}", response_model=ReviewItem, status_code=status.HTTP_200_OK,
              tags=[TAG])
-async def decide_review(image_id: str, decision: ReviewDecision,
-                        principal: CASPrincipal = Depends(get_principal)):
+async def decide_review(image_id: str, decision: ReviewDecision):
     """Head office rules: the photograph goes through, or the flag stands.
 
     **A blank note is a 400.** This row is the only record anywhere of why a
@@ -703,7 +709,8 @@ async def decide_review(image_id: str, decision: ReviewDecision,
     end of the line. A `no` with no sentence behind it cannot be argued with by
     the person it lands on, and cannot be fitted against later by anybody
     re-examining the rules. It is also the only control there is on an
-    authenticated queue, where the reviewer comes from the CAS principal. A challenge is held to exactly the same rule, and this is the
+    unauthenticated queue, where the name against a decision is what the console
+    sent. A challenge is held to exactly the same rule, and this is the
     answer to it.
 
     **404 means there is no OPEN review**, and it covers two cases that read the
@@ -750,7 +757,7 @@ async def decide_review(image_id: str, decision: ReviewDecision,
             _decide,
             image_id,
             bool(decision.approved),
-            principal.username,
+            str(decision.reviewer or "").strip(),
             note,
             decision.subject,
         )
@@ -796,7 +803,6 @@ def _decide(image_id: str, approved: bool, reviewer: str,
 async def reopen_review(
     image_id: str,
     subject: str = "",
-    principal: CASPrincipal = Depends(get_principal),
     reason: str = Query(
         "",
         description="An extra ground to file the reopening under, widened into the grounds "

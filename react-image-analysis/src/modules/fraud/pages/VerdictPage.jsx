@@ -700,7 +700,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     try {
       const answer = await decideReview(baseUrl, imageId, {
         approved,
-        reviewer: "head office",
         subject: row.subject ?? row.review_subject ?? "",
         note,
       });

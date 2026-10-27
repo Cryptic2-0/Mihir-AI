@@ -921,19 +921,6 @@ def client(service):
     app.dependency_overrides.clear()
 
 
-@pytest.fixture(autouse=True)
-def authenticated_test_requests(request, monkeypatch):
-    """Domain tests use a verified admin; authentication tests exercise the real boundary."""
-    if request.node.path.name == "test_auth.py":
-        return
-    from app.core import auth
-
-    async def verified_admin(_request):
-        return auth.CASPrincipal(username="test-admin", role="ADMIN")
-
-    monkeypatch.setattr(auth, "authenticate_request", verified_admin)
-
-
 @pytest.fixture
 def gemini_error():
     return GeminiAPIError("Gemini API returned 503 for model 'fake'", status_code=503)

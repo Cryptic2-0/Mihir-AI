@@ -29,14 +29,6 @@ INSERT INTO global_config_group (id, name, created_at, updated_at)
 VALUES (@group_id, @group_name, NOW(), NOW())
 ON DUPLICATE KEY UPDATE updated_at = NOW();
 
--- CAS token verification. Configure the full HTTPS /v1/profile/me endpoint.
--- A missing endpoint denies protected API requests; it never disables auth.
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.casProfileUrl', @group_id, '', '', 'CAS HTTPS profile verification endpoint', 1, NOW(), NOW());
-
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.casCaBundle', @group_id, '', '', 'Optional trusted CAS CA certificate file', 1, NOW(), NOW());
-
 -- ─── Gemini ─────────────────────────────────────────────────────────────────
 -- The one credential with no default anywhere: app/config.py declares
 -- `gemini_api_key: str` with no fallback, so the process refuses to start

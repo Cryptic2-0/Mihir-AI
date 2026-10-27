@@ -53,9 +53,11 @@ flagged photograph was let through, and by the time anything reaches it the
 service has spent real money forming an opinion (a judgement is $0.0009 to
 $0.0045) that a silent tick would throw away.
 
-**`reviewer` is the CAS identity, not a typed name.** The endpoints take it from
-the verified principal (`app/core/auth.py`, administrators only), never from the
-request body, because a tick here admits a filing to gate 5.
+**`reviewer` is a name, not an identity.** It is what the console sent: the user
+signed in to it. Nothing on the server checks it yet -- a CAS check is to be added
+with the CAS team -- so it is worth as much as the console is trusted, and the
+required note is what makes a decision traceable. Worth knowing, because a tick
+here admits a filing to gate 5.
 
 **A decision and its stage work commit together.** `decide()` and `reopen()` write
 the row and a stage-reconciliation job in `pipeline_jobs` in one record-database

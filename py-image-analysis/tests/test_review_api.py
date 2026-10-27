@@ -322,7 +322,7 @@ def test_approving_clears_the_photograph_and_rejecting_closes_it(wired, client):
 
     assert ticked.status_code == 200
     assert ticked.json()["decision"] is True
-    assert ticked.json()["reviewer"] == "test-admin", "the verified CAS identity owns the decision"
+    assert ticked.json()["reviewer"] == "ho.desk"
     assert crossed.status_code == 200
     assert crossed.json()["decision"] is False
 

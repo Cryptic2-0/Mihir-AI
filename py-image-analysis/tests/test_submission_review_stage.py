@@ -292,10 +292,9 @@ async def test_stage_page_counts_only_currently_eligible_filings(stores, monkeyp
     assert raised.value.status_code == 404
 
 
-async def test_review_api_selects_exact_filing_and_records_verified_reviewer(stores, monkeypatch):
+async def test_review_api_selects_exact_filing_and_records_its_reviewer(stores, monkeypatch):
     from fastapi import HTTPException
     from app.api.v1.endpoints import review as endpoint
-    from app.core.auth import CASPrincipal
     from app.models.schemas import ReviewDecision
     review(stores, "dh:11")
     review(stores, "dh:22")
@@ -309,10 +308,9 @@ async def test_review_api_selects_exact_filing_and_records_verified_reviewer(sto
         await endpoint.get_review(IMAGE)
     assert missing.value.status_code == 404
     result = await endpoint.decide_review(IMAGE, ReviewDecision(
-        subject="dh:11", approved=True, reviewer="forged-body-name", note="visit verified"),
-        principal=CASPrincipal("trusted-reviewer", "ADMIN"))
+        subject="dh:11", approved=True, reviewer="ho.desk", note="visit verified"))
     assert result.subject == "dh:11"
-    assert result.reviewer == "trusted-reviewer"
+    assert result.reviewer == "ho.desk"
     assert result.dealer_id == "dh:11"
     assert stores.reviews.get(IMAGE, "dh:22")["decision"] is None
 
