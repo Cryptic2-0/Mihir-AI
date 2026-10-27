@@ -49,8 +49,8 @@
  * cursor somebody can type into is a cursor that stops meaning anything the first
  * time it is used to tidy a row up.
  */
-import { useCallback, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
@@ -71,7 +71,7 @@ import {
   Segmented,
 } from "../components/ui.jsx";
 import { getPipeline } from "../api.js";
-import { routeFor } from "../routes.js";
+import { pipelineDestination } from "../routes.js";
 import { EMPTY, count, humanize, shortUrl } from "../lib/format.js";
 
 const PAGE = 50;
@@ -319,7 +319,7 @@ function Funnel({ rows, lead }) {
       {lead && (
         <li>
         <Link
-          to={routeFor("intake-queue", { filters: { state: "active" } })}
+          to={pipelineDestination("waiting")}
           className="flex items-center gap-4 px-6 py-3 no-underline text-inherit hover:bg-muted transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40"
         >
           <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">queue</span>
@@ -360,7 +360,7 @@ function Funnel({ rows, lead }) {
         return (
           <li key={key}>
             <Link
-              to={routeFor("pipeline-records", { filters: { state: key } })}
+              to={pipelineDestination(key)}
               className="w-full flex items-center gap-4 px-6 py-3 text-left no-underline text-inherit
                 transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 hover:bg-muted"
             >
@@ -1060,7 +1060,9 @@ function FunnelLegend({ bars }) {
   );
 }
 
-export default function PipelinePage({ baseUrl, live, revision, onNavigate, recordsOnly = false }) {
+export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const state = searchParams.get("state") || "";
   const stuck = searchParams.get("stuck_for_s") || "";
@@ -1087,7 +1089,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
   const [graph, setGraph] = useState("flow");
   // The step queues, polled for as long as this screen is open. Read here and not
   // inside the panel because the funnel's first line is the intake queue.
-  const queues = useQueues(baseUrl, live && !recordsOnly);
+  const queues = useQueues(baseUrl, live);
   const [data, setData] = useState({
     items: [],
     total: 0,
@@ -1101,6 +1103,10 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
   // ever been through this pipeline" -- that reads as a finding rather than as a
   // screen that has not loaded.
   const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    if (!loaded || !location.hash) return;
+    document.getElementById(location.hash.slice(1))?.scrollIntoView?.({ block: "start" });
+  }, [loaded, location.hash, location.search]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Unset, so what shows is the server's order: newest first ordinarily, and
@@ -1111,7 +1117,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
   // Graphs open the same filtered records page as the funnel links.
   const pickFromGraph = (next) => {
     setFlow(false);
-    onNavigate?.("pipeline-records", { filters: { state: next } });
+    navigate(pipelineDestination(next));
   };
 
   const load = useCallback(
@@ -1327,13 +1333,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
 
   return (
     <div className="flex flex-col gap-6">
-      {recordsOnly && (
-        <Link to={routeFor("pipeline")} className="text-xs text-primary hover:underline self-start">
-          Back to pipeline report
-        </Link>
-      )}
-      {!recordsOnly && <>
-      <QueuesPanel baseUrl={baseUrl} queues={queues} onChanged={() => load()} />
+      <div id="queues" className="scroll-mt-24">
+        <QueuesPanel baseUrl={baseUrl} queues={queues} expandedStep={searchParams.get("queue")} onNavigate={onNavigate} onChanged={() => load()} />
+      </div>
 
       <Section
         title="The funnel, gate by gate"
@@ -1358,7 +1360,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
             way anywhere. */}
         {corpus !== undefined && (
           <Link
-            to={routeFor("pipeline-records", { filters: { state: "corpus" } })}
+            to={pipelineDestination("corpus")}
             className="px-6 py-3 border-t border-divider flex items-center gap-4 no-underline text-inherit hover:bg-muted transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
             <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">
@@ -1397,10 +1399,10 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
           <FlowView rows={funnel} active={state} onPick={pickFromGraph} />
         )}
       </Modal>
-      </>}
 
+      <div id="photographs" className="scroll-mt-24">
       <Section
-        title={recordsOnly ? (state ? `${humanize(state)} photographs` : "Pipeline photographs") : "Every photograph, and where it got to"}
+        title="Every photograph, and where it got to"
         aside={
           <span className="text-xs text-muted-foreground">
             {count(total)} photograph(s)
@@ -1504,6 +1506,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate, reco
           <Pager total={total} limit={PAGE} offset={offset} onOffset={(next) => narrow({ offset: next })} />
         </div>
       </Section>
+      </div>
     </div>
   );
 }

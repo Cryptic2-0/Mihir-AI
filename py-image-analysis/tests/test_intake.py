@@ -1209,3 +1209,32 @@ def test_the_list_says_why_it_is_empty_rather_than_looking_empty(client, monkeyp
     assert body["saving"] is False
     assert body["checks"] == []
     assert "RECORD_DB_HOST" in body["message"]
+
+
+def test_pipeline_links_filter_the_existing_intake_list_and_its_count(
+    client, intake_records, record_tables, monkeypatch, quiet_intake_decorations
+):
+    from app.core.pipeline_record import PipelineStore
+    import app.api.v1.endpoints.intake as module
+
+    monkeypatch.setattr(module, "get_intake_record_store", lambda: intake_records)
+    pipeline = PipelineStore(record_tables)
+    pipeline.clear()
+    _stored(intake_records, intake_id="1" * 64, image_id="held-photo")
+    _stored(intake_records, intake_id="2" * 64, image_id="released-photo")
+    pipeline.mark("held-photo", "held")
+    pipeline.mark("released-photo", "released")
+
+    response = client.get("/api/v1/intake?pipeline_state=held&verdict=reupload")
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert [row["image_id"] for row in response.json()["checks"]] == ["held-photo"]
+    assert client.get("/api/v1/intake?pipeline_state=held&offset=1").json()["checks"] == []
+    assert client.get("/api/v1/intake?pipeline_state=held&offset=1").json()["total"] == 1
+
+    # A pipeline transition also invalidates the native list's cached total.
+    pipeline.mark("held-photo", "released")
+    body = client.get("/api/v1/intake?pipeline_state=held&verdict=reupload").json()
+    assert body["total"] == 0 and body["checks"] == []
+    assert client.get("/api/v1/intake?pipeline_state=released").json()["total"] == 2
+    assert client.get("/api/v1/intake?pipeline_state=unknown").status_code == 422

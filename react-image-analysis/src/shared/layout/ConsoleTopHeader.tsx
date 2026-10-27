@@ -45,7 +45,7 @@ export default function ConsoleTopHeader({ onShowOrgModal }: { onShowOrgModal: (
           <button
             type="button"
             className="hover:text-slate-600 transition-colors cursor-pointer shrink-0"
-            onClick={() => navigate('/fraud/rules')}
+            onClick={() => navigate('/rules')}
           >
             Console
           </button>

@@ -17,6 +17,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useReportFilters } from "../lib/useReportFilters.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
@@ -56,6 +57,7 @@ import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js"
 
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
+const DEFAULT_FILTERS = { show: "flagged", reason: "", dealerId: "", states: [], offset: 0, pipelineState: "" };
 
 // "Needs a look" is wider than the flags: a photograph somebody objected their
 // way past the door is work until head office rules on it, however clean the
@@ -549,9 +551,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
 
 export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavigate }) {
   // Opens on the work, not the archive: `flagged` is the question this screen asks.
-  const [filters, setFilters] = useState({
-    show: "flagged", reason: "", dealerId: "", states: [], offset: 0,
-  });
+  const [filters, setFilters] = useReportFilters(DEFAULT_FILTERS);
   const [data, setData] = useState({
     rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
     flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, checkedTotal: 0, saving: true,
@@ -595,7 +595,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   );
   useEffect(() => window.localStorage.setItem("vv.verdictView", view), [view]);
 
-  const { show, reason, dealerId, states, offset } = filters;
+  const { show, reason, dealerId, states, offset, pipelineState } = filters;
   // The dependency `load` keys on. An array literal is a new object every render,
   // so a `useCallback` depending on `states` directly would rebuild on each one
   // and the effect below would refetch forever.
@@ -624,6 +624,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         {
           limit: PAGE,
           offset,
+          pipeline_state: pipelineState || undefined,
           // `needs_person`, not `flagged`: the default worklist is every row
           // raising a reason OR waiting on a person. Omitted rather than false
           // for `all` -- false asks for the rows that are neither.
@@ -659,7 +660,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         })
         .finally(() => setLoading(false));
     },
-    [baseUrl, live, offset, show, reason, dealerId, stateKey],
+    [baseUrl, live, offset, show, reason, dealerId, stateKey, pipelineState],
   );
 
   // At once when the screen opens; debounced after that, for the typing.
@@ -827,10 +828,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // one even though the tiles set it: a filter you can turn on from a tile and
   // can only turn off from that same tile is a filter somebody loses.
   const filtered =
-    show !== "flagged" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0;
+    show !== "flagged" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0 || Boolean(pipelineState);
 
   function clearFilters() {
-    setFilters({ show: "flagged", reason: "", dealerId: "", states: [], offset: 0 });
+    setFilters(DEFAULT_FILTERS);
   }
 
   // Only the states something is actually filed in, each with how many accounts.
@@ -1001,6 +1002,14 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             inside the summary. */}
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
           <Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} />
+          <ChoiceMenu
+            options={["in_review", "cleared", "closed"].map((value) => ({
+              value, label: value === "in_review" ? "In review" : value === "cleared" ? "Cleared" : "Closed",
+            }))}
+            value={pipelineState}
+            onChange={(next) => narrow({ pipelineState: next, show: "all", reason: "" })}
+            empty="All pipeline statuses"
+          />
           <DealerSearch
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}

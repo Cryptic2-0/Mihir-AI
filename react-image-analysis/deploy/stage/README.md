@@ -13,7 +13,7 @@ bucket root, so every client route under `/image-analysis/` renders the wrong ap
 ```
 GET /image-analysis/index.html    -> this app          (a real S3 object)
 GET /image-analysis/              -> the CRM panel     (404 -> root index.html)
-GET /image-analysis/fraud/rules   -> the CRM panel     (404 -> root index.html)
+GET /image-analysis/rules   -> the CRM panel     (404 -> root index.html)
 ```
 
 [`console-router.cf.js`](./console-router.cf.js) fixes that at the viewer request:
@@ -54,7 +54,7 @@ aws cloudfront create-invalidation --distribution-id E341JYN9MBF6OH \
 curl -sI https://console-crm.stage.buildyn.com/image-analysis      # 301 -> /image-analysis/
 curl -s  https://console-crm.stage.buildyn.com/image-analysis/ | grep assets
                                                                    # /image-analysis/assets/... (this app)
-curl -s  https://console-crm.stage.buildyn.com/image-analysis/fraud/rules | grep assets
+curl -s  https://console-crm.stage.buildyn.com/image-analysis/rules | grep assets
                                                                    # same app, not /assets/... at the root
 curl -sI https://console-crm.stage.buildyn.com                     # CRM panel, unchanged
 ```

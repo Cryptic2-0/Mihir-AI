@@ -1458,3 +1458,33 @@ def test_scoped_review_of_another_visit_does_not_put_this_pair_in_awaiting_list(
                             "source_url": "https://example.invalid/another-visit.png"})
     body = client.get("/api/v1/compare", params={"awaiting": "true"}).json()
     assert body["total"] == 0 and body["verdicts"] == []
+
+
+def test_pipeline_links_filter_detection_by_the_uploaded_photo_and_count(client, record_tables):
+    from app.core.pipeline_record import PipelineStore
+    from app.core.url_record import UrlRecordStore
+
+    first = save(client, LEFT, RIGHT)
+    save(client, THIRD, RIGHT)
+    pipeline = PipelineStore(record_tables)
+    pipeline.clear()
+    pipeline.mark("img-left", "closed", source_url="https://example.invalid/another-link.png")
+    pipeline.mark("img-third", "cleared", source_url=THIRD)
+    pipeline.mark("img-right", "closed", source_url=RIGHT)
+    # Watcher pairs can lack an id, and the pipeline can hold a newer link.
+    record_tables.execute("UPDATE image_comparisons SET left_image_id = '' WHERE comparison_id = %s",
+                          (first["comparison_id"],))
+    UrlRecordStore(record_tables).put({"source_url": LEFT, "image_id": "img-left"})
+
+    response = client.get("/api/v1/compare?pipeline_state=closed&limit=1")
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert [row["comparison_id"] for row in response.json()["verdicts"]] == [first["comparison_id"]]
+    page = client.get("/api/v1/compare?pipeline_state=closed&offset=1").json()
+    assert page["total"] == 1 and page["verdicts"] == []
+
+    pipeline.mark("img-left", "cleared")
+    body = client.get("/api/v1/compare?pipeline_state=closed&limit=1").json()
+    assert body["total"] == 0 and body["verdicts"] == []
+    assert client.get("/api/v1/compare?pipeline_state=cleared").json()["total"] == 2
+    assert client.get("/api/v1/compare?pipeline_state=unknown").status_code == 422

@@ -323,6 +323,7 @@ async def check_url(
 async def list_checks(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    pipeline_state: Optional[str] = Query(None, pattern="^(held|released)$", description="Current pipeline status"),
     verdict: Optional[str] = Query(
         default=None,
         description="`reupload` for the photographs that were sent back -- the ones this "
@@ -435,13 +436,13 @@ async def list_checks(
                 ids = in_states
 
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, status_filter, reason, number, since, ids, url, image_id
+            store.all, limit, offset, verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id])}",
+            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state])}",
             None,
-            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id),
+            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state),
         )
         mixes = await run_in_threadpool(
             cache.cached, f"intake:mixes:{cache.key([since])}", None,

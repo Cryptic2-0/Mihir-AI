@@ -1,12 +1,10 @@
 const REPORT_SCREENS = new Set(["pipeline", "verdict", "stage", "intake"]);
 
 export function screenFromLocation(pathname) {
-  const path = pathname.replace(/^\/fraud\/?/, "");
+  const path = pathname.replace(/^\/fraud(?=\/|$)/, "").replace(/^\/+|\/+$/g, "");
   if (path === "history") return "history";
   if (path === "decoy") return "decoy";
   if (path === "workflow" || path.startsWith("workflow/")) return "workflow";
-  if (path === "report/pipeline/records") return "pipeline-records";
-  if (path === "report/pipeline/intake") return "intake-queue";
   if (path.startsWith("report/")) {
     const view = path.split("/")[1];
     // `detection` is the tab holding Flagged pairs and Turned away; it opens on
@@ -19,17 +17,48 @@ export function screenFromLocation(pathname) {
 }
 
 export function routeFor(screen, options = {}) {
-  if (screen === "pipeline-records" || screen === "intake-queue") {
-    const path = "/fraud/report/pipeline/" + (screen === "intake-queue" ? "intake" : "records");
+  if (REPORT_SCREENS.has(screen)) {
+    const path = "/report/" + screen;
     const filters = new URLSearchParams(options.filters || {}).toString();
-    return path + (filters ? "?" + filters : "");
+    return path + (filters ? "?" + filters : "") + (options.hash || "");
   }
-  if (REPORT_SCREENS.has(screen)) return "/fraud/report/" + screen;
-  if (screen === "history") return "/fraud/history";
-  if (screen === "decoy") return "/fraud/decoy";
+  if (screen === "history") return "/history";
+  if (screen === "decoy") return "/decoy";
   if (screen === "workflow") {
     const id = options.subject?.image_id;
-    return id ? "/fraud/workflow/" + encodeURIComponent(id) : "/fraud/workflow";
+    return id ? "/workflow/" + encodeURIComponent(id) : "/workflow";
   }
-  return "/fraud/rules";
+  return "/rules";
+}
+
+export function pipelineDestination(state) {
+  if (state === "held" || state === "released") {
+    return routeFor("intake", { filters: { pipeline_state: state } });
+  }
+  if (["in_review", "cleared", "closed"].includes(state)) {
+    return routeFor("verdict", { filters: { pipeline_state: state, show: "all" } });
+  }
+  if (state === "staged") return routeFor("stage");
+  if (state === "waiting") return routeFor("pipeline", { filters: { queue: "intake" }, hash: "#queues" });
+  return routeFor("pipeline", { filters: { state }, hash: "#photographs" });
+}
+
+// Preserve bookmarks while retiring the module prefix and the extra pages.
+export function canonicalLocation({ pathname, search = "", hash = "" }) {
+  const path = pathname.replace(/^\/fraud(?=\/|$)/, "") || "/rules";
+  const params = new URLSearchParams(search);
+  if (path === "/report/pipeline/records") {
+    const target = new URL(pipelineDestination(params.get("state") || ""), "https://local.invalid");
+    for (const [key, value] of params) {
+      if (key !== "state") target.searchParams.set(key, value);
+    }
+    return target.pathname + target.search + target.hash;
+  }
+  if (path === "/report/pipeline/intake") {
+    const target = new URL(pipelineDestination("waiting"), "https://local.invalid");
+    if (params.has("state")) target.searchParams.set("queue_state", params.get("state"));
+    if (params.has("offset")) target.searchParams.set("queue_offset", params.get("offset"));
+    return target.pathname + target.search + target.hash;
+  }
+  return path !== pathname ? path + search + hash : null;
 }

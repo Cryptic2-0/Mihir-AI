@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge, GhostButton, Notice, Section } from "./ui.jsx";
 import { getQueueJobs, getQueues, requeueJob } from "../api.js";
+import QueueJobs from "./QueueJobs.jsx";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 import {
   STEPS,
@@ -203,7 +204,7 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
   );
 }
 
-function QueueRow({ baseUrl, step, label, queue, onChanged }) {
+function QueueRow({ baseUrl, step, label, queue, onChanged, expanded, onNavigate }) {
   const tone = queueTone(queue);
   const [word, text] = TONE_BADGE[tone];
   const current = queue.current;
@@ -274,6 +275,7 @@ function QueueRow({ baseUrl, step, label, queue, onChanged }) {
       {failed > 0 && (
         <FailedJobs baseUrl={baseUrl} step={step} failed={failed} onRequeued={onChanged} />
       )}
+      {expanded && <QueueJobs baseUrl={baseUrl} onNavigate={onNavigate} />}
     </li>
   );
 }
@@ -282,7 +284,7 @@ function QueueRow({ baseUrl, step, label, queue, onChanged }) {
  * `queues` is what `useQueues` returned, passed in so the Pipeline screen, which
  * also needs the intake figures for its funnel, polls once and not twice.
  */
-export default function QueuesPanel({ baseUrl, queues, onChanged }) {
+export default function QueuesPanel({ baseUrl, queues, onChanged, expandedStep, onNavigate }) {
   const { data, error, reload } = queues;
   const feeder = data?.feeder || {};
   return (
@@ -323,6 +325,8 @@ export default function QueuesPanel({ baseUrl, queues, onChanged }) {
                 step={step}
                 label={label}
                 queue={data.queues[step]}
+                expanded={expandedStep === step}
+                onNavigate={onNavigate}
                 onChanged={() => {
                   reload();
                   onChanged?.();

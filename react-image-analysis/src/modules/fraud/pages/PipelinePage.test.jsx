@@ -2,21 +2,23 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter, Navigate, useLocation, useNavigate } from "react-router-dom";
 
-import { getPipeline, getQueueJobs } from "../api.js";
-import { screenFromLocation } from "../routes.js";
+import { getIntakeChecks, getPipeline, getQueueJobs, getVerdicts } from "../api.js";
+import { canonicalLocation, pipelineDestination, screenFromLocation } from "../routes.js";
 import PipelinePage from "./PipelinePage.jsx";
-import QueueJobsPage from "./QueueJobsPage.jsx";
+import IntakeLogPage from "./IntakeLogPage.jsx";
+import VerdictPage from "./VerdictPage.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
-
 vi.mock("../api.js", async (importOriginal) => ({
-  ...await importOriginal(), getPipeline: vi.fn(), getQueueJobs: vi.fn(),
+  ...await importOriginal(), getPipeline: vi.fn(), getQueueJobs: vi.fn(), getIntakeChecks: vi.fn(), getVerdicts: vi.fn(),
 }));
-vi.mock("../components/QueuesPanel.jsx", () => ({
-  default: () => null,
-  useQueues: () => ({ data: { queues: { intake: { waiting: 2, running: 1 } } } }),
+vi.mock("../components/QueuesPanel.jsx", async (importOriginal) => ({
+  ...await importOriginal(),
+  useQueues: () => ({ data: { queues: { intake: {
+    waiting: 2, running: 1, failed: 0, switch: { enabled: true, source: "config-manager" }, worker: {},
+  } } } }),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -28,26 +30,26 @@ const counts = { ...Object.fromEntries(STATES.map((state) => [state, state === "
 function Harness() {
   const location = useLocation();
   const navigate = useNavigate();
+  const target = canonicalLocation(location);
+  if (target) return <Navigate to={target} replace />;
   const page = screenFromLocation(location.pathname);
   return <>
-    <output aria-label="Current URL">{location.pathname}{location.search}</output>
+    <output aria-label="Current URL">{location.pathname}{location.search}{location.hash}</output>
     <button onClick={() => navigate(-1)}>Browser back</button>
-    {page === "intake-queue" ? <QueueJobsPage baseUrl="/api" live /> : (
-      <PipelinePage key={page} baseUrl="/api" live recordsOnly={page === "pipeline-records"} />
-    )}
+    {page === "intake" ? <IntakeLogPage baseUrl="/api" live /> : page === "verdict" ? <VerdictPage baseUrl="/api" live /> : <PipelinePage baseUrl="/api" live />}
   </>;
 }
-
-function open(url = "/fraud/report/pipeline") {
+function open(url = "/report/pipeline") {
   return render(<MemoryRouter initialEntries={[url]}><Harness /></MemoryRouter>);
 }
-
 beforeEach(() => {
   vi.resetAllMocks();
   getPipeline.mockImplementation(async (_base, { state }) => ({
     counts, total: state ? 1 : 6,
     items: state ? [{ image_id: state, state, source_url: `https://photos.invalid/image/${state}.jpg` }] : [],
   }));
+  getIntakeChecks.mockResolvedValue({ checks: [], total: 0 });
+  getVerdicts.mockResolvedValue({ verdicts: [], total: 0 });
   getQueueJobs.mockResolvedValue({ jobs: [
     { job_id: 1, state: "running", source_url: "https://photos.invalid/image/running.jpg" },
     { job_id: 2, state: "waiting", source_url: "https://photos.invalid/image/waiting.jpg" },
@@ -55,63 +57,70 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("pipeline drilldowns", () => {
-  it("links every status, including empty statuses, to its own filtered records URL", async () => {
+describe("pipeline links reuse existing screens", () => {
+  it("links every status, including empty ones, without adding any pages", async () => {
     open();
     await screen.findByRole("link", { name: /Waiting for intake/ });
-    for (const state of STATES) {
-      expect(document.querySelector(`a[href="/fraud/report/pipeline/records?state=${state}"]`)).not.toBeNull();
+    for (const state of [...STATES, "corpus"]) {
+      expect(document.querySelector(`a[href="${pipelineDestination(state)}"]`)).not.toBeNull();
     }
-    expect(screen.getByRole("link", { name: /Corpus/ }).getAttribute("href")).toBe(
-      "/fraud/report/pipeline/records?state=corpus",
-    );
+    expect(document.querySelector('a[href*="/records"]')).toBeNull();
+    expect(document.querySelector('a[href^="/fraud/"]')).toBeNull();
   });
 
-  it("navigates to matching photographs and browser back returns to the report", async () => {
+  it("keeps pipeline-only statuses and corpus in the existing table", async () => {
     open();
     fireEvent.click(await screen.findByRole("link", { name: /Described/ }));
     await screen.findByText("…/image/described.jpg");
-    expect(screen.getByLabelText("Current URL").textContent).toBe("/fraud/report/pipeline/records?state=described");
-    expect(screen.queryByText("The funnel, gate by gate")).toBeNull();
-    expect(screen.getByRole("button", { name: "Described" })).toBeTruthy();
-    expect(getPipeline).toHaveBeenLastCalledWith("/api", expect.objectContaining({ state: "described", offset: 0 }), expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
-    await screen.findByText("The funnel, gate by gate");
-  });
-
-  it("loads a bookmarked corpus filter and lets the status filter be changed or cleared", async () => {
-    open("/fraud/report/pipeline/records?state=corpus&offset=50");
+    expect(screen.getByText("The funnel, gate by gate")).toBeTruthy();
+    expect(screen.getByLabelText("Current URL").textContent).toBe("/report/pipeline?state=described#photographs");
+    fireEvent.click(screen.getByRole("link", { name: /Corpus/ }));
     await screen.findByText("…/image/corpus.jpg");
-    expect(getPipeline).toHaveBeenLastCalledWith("/api", expect.objectContaining({ state: "corpus", offset: 50 }), expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("button", { name: "Corpus" }));
-    fireEvent.click(screen.getByRole("option", { name: "Held" }));
-    await screen.findByText("…/image/held.jpg");
-    expect(getPipeline).toHaveBeenLastCalledWith("/api", expect.objectContaining({ state: "held", offset: 0 }), expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    await waitFor(() => expect(getPipeline).toHaveBeenLastCalledWith("/api", expect.objectContaining({ state: undefined, offset: 0 }), expect.any(AbortSignal)));
-    expect(screen.getByLabelText("Current URL").textContent).toBe("/fraud/report/pipeline/records");
   });
 
-  it("opens the active intake jobs behind the waiting count", async () => {
+  it("opens held photos in Turned away with a visible filter, and allows changing or clearing it", async () => {
+    open("/fraud/report/pipeline/records?state=held");
+    await screen.findByRole("button", { name: "Held" });
+    expect(screen.getByLabelText("Current URL").textContent).toBe("/report/intake?pipeline_state=held");
+    expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "held", offset: 0 }), expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole("button", { name: "Held" }));
+    fireEvent.click(screen.getByRole("option", { name: "Released" }));
+    await waitFor(() => expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "released", offset: 0 }), expect.any(AbortSignal)));
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    await waitFor(() => expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "held" }), expect.any(AbortSignal)));
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: undefined }), expect.any(AbortSignal)));
+  });
+
+  it("opens review states in Detection without the default worklist hiding completed rows", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("link", { name: /In review/ }));
+    await screen.findByRole("button", { name: "In review" });
+    expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?pipeline_state=in_review&show=all");
+    expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "in_review", needs_person: undefined }), expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole("button", { name: "In review" }));
+    fireEvent.click(screen.getByRole("option", { name: "Closed" }));
+    await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "closed", needs_person: undefined }), expect.any(AbortSignal)));
+  });
+
+  it("expands intake jobs in the existing queue panel and previews the photo", async () => {
     open();
     fireEvent.click(await screen.findByRole("link", { name: /Waiting for intake/ }));
     await screen.findByText("…/image/running.jpg");
-    expect(screen.getByText("…/image/waiting.jpg")).toBeTruthy();
+    expect(screen.getByText("The funnel, gate by gate")).toBeTruthy();
+    expect(screen.getByLabelText("Current URL").textContent).toBe("/report/pipeline?queue=intake#queues");
     expect(getQueueJobs).toHaveBeenLastCalledWith("/api", "intake", { state: "active", offset: 0, limit: 51 }, expect.any(AbortSignal));
     fireEvent.click(screen.getAllByRole("button", { name: "View photo" })[0]);
     expect(screen.getByRole("img", { name: "Intake photograph" }).getAttribute("src")).toBe("https://photos.invalid/image/running.jpg");
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    fireEvent.click(screen.getByRole("button", { name: "Waiting and running" }));
-    fireEvent.click(screen.getByRole("option", { name: "Waiting" }));
-    await waitFor(() => expect(getQueueJobs).toHaveBeenLastCalledWith("/api", "intake", expect.objectContaining({ state: "waiting", offset: 0 }), expect.any(AbortSignal)));
   });
 
-  it("keeps the queue filter while paging and starts at page one when it changes", async () => {
+  it("paginates queue jobs without overwriting the pipeline table filter", async () => {
     getQueueJobs.mockResolvedValue({ jobs: Array.from({ length: 51 }, (_, index) => ({ job_id: index, state: "waiting" })) });
-    open("/fraud/report/pipeline/intake?state=waiting");
+    open("/report/pipeline?state=corpus&queue=intake&queue_state=waiting");
     await waitFor(() => expect(screen.getByRole("button", { name: "Next" }).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(getQueueJobs).toHaveBeenLastCalledWith("/api", "intake", expect.objectContaining({ state: "waiting", offset: 50 }), expect.any(AbortSignal)));
+    expect(screen.getByLabelText("Current URL").textContent).toContain("state=corpus");
     fireEvent.click(screen.getByRole("button", { name: "Waiting" }));
     fireEvent.click(screen.getByRole("option", { name: "Running" }));
     await waitFor(() => expect(getQueueJobs).toHaveBeenLastCalledWith("/api", "intake", expect.objectContaining({ state: "running", offset: 0 }), expect.any(AbortSignal)));

@@ -187,7 +187,7 @@ TABLE_PREFIXES = {
     "image_intake": ("intake:",),
     "image_intake_challenges": ("intake:",),
     "image_intake_photos": ("intake:",),
-    "image_pipeline": ("pipeline:",),
+    "image_pipeline": ("pipeline:", "intake:", "compare:"),
     # The Verdict screen counts and labels the head office queue too.
     "image_reviews": ("pipeline:", "review:", "compare:"),
     "image_tamper_checks": ("pipeline:", "review:"),

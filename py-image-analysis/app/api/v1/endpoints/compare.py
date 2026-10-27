@@ -736,6 +736,7 @@ async def compare(
 async def list_verdicts(
     limit: int = Query(50, ge=1),
     offset: int = Query(0, ge=0),
+    pipeline_state: Optional[str] = Query(None, pattern="^(in_review|cleared|closed)$", description="Current pipeline status of the uploaded photograph"),
     verdict: Optional[str] = Query(
         None, description="Only one kind: same_photo, same_place, close, different, not_comparable"
     ),
@@ -883,13 +884,13 @@ async def list_verdicts(
 
         rows = await run_in_threadpool(
             store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
-            awaiting, needs_person,
+            awaiting, needs_person, pipeline_state,
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person])}",
+            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state])}",
             None,
-            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person),
+            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state),
         )
         mix = pickers["mix"]
         fraud_mix = pickers["fraud_mix"]

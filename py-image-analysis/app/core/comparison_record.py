@@ -666,6 +666,7 @@ class ComparisonRecordStore:
         flag: Optional[str] = None,
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
+        pipeline_state: Optional[str] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -690,6 +691,14 @@ class ComparisonRecordStore:
         """
         clauses: List[str] = []
         params: List[Any] = []
+        if pipeline_state:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM image_pipeline p WHERE p.state = %s AND ("
+                f"p.image_id = NULLIF({TABLE}.left_image_id, '') OR ("
+                f"COALESCE({TABLE}.left_image_id, '') = '' AND (p.source_url = {TABLE}.left_url OR "
+                f"p.image_id IN (SELECT u.image_id FROM image_urls u WHERE u.url_sha256 = {TABLE}.left_url_sha256)))))"
+            )
+            params.append(pipeline_state)
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -748,12 +757,18 @@ class ComparisonRecordStore:
         flag: Optional[str] = None,
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
+        pipeline_state: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if awaiting is not None or needs_person is not None:
             from app.core.review_record import ReviewStore
             ReviewStore(self.db).db
+        if pipeline_state:
+            from app.core.pipeline_record import PipelineStore
+            from app.core.url_record import UrlRecordStore
+            PipelineStore(self.db).db
+            UrlRecordStore(self.db).db
         where, params = self._where(
-            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state
         )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
@@ -774,12 +789,18 @@ class ComparisonRecordStore:
         flag: Optional[str] = None,
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
+        pipeline_state: Optional[str] = None,
     ) -> int:
         if awaiting is not None or needs_person is not None:
             from app.core.review_record import ReviewStore
             ReviewStore(self.db).db
+        if pipeline_state:
+            from app.core.pipeline_record import PipelineStore
+            from app.core.url_record import UrlRecordStore
+            PipelineStore(self.db).db
+            UrlRecordStore(self.db).db
         where, params = self._where(
-            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

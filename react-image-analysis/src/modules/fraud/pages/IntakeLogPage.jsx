@@ -30,6 +30,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useReportFilters } from "../lib/useReportFilters.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
@@ -39,6 +40,7 @@ import {
   Badge,
   Btn,
   Chip,
+  ChoiceMenu,
   DealerSearch,
   Dropdown,
   Field,
@@ -65,6 +67,7 @@ import {
 import { EMPTY, count, humanize, shortDate } from "../lib/format.js";
 
 const PAGE = 25;
+const DEFAULT_FILTERS = { verdict: "reupload", reason: "", dealerId: "", states: [], offset: 0, pipelineState: "" };
 
 const VERDICTS = [
   { value: "reupload", label: "Turned away" },
@@ -471,16 +474,14 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   // sits there looking answered while the answer is still coming.
   const [busy, setBusy] = useState(false);
 
-  const [verdict, setVerdict] = useState("reupload");
-  const [reason, setReason] = useState("");
-  const [dealerId, setDealerId] = useState("");
-  const [states, setStates] = useState([]);
+  const [{ verdict, reason, dealerId, states, offset, pipelineState }, setFilters] = useReportFilters(DEFAULT_FILTERS);
+  const narrow = (patch) => setFilters((current) => ({ ...current, ...patch, offset: patch.offset ?? 0 }));
+  const setOffset = (next) => narrow({ offset: next });
   const [stateMix, setStateMix] = useState([]);
   const [recentDealers, setRecentDealers] = useState([]);
   // `load` keys on this rather than on the array: a fresh `[]` every render would
   // rebuild the callback each time and the effect would refetch for ever.
   const stateKey = states.join(",");
-  const [offset, setOffset] = useState(0);
   // Which page `checks` actually holds. Not the same as `offset`, which changes
   // the moment somebody pages: the two differ for exactly as long as a fetch is
   // out, and that gap is what tells a pending page turn whether its rows have
@@ -521,6 +522,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
         {
           limit: PAGE,
           offset,
+          pipeline_state: pipelineState || undefined,
           verdict: verdict || undefined,
           reason: reason || undefined,
           dealer_id: dealerId.trim() || undefined,
@@ -556,7 +558,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           if (!signal?.aborted) setBusy(false);
         });
     },
-    [baseUrl, live, offset, verdict, reason, dealerId, stateKey],
+    [baseUrl, live, offset, verdict, reason, dealerId, stateKey, pipelineState],
   );
 
   // At once when the screen opens; debounced after that, for the typing.
@@ -572,14 +574,10 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   // even though nothing on screen sets it any more: the API still takes it, and a
   // filter that cannot be cleared is worse than one that cannot be set.
   const filtered =
-    verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0;
+    verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0 || Boolean(pipelineState);
 
   function clearFilters() {
-    setVerdict("reupload");
-    setReason("");
-    setDealerId("");
-    setStates([]);
-    setOffset(0);
+    setFilters(DEFAULT_FILTERS);
   }
 
   // Only the states something is actually filed in. Empty until checks carry a
@@ -730,8 +728,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
                 size="sm"
                 active={on}
                 onClick={() => {
-                  setReason(on ? "" : one.reason);
-                  setOffset(0);
+                  narrow({ reason: on ? "" : one.reason });
                 }}
               >
                 {humanize(one.reason)} · {count(one.checks)}
@@ -766,26 +763,23 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           <Segmented
             options={VERDICTS}
             value={verdict}
-            onChange={(next) => {
-              setVerdict(next);
-              setOffset(0);
-            }}
+            onChange={(next) => narrow({ verdict: next })}
+          />
+          <ChoiceMenu
+            options={[{ value: "held", label: "Held" }, { value: "released", label: "Released" }]}
+            value={pipelineState}
+            onChange={(next) => narrow({ pipelineState: next })}
+            empty="All pipeline statuses"
           />
           <DealerSearch
             value={dealerId}
-            onChange={(next) => {
-              setDealerId(next);
-              setOffset(0);
-            }}
+            onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
           />
           <MultiSelect
             options={stateOptions}
             value={states}
-            onChange={(next) => {
-              setStates(next);
-              setOffset(0);
-            }}
+            onChange={(next) => narrow({ states: next })}
             empty="All states"
             word="states"
           />

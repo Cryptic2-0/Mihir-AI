@@ -486,6 +486,7 @@ class IntakeRecordStore:
         dealer_ids: Optional[List[str]] = None,
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
+        pipeline_state: Optional[str] = None,
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -496,6 +497,9 @@ class IntakeRecordStore:
         """
         clauses: List[str] = []
         params: List[Any] = []
+        if pipeline_state:
+            clauses.append("image_id IN (SELECT image_id FROM image_pipeline WHERE state = %s)")
+            params.append(pipeline_state)
         # One link, which is how a screen following a single upload asks what the
         # front door made of it. Matched on the stored link rather than on
         # `url_key`: the caller has the link, not its hash, and the column is what
@@ -554,6 +558,7 @@ class IntakeRecordStore:
         dealer_ids: Optional[List[str]] = None,
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
+        pipeline_state: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -561,8 +566,11 @@ class IntakeRecordStore:
         one that just came back. `intake_id` breaks the tie so two checks in one
         second still come back in the order they happened.
         """
+        if pipeline_state:
+            from app.core.pipeline_record import PipelineStore
+            PipelineStore(self.db).db
         where, params = self._where(
-            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state
         )
         sql = (
             f"SELECT * FROM {TABLE} {where} "
@@ -586,10 +594,14 @@ class IntakeRecordStore:
         dealer_ids: Optional[List[str]] = None,
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
+        pipeline_state: Optional[str] = None,
     ) -> int:
         """How many rows the same filter matches, for the pager."""
+        if pipeline_state:
+            from app.core.pipeline_record import PipelineStore
+            PipelineStore(self.db).db
         where, params = self._where(
-            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

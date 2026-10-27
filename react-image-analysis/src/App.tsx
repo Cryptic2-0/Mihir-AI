@@ -6,7 +6,7 @@ import Login from '@/modules/auth/pages/Login';
 import ResetPassword from '@/modules/auth/pages/ResetPassword';
 import Signup from '@/modules/auth/pages/Signup';
 import Account from '@/modules/account/pages/Account';
-import FraudModule from '@/modules/fraud/FraudModule';
+import { ModuleRoute } from '@/modules/fraud/FraudModule';
 
 // The app is served from a path, not a domain root (/image-analysis on the
 // console domain), so the router has to strip that prefix before matching —
@@ -37,10 +37,15 @@ export default function App() {
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route element={<RequireAuth />}>
             <Route element={<ConsoleShell />}>
-              <Route index element={<Navigate to="/fraud/rules" replace />} />
+              <Route index element={<Navigate to="/rules" replace />} />
               <Route path="account" element={<Account />} />
-              <Route path="fraud/*" element={<FraudModule />} />
-              <Route path="*" element={<Navigate to="/fraud/rules" replace />} />
+              <Route path="fraud/*" element={<ModuleRoute />} />
+              <Route path="report/*" element={<ModuleRoute />} />
+              <Route path="rules" element={<ModuleRoute />} />
+              <Route path="workflow/*" element={<ModuleRoute />} />
+              <Route path="history" element={<ModuleRoute />} />
+              <Route path="decoy" element={<ModuleRoute />} />
+              <Route path="*" element={<Navigate to="/rules" replace />} />
             </Route>
           </Route>
         </Routes>

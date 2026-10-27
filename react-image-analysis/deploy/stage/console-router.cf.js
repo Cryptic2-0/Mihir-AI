@@ -16,9 +16,9 @@
 //
 // WHY a rewrite is needed at all: the distribution's custom error pages send
 // 403/404 to /index.html, which is the PANEL's index.html at the bucket root. A
-// hard refresh of /image-analysis/fraud/rules asks S3 for a key that does not
+// hard refresh of /image-analysis/rules asks S3 for a key that does not
 // exist, so without this it 404s into the panel and the wrong app renders — which
-// is exactly what https://console-crm.stage.buildyn.com/image-analysis/fraud/rules
+// is exactly what https://console-crm.stage.buildyn.com/image-analysis/rules
 // does today. Rewriting to this app's own index.html means S3 finds a real
 // object and the error fallback never runs. The React router then matches the
 // path against its basename (/image-analysis, from Vite's `base`).

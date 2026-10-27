@@ -1,13 +1,12 @@
 import { useCallback, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
 import { getQueueJobs } from "../api.js";
-import DataTable, { nextSort } from "../components/DataTable.jsx";
-import { DealerName, UserName } from "../components/Subject.jsx";
-import { Badge, ChoiceMenu, GhostButton, ImageFrame, Modal, Notice, PageState, Section } from "../components/ui.jsx";
+import DataTable, { nextSort } from "./DataTable.jsx";
+import { DealerName, UserName } from "./Subject.jsx";
+import { Badge, ChoiceMenu, GhostButton, ImageFrame, Modal, Notice, PageState } from "./ui.jsx";
 import { humanize, shortUrl } from "../lib/format.js";
 import { useListLoad } from "../lib/listLoad.js";
-import { routeFor } from "../routes.js";
 
 const PAGE = 50;
 const STATUSES = [
@@ -18,10 +17,18 @@ const STATUSES = [
   { value: "done", label: "Done" },
 ];
 
-export default function QueueJobsPage({ baseUrl, live, revision, onNavigate }) {
+export default function QueueJobs({ baseUrl, onNavigate }) {
   const [params, setParams] = useSearchParams();
-  const state = params.get("state") || "active";
-  const requestedOffset = Number(params.get("offset"));
+  const state = params.get("queue_state") || "active";
+  const requestedOffset = Number(params.get("queue_offset"));
+  const narrow = (nextState, nextOffset = 0) => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.set("queue", "intake");
+    next.set("queue_state", nextState);
+    if (nextOffset) next.set("queue_offset", String(nextOffset));
+    else next.delete("queue_offset");
+    return next;
+  });
   const offset = Number.isSafeInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
   const [jobs, setJobs] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -31,7 +38,6 @@ export default function QueueJobsPage({ baseUrl, live, revision, onNavigate }) {
   const [photo, setPhoto] = useState("");
 
   const load = useCallback((signal) => {
-    if (!live) return;
     setBusy(true);
     // One extra job answers whether a next page exists without a separate count.
     return getQueueJobs(baseUrl, "intake", { state, limit: PAGE + 1, offset }, signal)
@@ -46,8 +52,8 @@ export default function QueueJobsPage({ baseUrl, live, revision, onNavigate }) {
       .finally(() => {
         if (!signal?.aborted) setBusy(false);
       });
-  }, [baseUrl, live, state, offset]);
-  useListLoad(load, revision);
+  }, [baseUrl, state, offset]);
+  useListLoad(load);
 
   const columns = [
     ["state", "badge", "Status", (job) => <Badge word={job.state === "failed" ? "error" : "none"}>{humanize(job.state)}</Badge>],
@@ -76,14 +82,10 @@ export default function QueueJobsPage({ baseUrl, live, revision, onNavigate }) {
   ];
 
   return (
-    <div className="flex flex-col gap-6">
-      <Link to={routeFor("pipeline")} className="text-xs text-primary hover:underline self-start">
-        Back to pipeline report
-      </Link>
-      <Section title="Intake jobs" bodyless>
+    <div className="border-t border-divider">
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
           <ChoiceMenu options={STATUSES} value={state} empty="Waiting and running"
-            onChange={(next) => setParams({ state: next || "active" })} />
+            onChange={(next) => narrow(next || "active")} />
           <GhostButton size="sm" onClick={() => load()} disabled={busy}>Refresh</GhostButton>
         </div>
         {loaded && error && (
@@ -108,12 +110,11 @@ export default function QueueJobsPage({ baseUrl, live, revision, onNavigate }) {
           <span className="text-xs text-muted-foreground">Page {Math.floor(offset / PAGE) + 1}</span>
           <div className="flex gap-2">
             <GhostButton size="sm" disabled={busy || offset === 0}
-              onClick={() => setParams({ state, offset: String(Math.max(0, offset - PAGE)) })}>Previous</GhostButton>
+              onClick={() => narrow(state, Math.max(0, offset - PAGE))}>Previous</GhostButton>
             <GhostButton size="sm" disabled={busy || jobs.length <= PAGE}
-              onClick={() => setParams({ state, offset: String(offset + PAGE) })}>Next</GhostButton>
+              onClick={() => narrow(state, offset + PAGE)}>Next</GhostButton>
           </div>
         </div>
-      </Section>
       <Modal open={Boolean(photo)} onClose={() => setPhoto("")} title="Intake photograph">
         <ImageFrame src={photo} alt="Intake photograph" ratio="4/3" maxHeight="65vh" />
       </Modal>
