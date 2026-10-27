@@ -708,6 +708,20 @@ def test_a_blank_host_is_refused_rather_than_answered():
     assert "RECORD_DB_HOST" in str(exc.value)
 
 
+def test_the_suite_never_reaches_the_configured_database(record_db):
+    """`.env` names the live stage database, and on 26 October a verdict test wrote a
+    row into its `submission_verdicts` and re-keyed its `image_reviews` through the
+    global accessor. Under pytest that accessor is the test schema, always."""
+    from app.core.record_db import get_record_db
+
+    if record_db is None:
+        with pytest.raises(RecordDatabaseError):
+            get_record_db().select("SELECT 1", ())
+        return
+    settings = get_record_db().settings
+    assert settings.record_db_schema.endswith("_test") or settings.record_db_name.endswith("_test")
+
+
 def test_get_record_db_refuses_a_blank_host(monkeypatch):
     """And the accessor raises rather than handing back a store that eats writes."""
     from app.core import record_db as record_db_module

@@ -68,6 +68,17 @@ os.environ["VISIT_INDEX_ENABLED"] = "false"
 # This is the client's own escape hatch and it is NOT `setdefault`: the suite
 # reads its settings from this file and `.env`, and nowhere else.
 os.environ["CONFIG_FROM_ENV"] = "true"
+# The configured record database, under pytest, IS the test one. `.env` names the
+# live stage database, and anything that reached for `get_record_db()` -- a store
+# built with no database, a cached singleton, a background loop -- wrote there: on
+# 2026-10-26 a verdict test left a row in the live `submission_verdicts`, re-keyed
+# the live `image_reviews` under the deployed code, and a stage job followed it.
+# Set before `get_settings()` is first read, so no path can see the live tables;
+# `record_db_is_the_test_schema` below also hands the shared test pool to it.
+if os.environ.get("TEST_RECORD_DB_NAME"):
+    os.environ["RECORD_DB_NAME"] = os.environ["TEST_RECORD_DB_NAME"]
+else:
+    os.environ["RECORD_DB_SCHEMA"] = os.environ.get("TEST_RECORD_DB_SCHEMA", "uzi_test")
 # Every image in this suite comes out of `make_image` below: a 64x64 rectangle
 # of one flat colour. That is precisely what the local quality gate exists to
 # refuse -- no edge detail at all, and under its size floor -- so left on it
@@ -300,6 +311,48 @@ def clean_record_tables(record_db):
     record_db.execute(f"DELETE FROM {INTAKE_TABLE}")
     record_db.execute(f"DELETE FROM {JOB_TABLE}")
     record_db.execute(f"DELETE FROM {FEED_TABLE}")
+
+
+class _SuiteRecordDb:
+    """The test database behind the global accessor. Closing it is the session's
+    job, so `reset_record_db()` in a test cannot shut the pool every test shares."""
+
+    def __init__(self, database):
+        self._database = database
+
+    def close(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._database, name)
+
+
+class _NoRecordDb:
+    """No test database: the global accessor refuses rather than reaching `.env`'s."""
+
+    def close(self):
+        pass
+
+    def __getattr__(self, name):
+        from app.core.record_db import RecordDatabaseError
+
+        raise RecordDatabaseError("No test record database; the suite never uses the configured one.")
+
+
+@pytest.fixture(autouse=True)
+def record_db_is_the_test_schema(record_db, monkeypatch):
+    """`get_record_db()` under pytest is the test schema, never `.env`'s database.
+
+    `.env` names the live stage database, and code that reaches for the global
+    accessor -- a store built with no database, as `SubmissionVerdictStore()` is in
+    the verdict step -- used to write there: on 26 October a verdict test put a row
+    in the live `submission_verdicts` and re-keyed the live `image_reviews` while
+    the deployed code still wrote the old key.
+    """
+    from app.core import record_db as module
+
+    monkeypatch.setattr(module, "_record_db",
+                        _SuiteRecordDb(record_db) if record_db is not None else _NoRecordDb())
 
 
 @pytest.fixture
