@@ -45,6 +45,7 @@ export default function App() {
               <Route path="workflow/*" element={<ModuleRoute />} />
               <Route path="history" element={<ModuleRoute />} />
               <Route path="decoy" element={<ModuleRoute />} />
+              <Route path="dealer-run/*" element={<ModuleRoute />} />
               <Route path="*" element={<Navigate to="/rules" replace />} />
             </Route>
           </Route>

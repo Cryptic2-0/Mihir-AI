@@ -5,6 +5,7 @@ import { useAbility } from "@/context/AbilityContext";
 import { usePageBreadcrumbs } from "@/context/BreadcrumbContext";
 import ForbiddenNotice from "@/shared/ui/ForbiddenNotice";
 
+import DealerRunPage from "./pages/DealerRunPage.jsx";
 import DecoyPage from "./pages/DecoyPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
@@ -48,6 +49,7 @@ const SCREEN_COPY = {
   stage: ["Pipeline report", "Construction progress inferred from the photographs filed for each site."],
   intake: ["Pipeline report", "Photographs rejected before they were embedded or indexed."],
   decoy: ["Decoy upload", "File a controlled visit photograph and follow it through the real pipeline."],
+  dealer: ["Dealer run", "Every visit of one dealer since 1 April, through the real queues."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
 };
@@ -258,6 +260,7 @@ export default function FraudModule() {
                 onNavigate={navigate}
               />
             )}
+            {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
             {screen === "rules" && <RulesPage {...shared} />}
             {screen === "history" && (
               <HistoryPage {...shared} onNavigate={navigate} subject={location.state?.subject || null} />

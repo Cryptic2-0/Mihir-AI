@@ -4,6 +4,10 @@
                                           cap, spend today, depth, oldest, current
     GET  /queues/{step}/jobs              a page of one queue's jobs
     POST /queues/jobs/{job_id}/requeue    a failed job back into the line
+    GET  /queues/dealers/{dealer_id}      one dealer's visits since the floor: run,
+                                          waiting, left to run, cost (app/core/dealer_run.py)
+    POST /queues/dealers/{dealer_id}      queue the ones never run (?include_checked=true
+                                          for every visit not already waiting)
 
 **Live status, so it is never cached.** The job store writes straight to the
 database and bypasses the cache invalidation the other list screens rely on.
@@ -18,6 +22,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.core import dealer_run
 from app.core.feeder import get_feeder
 from app.core.job_store import STATES, STEPS, get_job_store
 from app.core.queue_switches import get_queue_switches
@@ -108,3 +113,29 @@ async def requeue_job(job_id: int):
             status_code=404, detail="There is no failed job with that id, so nothing was requeued."
         )
     return {"requeued": True, "job": job}
+
+
+@router.get("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
+async def dealer_run_overview(dealer_id: str):
+    """Every visit of one dealer since the date floor: run, waiting, left to run, cost."""
+    try:
+        return await run_in_threadpool(dealer_run.overview, dealer_id)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.post("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
+async def dealer_run_queue(
+    dealer_id: str,
+    include_checked: bool = Query(False, description="Also re-run visits already checked."),
+):
+    """Queue the dealer's visits through intake, verdict and stage, oldest first.
+
+    Only the visits never run, unless `include_checked`. The queues' switches and
+    daily caps apply as to any other job.
+    """
+    try:
+        return await run_in_threadpool(
+            lambda: dealer_run.queue(dealer_id, include_checked=include_checked))
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None

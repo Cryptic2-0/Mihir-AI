@@ -30,6 +30,7 @@ export function screenFromLocation(pathname) {
   const path = pathname.replace(/^\/fraud(?=\/|$)/, "").replace(/^\/+|\/+$/g, "");
   if (path === "history") return "history";
   if (path === "decoy") return "decoy";
+  if (path === "dealer-run" || path.startsWith("dealer-run/")) return "dealer";
   if (path === "workflow" || path.startsWith("workflow/")) return "workflow";
   if (path.startsWith("report/")) {
     const view = path.split("/")[1];
@@ -49,6 +50,9 @@ export function routeFor(screen, options = {}) {
   }
   if (screen === "history") return "/history";
   if (screen === "decoy") return "/decoy";
+  if (screen === "dealer") {
+    return options.dealerId ? "/dealer-run/" + encodeURIComponent(options.dealerId) : "/dealer-run";
+  }
   if (screen === "workflow") {
     const id = options.subject?.image_id;
     return id ? "/workflow/" + encodeURIComponent(id) : "/workflow";

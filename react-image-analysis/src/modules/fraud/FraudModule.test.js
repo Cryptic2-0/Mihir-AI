@@ -16,8 +16,15 @@ describe("fraud module routes", () => {
     ["/history", "history"],
     ["/workflow/image-123", "workflow"],
     ["/decoy", "decoy"],
+    ["/dealer-run", "dealer"],
+    ["/dealer-run/233100001", "dealer"],
   ])("maps %s to %s", (path, screen) => {
     expect(screenFromLocation(path)).toBe(screen);
+  });
+
+  it("keeps the dealer of a dealer run in the URL, so a demo link can be shared", () => {
+    expect(routeFor("dealer")).toBe("/dealer-run");
+    expect(routeFor("dealer", { dealerId: "233100001" })).toBe("/dealer-run/233100001");
   });
 
   it("keeps workflow image identity in the URL", () => {

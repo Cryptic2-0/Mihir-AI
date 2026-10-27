@@ -77,6 +77,7 @@ function ConsoleLayoutInner() {
         { label: 'Detection', to: '/report/verdict', match: () => location.pathname.startsWith('/report/verdict') || location.pathname.startsWith('/report/intake') || location.pathname.startsWith('/report/detection') },
         { label: 'Stage detection', to: '/report/stage', exact: true },
         { label: 'Decoy upload', to: '/decoy', exact: true },
+        { label: 'Dealer run', to: '/dealer-run', match: () => location.pathname.startsWith('/dealer-run') },
         { label: 'History', to: '/history', exact: true },
       ],
     },
