@@ -796,6 +796,7 @@ def _decide(image_id: str, approved: bool, reviewer: str,
 async def reopen_review(
     image_id: str,
     subject: str = "",
+    principal: CASPrincipal = Depends(get_principal),
     reason: str = Query(
         "",
         description="An extra ground to file the reopening under, widened into the grounds "

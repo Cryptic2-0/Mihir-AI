@@ -467,7 +467,9 @@ def test_approving_sets_the_tick(client):
     assert response.status_code == 200
     body = response.json()
     assert body["approved"] is True
-    assert body["approved_by"] == "soumya"
+    # The CAS administrator who pressed it (conftest's verified admin), never a
+    # name the request typed.
+    assert body["approved_by"] == "test-admin"
     assert body["approved_at"] is not None
     # The model's own verdict is untouched -- a person's decision is a fact of
     # its own, not a rewrite of what the pipeline concluded.

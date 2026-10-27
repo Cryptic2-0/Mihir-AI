@@ -1,7 +1,22 @@
-"""Server-side CAS verification and the console's administrator boundary.
+"""Who may decide about a photo: a CAS administrator, verified on the server.
 
-CAS ProfileController validates X-USER-AUTH and returns AccountMeDto directly.
-No claim decoded from a caller's JWT is an authorization input here.
+**Only the approvals ask.** Approving or upholding a review, reopening one, and
+ticking, crossing or clearing a pair on the console are the decisions that let a
+photo past the stage gate or close it, and each of those routes takes
+`Depends(get_principal)`. Nothing else in the service asks for a login: the
+Retail CRM app files its visits into the CRM database as it always has, the feeder
+reads them from there, and the queues, the intake endpoints and every screen that
+only reads run as they did before 26 October. tests/test_auth.py pins the exact
+list of routes.
+
+ADMIN and SUPER_ADMIN only. The console sends its CAS token as `Authorization:
+Bearer`; it is checked against this environment's CAS `/v1/profile/me` (sent as
+`X-USER-AUTH`), and the role and username come from CAS's answer -- no claim the
+caller decoded or typed is trusted. The reviewer recorded on a decision is that
+username.
+
+It fails closed: no `CAS_PROFILE_URL` (`py-image-analysis.v1.casProfileUrl`), or
+CAS unreachable, is a 503 on the approvals and nothing else.
 """
 from dataclasses import dataclass
 from functools import lru_cache
@@ -10,9 +25,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException, Request
-from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 
@@ -91,44 +104,13 @@ async def authenticate_request(request: Request) -> CASPrincipal:
     return await authenticate_cas_token(parts[1], settings)
 
 
-def get_principal(request: Request) -> CASPrincipal:
+async def get_principal(request: Request) -> CASPrincipal:
+    """The CAS administrator behind an approval: the dependency every approval
+    route takes, and the only place a login is asked for. Verified once per
+    request, then kept on `request.state`."""
     principal = getattr(request.state, "principal", None)
-    if not isinstance(principal, CASPrincipal) or principal.role not in ADMIN_ROLES:
-        raise HTTPException(401, "Verified administrator identity is required")
+    if isinstance(principal, CASPrincipal) and principal.role in ADMIN_ROLES:
+        return principal
+    principal = await authenticate_request(request)
+    request.state.principal = principal
     return principal
-
-
-class CASAuthMiddleware:
-    def __init__(self, app: ASGIApp):
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        request = Request(scope)
-        path = scope["path"]
-        root_path = scope.get("root_path", "").rstrip("/")
-        if root_path and path.startswith(root_path + "/"):
-            path = path[len(root_path):]
-        # CORS preflight has no credentials and performs no application action.
-        preflight = (
-            request.method == "OPTIONS" and "origin" in request.headers
-            and "access-control-request-method" in request.headers
-        )
-        liveness = request.method in {"GET", "HEAD"} and (
-            path == "/v1/health" or (path == "/health" and not request.url.query)
-        )
-        protected = (
-            path == "/api" or path.startswith("/api/")
-            or path == "/v1" or path.startswith("/v1/") or path == "/health"
-        )
-        if protected and not liveness and not preflight:
-            try:
-                request.state.principal = await authenticate_request(request)
-            except HTTPException as exc:
-                await JSONResponse(
-                    {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers,
-                )(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
