@@ -74,7 +74,9 @@ async def authenticate_cas_token(token: str, settings: Settings) -> CASPrincipal
             response = await client.get(url, headers={"X-USER-AUTH": token})
     except (httpx.HTTPError, OSError, ValueError) as exc:
         raise HTTPException(503, "CAS authentication is unavailable") from exc
-    if response.status_code in {401, 403}:
+    # 421 is how stage CAS answers a bad or expired token ("Invalid token", code
+    # 1001). A login problem is a 401 here, never "CAS is unavailable".
+    if response.status_code in {401, 403, 421}:
         raise HTTPException(401, "Invalid or expired CAS token", headers={"WWW-Authenticate": "Bearer"})
     if response.status_code != 200:
         raise HTTPException(503, "CAS authentication is unavailable")

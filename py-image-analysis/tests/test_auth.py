@@ -106,8 +106,10 @@ def test_bad_or_missing_config_fails_closed(approval_client, cas_settings, cas_r
     assert not cas_response[1]
 
 
-@pytest.mark.parametrize("status, expected", [(401, 401), (403, 401), (500, 503), (429, 503), (302, 503)])
+@pytest.mark.parametrize("status, expected", [(401, 401), (403, 401), (421, 401), (500, 503), (429, 503), (302, 503)])
 def test_cas_failures_and_redirects_fail_closed(approval_client, cas_response, status, expected):
+    """421 is what stage CAS actually answers for a bad or expired token ("Invalid
+    token", code 1001, checked 27 October): a login problem, not CAS being down."""
     cas_response[0].update(status=status, headers={"Location": "https://elsewhere.invalid/v1/profile/me"})
     assert approval_client.post("/api/v1/approve", headers={"Authorization": "Bearer token"}).status_code == expected
     assert len(cas_response[1]) == 1
