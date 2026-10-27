@@ -71,17 +71,17 @@ async def list_queues():
 @router.get("/{step}/jobs", status_code=status.HTTP_200_OK, tags=[TAG])
 async def list_jobs(
     step: str,
-    state: Optional[str] = Query(default=None, description="waiting, running, done or failed"),
+    state: Optional[str] = Query(default=None, description="active (waiting or running), waiting, running, done or failed"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    """A page of one queue's jobs: oldest first when waiting, newest first otherwise."""
+    """A page of jobs: oldest first when waiting or active, newest otherwise."""
     if step not in STEPS:
         raise HTTPException(status_code=404, detail=f"No such queue: {step}. Steps are {', '.join(STEPS)}.")
     wanted = (state or "").strip().lower() or None
-    if wanted is not None and wanted not in STATES:
+    if wanted is not None and wanted not in (*STATES, "active"):
         raise HTTPException(
-            status_code=422, detail=f"Unknown state: {state}. States are {', '.join(STATES)}."
+            status_code=422, detail=f"Unknown state: {state}. Filters are active, {', '.join(STATES)}."
         )
     try:
         jobs = await run_in_threadpool(get_job_store().jobs, step, wanted, limit, offset)

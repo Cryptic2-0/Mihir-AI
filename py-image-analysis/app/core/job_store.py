@@ -560,16 +560,19 @@ class JobStore:
         limit: int = 50,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        """A page of a step's jobs: oldest first when waiting, newest first otherwise."""
+        """A page of jobs: oldest first when waiting or active, newest otherwise."""
         wanted = _text(state).lower()
         clause = "WHERE step = %s"
         params: List[Any] = [step]
-        if wanted:
+        if wanted == "active":
+            clause += " AND state IN (%s, %s)"
+            params.extend((STATE_WAITING, STATE_RUNNING))
+        elif wanted:
             if wanted not in STATES:
                 return []
             clause += " AND state = %s"
             params.append(wanted)
-        order = "ORDER BY job_id ASC" if wanted == STATE_WAITING else "ORDER BY job_id DESC"
+        order = "ORDER BY job_id ASC" if wanted in (STATE_WAITING, "active") else "ORDER BY job_id DESC"
         params += [max(0, int(limit)), max(0, int(offset))]
         rows = self.db.select(
             f"SELECT * FROM {TABLE} {clause} {order} LIMIT %s OFFSET %s", params

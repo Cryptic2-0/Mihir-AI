@@ -87,6 +87,29 @@ def test_failed_jobs_are_listed_and_requeued(client, jobs):
     assert client.post("/api/v1/queues/jobs/999999999/requeue").status_code == 404
 
 
+def test_active_intake_jobs_match_the_funnel_and_paginate(client, jobs):
+    done = jobs.add("intake", subject="dh:1")
+    jobs.claim("intake")
+    jobs.finish(done["job_id"])
+    failed = jobs.add("intake", subject="dh:2")
+    for _ in range(3):
+        jobs.claim("intake")
+        jobs.fail(failed["job_id"], "failed", wait_s=0)
+    running = jobs.add("intake", subject="dh:3")
+    jobs.claim("intake")
+    waiting = jobs.add("intake", subject="dh:4")
+    jobs.add("verdict", subject="dh:5")
+
+    response = client.get("/api/v1/queues/intake/jobs?state=active")
+    assert response.status_code == 200, response.text
+    assert [row["job_id"] for row in response.json()["jobs"]] == [
+        running["job_id"], waiting["job_id"],
+    ]
+    page = client.get("/api/v1/queues/intake/jobs?state=active&limit=1&offset=1")
+    assert page.status_code == 200, page.text
+    assert [row["job_id"] for row in page.json()["jobs"]] == [waiting["job_id"]]
+
+
 def test_the_worker_says_when_it_last_ticked_and_jobs_carry_their_outcome(
         client, jobs, monkeypatch):
     workers = {"intake": {"running": True, "last_tick": "running",

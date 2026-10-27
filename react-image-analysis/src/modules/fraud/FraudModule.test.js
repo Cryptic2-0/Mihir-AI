@@ -6,6 +6,8 @@ describe("fraud module routes", () => {
   it.each([
     ["/fraud/rules", "rules"],
     ["/fraud/report/pipeline", "pipeline"],
+    ["/fraud/report/pipeline/records", "pipeline-records"],
+    ["/fraud/report/pipeline/intake", "intake-queue"],
     ["/fraud/report/verdict", "verdict"],
     ["/fraud/report/stage", "stage"],
     ["/fraud/report/intake", "intake"],
@@ -28,5 +30,14 @@ describe("fraud module routes", () => {
 
   it("keeps report navigation inside the report route", () => {
     expect(routeFor("intake")).toBe("/fraud/report/intake");
+  });
+
+  it("keeps drilldown filters in shareable URLs", () => {
+    expect(routeFor("pipeline-records", { filters: { state: "held", dealer_id: "a/b" } })).toBe(
+      "/fraud/report/pipeline/records?state=held&dealer_id=a%2Fb",
+    );
+    expect(routeFor("intake-queue", { filters: { state: "active" } })).toBe(
+      "/fraud/report/pipeline/intake?state=active",
+    );
   });
 });

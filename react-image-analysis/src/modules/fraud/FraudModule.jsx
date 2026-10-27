@@ -9,6 +9,7 @@ import DecoyPage from "./pages/DecoyPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import PipelinePage from "./pages/PipelinePage.jsx";
+import QueueJobsPage from "./pages/QueueJobsPage.jsx";
 import RulesPage from "./pages/RulesPage.jsx";
 import StageDetectionPage from "./pages/StageDetectionPage.jsx";
 import VerdictPage from "./pages/VerdictPage.jsx";
@@ -44,6 +45,8 @@ const SCREEN_COPY = {
     "Pipeline report",
     "Where every photograph reached across the verification gates, including stuck and failed work.",
   ],
+  "pipeline-records": ["Pipeline photographs", "Photographs matching the selected pipeline status."],
+  "intake-queue": ["Intake queue", "Photographs waiting for intake and the jobs currently being worked."],
   verdict: ["Pipeline report", "Flagged pairs, duplicate photos, unmoved sites and unreadable images."],
   stage: ["Pipeline report", "Construction progress inferred from the photographs filed for each site."],
   intake: ["Pipeline report", "Photographs rejected before they were embedded or indexed."],
@@ -245,6 +248,8 @@ export default function FraudModule() {
 
             {screen === "workflow" && <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />}
             {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
+            {screen === "pipeline-records" && <PipelinePage {...shared} recordsOnly onNavigate={navigate} />}
+            {screen === "intake-queue" && <QueueJobsPage {...shared} onNavigate={navigate} />}
             {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
             {screen === "stage" && (
               <StageDetectionPage {...shared} onNavigate={navigate} subject={location.state?.subject || null} />

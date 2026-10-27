@@ -475,7 +475,7 @@ export function getQueues(base, signal) {
   return send(v1(base, "/queues"), { method: "GET", signal });
 }
 
-/** One queue's jobs. `state` is waiting, running, done or failed. */
+/** One queue's jobs. `state` is active (waiting or running), waiting, running, done or failed. */
 export function getQueueJobs(base, step, params, signal) {
   return send(v1(base, `/queues/${encodeURIComponent(step)}/jobs${query(params)}`), {
     method: "GET",

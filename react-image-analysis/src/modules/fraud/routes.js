@@ -5,6 +5,8 @@ export function screenFromLocation(pathname) {
   if (path === "history") return "history";
   if (path === "decoy") return "decoy";
   if (path === "workflow" || path.startsWith("workflow/")) return "workflow";
+  if (path === "report/pipeline/records") return "pipeline-records";
+  if (path === "report/pipeline/intake") return "intake-queue";
   if (path.startsWith("report/")) {
     const view = path.split("/")[1];
     // `detection` is the tab holding Flagged pairs and Turned away; it opens on
@@ -17,6 +19,11 @@ export function screenFromLocation(pathname) {
 }
 
 export function routeFor(screen, options = {}) {
+  if (screen === "pipeline-records" || screen === "intake-queue") {
+    const path = "/fraud/report/pipeline/" + (screen === "intake-queue" ? "intake" : "records");
+    const filters = new URLSearchParams(options.filters || {}).toString();
+    return path + (filters ? "?" + filters : "");
+  }
   if (REPORT_SCREENS.has(screen)) return "/fraud/report/" + screen;
   if (screen === "history") return "/fraud/history";
   if (screen === "decoy") return "/fraud/decoy";

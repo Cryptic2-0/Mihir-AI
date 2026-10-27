@@ -49,7 +49,8 @@
  * cursor somebody can type into is a cursor that stops meaning anything the first
  * time it is used to tidy a row up.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
@@ -59,6 +60,7 @@ import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
 import {
   Badge,
+  ChoiceMenu,
   DealerSearch,
   GhostButton,
   Modal,
@@ -69,6 +71,7 @@ import {
   Segmented,
 } from "../components/ui.jsx";
 import { getPipeline } from "../api.js";
+import { routeFor } from "../routes.js";
 import { EMPTY, count, humanize, shortUrl } from "../lib/format.js";
 
 const PAGE = 50;
@@ -288,7 +291,7 @@ function sitting(seconds) {
 
 /**
  * The funnel: one row per state, in the order the response listed them, each one
- * a filter for the table below.
+ * a link to the photographs in that state.
  *
  * **A list rather than a band of tiles, because a funnel is an ORDER and a grid
  * that reflows to the window is not one.** Nine tiles wrap into three rows on a
@@ -305,19 +308,20 @@ function sitting(seconds) {
  * bar is here to be read across rows -- it answers "where is everything sitting",
  * which is a comparison between states and not a share of anything.
  */
-function Funnel({ rows, active, onPick, lead }) {
+function Funnel({ rows, lead }) {
   const peak = Math.max(
     rows.reduce((top, [, value]) => Math.max(top, Number(value) || 0), 0),
     Number(lead?.value) || 0,
   );
   return (
     <ul className="m-0 p-0 list-none divide-y divide-divider">
-      {/* The line before the first gate: photographs the intake queue has not
-          reached yet. Not a state in `image_pipeline` -- they have no row there
-          until the step runs -- so it is read off the queue, and it is not a
-          filter for the table below. */}
+      {/* Intake jobs have no pipeline row yet, so open their queue directly. */}
       {lead && (
-        <li className="flex items-center gap-4 px-6 py-3">
+        <li>
+        <Link
+          to={routeFor("intake-queue", { filters: { state: "active" } })}
+          className="flex items-center gap-4 px-6 py-3 no-underline text-inherit hover:bg-muted transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        >
           <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">queue</span>
           <span className="w-36 shrink-0">
             <Badge word="none">{lead.label}</Badge>
@@ -341,6 +345,7 @@ function Funnel({ rows, active, onPick, lead }) {
           >
             {count(lead.value)}
           </span>
+        </Link>
         </li>
       )}
       {rows.map(([key, value]) => {
@@ -352,17 +357,12 @@ function Funnel({ rows, active, onPick, lead }) {
         // alone -- the badge already carries this app's own state vocabulary and
         // a row tinted twice says nothing twice.
         const tint = tintFor(key, value);
-        const on = active === key;
         return (
           <li key={key}>
-            <button
-              type="button"
-              aria-pressed={on}
-              onClick={() => onPick(on ? "" : key)}
-              className={`w-full flex items-center gap-4 px-6 py-3 text-left border-none cursor-pointer
-                transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 ${
-                  on ? "bg-primary/10" : "bg-transparent hover:bg-muted"
-                }`}
+            <Link
+              to={routeFor("pipeline-records", { filters: { state: key } })}
+              className="w-full flex items-center gap-4 px-6 py-3 text-left no-underline text-inherit
+                transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 hover:bg-muted"
             >
               {/* Not consecutive, and not padded to look it: three of these read
                   "gate 2". The blank is a state this build has never seen. */}
@@ -395,7 +395,7 @@ function Funnel({ rows, active, onPick, lead }) {
               >
                 {count(value)}
               </span>
-            </button>
+            </Link>
           </li>
         );
       })}
@@ -1060,8 +1060,24 @@ function FunnelLegend({ bars }) {
   );
 }
 
-export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
-  const [state, setState] = useState("");
+export default function PipelinePage({ baseUrl, live, revision, onNavigate, recordsOnly = false }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const state = searchParams.get("state") || "";
+  const stuck = searchParams.get("stuck_for_s") || "";
+  const dealerId = searchParams.get("dealer_id") || "";
+  const requestedOffset = Number(searchParams.get("offset"));
+  const offset = Number.isSafeInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
+  const narrow = (patch) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("offset");
+      for (const [key, value] of Object.entries(patch)) {
+        if (value) next.set(key, String(value));
+        else next.delete(key);
+      }
+      return next;
+    });
+  };
   // The flow overlay. Not a route and not a saved preference: it is a way of
   // looking at the funnel for a moment, and a screen that reopens a diagram
   // every time somebody comes back to it is one they close every time.
@@ -1069,12 +1085,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   // Which of the two drawings the overlay shows. Kept for the visit, so
   // reopening it lands on the one you last looked at.
   const [graph, setGraph] = useState("flow");
-  const [stuck, setStuck] = useState("");
-  const [dealerId, setDealerId] = useState("");
-  const [offset, setOffset] = useState(0);
   // The step queues, polled for as long as this screen is open. Read here and not
   // inside the panel because the funnel's first line is the intake queue.
-  const queues = useQueues(baseUrl, live);
+  const queues = useQueues(baseUrl, live && !recordsOnly);
   const [data, setData] = useState({
     items: [],
     total: 0,
@@ -1095,18 +1108,10 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   // worklist and the row that has waited longest is the one to work on.
   const [sort, setSort] = useState({ key: null, dir: "desc" });
 
-  // Narrowing the table to one state, from either view of the funnel. Back to
-  // the first page with it -- a filter that lands you on page four of the old
-  // result is a filter that looks like it found nothing.
-  const pick = useCallback((next) => {
-    setState(next);
-    setOffset(0);
-  }, []);
-  // From inside the overlay: the same filter, a second click on the state in
-  // force clears it, and the overlay closes so the rows it asked for show.
+  // Graphs open the same filtered records page as the funnel links.
   const pickFromGraph = (next) => {
-    pick(state === next ? "" : next);
     setFlow(false);
+    onNavigate?.("pipeline-records", { filters: { state: next } });
   };
 
   const load = useCallback(
@@ -1163,6 +1168,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   // service holds for comparison, not a photograph on its way through a gate.
   const funnel = Object.entries(counts).filter(([key]) => key !== "total" && key !== "corpus");
   const corpus = counts.corpus;
+  const stateOptions = Object.keys({ ...STATES, ...counts, corpus: 0 })
+    .filter((key) => key !== "total")
+    .map((key) => ({ value: key, label: humanize(key) }));
   const intake = queues.data?.queues?.intake;
   const lead = intake
     ? {
@@ -1319,6 +1327,12 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
 
   return (
     <div className="flex flex-col gap-6">
+      {recordsOnly && (
+        <Link to={routeFor("pipeline")} className="text-xs text-primary hover:underline self-start">
+          Back to pipeline report
+        </Link>
+      )}
+      {!recordsOnly && <>
       <QueuesPanel baseUrl={baseUrl} queues={queues} onChanged={() => load()} />
 
       <Section
@@ -1326,7 +1340,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
         aside={
           <div className="flex items-center gap-3">
             <span className="text-xs text-muted-foreground">
-              {count(table)} photograph(s) · pick one to narrow the table
+              {count(table)} photograph(s) · select a status to view its photographs
             </span>
             <GhostButton
               size="sm"
@@ -1339,11 +1353,14 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
         }
         bodyless
       >
-        <Funnel rows={funnel} active={state} onPick={pick} lead={lead} />
+        <Funnel rows={funnel} lead={lead} />
         {/* Apart from the funnel and not counted in it: nothing here is on its
             way anywhere. */}
         {corpus !== undefined && (
-          <div className="px-6 py-3 border-t border-divider flex items-center gap-4">
+          <Link
+            to={routeFor("pipeline-records", { filters: { state: "corpus" } })}
+            className="px-6 py-3 border-t border-divider flex items-center gap-4 no-underline text-inherit hover:bg-muted transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          >
             <span className="w-12 shrink-0 font-mono text-[11px] text-muted-foreground">
               corpus
             </span>
@@ -1354,15 +1371,11 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
             <span className="w-14 shrink-0 text-right font-mono tabular-nums text-base font-bold text-foreground">
               {count(corpus)}
             </span>
-          </div>
+          </Link>
         )}
       </Section>
 
-      {/* The same numbers two ways, switched in place: the flow shows what
-          feeds what, the columns show how much is where. Picking a state in
-          either narrows the table and closes the overlay -- having found the
-          pile-up you want the rows, and leaving a chart over them would hide
-          the thing that was just asked for. */}
+      {/* Both graphs open the same records view as the funnel links. */}
       <Modal
         open={flow}
         onClose={() => setFlow(false)}
@@ -1384,41 +1397,37 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
           <FlowView rows={funnel} active={state} onPick={pickFromGraph} />
         )}
       </Modal>
+      </>}
 
       <Section
-        title="Every photograph, and where it got to"
+        title={recordsOnly ? (state ? `${humanize(state)} photographs` : "Pipeline photographs") : "Every photograph, and where it got to"}
         aside={
           <span className="text-xs text-muted-foreground">
-            {count(total)} row(s) · {count(table)} in the table
+            {count(total)} photograph(s)
           </span>
         }
         bodyless
       >
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
+          <ChoiceMenu
+            options={stateOptions}
+            value={state}
+            onChange={(next) => narrow({ state: next, stuck_for_s: "" })}
+            empty="All pipeline statuses"
+          />
           <Segmented
             options={WINDOWS}
             value={stuck}
-            onChange={(next) => {
-              setStuck(next);
-              setOffset(0);
-            }}
+            onChange={(next) => narrow({ stuck_for_s: next })}
           />
           <DealerSearch
             value={dealerId}
-            onChange={(next) => {
-              setDealerId(next);
-              setOffset(0);
-            }}
+            onChange={(next) => narrow({ dealer_id: next })}
           />
           {filtered && (
             <GhostButton
               size="sm"
-              onClick={() => {
-                setState("");
-                setStuck("");
-                setDealerId("");
-                setOffset(0);
-              }}
+              onClick={() => setSearchParams({})}
             >
               Clear filters
             </GhostButton>
@@ -1492,7 +1501,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
               ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
               : null}
           </span>
-          <Pager total={total} limit={PAGE} offset={offset} onOffset={setOffset} />
+          <Pager total={total} limit={PAGE} offset={offset} onOffset={(next) => narrow({ offset: next })} />
         </div>
       </Section>
     </div>
