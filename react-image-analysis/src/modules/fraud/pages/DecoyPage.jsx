@@ -549,7 +549,7 @@ export default function DecoyPage({
             label="Employee"
             hint={
               employeeId === REAL
-                ? "A real field employee who files IHB visits, by id or name."
+                ? "Any employee in the CRM, by id or name."
                 : "Who took it: a saved one, or any real one."
             }
           >
@@ -580,7 +580,7 @@ export default function DecoyPage({
             label="IHB"
             hint={
               ihbId === REAL
-                ? "A real IHB with a visit since 1 April, filed at its latest visit's place."
+                ? "Any IHB account in the CRM, by number or name, filed at its own place."
                 : "The account it is filed under, at its place: a saved one, or any real one."
             }
           >

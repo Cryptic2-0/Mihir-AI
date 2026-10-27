@@ -14,8 +14,8 @@
     GET    /decoy/employees      the ten decoy employees
     POST   /decoy/{ihbs|employees}         save one; DELETE .../{id} removes it
     GET    /decoy/{ihbs|employees}/suggest/{key}  fill one in from the CRM
-    GET    /decoy/real/{ihbs|employees}?q=        a real IHB or field employee
-                                                   to file as, from the visit index
+    GET    /decoy/real/{ihbs|employees}?q=        any IHB account or employee in
+                                                   the CRM, to file as
 
 **Why this exists.** The feeder is the one part of this service nobody can
 demonstrate on demand. It polls `dealerhistory` for new visit photographs, and
@@ -694,7 +694,7 @@ def _presets_call(fn, *args):
         return fn(*args)
     except (DecoyPresetsFull, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except RecordDatabaseError as exc:
+    except (RecordDatabaseError, VisitDatabaseError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
@@ -725,12 +725,12 @@ async def remove_ihb(ihb_id: int):
 
 @router.get("/ihbs/suggest/{dealer_id}", response_model=DecoyIhbIn, tags=[TAG])
 async def suggest_one_ihb(dealer_id: str):
-    """A real IHB's place from its latest visit, and its name, to fill the form."""
+    """A real IHB's place (its latest visit's, else its own) and name, to fill the form."""
     _require_enabled(get_settings())
     found = await run_in_threadpool(_presets_call, suggest_ihb, dealer_id)
     if found is None:
         raise HTTPException(status_code=404,
-                            detail="No visit of that IHB since the date floor; type its place.")
+                            detail="The CRM has no place for that IHB; type it.")
     return DecoyIhbIn(**found)
 
 
@@ -769,11 +769,11 @@ async def suggest_one_employee(post_user: str):
     return DecoyEmployeeIn(**found)
 
 
-# --- or a real one ------------------------------------------------------------------
+# --- or any real one ------------------------------------------------------------------
 #
-# Not saved anywhere: the screen sends the chosen account or employee with the upload
-# as typed values, exactly as it does a decoy one, and the decoy is then filed as one
-# of theirs -- compared against their real history.
+# Searched across the whole CRM and not saved anywhere: the screen sends the chosen
+# account or employee with the upload, and the decoy is filed as one of theirs --
+# compared against their real history.
 
 _REAL_Q = Query(..., min_length=1, max_length=120,
                 description="All digits: a number matched as a prefix. Otherwise part of a name.")
@@ -781,26 +781,26 @@ _REAL_Q = Query(..., min_length=1, max_length=120,
 
 @router.get("/real/ihbs", response_model=DecoyRealIhbsResponse, tags=[TAG])
 async def find_real_ihbs(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=MAX_FOUND)):
-    """Real IHB accounts with a visit since the date floor, busiest first, each at
-    the place of its latest visit."""
+    """Any IHB account in the CRM, at its place: its latest visit's, else its own.
+    Accounts with no place at all are left out -- there is nowhere to file them."""
     _require_enabled(get_settings())
     found = await run_in_threadpool(_presets_call, search_real_ihbs, q, limit)
     return DecoyRealIhbsResponse(
         query=q,
         ihbs=[DecoyRealIhb(**row) for row in found],
-        message="" if found else f"No IHB with a visit since the date floor matches {q!r}.",
+        message="" if found else f"No IHB account in the CRM with a place matches {q!r}.",
     )
 
 
 @router.get("/real/employees", response_model=DecoyRealEmployeesResponse, tags=[TAG])
 async def find_real_employees(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=MAX_FOUND)):
-    """Real field employees who file IHB visits, busiest first."""
+    """Any employee in the CRM, most active first."""
     _require_enabled(get_settings())
     found = await run_in_threadpool(_presets_call, search_real_employees, q, limit)
     return DecoyRealEmployeesResponse(
         query=q,
         employees=[DecoyRealEmployee(**row) for row in found],
-        message="" if found else f"No field employee with an IHB visit since the date floor matches {q!r}.",
+        message="" if found else f"No employee in the CRM matches {q!r}.",
     )
 
 

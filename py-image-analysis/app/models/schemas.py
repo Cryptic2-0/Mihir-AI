@@ -5150,7 +5150,7 @@ class DecoyEmployeesResponse(BaseModel):
 class DecoyRealIhb(DecoyIhbIn):
     """A real IHB account, at the place of its latest visit."""
 
-    visits: int = Field(0, description="Its IHB visits since the date floor")
+    visits: int = Field(0, description="Its IHB visits since the date floor (0: none)")
 
 
 class DecoyRealIhbsResponse(BaseModel):
@@ -5160,9 +5160,9 @@ class DecoyRealIhbsResponse(BaseModel):
 
 
 class DecoyRealEmployee(DecoyEmployeeIn):
-    """A real field employee who files IHB visits."""
+    """A real employee in the CRM."""
 
-    visits: int = Field(0, description="Their IHB visits since the date floor")
+    visits: int = Field(0, description="Their visits since the date floor")
 
 
 class DecoyRealEmployeesResponse(BaseModel):

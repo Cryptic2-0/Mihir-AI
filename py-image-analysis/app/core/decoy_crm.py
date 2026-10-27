@@ -160,10 +160,10 @@ class DecoyCrmStore:
             from app.core.decoy_presets import suggest_ihb
 
             # The account's stored point, which every real upload for it carries.
-            place = suggest_ihb(account, db=self.db)
+            place = suggest_ihb(account, db=self.db, crm=self.crm)
             if place is None:
-                raise DecoyCrmError(f"IHB {account} has no visit since the date floor to take "
-                                    "its place from; send its latitude and longitude.")
+                raise DecoyCrmError(f"The CRM has no place for IHB {account}; send its "
+                                    "latitude and longitude.")
             latitude, longitude = place["latitude"], place["longitude"]
             location = location or place["location"]
         lat, lon = float(latitude), float(longitude)

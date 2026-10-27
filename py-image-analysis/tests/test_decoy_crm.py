@@ -5,6 +5,7 @@ would write visits into the CRM. Our own table runs on the test schema.
 """
 import asyncio
 import io
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -42,6 +43,11 @@ class _Crm:
 
     def field_user(self, emp_id):
         return object() if emp_id in self.employees else None
+
+    def dealer_profiles(self, ids):
+        # The account's own stored point, for one never visited since the floor.
+        return {one: SimpleNamespace(latitude=25.5, longitude=87.5, location="Own point")
+                for one in ids if one in self.ihbs}
 
     def insert_visit(self, **row):
         if self.fail:
@@ -130,6 +136,13 @@ def test_without_a_place_it_files_at_the_ihbs_latest_visit(store, crm, record_ta
         assert (row["latitude"], row["longitude"], row["location"]) == (26.1, 87.9, "Purnia")
     finally:
         record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
+
+
+def test_an_ihb_never_visited_since_the_floor_is_filed_at_its_own_point(store, record_tables):
+    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
+    record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
+    row = _file(store, latitude=None, longitude=None, location="")
+    assert (row["latitude"], row["longitude"], row["location"]) == (25.5, 87.5, "Own point")
 
 
 @pytest.mark.parametrize("changes, said", [

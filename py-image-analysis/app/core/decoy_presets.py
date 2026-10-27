@@ -19,10 +19,10 @@ Likewise an employee.
 
 **Shared, not per browser:** the record database, so the team sees one list.
 
-**Or a real one, not saved.** `search_real_ihbs` and `search_real_employees`
-offer the accounts and field users of real IHB visits -- the visit index, so
-only what a real upload could carry -- for a decoy filed exactly as one of
-theirs: the real account at the place of its latest visit, by a real employee.
+**Or any real one, not saved.** `search_real_ihbs` and `search_real_employees`
+search the whole CRM -- every IHB account in `dealer_master`, every employee --
+for a decoy filed exactly as one of theirs: the real account at its own place,
+by a real employee.
 """
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -38,8 +38,6 @@ EMPLOYEE_TABLE = "decoy_employees"
 MAX_PRESETS = 10
 # A search box's worth of real accounts or employees.
 MAX_FOUND = 50
-# How many directory names a name search narrows the visit index by.
-_NAMED = 500
 
 # Kept in step with `scripts/postgres_init.sql` by hand; tests/test_record_db.py
 # compares the two.
@@ -196,97 +194,98 @@ def _directory_name(kind: str, key: str) -> str:
     return _directory_names(kind, [key]).get(key, "")
 
 
-def _named(kind: str, text: str) -> List[str]:
-    """Keys whose directory name contains `text`. The directory is our own copy,
-    so this is a Postgres read, not a scan of the CRM."""
-    from app.core.crm_directory import get_crm_directory
+def _crm():
+    """The CRM's visit database. A function, so a test can hand in a fake."""
+    from app.core.visit_db import get_visit_db
 
-    directory = get_crm_directory()
-    if kind == "dealer":
-        return [str(row["dealer_id"]) for row in directory.search_dealers(text, _NAMED)]
-    return [str(row["emp_id"]) for row in directory.search_users(text, _NAMED)]
+    return get_visit_db()
 
 
-def _busiest(db, column: str, text: str, limit: int) -> List[Dict[str, Any]]:
-    """`column` values in the visit index the text refers to, most visits first.
+def _usable(latitude: Any, longitude: Any) -> bool:
+    try:
+        lat, lon = float(latitude), float(longitude)
+    except (TypeError, ValueError):
+        return False
+    # 0,0 is how an account with no point is stored, not a place in the sea.
+    return (lat, lon) != (0.0, 0.0) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0
 
-    All digits is a number matched as a prefix; anything else is a name, looked
-    up in the directory -- never both, for the reason `crm_directory` gives.
+
+def _places(keys: List[str], db, crm) -> Dict[str, Dict[str, Any]]:
+    """Each account's place: its latest visit's (what a real upload for it
+    carries), else its own point in `dealer_master`. Accounts with neither are
+    absent: there is nowhere to file them."""
+    places: Dict[str, Dict[str, Any]] = {}
+    if not keys:
+        return places
+    for row in db.select(
+        "SELECT DISTINCT ON (dealer_id) dealer_id, latitude, longitude, location "
+        "FROM visit_points WHERE dealer_id = ANY(%s) ORDER BY dealer_id, dh_id DESC", (keys,)):
+        if _usable(row["latitude"], row["longitude"]):
+            places[str(row["dealer_id"])] = {"latitude": float(row["latitude"]),
+                                             "longitude": float(row["longitude"]),
+                                             "location": str(row["location"] or "")}
+    missing = [key for key in keys if key not in places]
+    for key, profile in (crm.dealer_profiles(missing) if missing else {}).items():
+        if _usable(profile.latitude, profile.longitude):
+            places[str(key)] = {"latitude": float(profile.latitude),
+                                "longitude": float(profile.longitude),
+                                "location": str(profile.location or "")}
+    return places
+
+
+def search_real_ihbs(query: str, limit: int = 20, *, db=None, crm=None) -> List[Dict[str, Any]]:
+    """Any IHB account in the CRM the text refers to, at its place.
+
+    All digits is an account number matched as a prefix; anything else is part of
+    a name. `dealers_matching` keeps to the IHB account type, so nothing else can
+    be offered. `visits` is its IHB visits since the date floor, 0 for an account
+    with none.
     """
-    if text.isdigit():
-        where, params = f"{column} LIKE %s", (f"{text}%",)
-    else:
-        keys = _named("dealer" if column == "dealer_id" else "user", text)
-        if not keys:
-            return []
-        where, params = f"{column} = ANY(%s)", (keys,)
-    return db.select(
-        f"SELECT {column} AS key, count(*) AS visits FROM visit_points WHERE {where} "
-        f"GROUP BY {column} ORDER BY visits DESC, {column} LIMIT %s",
-        (*params, limit),
-    )
-
-
-def search_real_ihbs(query: str, limit: int = 20, *, db=None) -> List[Dict[str, Any]]:
-    """Real IHB accounts the text refers to, each at the place of its latest visit.
-
-    Only accounts in the visit index -- IHB visits since the date floor -- because
-    those are the ones a real upload comes from, and each has a real place: the
-    account's stored point, which every real upload for it carries.
-    """
-    db = db or get_record_db()
     text = _text(query, 120)
     if not text:
         return []
-    found = _busiest(db, "dealer_id", text, max(1, min(int(limit), MAX_FOUND)))
-    keys = [str(row["key"]) for row in found]
-    if not keys:
-        return []
-    places = {
-        str(row["dealer_id"]): row
-        for row in db.select(
-            "SELECT DISTINCT ON (dealer_id) dealer_id, latitude, longitude, location "
-            "FROM visit_points WHERE dealer_id = ANY(%s) ORDER BY dealer_id, dh_id DESC",
-            (keys,),
-        )
-    }
-    names = _directory_names("dealer", keys)
+    db = db or get_record_db()
+    crm = crm or _crm()
+    found = crm.dealers_matching(text, max(1, min(int(limit), MAX_FOUND)))
+    keys = [str(one.dealer_id) for one in found]
+    places = _places(keys, db, crm)
+    counts = {
+        str(row["dealer_id"]): int(row["n"])
+        for row in db.select("SELECT dealer_id, count(*) AS n FROM visit_points "
+                             "WHERE dealer_id = ANY(%s) GROUP BY dealer_id", (keys,))
+    } if keys else {}
     return [
-        {"dealer_id": key, "name": names.get(key, ""), "latitude": float(places[key]["latitude"]),
-         "longitude": float(places[key]["longitude"]),
-         "location": str(places[key]["location"] or ""), "visits": int(row["visits"])}
-        for key, row in zip(keys, found)
+        {"dealer_id": key, "name": str(one.dealer_name or ""), **places[key],
+         "visits": counts.get(key, 0)}
+        for key, one in zip(keys, found)
         if key in places
     ]
 
 
-def search_real_employees(query: str, limit: int = 20, *, db=None) -> List[Dict[str, Any]]:
-    """Real field employees the text refers to: the ones who file IHB visits."""
-    db = db or get_record_db()
+def search_real_employees(query: str, limit: int = 20, *, crm=None) -> List[Dict[str, Any]]:
+    """Any employee in the CRM the text refers to, most active first."""
     text = _text(query, 120)
     if not text:
         return []
-    found = _busiest(db, "post_user", text, max(1, min(int(limit), MAX_FOUND)))
-    keys = [str(row["key"]) for row in found]
-    names = _directory_names("user", keys)
+    crm = crm or _crm()
     return [
-        {"post_user": key, "name": names.get(key, ""), "visits": int(row["visits"])}
-        for key, row in zip(keys, found)
+        {"post_user": str(one.emp_id), "name": str(one.name or ""), "visits": int(one.visits or 0)}
+        for one in crm.users_matching(text, max(1, min(int(limit), MAX_FOUND)))
     ]
 
 
-def suggest_ihb(dealer_id: str, *, db=None) -> Optional[Dict[str, Any]]:
-    """A real IHB's place, from its latest visit in the index, and its name. None
-    when the index holds no visit of that account."""
-    db = db or get_record_db()
+def suggest_ihb(dealer_id: str, *, db=None, crm=None) -> Optional[Dict[str, Any]]:
+    """A real IHB's place -- its latest visit's, else its own point in the CRM --
+    and its name. None when it has neither."""
     key = _text(dealer_id, 64)
-    rows = db.select("SELECT latitude, longitude, location FROM visit_points WHERE dealer_id = %s "
-                     "ORDER BY dh_id DESC LIMIT 1", (key,)) if key else []
-    if not rows:
+    if not key:
         return None
-    return {"dealer_id": key, "name": _directory_name("dealer", key),
-            "latitude": float(rows[0]["latitude"]), "longitude": float(rows[0]["longitude"]),
-            "location": str(rows[0]["location"] or "")}
+    db = db or get_record_db()
+    crm = crm or _crm()
+    place = _places([key], db, crm).get(key)
+    if place is None:
+        return None
+    return {"dealer_id": key, "name": _directory_name("dealer", key), **place}
 
 
 def suggest_employee(post_user: str) -> Optional[Dict[str, Any]]:
