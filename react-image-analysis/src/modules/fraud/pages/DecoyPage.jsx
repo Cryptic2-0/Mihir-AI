@@ -39,6 +39,7 @@ import {
   Notice,
   PrimaryButton,
   Section,
+  Select,
   Stat,
   StatRow,
   Toggle,
@@ -49,11 +50,21 @@ import { useQueues } from "../components/QueuesPanel.jsx";
 import { decoyStatus } from "../lib/queues.js";
 import { DealerName } from "../components/Subject.jsx";
 import {
+  addDecoySite,
   clearDecoyUploads,
+  deleteDecoySite,
   deleteDecoyUpload,
   fileDecoyUpload,
+  getDecoySites,
   getDecoyUploads,
 } from "../api.js";
+import {
+  WHERE_LOOKUP,
+  WHERE_TYPED,
+  decoyVisitFields,
+  siteLabel,
+  siteValue,
+} from "../lib/decoyForm.js";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 
 
@@ -140,10 +151,24 @@ export default function DecoyPage({
   // and stops before anything is compared.
   const [force, setForce] = useState(true);
   const [lookup, setLookup] = useState(true);
-  const [overriding, setOverriding] = useState(false);
+  // Where the visit was, and who filed it when: each blank one is looked up from
+  // the link's visit row, or borrowed from the home site when forced (the date:
+  // today). A saved place sends its coordinates as typed ones. See lib/decoyForm.js.
+  const [where, setWhere] = useState(WHERE_LOOKUP);
   const [dealerId, setDealerId] = useState("");
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
+  const [postUser, setPostUser] = useState("");
+  const [visitDate, setVisitDate] = useState("");
+  const [location, setLocation] = useState("");
+
+  // The saved decoy coordinates, and the form that adds one.
+  const [sites, setSites] = useState([]);
+  const [sitesMax, setSitesMax] = useState(10);
+  const [siteName, setSiteName] = useState("");
+  const [siteLat, setSiteLat] = useState("");
+  const [siteLon, setSiteLon] = useState("");
+  const [siteError, setSiteError] = useState("");
   const [note, setNote] = useState("");
 
   const [sort, setSort] = useState({ key: null, dir: "desc" });
@@ -174,6 +199,51 @@ export default function DecoyPage({
     return () => controller.abort();
   }, [loadUploads, revision]);
 
+  const loadSites = useCallback(
+    (signal) => {
+      if (!live) return;
+      getDecoySites(baseUrl, signal)
+        .then((body) => {
+          setSites(body.sites || []);
+          setSitesMax(body.max || 10);
+        })
+        .catch((exc) => {
+          if (exc.name !== "AbortError") setSiteError(exc.message);
+        });
+    },
+    [baseUrl, live],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadSites(controller.signal);
+    return () => controller.abort();
+  }, [loadSites]);
+
+  async function saveSite() {
+    setSiteError("");
+    try {
+      const site = await addDecoySite(baseUrl, { name: siteName.trim(), latitude: siteLat, longitude: siteLon });
+      setSites((current) => [...current, site]);
+      setSiteName("");
+      setSiteLat("");
+      setSiteLon("");
+    } catch (exc) {
+      setSiteError(exc.message);
+    }
+  }
+
+  async function removeSite(site) {
+    setSiteError("");
+    try {
+      const body = await deleteDecoySite(baseUrl, site.site_id);
+      setSites(body.sites || []);
+      if (where === siteValue(site)) setWhere(WHERE_LOOKUP);
+    } catch (exc) {
+      setSiteError(exc.message);
+    }
+  }
+
   // Re-read the filed rows while any is still waiting for its run; a settled list
   // is one fixed answer and polling it is asking the same question forever.
   const rowsRef = useRef(loadUploads);
@@ -202,12 +272,11 @@ export default function DecoyPage({
         url: url.trim() || undefined,
         force,
         lookup,
-        // Only sent when the override panel is open. An empty box is not an
-        // answer — it is a field nobody filled in — and sending it would blank
-        // what the lookup found.
-        dealer_id: overriding ? dealerId.trim() || undefined : undefined,
-        latitude: overriding && latitude !== "" ? latitude : undefined,
-        longitude: overriding && longitude !== "" ? longitude : undefined,
+        // Only the visit fields that were answered. An empty box is a field
+        // nobody filled in, and sending it would blank what the lookup found.
+        ...decoyVisitFields({
+          where, sites, latitude, longitude, dealerId, postUser, visitDate, location,
+        }),
         note: note.trim() || undefined,
       });
       setSaid(body.message || "");
@@ -367,6 +436,7 @@ export default function DecoyPage({
         </Notice>
       )}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(340px,420px)_minmax(0,1fr)] gap-6 items-start">
+        <div className="flex flex-col gap-6 min-w-0">
         {/* ── The form ─────────────────────────────────────────────────────── */}
         <Section
           title="Make a photo arrive"
@@ -437,46 +507,85 @@ export default function DecoyPage({
             onChange={setLookup}
           />
 
-          <Toggle
-            label="Type the visit details myself"
-            note="What you type wins over the lookup."
-            checked={overriding}
-            onChange={setOverriding}
-          />
-
-          {overriding && (
-            <div className="flex flex-col gap-3 pl-6 border-l-2 border-border">
-              <Field label="Dealer number">
+          <Field
+            label="Coordinates"
+            hint={
+              where === WHERE_LOOKUP
+                ? "From the link's visit, or the home site when forced."
+                : "Sent as this visit's own, over the lookup and the home site."
+            }
+          >
+            <Select
+              value={where}
+              onChange={setWhere}
+              options={[
+                { value: WHERE_LOOKUP, label: "From the link's visit, or the home site" },
+                ...sites.map((site) => ({ value: siteValue(site), label: siteLabel(site) })),
+                { value: WHERE_TYPED, label: "Type them" },
+              ]}
+            />
+          </Field>
+          {where === WHERE_TYPED && (
+            <div className="flex gap-2">
+              <Field label="Latitude">
                 <input
-                  value={dealerId}
-                  onChange={(event) => setDealerId(event.target.value)}
-                  placeholder="233107804"
-                  spellCheck="false"
-                  className={`${fieldClass} font-mono`}
+                  value={latitude}
+                  onChange={(event) => setLatitude(event.target.value)}
+                  placeholder="22.5726"
+                  inputMode="decimal"
+                  className={`${fieldClass} tabular-nums`}
                 />
               </Field>
-              <div className="flex gap-2">
-                <Field label="Latitude">
-                  <input
-                    value={latitude}
-                    onChange={(event) => setLatitude(event.target.value)}
-                    placeholder="22.5726"
-                    inputMode="decimal"
-                    className={`${fieldClass} tabular-nums`}
-                  />
-                </Field>
-                <Field label="Longitude">
-                  <input
-                    value={longitude}
-                    onChange={(event) => setLongitude(event.target.value)}
-                    placeholder="88.3639"
-                    inputMode="decimal"
-                    className={`${fieldClass} tabular-nums`}
-                  />
-                </Field>
-              </div>
+              <Field label="Longitude">
+                <input
+                  value={longitude}
+                  onChange={(event) => setLongitude(event.target.value)}
+                  placeholder="88.3639"
+                  inputMode="decimal"
+                  className={`${fieldClass} tabular-nums`}
+                />
+              </Field>
             </div>
           )}
+
+          {/* The rest of a real visit row. Blank: looked up from the link, or
+              borrowed from the home site when forced; a blank date is today. */}
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Dealer number">
+              <input
+                value={dealerId}
+                onChange={(event) => setDealerId(event.target.value)}
+                placeholder="233107804"
+                spellCheck="false"
+                className={`${fieldClass} font-mono`}
+              />
+            </Field>
+            <Field label="Employee">
+              <input
+                value={postUser}
+                onChange={(event) => setPostUser(event.target.value)}
+                placeholder="4049"
+                spellCheck="false"
+                className={`${fieldClass} font-mono`}
+              />
+            </Field>
+            <Field label="Visit date">
+              <input
+                type="date"
+                value={visitDate}
+                onChange={(event) => setVisitDate(event.target.value)}
+                className={fieldClass}
+              />
+            </Field>
+            <Field label="Location">
+              <input
+                value={location}
+                onChange={(event) => setLocation(event.target.value)}
+                placeholder="Salt Lake, Sector V"
+                className={fieldClass}
+              />
+            </Field>
+          </div>
 
           <Field label="Note">
             <input
@@ -514,6 +623,86 @@ export default function DecoyPage({
           {!live && <Notice tone="warn">Not answering — nothing can be filed.</Notice>}
           {error && <Notice tone="bad">{error}</Notice>}
         </Section>
+
+        {/* ── Saved coordinates: up to ten places a decoy can be filed at ───── */}
+        <Section
+          title="Decoy coordinates"
+          aside={
+            <span className="text-xs text-muted-foreground">
+              {sites.length} of {sitesMax}
+            </span>
+          }
+        >
+          <p className="m-0 text-xs text-muted-foreground">
+            Named places to file decoys at, so they come from different sites as real uploads
+            do. Shared by everyone using this console.
+          </p>
+          {sites.length > 0 && (
+            <ul className="m-0 p-0 list-none flex flex-col gap-1.5">
+              {sites.map((site) => (
+                <li key={site.site_id} className="flex items-center gap-2 text-xs">
+                  <span className="font-medium truncate">{site.name}</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {site.latitude}, {site.longitude}
+                  </span>
+                  <span className="ml-auto flex gap-1.5">
+                    <GhostButton
+                      size="sm"
+                      active={where === siteValue(site)}
+                      onClick={() => setWhere(siteValue(site))}
+                      title="File the next decoy here"
+                    >
+                      Use
+                    </GhostButton>
+                    <GhostButton size="sm" onClick={() => removeSite(site)} title="Remove this place">
+                      Remove
+                    </GhostButton>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {sites.length < sitesMax && (
+            <div className="flex flex-col gap-2">
+              <Field label="Name">
+                <input
+                  value={siteName}
+                  onChange={(event) => setSiteName(event.target.value)}
+                  placeholder="Salt Lake, plot 4"
+                  className={fieldClass}
+                />
+              </Field>
+              <div className="flex gap-2 items-end">
+                <Field label="Latitude">
+                  <input
+                    value={siteLat}
+                    onChange={(event) => setSiteLat(event.target.value)}
+                    placeholder="22.5726"
+                    inputMode="decimal"
+                    className={`${fieldClass} tabular-nums`}
+                  />
+                </Field>
+                <Field label="Longitude">
+                  <input
+                    value={siteLon}
+                    onChange={(event) => setSiteLon(event.target.value)}
+                    placeholder="88.3639"
+                    inputMode="decimal"
+                    className={`${fieldClass} tabular-nums`}
+                  />
+                </Field>
+                <GhostButton
+                  onClick={saveSite}
+                  disabled={!live || !siteName.trim() || siteLat === "" || siteLon === ""}
+                >
+                  Save
+                </GhostButton>
+              </div>
+            </div>
+          )}
+          {siteError && <Notice tone="bad">{siteError}</Notice>}
+        </Section>
+        </div>
 
         {/* ── What is happening to them ─────────────────────────────────────── */}
         <div className="flex flex-col gap-4 min-w-0">

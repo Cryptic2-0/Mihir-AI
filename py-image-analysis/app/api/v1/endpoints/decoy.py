@@ -4,6 +4,9 @@
     GET    /decoy/uploads        every decoy filed, and what became of each
     DELETE /decoy/uploads/{id}   take one off the list
     DELETE /decoy/uploads        clear the table
+    GET    /decoy/sites          the saved decoy coordinates (up to ten)
+    POST   /decoy/sites          save one; PUT /decoy/sites/{id} to change it,
+                                 DELETE /decoy/sites/{id} to remove it
 
 **Why this exists.** The feeder is the one part of this service nobody can
 demonstrate on demand. It polls `dealerhistory` for new visit photographs, and
@@ -40,11 +43,15 @@ from app.api.v1.endpoints.auto import safe_queue_status
 from app.config import get_settings
 from app.core.auto_watch_record import get_auto_run_store
 from app.core.decoy_db import get_decoy_store, photo_url
+from app.core.decoy_sites import MAX_SITES, DecoySitesFull, get_decoy_site_store
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     DecoyFiled,
+    DecoySite,
+    DecoySiteIn,
+    DecoySitesResponse,
     DecoyUpload,
     DecoyUploadsResponse,
     WatcherRun,
@@ -640,3 +647,62 @@ async def clear_uploads():
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     return await list_uploads(limit=50, offset=0)
+
+
+# --- saved decoy coordinates ------------------------------------------------------
+#
+# Up to ten named places a decoy can be filed at (app/core/decoy_sites.py). The
+# screen sends the chosen place's coordinates with the upload, as typed ones, so
+# they beat the home site a forced upload would otherwise be put at.
+
+
+@router.get("/sites", response_model=DecoySitesResponse, tags=[TAG])
+async def list_sites():
+    _require_enabled(get_settings())
+    try:
+        sites = await run_in_threadpool(get_decoy_site_store().all)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return DecoySitesResponse(sites=[DecoySite(**site) for site in sites], max=MAX_SITES)
+
+
+@router.post("/sites", response_model=DecoySite, tags=[TAG])
+async def add_site(site: DecoySiteIn):
+    _require_enabled(get_settings())
+    try:
+        saved = await run_in_threadpool(
+            get_decoy_site_store().add, site.name, site.latitude, site.longitude)
+    except (DecoySitesFull, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return DecoySite(**saved)
+
+
+@router.put("/sites/{site_id}", response_model=DecoySite, tags=[TAG])
+async def update_site(site_id: int, site: DecoySiteIn):
+    _require_enabled(get_settings())
+    try:
+        saved = await run_in_threadpool(
+            get_decoy_site_store().update, site_id, site.name, site.latitude, site.longitude)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No saved place with that id.") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return DecoySite(**saved)
+
+
+@router.delete("/sites/{site_id}", response_model=DecoySitesResponse, tags=[TAG])
+async def remove_site(site_id: int):
+    _require_enabled(get_settings())
+    store = get_decoy_site_store()
+    try:
+        removed = await run_in_threadpool(store.remove, site_id)
+        sites = await run_in_threadpool(store.all)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if not removed:
+        raise HTTPException(status_code=404, detail="No saved place with that id.")
+    return DecoySitesResponse(sites=[DecoySite(**site) for site in sites], max=MAX_SITES)

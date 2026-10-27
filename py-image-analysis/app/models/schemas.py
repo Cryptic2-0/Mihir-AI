@@ -5110,3 +5110,22 @@ class BreakdownResponse(BaseModel):
     date_to: Optional[str] = None
     known: bool = True
     message: str = ""
+
+
+class DecoySiteIn(BaseModel):
+    """A place to save for decoys: a name and a point on the map."""
+
+    name: str = Field(..., min_length=1, max_length=80)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+
+
+class DecoySite(DecoySiteIn):
+    site_id: int
+
+
+class DecoySitesResponse(BaseModel):
+    """The saved places, in the order they were added, and how many may be kept."""
+
+    sites: List[DecoySite] = Field(default_factory=list)
+    max: int = 10

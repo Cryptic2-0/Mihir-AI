@@ -856,6 +856,23 @@ export function getPipelineItem(base, imageId, signal) {
  * It never takes over a session already running on the live table; it says so and
  * leaves the row queued.
  */
+/** The saved decoy coordinates: up to ten named places, shared by the team. */
+export function getDecoySites(base, signal) {
+  return send(v1(base, "/decoy/sites"), { method: "GET", signal });
+}
+
+export function addDecoySite(base, { name, latitude, longitude }) {
+  return send(v1(base, "/decoy/sites"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, latitude: Number(latitude), longitude: Number(longitude) }),
+  });
+}
+
+export function deleteDecoySite(base, siteId) {
+  return send(v1(base, `/decoy/sites/${encodeURIComponent(siteId)}`), { method: "DELETE" });
+}
+
 export function fileDecoyUpload(base, fields) {
   return send(v1(base, "/decoy/uploads"), { method: "POST", body: form(fields) });
 }

@@ -486,6 +486,28 @@ def test_a_date_somebody_typed_on_a_forced_upload_stands(decoy_routes, monkeypat
     assert upload["visit_date"] == "2026-07-04"
 
 
+def test_a_forced_upload_at_a_preset_keeps_the_place_and_visit_typed_for_it(decoy_routes, monkeypatch):
+    """What the decoy screen sends when a saved coordinate is picked: the preset's
+    place, and the employee, date and address of the visit being mimicked. Each
+    one beats the home site; the dealer, left blank, is still borrowed."""
+    import app.api.v1.endpoints.decoy as module
+
+    monkeypatch.setattr(module, "_stand_in", lambda: dict(HOME))
+    client, _, _ = decoy_routes
+
+    upload = client.post(
+        "/api/v1/decoy/uploads",
+        data={"url": LINK, "lookup": "false", "start": "false", "force": "true",
+              "latitude": "22.5726", "longitude": "88.3639", "post_user": "4049",
+              "visit_date": "2026-09-12", "location": "Salt Lake, Sector V"},
+    ).json()["upload"]
+
+    assert (upload["latitude"], upload["longitude"]) == (22.5726, 88.3639)
+    assert (upload["post_user"], upload["visit_date"]) == ("4049", "2026-09-12")
+    assert upload["location"] == "Salt Lake, Sector V"
+    assert upload["dealer_id"] == "233120077", "a dealer left blank is still borrowed"
+
+
 def test_a_link_the_crm_has_no_row_for_is_still_filable(decoy_routes, monkeypatch):
     import app.api.v1.endpoints.decoy as module
 

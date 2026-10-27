@@ -28,6 +28,8 @@ from app.core.ingest_queue import QUEUE_COLUMNS
 from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
 from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
+from app.core.decoy_sites import CREATE_TABLE_SQL as DECOY_SITES_DDL
+from app.core.decoy_sites import TABLE as DECOY_SITES_TABLE
 from app.core.job_store import TABLE as JOB_TABLE
 from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL
 from app.core.feeder import FEED_TABLE
@@ -140,6 +142,8 @@ def migration_sql():
         # dead. This entry is what stops that happening twice.
         (PHOTO_TABLE, PHOTO_DDL),
         (QUEUE_TABLE, QUEUE_DDL),
+        # The Decoy screen's saved coordinates, registered the day they were written.
+        (DECOY_SITES_TABLE, DECOY_SITES_DDL),
         # Gate 4's queue and the cursor over the whole pipeline. Registered here
         # the day they were written rather than the day they first drifted: both
         # are created by `ensure_table` on first access from the application AND
@@ -179,7 +183,7 @@ def migration_sql():
         (LEASE_TABLE, LEASE_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
+         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_SITES_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
          STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
          LEASE_TABLE],
@@ -213,6 +217,8 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         # dead. This entry is what stops that happening twice.
         (PHOTO_TABLE, PHOTO_DDL),
         (QUEUE_TABLE, QUEUE_DDL),
+        # The Decoy screen's saved coordinates, registered the day they were written.
+        (DECOY_SITES_TABLE, DECOY_SITES_DDL),
         # Three indexes each, and each set is the three ways its table is read:
         # for `image_reviews` the open queue in its wait order, the log
         # newest-first, and the join back from a verdict screen; for
@@ -237,7 +243,7 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         (JOB_TABLE, JOB_DDL),
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE,
+         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_SITES_TABLE,
          REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
          PRINT_TABLE, JOB_TABLE],
 )

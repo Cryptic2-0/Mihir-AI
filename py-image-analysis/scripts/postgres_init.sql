@@ -1191,6 +1191,23 @@ CREATE TABLE IF NOT EXISTS decoy_uploads (
 CREATE INDEX IF NOT EXISTS decoy_uploads_idx_filed_at ON decoy_uploads (filed_at);
 
 -- --------------------------------------------------------------------------
+-- decoy_sites -- up to ten named places a decoy can be filed at
+--
+-- Picked on the Decoy screen so decoys come from many places, as real uploads
+-- do, rather than all from the one home site. Shared by the whole team.
+-- Written by app/core/decoy_sites.py, whose CREATE_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS decoy_sites (
+  site_id     SERIAL            NOT NULL,
+  name        VARCHAR(80)       NOT NULL,
+  latitude    DOUBLE PRECISION  NOT NULL,
+  longitude   DOUBLE PRECISION  NOT NULL,
+  created_at  TIMESTAMP         NULL,
+  PRIMARY KEY (site_id)
+);
+
+-- --------------------------------------------------------------------------
 -- image_vectors -- every embedding the service holds
 --
 -- This is the corpus the service searches. It began as a local copy of a
