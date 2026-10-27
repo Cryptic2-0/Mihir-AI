@@ -558,8 +558,10 @@ export default function StageDetectionPage({
         if (r.beyond_estimate) word = <Badge word="flagged">Exceeds estimate</Badge>;
         else if (isTerminalStage(r.headline_stage)) word = <Badge word="clear">Complete</Badge>;
         if (r.priority?.label !== NOT_ON_PRIORITY_LIST) return word;
+        // Stacked, with room above and below: the row is 40px and two badges are
+        // taller than that, so without the padding they sat on the row's rules.
         return (
-          <span className="inline-flex items-center gap-1.5 flex-wrap">
+          <span className="flex flex-col items-start gap-1.5 py-2">
             {word}
             <PriorityLabel />
           </span>

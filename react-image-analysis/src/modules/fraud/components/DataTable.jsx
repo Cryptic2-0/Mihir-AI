@@ -208,7 +208,11 @@ export default function DataTable({
                     <td
                       key={name}
                       className={classes.join(" ")}
-                      title={isBadge ? String(raw) : fmt(raw, kind)}
+                      // A drawn cell with no value of its own (a column the page
+                      // computes) has nothing to say on hover; "—" read as a fault.
+                      title={render && !isBadge && (raw === null || raw === undefined || raw === "")
+                        ? undefined
+                        : isBadge ? String(raw) : fmt(raw, kind)}
                     >
                       {render ? (
                         render(row)
