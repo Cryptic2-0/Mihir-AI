@@ -5,7 +5,8 @@ const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipelin
 // Keep inbound report links, the visible controls and browser history in sync.
 export function useReportFilters(defaults) {
   const [params, setParams] = useSearchParams();
-  const read = (query) => Object.fromEntries(Object.entries(defaults).map(([key, fallback]) => {
+  const resolveDefaults = (query) => typeof defaults === "function" ? defaults(query) : defaults;
+  const read = (query) => Object.fromEntries(Object.entries(resolveDefaults(query)).map(([key, fallback]) => {
     const name = PARAMS[key] || key;
     let value = query.get(name) ?? fallback;
     if (Array.isArray(fallback)) value = query.getAll(name).map(Number).filter(Number.isSafeInteger);
@@ -18,12 +19,16 @@ export function useReportFilters(defaults) {
   return [read(params), (update) => setParams((current) => {
     const next = typeof update === "function" ? update(read(current)) : update;
     const query = new URLSearchParams(current);
-    for (const [key, fallback] of Object.entries(defaults)) {
+    for (const [key, fallback] of Object.entries(resolveDefaults(current))) {
       const name = PARAMS[key] || key;
       const value = next[key] ?? fallback;
       query.delete(name);
       if (Array.isArray(value)) value.forEach((item) => query.append(name, String(item)));
-      else if (value !== fallback) query.set(name, String(value));
+      else query.set(name, String(value));
+    }
+    // Defaults can depend on the next pipeline status, rather than the old URL.
+    for (const [key, fallback] of Object.entries(resolveDefaults(query))) {
+      if (next[key] === fallback) query.delete(PARAMS[key] || key);
     }
     return query;
   })];

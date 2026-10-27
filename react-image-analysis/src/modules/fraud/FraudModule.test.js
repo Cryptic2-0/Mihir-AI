@@ -39,9 +39,9 @@ describe("fraud module routes", () => {
   it.each([
     ["held", "/report/intake?pipeline_state=held"],
     ["released", "/report/intake?pipeline_state=released"],
-    ["in_review", "/report/verdict?pipeline_state=in_review&show=all"],
-    ["cleared", "/report/verdict?pipeline_state=cleared&show=all"],
-    ["closed", "/report/verdict?pipeline_state=closed&show=all"],
+    ["in_review", "/report/verdict?pipeline_state=in_review"],
+    ["cleared", "/report/verdict?pipeline_state=cleared"],
+    ["closed", "/report/verdict?pipeline_state=closed"],
     ["staged", "/report/stage"],
     ["described", "/report/pipeline?state=described#photographs"],
     ["rejected_local", "/report/pipeline?state=rejected_local#photographs"],
@@ -59,7 +59,24 @@ describe("fraud module routes", () => {
     [{ pathname: "/report/pipeline/records", search: "?state=staged" }, "/report/stage"],
     [{ pathname: "/fraud/report/pipeline/intake", search: "?state=waiting&offset=50" }, "/report/pipeline?queue=intake&queue_state=waiting&queue_offset=50#queues"],
     [{ pathname: "/report/pipeline" }, null],
+    [{ pathname: "/report/verdict", search: "?pipeline_state=in_review&show=all" }, "/report/verdict?pipeline_state=in_review"],
+    [{ pathname: "/report/verdict", search: "?pipeline_state=closed&show=all&offset=0" }, "/report/verdict?pipeline_state=closed"],
+    [{ pathname: "/fraud/report/pipeline/records", search: "?state=cleared&show=all" }, "/report/verdict?pipeline_state=cleared"],
+    [{ pathname: "/report/pipeline", search: "?queue=intake&queue_state=active&queue_offset=0" }, "/report/pipeline?queue=intake"],
+    [{ pathname: "/report/intake", search: "?verdict=reupload&dealer_id=&reason=&offset=0" }, "/report/intake"],
+    [{ pathname: "/report/verdict", search: "?show=all" }, null],
+    [{ pathname: "/report/verdict", search: "?pipeline_state=closed&show=flagged" }, null],
+    [{ pathname: "/report/intake", search: "?verdict=" }, null],
   ])("redirects old links without adding screens", (location, target) => {
     expect(canonicalLocation(location)).toBe(target);
+  });
+
+  it("omits implied redirect defaults while preserving actual filter choices", () => {
+    expect(routeFor("verdict", { filters: { pipeline_state: "cleared", show: "all", offset: 0 } })).toBe(
+      "/report/verdict?pipeline_state=cleared",
+    );
+    expect(routeFor("verdict", { filters: { pipeline_state: "cleared", show: "flagged", dealer_id: "42", offset: 50 } })).toBe(
+      "/report/verdict?pipeline_state=cleared&show=flagged&dealer_id=42&offset=50",
+    );
   });
 });

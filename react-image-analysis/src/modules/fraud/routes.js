@@ -1,5 +1,31 @@
 const REPORT_SCREENS = new Set(["pipeline", "verdict", "stage", "intake"]);
 
+export function defaultVerdictView(params) {
+  return params.get("reason") || !params.get("pipeline_state") ? "flagged" : "all";
+}
+
+function reportParams(path, params) {
+  const next = new URLSearchParams(params);
+  if (!/^\/report\/(pipeline|verdict|stage|intake)$/.test(path)) return next;
+  if (next.get("offset") === "0") next.delete("offset");
+  for (const key of ["dealer_id", "pipeline_state", "reason"]) {
+    if (next.get(key) === "") next.delete(key);
+  }
+  if (path === "/report/verdict" && next.get("show") === defaultVerdictView(next)) next.delete("show");
+  if (path === "/report/intake" && next.get("verdict") === "reupload") next.delete("verdict");
+  if (path === "/report/pipeline") {
+    if (next.get("state") === "") next.delete("state");
+    if (next.get("queue_state") === "active") next.delete("queue_state");
+    if (next.get("queue_offset") === "0") next.delete("queue_offset");
+  }
+  return next;
+}
+
+function reportUrl(path, params, hash = "") {
+  const search = reportParams(path, params).toString();
+  return path + (search ? "?" + search : "") + hash;
+}
+
 export function screenFromLocation(pathname) {
   const path = pathname.replace(/^\/fraud(?=\/|$)/, "").replace(/^\/+|\/+$/g, "");
   if (path === "history") return "history";
@@ -19,8 +45,7 @@ export function screenFromLocation(pathname) {
 export function routeFor(screen, options = {}) {
   if (REPORT_SCREENS.has(screen)) {
     const path = "/report/" + screen;
-    const filters = new URLSearchParams(options.filters || {}).toString();
-    return path + (filters ? "?" + filters : "") + (options.hash || "");
+    return reportUrl(path, options.filters || {}, options.hash || "");
   }
   if (screen === "history") return "/history";
   if (screen === "decoy") return "/decoy";
@@ -36,7 +61,7 @@ export function pipelineDestination(state) {
     return routeFor("intake", { filters: { pipeline_state: state } });
   }
   if (["in_review", "cleared", "closed"].includes(state)) {
-    return routeFor("verdict", { filters: { pipeline_state: state, show: "all" } });
+    return routeFor("verdict", { filters: { pipeline_state: state } });
   }
   if (state === "staged") return routeFor("stage");
   if (state === "waiting") return routeFor("pipeline", { filters: { queue: "intake" }, hash: "#queues" });
@@ -52,13 +77,14 @@ export function canonicalLocation({ pathname, search = "", hash = "" }) {
     for (const [key, value] of params) {
       if (key !== "state") target.searchParams.set(key, value);
     }
-    return target.pathname + target.search + target.hash;
+    return reportUrl(target.pathname, target.searchParams, target.hash);
   }
   if (path === "/report/pipeline/intake") {
     const target = new URL(pipelineDestination("waiting"), "https://local.invalid");
     if (params.has("state")) target.searchParams.set("queue_state", params.get("state"));
     if (params.has("offset")) target.searchParams.set("queue_offset", params.get("offset"));
-    return target.pathname + target.search + target.hash;
+    return reportUrl(target.pathname, target.searchParams, target.hash);
   }
-  return path !== pathname ? path + search + hash : null;
+  const target = /^\/report\//.test(path) ? reportUrl(path, params, hash) : path + search + hash;
+  return target !== pathname + search + hash ? target : null;
 }

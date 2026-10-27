@@ -18,6 +18,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
+import { defaultVerdictView } from "../routes.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
@@ -58,6 +59,7 @@ import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js"
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
 const DEFAULT_FILTERS = { show: "flagged", reason: "", dealerId: "", states: [], offset: 0, pipelineState: "" };
+const defaultsFor = (params) => ({ ...DEFAULT_FILTERS, show: defaultVerdictView(params) });
 
 // "Needs a look" is wider than the flags: a photograph somebody objected their
 // way past the door is work until head office rules on it, however clean the
@@ -551,7 +553,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
 
 export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavigate }) {
   // Opens on the work, not the archive: `flagged` is the question this screen asks.
-  const [filters, setFilters] = useReportFilters(DEFAULT_FILTERS);
+  const [filters, setFilters] = useReportFilters(defaultsFor);
   const [data, setData] = useState({
     rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
     flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, checkedTotal: 0, saving: true,

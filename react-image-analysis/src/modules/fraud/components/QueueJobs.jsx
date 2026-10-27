@@ -24,7 +24,8 @@ export default function QueueJobs({ baseUrl, onNavigate }) {
   const narrow = (nextState, nextOffset = 0) => setParams((current) => {
     const next = new URLSearchParams(current);
     next.set("queue", "intake");
-    next.set("queue_state", nextState);
+    if (nextState === "active") next.delete("queue_state");
+    else next.set("queue_state", nextState);
     if (nextOffset) next.set("queue_offset", String(nextOffset));
     else next.delete("queue_offset");
     return next;
