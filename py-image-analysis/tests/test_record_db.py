@@ -37,6 +37,8 @@ from app.core.decoy_presets import IHB_TABLE as DECOY_IHBS_TABLE
 from app.core.job_store import TABLE as JOB_TABLE
 from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL
 from app.core.feeder import FEED_TABLE
+from app.core.feeder import SWITCH_TABLE as FEED_SWITCH_TABLE
+from app.core.feeder import SWITCH_TABLE_SQL as FEED_SWITCH_DDL
 from app.core.queue_lease import CREATE_TABLE_SQL as LEASE_DDL
 from app.core.queue_lease import TABLE as LEASE_TABLE
 from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
@@ -186,6 +188,8 @@ def migration_sql():
         (JOB_TABLE, JOB_DDL),
         # The feeder's place in each source.
         (FEED_TABLE, FEED_DDL),
+        # Whether the feeder reads at all: the console's Start and Stop.
+        (FEED_SWITCH_TABLE, FEED_SWITCH_DDL),
         # Which process works the step queues.
         (LEASE_TABLE, LEASE_DDL),
     ],
@@ -193,7 +197,7 @@ def migration_sql():
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, DECOY_CRM_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
          STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
-         LEASE_TABLE],
+         FEED_SWITCH_TABLE, LEASE_TABLE],
 )
 def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
     migration_tables = _tables(migration_sql)

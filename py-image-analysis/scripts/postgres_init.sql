@@ -1945,6 +1945,22 @@ CREATE TABLE IF NOT EXISTS pipeline_feed (
 );
 
 -- --------------------------------------------------------------------------
+-- pipeline_feed_switch -- whether the feeder reads its sources at all: one row,
+-- set by Start and Stop on the console's Queues panel. No row is off, so a new
+-- install never starts reading the CRM by itself.
+--
+-- Written by app/core/feeder.py, whose SWITCH_TABLE_SQL this copies.
+-- --------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS pipeline_feed_switch (
+  name        TEXT      NOT NULL,
+  enabled     BOOLEAN   NOT NULL DEFAULT FALSE,
+  changed_by  TEXT      NOT NULL DEFAULT '',
+  changed_at  TIMESTAMP NULL,
+  PRIMARY KEY (name)
+);
+
+-- --------------------------------------------------------------------------
 -- queue_lease -- which API process works the step queues: the newest start,
 -- renewed while it works, taken over when a holder goes quiet for a minute.
 -- Stops the old task in a rolling deploy claiming beside the new one.

@@ -10,13 +10,19 @@
 import { useQueues } from "./QueuesPanel.jsx";
 import { Notice } from "./ui.jsx";
 import { count } from "../lib/format.js";
-import { STEPS, SWITCH_LINE, queueTone, switchText } from "../lib/queues.js";
+import { STEPS, SWITCH_LINE, feederOn, queueTone, switchText } from "../lib/queues.js";
 
 export default function WatchControls({ baseUrl, live }) {
   const { data, error } = useQueues(baseUrl, live);
   return (
     <div className="flex flex-col items-start gap-1.5">
       <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[11px] text-muted-foreground">
+        {data && (
+          <span>
+            <span className="font-semibold text-foreground/85">Feeder</span>{" "}
+            {feederOn(data) ? "on" : "off (start it on Pipeline)"}
+          </span>
+        )}
         {data
           ? STEPS.map(([step, label]) => {
               const queue = data.queues?.[step];

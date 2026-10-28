@@ -1,22 +1,25 @@
 /**
- * The three step queues and the feeder, read-only, at the top of the Pipeline screen.
+ * The three step queues and the feeder, at the top of the Pipeline screen.
  *
- * There is nothing to press here except Re-queue on a failed job. The switches
- * (queueIntakeEnabled, queueVerdictEnabled, queueStageEnabled) live in
- * config-manager and the page only shows what the service read from there --
- * including when it could not read them: `unreachable`, `stale` and `unset` are
- * drawn as what they are and never as a plain on or off.
+ * Two things can be pressed: the feeder's Start and Stop, and Re-queue on a failed
+ * job. The queue switches (queueIntakeEnabled, queueVerdictEnabled,
+ * queueStageEnabled) live in config-manager and the page only shows what the
+ * service read from there -- including when it could not read them:
+ * `unreachable`, `stale` and `unset` are drawn as what they are and never as a
+ * plain on or off.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Badge, GhostButton, Notice, Section } from "./ui.jsx";
-import { getQueueJobs, getQueues, requeueJob } from "../api.js";
+import { Badge, Btn, GhostButton, Notice, Section } from "./ui.jsx";
+import { getQueueJobs, getQueues, requeueJob, startFeeder, stopFeeder } from "../api.js";
 import QueueJobs from "./QueueJobs.jsx";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 import {
   STEPS,
   SWITCH_LINE,
   ageText,
+  feederOn,
+  feederSwitchText,
   feederText,
   lastPassText,
   queueTone,
@@ -103,6 +106,102 @@ function SwitchCell({ queue }) {
     <span className={`text-xs ${cls}`} title={note}>
       {word}
     </span>
+  );
+}
+
+/**
+ * The feeder's Start and Stop. Stopped, it reads nothing of the CRM; started, it
+ * reads it every few seconds and queues each new IHB visit for intake.
+ *
+ * Two ways to start, because the gap matters: "Start from now" skips every visit
+ * filed while it was stopped, "Catch up" queues all of them -- which, with intake
+ * on, is a check paid for per visit, so it asks first.
+ */
+function FeederControl({ baseUrl, sw, crm, onChanged }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const on = Boolean(sw?.enabled);
+  const from = crm?.position;
+
+  async function press(kind) {
+    if (busy) return;
+    if (
+      kind === "catch-up" &&
+      !window.confirm(
+        `Queue every IHB visit filed since visit ${from ?? "the last one read"} for intake? ` +
+          "While intake is on, each one is checked and paid for, up to intake's daily cap.",
+      )
+    ) {
+      return;
+    }
+    setBusy(kind);
+    setError("");
+    try {
+      if (kind === "stop") await stopFeeder(baseUrl);
+      else await startFeeder(baseUrl, { fromNow: kind === "now" });
+      onChanged?.();
+    } catch (exc) {
+      if (mounted.current) setError(exc.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-x-3 gap-y-2 flex-wrap">
+        <span className="text-sm font-bold text-foreground">Feeder</span>
+        <Badge word={on ? "clear" : "none"}>{sw ? (on ? "on" : "off") : "—"}</Badge>
+        <span className="flex-1 min-w-48 text-xs text-foreground/85">
+          {feederSwitchText(sw)}
+        </span>
+        {sw &&
+          (on ? (
+            <Btn
+              size="sm"
+              busy={busy === "stop"}
+              disabled={Boolean(busy)}
+              onClick={() => press("stop")}
+              title="Stop reading the CRM. Jobs already queued are left to the queue switches."
+            >
+              Stop
+            </Btn>
+          ) : (
+            <span className="flex items-center gap-2 flex-wrap">
+              <Btn
+                kind="primary"
+                size="sm"
+                busy={busy === "now"}
+                disabled={Boolean(busy)}
+                onClick={() => press("now")}
+                title="Start reading the CRM from its newest visit; nothing filed while stopped is queued"
+              >
+                Start from now
+              </Btn>
+              {from != null && (
+                <Btn
+                  size="sm"
+                  busy={busy === "catch-up"}
+                  disabled={Boolean(busy)}
+                  onClick={() => press("catch-up")}
+                  title={`Start where it stopped: every IHB visit filed since visit ${from} is queued`}
+                >
+                  Catch up from visit {from}
+                </Btn>
+              )}
+            </span>
+          ))}
+      </div>
+      {error && <Notice tone="bad">{error}</Notice>}
+    </div>
   );
 }
 
@@ -287,25 +386,39 @@ function QueueRow({ baseUrl, step, label, queue, onChanged, expanded, onNavigate
 export default function QueuesPanel({ baseUrl, queues, onChanged, expandedStep, onNavigate }) {
   const { data, error, reload } = queues;
   const feeder = data?.feeder || {};
+  const on = feederOn(data);
   return (
     <Section
       title="Queues"
       aside={
         <span className="text-xs text-muted-foreground">
-          read-only · refreshed every {QUEUES_EVERY_MS / 1000} s
+          refreshed every {QUEUES_EVERY_MS / 1000} s
         </span>
       }
       bodyless
     >
       <div className="px-5 py-3 border-b border-divider flex flex-col gap-1">
+        {data?.feeder_switch && (
+          <div className="pb-2">
+            <FeederControl
+              baseUrl={baseUrl}
+              sw={data.feeder_switch}
+              crm={feeder.crm}
+              onChanged={() => {
+                reload();
+                onChanged?.();
+              }}
+            />
+          </div>
+        )}
         {["crm", "decoy"]
           .filter((name) => name === "crm" || feeder[name])
           .map((name) => (
             <span
               key={name}
-              className={`text-xs ${feeder[name]?.last_error ? "text-destructive" : "text-foreground/85"}`}
+              className={`text-xs ${on && feeder[name]?.last_error ? "text-destructive" : "text-foreground/85"}`}
             >
-              {data ? feederText(name, feeder[name]) : "Feeder: waiting for the first reading"}
+              {data ? feederText(name, feeder[name], on) : "Feeder: waiting for the first reading"}
             </span>
           ))}
         <span className="text-[11px] text-muted-foreground">{SWITCH_LINE}</span>

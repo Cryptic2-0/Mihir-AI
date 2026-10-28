@@ -300,6 +300,8 @@ def _queue_watcher_status() -> WatcherStatus:
         )
     else:
         doing = "All three queues are off. Switch them on in config-manager."
+    if not (snapshot.get("feeder_switch") or {}).get("enabled"):
+        doing = "The feeder is stopped, so no new CRM visits are picked up. " + doing
     return base.model_copy(update={
         "running": bool(enabled),
         "source": "live",

@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DEFAULT_BASE, getQueues } from "../api.js";
 import { count } from "../lib/format.js";
-import { STEPS, SWITCH_LINE, ageText, queueTone, switchText } from "../lib/queues.js";
+import { STEPS, SWITCH_LINE, ageText, feederOn, queueTone, switchText } from "../lib/queues.js";
 
 // Slower than the Pipeline screen's own poll: this is a light in the rail of
 // every screen, and `GET /queues` reads our database.
@@ -97,7 +97,7 @@ export default function WatcherLight({ variant = "rail", baseUrl = DEFAULT_BASE 
       (Number(queue.failed) > 0 ? `, ${count(queue.failed)} failed` : ""),
   );
   const title = data
-    ? ["Queues", ...lines, SWITCH_LINE].join("\n")
+    ? ["Queues", `Feeder: ${feederOn(data) ? "on" : "off"}`, ...lines, SWITCH_LINE].join("\n")
     : "Queues: the fraud API is not answering";
 
   const word = !data ? "N/A" : fault ? "Check" : busy ? `${count(waiting)}` : anyOn ? "Idle" : "Off";

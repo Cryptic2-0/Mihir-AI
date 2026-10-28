@@ -1,7 +1,12 @@
-"""The queues routes: status, job lists, requeue, and the old /auto routes retired."""
+"""The queues routes: status, job lists, requeue, the feeder's switch, and the old /auto
+routes retired."""
+from types import SimpleNamespace
+
 import pytest
 
+from app.core.feeder import Feeder, FeedStore
 from app.core.job_store import JobStore
+from tests.test_feeder import FakeCrm, visit
 
 # Fixtures and the intake-row helper of the challenge tests, used as they are.
 from tests.test_intake_challenge import _seed_check, challenges, wired  # noqa: F401
@@ -156,12 +161,66 @@ def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeyp
 
 def test_the_auto_status_watermark_is_the_crm_feeders_place(client, jobs, monkeypatch):
     class Feeder:
+        store = SimpleNamespace(switch=lambda: {"enabled": True})
+
         def status(self):
             return {"decoy": {"position": 900000005, "last_poll_at": None, "last_error": None},
                     "crm": {"position": 4242, "last_poll_at": None, "last_error": None}}
 
     monkeypatch.setattr("app.api.v1.endpoints.queues.get_feeder", lambda: Feeder())
     assert client.get("/api/v1/auto/status").json()["watermark"] == 4242
+
+
+@pytest.fixture
+def feeder(record_tables, jobs, monkeypatch):
+    """The feeder the routes press, on a fake CRM filed up to visit 101."""
+    crm = FakeCrm([visit(100), visit(101)])
+    one = Feeder(store=FeedStore(db=record_tables), jobs=jobs, sources={"crm": lambda: crm},
+                 settings=SimpleNamespace(auto_watcher_batch=10, auto_watcher_poll_interval_s=5.0,
+                                          auto_watcher_account_type_id=0, account_type_id=10))
+    one.crm = crm
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_feeder", lambda: one)
+    return one
+
+
+def test_the_feeder_is_off_until_started_and_says_who(client, feeder):
+    assert client.get("/api/v1/queues").json()["feeder_switch"]["enabled"] is False
+    assert "feeder is stopped" in client.get("/api/v1/auto/status").json()["doing"]
+
+    started = client.post("/api/v1/queues/feeder/start", data={"by": "ops"})
+    assert started.status_code == 200, started.text
+    assert started.json()["feeder_switch"]["enabled"] is True
+    assert started.json()["feeder_switch"]["changed_by"] == "ops"
+    assert client.get("/api/v1/queues").json()["feeder_switch"]["enabled"] is True
+    assert "feeder is stopped" not in client.get("/api/v1/auto/status").json()["doing"]
+
+    stopped = client.post("/api/v1/queues/feeder/stop")
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["feeder_switch"]["enabled"] is False
+
+
+def test_start_resumes_unless_told_from_now(client, feeder):
+    feeder.store.advance("crm", 100)
+    feeder.crm.rows += [visit(102), visit(103)]
+    client.post("/api/v1/queues/feeder/start")
+    assert feeder.store.position("crm") == 100  # 101 to 103 are still to be queued
+
+    client.post("/api/v1/queues/feeder/stop")
+    answer = client.post("/api/v1/queues/feeder/start?from_now=true")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["feeder"]["crm"]["position"] == 103
+    assert feeder.store.position("crm") == 103
+
+
+def test_a_start_from_now_that_cannot_read_the_crm_starts_nothing(client, feeder):
+    def down():
+        raise RuntimeError("CRM unreachable")
+
+    feeder.crm.latest_dh_id = down
+    answer = client.post("/api/v1/queues/feeder/start?from_now=true")
+    assert answer.status_code == 502
+    assert "CRM unreachable" in answer.json()["detail"]
+    assert feeder.store.switch()["enabled"] is False
 
 
 def test_start_and_stop_name_the_config_keys(client):

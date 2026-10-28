@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "py-image-analysis – full API (stage)",
-    "description": "Every route **py-image-analysis** answers, 115 operations, in the order a photo moves through the pipeline. Built from the service's own OpenAPI document on stage on 2026-10-27, which matches `dev` route for route. Each request's description is the route's own documentation, under a line saying what it costs and changes.\n\n`{{base_url}}` points at stage (`https://py-image-analysis.api.stage.buildyn.com`). Change it in the **Variables** tab to use another host (local: `http://127.0.0.1:8000`). The service has no authentication.\n\n## Safe by default\n\nRunning the whole collection, or any folder of it, cannot spend money or change anything until you say so:\n\n- A request tagged **[spends]**, **[writes]**, **[deletes]**, **[changes live rules]**, **[writes to the CRM]** or **[deletes everything]** is skipped unless the collection variable `allow_writes` is `yes`. Set it back to `no` when you are done.\n- A request with an input still empty, such as an id variable not set or a file not picked, is skipped rather than sent half-filled. The parameters switched on in a request are the ones it needs; the optional ones are there, switched off, with their defaults filled in.\n- An untagged request only reads. **Try verdict rules** and **Search around a dealer** are POSTs that read; **Start watcher** and **Stop watcher** always answer 409.\n\nThe skipped requests and the reason for each are in the Postman console.\n\n## Folders\n\n- **1. Health** – Is the service up, and can it reach its databases. All three are free and touch nothing.\n- **2. Intake – the front door** – The check every photo meets first: is it legible, is it construction, is it a selfie, is the work in frame. A refusal is a 200 with `verdict: reupload`. Field executives can challenge a refusal.\n- **3. Main API – ingest and match by link** – The two main APIs: ingest images into the corpus by link, and match one link against it. Plus the logs they write and the routes that read visit selfies straight out of the CRM's visit table.\n- **4. Verdicts – side by side** – Two photos scored against each other and judged, and the saved verdicts. The console's Verdict screen reads these.\n- **5. Head office review** – Photos waiting on a person: fraud findings and released challenges. A decision here is the only place a person overrules the machine.\n- **6. Where a photo is – workflow and pipeline** – One photo's run through every gate, and the funnel over all of them. Read only, apart from the rebuild.\n- **7. Step queues** – The intake, verdict and stage queues: switches, caps, spend, depth and jobs. Queueing work here spends money when the workers reach it.\n- **8. Upload watcher (retired)** – The old watcher's routes. Start and stop now answer 409; status and runs read the step queues.\n- **9. Decoy visits (testing)** – Test visits for showing the pipeline working. The decoy table is this service's own; **Filed into the CRM** writes real `dealerhistory` rows that the CRM's screens show.\n- **10. History – field users and dealers** – What one field employee has been filing, or what has been filed against one dealer. Read only.\n- **11. Construction progress** – Each account's sites, the stage each is at, and the timeline. Read only, from readings already paid for.\n- **12. Floor readings (stage detection)** – Per-floor construction stages for photos that passed the verdict, joined with the CRM's floor estimates.\n- **13. Stage rules** – The construction-stage definitions, editable without a deploy. Publishing, activating and ladder edits change what every later reading uses.\n- **14. Verdict rules** – What decides fraud, versioned. **Try verdict rules** shows what a rule set would have said, and spends nothing.\n- **15. Area search** – A dealer and a radius instead of a photo: the closest stored photos around the dealer's own.\n- **16. Brands** – Steel brands read off the photos, counted and matched to aliases.\n- **17. Scenes, search and index stats** – The scene answers recorded for each image, the top-K image search, and what the index holds.\n- **18. Images – upload routes and index admin** – The earlier upload-based routes, kept for callers that hold bytes rather than a link, and the routes that read or remove one indexed image. **Empty the vector database** is here.\n- **19. Quantity take-off** – Reads a construction drawing and estimates quantities. Off unless `TAKEOFF_ENABLED` is set.\n\n## Variables\n\n| Variable | Default | What it holds |\n|---|---|---|\n| `base_url` | `https://py-image-analysis.api.stage.buildyn.com` | py-image-analysis on stage. Local: http://127.0.0.1:8000 |\n| `allow_writes` | `no` | Set to \"yes\" to let requests tagged [spends], [writes], [deletes], [changes live rules], [writes to the CRM] or [deletes everything] run. Set it back to \"no\" afterwards. |\n| `dealer_id` | (empty) | A dealer / account id (CRM dealer_id; the app's mVisitAccountId). |\n| `post_user` | (empty) | A field employee id (CRM post_user; the app's empId). Also used for emp_id. |\n| `image_id` | (empty) | An image id: img- and 32 hex characters, the hash of the photo's bytes. |\n| `subject` | (empty) | Optional. Which visit of a photo a review, verdict or reading is about; empty means the photo's own. |\n| `intake_id` | (empty) | An intake check id. Set by Look up the check. |\n| `comparison_id` | (empty) | A saved verdict id, from List verdicts. |\n| `dh_id` | (empty) | A dealerhistory row id: a visit, or a decoy upload. |\n| `job_id` | (empty) | A step-queue job id, from Jobs in one step. |\n| `step` | `intake` | A step queue: intake, verdict or stage. |\n| `upload_id` | (empty) | A visit filed into the CRM by the decoy screen. |\n| `ihb_id` | (empty) | A decoy IHB id, from Decoy IHBs. |\n| `employee_id` | (empty) | A decoy employee id, from Decoy employees. |\n| `draft_id` | (empty) | A stage-rules draft id, from Live stage rules and history. |\n| `stage_id` | (empty) | A stage-ladder row id, from Live stage rules and history. |\n| `stage_rules_version` | (empty) | A stage-rules version number to make live again. |\n| `verdict_rules_version` | (empty) | A verdict-rules version number to make live again. |\n| `account_type_id` | (empty) | A dealer type id, from Dealer types. |\n| `search_text` | (empty) | What to search for: an id or part of a name. |\n| `photo_url` | (empty) | A link to a photo (an S3 link the service can download). |\n| `other_photo_url` | (empty) | A second photo link, for Compare two photos. |\n| `latitude` | (empty) | A latitude, for the routes that take a place. |\n| `longitude` | (empty) | A longitude, for the routes that take a place. |\n| `reviewer` | (empty) | Who is acting, for routes that record a name. Free text; nothing checks it. |\n| `challenger` | (empty) | Who is objecting to a refusal. Free text. |\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | Done. A photo sent back at the front door is still a 200, with `verdict: reupload`. |\n| 400 | The input is wrong in a way the route explains in `detail`. |\n| 404 | No such id, or nothing kept to answer from. |\n| 409 | Refused by design, such as the retired watcher routes. |\n| 422 | A required field is missing or the wrong type; `detail` lists each one. |\n| 502 | Something upstream failed: a link could not be downloaded, Gemini or a database could not be reached. |\n| 503 | The feature is switched off on the server. |\n\nThe Retail CRM app's slice of this, with a walkthrough of its flow, is in `retailcrm-app-visit-photo-check.postman_collection.json` next to this file.",
+    "description": "Every route **py-image-analysis** answers, 117 operations, in the order a photo moves through the pipeline. Built from the service's own OpenAPI document on stage on 2026-10-27, which matches `dev` route for route. Each request's description is the route's own documentation, under a line saying what it costs and changes.\n\n`{{base_url}}` points at stage (`https://py-image-analysis.api.stage.buildyn.com`). Change it in the **Variables** tab to use another host (local: `http://127.0.0.1:8000`). The service has no authentication.\n\n## Safe by default\n\nRunning the whole collection, or any folder of it, cannot spend money or change anything until you say so:\n\n- A request tagged **[spends]**, **[writes]**, **[deletes]**, **[changes live rules]**, **[writes to the CRM]** or **[deletes everything]** is skipped unless the collection variable `allow_writes` is `yes`. Set it back to `no` when you are done.\n- A request with an input still empty, such as an id variable not set or a file not picked, is skipped rather than sent half-filled. The parameters switched on in a request are the ones it needs; the optional ones are there, switched off, with their defaults filled in.\n- An untagged request only reads. **Try verdict rules** and **Search around a dealer** are POSTs that read; **Start watcher** and **Stop watcher** always answer 409.\n\nThe skipped requests and the reason for each are in the Postman console.\n\n## Folders\n\n- **1. Health** – Is the service up, and can it reach its databases. All three are free and touch nothing.\n- **2. Intake – the front door** – The check every photo meets first: is it legible, is it construction, is it a selfie, is the work in frame. A refusal is a 200 with `verdict: reupload`. Field executives can challenge a refusal.\n- **3. Main API – ingest and match by link** – The two main APIs: ingest images into the corpus by link, and match one link against it. Plus the logs they write and the routes that read visit selfies straight out of the CRM's visit table.\n- **4. Verdicts – side by side** – Two photos scored against each other and judged, and the saved verdicts. The console's Verdict screen reads these.\n- **5. Head office review** – Photos waiting on a person: fraud findings and released challenges. A decision here is the only place a person overrules the machine.\n- **6. Where a photo is – workflow and pipeline** – One photo's run through every gate, and the funnel over all of them. Read only, apart from the rebuild.\n- **7. Step queues** – The intake, verdict and stage queues: switches, caps, spend, depth and jobs, and the feeder's Start and Stop. Queueing work here spends money when the workers reach it.\n- **8. Upload watcher (retired)** – The old watcher's routes. Start and stop now answer 409; status and runs read the step queues.\n- **9. Decoy visits (testing)** – Test visits for showing the pipeline working. The decoy table is this service's own; **Filed into the CRM** writes real `dealerhistory` rows that the CRM's screens show.\n- **10. History – field users and dealers** – What one field employee has been filing, or what has been filed against one dealer. Read only.\n- **11. Construction progress** – Each account's sites, the stage each is at, and the timeline. Read only, from readings already paid for.\n- **12. Floor readings (stage detection)** – Per-floor construction stages for photos that passed the verdict, joined with the CRM's floor estimates.\n- **13. Stage rules** – The construction-stage definitions, editable without a deploy. Publishing, activating and ladder edits change what every later reading uses.\n- **14. Verdict rules** – What decides fraud, versioned. **Try verdict rules** shows what a rule set would have said, and spends nothing.\n- **15. Area search** – A dealer and a radius instead of a photo: the closest stored photos around the dealer's own.\n- **16. Brands** – Steel brands read off the photos, counted and matched to aliases.\n- **17. Scenes, search and index stats** – The scene answers recorded for each image, the top-K image search, and what the index holds.\n- **18. Images – upload routes and index admin** – The earlier upload-based routes, kept for callers that hold bytes rather than a link, and the routes that read or remove one indexed image. **Empty the vector database** is here.\n- **19. Quantity take-off** – Reads a construction drawing and estimates quantities. Off unless `TAKEOFF_ENABLED` is set.\n\n## Variables\n\n| Variable | Default | What it holds |\n|---|---|---|\n| `base_url` | `https://py-image-analysis.api.stage.buildyn.com` | py-image-analysis on stage. Local: http://127.0.0.1:8000 |\n| `allow_writes` | `no` | Set to \"yes\" to let requests tagged [spends], [writes], [deletes], [changes live rules], [writes to the CRM] or [deletes everything] run. Set it back to \"no\" afterwards. |\n| `dealer_id` | (empty) | A dealer / account id (CRM dealer_id; the app's mVisitAccountId). |\n| `post_user` | (empty) | A field employee id (CRM post_user; the app's empId). Also used for emp_id. |\n| `image_id` | (empty) | An image id: img- and 32 hex characters, the hash of the photo's bytes. |\n| `subject` | (empty) | Optional. Which visit of a photo a review, verdict or reading is about; empty means the photo's own. |\n| `intake_id` | (empty) | An intake check id. Set by Look up the check. |\n| `comparison_id` | (empty) | A saved verdict id, from List verdicts. |\n| `dh_id` | (empty) | A dealerhistory row id: a visit, or a decoy upload. |\n| `job_id` | (empty) | A step-queue job id, from Jobs in one step. |\n| `step` | `intake` | A step queue: intake, verdict or stage. |\n| `upload_id` | (empty) | A visit filed into the CRM by the decoy screen. |\n| `ihb_id` | (empty) | A decoy IHB id, from Decoy IHBs. |\n| `employee_id` | (empty) | A decoy employee id, from Decoy employees. |\n| `draft_id` | (empty) | A stage-rules draft id, from Live stage rules and history. |\n| `stage_id` | (empty) | A stage-ladder row id, from Live stage rules and history. |\n| `stage_rules_version` | (empty) | A stage-rules version number to make live again. |\n| `verdict_rules_version` | (empty) | A verdict-rules version number to make live again. |\n| `account_type_id` | (empty) | A dealer type id, from Dealer types. |\n| `search_text` | (empty) | What to search for: an id or part of a name. |\n| `photo_url` | (empty) | A link to a photo (an S3 link the service can download). |\n| `other_photo_url` | (empty) | A second photo link, for Compare two photos. |\n| `latitude` | (empty) | A latitude, for the routes that take a place. |\n| `longitude` | (empty) | A longitude, for the routes that take a place. |\n| `reviewer` | (empty) | Who is acting, for routes that record a name. Free text; nothing checks it. |\n| `challenger` | (empty) | Who is objecting to a refusal. Free text. |\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | Done. A photo sent back at the front door is still a 200, with `verdict: reupload`. |\n| 400 | The input is wrong in a way the route explains in `detail`. |\n| 404 | No such id, or nothing kept to answer from. |\n| 409 | Refused by design, such as the retired watcher routes. |\n| 422 | A required field is missing or the wrong type; `detail` lists each one. |\n| 502 | Something upstream failed: a link could not be downloaded, Gemini or a database could not be reached. |\n| 503 | The feature is switched off on the server. |\n\nThe Retail CRM app's slice of this, with a walkthrough of its flow, is in `retailcrm-app-visit-photo-check.postman_collection.json` next to this file.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -2910,7 +2910,7 @@
     },
     {
       "name": "7. Step queues",
-      "description": "The intake, verdict and stage queues: switches, caps, spend, depth and jobs. Queueing work here spends money when the workers reach it.",
+      "description": "The intake, verdict and stage queues: switches, caps, spend, depth and jobs, and the feeder's Start and Stop. Queueing work here spends money when the workers reach it.",
       "item": [
         {
           "name": "Queues overview",
@@ -3047,6 +3047,108 @@
               ]
             },
             "description": "`POST /api/v1/queues/jobs/{job_id}/requeue`\n\n⚠ **Spends money.** Calls a paid Gemini model on stage and records the result. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSpends when a worker reaches the job, not when this answers.\n\nSkipped until set: `job_id`.\n\n---\n\nA failed job back into the line, keeping its place, its attempts forgiven.\n\n404 when there is no failed job with that id, or its visit is already queued\nagain; 502 when the database fails.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
+          },
+          "response": []
+        },
+        {
+          "name": "Start the feeder [spends]",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/queues/feeder/start",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "queues",
+                "feeder",
+                "start"
+              ],
+              "query": [
+                {
+                  "key": "from_now",
+                  "value": "false",
+                  "description": "Optional (default false). Skip every visit filed while the feeder was stopped.",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`POST /api/v1/queues/feeder/start`\n\n⚠ **Spends money.** Calls a paid Gemini model on stage and records the result. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSpends as the intake worker reaches the visits the feeder queues, under intake's daily cap.\n\n---\n\nThe feeder reads the CRM again, within one poll interval.\n\nIt resumes from the last visit it dealt with, so every IHB visit filed while it\nwas stopped is queued for intake; `from_now` moves its place to the newest\nvisit first, and those are never queued. 502 when a database fails, and the\nswitch is then left as it was.\n\n**Responses:** 200 Successful Response · 422 Validation Error",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "by",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional. Who pressed it, shown on the Queues panel.",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Stop the feeder [writes]",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/queues/feeder/stop",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "queues",
+                "feeder",
+                "stop"
+              ]
+            },
+            "description": "`POST /api/v1/queues/feeder/stop`\n\n⚠ **Writes** to the record database on stage. Skipped unless the collection variable `allow_writes` is `yes`.\n\n---\n\nThe feeder stops reading the CRM within one poll interval. Its place is kept.\n\nJobs already queued are not touched: the queues' own switches decide those.\n\n**Responses:** 200 Successful Response · 422 Validation Error",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "by",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional. Who pressed it, shown on the Queues panel.",
+                  "disabled": true
+                }
+              ]
+            }
           },
           "response": []
         },

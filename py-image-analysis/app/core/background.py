@@ -197,7 +197,8 @@ def start(settings) -> None:
     from app.core import queue_worker
 
     queue_worker.start_workers(settings)
-    # The feeder only adds intake jobs, so it runs whatever the switches say.
+    # The feeder's loop: it reads nothing until its own switch (the console's
+    # Start) is on, whatever the queue switches say.
     from app.core.feeder import get_feeder
 
     get_feeder().start()

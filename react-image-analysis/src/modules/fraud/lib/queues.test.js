@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   ageText,
   decoyStatus,
+  feederOn,
+  feederSwitchText,
+  feederText,
   lastPassText,
   queueTone,
   spendText,
@@ -131,7 +134,7 @@ describe("decoyStatus", () => {
   it("names the intake switch and where switches live", () => {
     const { text, tone } = decoyStatus(data(queue({ switch: { enabled: false } })));
     expect(text).toBe(
-      "Filed decoys are picked up by the intake queue. Intake: off. Switches are in config-manager.",
+      "Filed decoys are picked up by the intake queue. Intake: off. Queue switches are in config-manager.",
     );
     expect(tone).toBe("warn");
   });
@@ -166,5 +169,51 @@ describe("decoyStatus", () => {
 
   it("says so before the first answer", () => {
     expect(decoyStatus(null).text).toBe("Reading the queue status…");
+  });
+
+  it("warns that nothing is picked up while the feeder is stopped, even with intake on", () => {
+    const { text, tone } = decoyStatus(
+      {
+        feeder: { crm: { position: 14111209 } },
+        feeder_switch: { enabled: false, changed_at: "2026-10-28 09:00:00" },
+        queues: { intake: queue() },
+      },
+      "crm",
+    );
+    expect(text).toContain("The feeder is stopped: start it on the Pipeline screen.");
+    expect(text).toContain("Feeder: stopped at visit 14111209 of the CRM");
+    expect(text).not.toContain("up to date");
+    expect(tone).toBe("warn");
+  });
+});
+
+describe("the feeder switch", () => {
+  it("counts a missing switch as on: an API older than it always fed", () => {
+    expect(feederOn({ feeder: {} })).toBe(true);
+    expect(feederOn({ feeder_switch: { enabled: false } })).toBe(false);
+    expect(feederOn({ feeder_switch: { enabled: true } })).toBe(true);
+  });
+
+  it("says who pressed Start or Stop and how long ago", () => {
+    const now = new Date("2026-10-28T09:05:00");
+    const at = "2026-10-28 09:00:00";
+    expect(ageText(at, now)).toBe("5 min");
+    expect(feederSwitchText({ enabled: true, changed_by: "ops", changed_at: at })).toMatch(
+      /^Started by ops, .+ ago$/,
+    );
+    expect(feederSwitchText({ enabled: false, changed_by: "", changed_at: at })).toMatch(
+      /^Stopped, .+ ago\. Nothing is read from the CRM until it is started$/,
+    );
+    expect(feederSwitchText({ enabled: false, changed_by: "", changed_at: null })).toBe(
+      "Off: it has never been started, so nothing is read from the CRM",
+    );
+    expect(feederSwitchText(undefined)).toBe("No reading yet");
+  });
+
+  it("says where a stopped feeder stopped instead of calling it up to date", () => {
+    expect(feederText("crm", { position: 42, last_poll_at: "2026-10-28 09:00:00" }, false)).toBe(
+      "Feeder: stopped at visit 42 of the CRM",
+    );
+    expect(feederText("crm", undefined, false)).toBe("Feeder: stopped, not reading the CRM");
   });
 });

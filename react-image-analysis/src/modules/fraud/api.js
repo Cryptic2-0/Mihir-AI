@@ -397,7 +397,7 @@ export function clearApproval(base, comparisonId) {
 //
 // There is no start or stop any more. Three step queues (intake, verdict, stage)
 // each have a switch in config-manager, and a feeder puts new visits on them; the
-// console only reads. `GET /auto/status` still answers the old watcher shape,
+// console only reads, except the feeder's own Start and Stop (`startFeeder`). `GET /auto/status` still answers the old watcher shape,
 // filled from the queues and never an error, so the screens that drew it keep
 // working. `POST /auto/start` and `/auto/stop` answer 409 and are not called.
 
@@ -469,7 +469,9 @@ export function getWatcherRuns(base, params, signal) {
 /**
  * Where the three step queues and the feeder stand.
  *
- * `feeder` is `{crm, decoy}`, each with `position`, `last_poll_at`, `last_added`
+ * `feeder_switch` is the feeder's own Start/Stop: `enabled`, `changed_by`,
+ * `changed_at` (off when never pressed). `feeder` is `{crm, decoy}`, each with
+ * `position`, `last_poll_at`, `last_added`
  * and `last_error`. `queues` is `{intake, verdict, stage}`, each with its switch
  * (`enabled`, and `source`: config-manager, stale, unset or unreachable), the daily
  * cap and today's spend in rupees (stage has no cap), the waiting, running and
@@ -509,6 +511,23 @@ export function requeueJob(base, jobId) {
   return send(v1(base, `/queues/jobs/${encodeURIComponent(jobId)}/requeue`), {
     method: "POST",
   });
+}
+
+/**
+ * The feeder's Start: it reads the CRM again within one poll. It resumes where it
+ * stopped, queueing every IHB visit filed meanwhile; `fromNow` skips those.
+ * Answers `{feeder, feeder_switch}`.
+ */
+export function startFeeder(base, { fromNow = false } = {}, by = signedInReviewer()) {
+  return send(v1(base, `/queues/feeder/start${query({ from_now: fromNow || "" })}`), {
+    method: "POST",
+    body: form({ by }),
+  });
+}
+
+/** The feeder's Stop: it stops reading the CRM within one poll, and keeps its place. */
+export function stopFeeder(base, by = signedInReviewer()) {
+  return send(v1(base, "/queues/feeder/stop"), { method: "POST", body: form({ by }) });
 }
 
 // --- Intake: what never got in ------------------------------------------------

@@ -2,6 +2,9 @@
 
     GET  /queues                          the feeder and the three queues: switch,
                                           cap, spend today, depth, oldest, current
+    POST /queues/feeder/start             the feeder reads the CRM again (?from_now=true
+                                          skips what was filed while it was stopped)
+    POST /queues/feeder/stop              the feeder stops reading the CRM
     GET  /queues/{step}/jobs              a page of one queue's jobs
     POST /queues/jobs/{job_id}/requeue    a failed job back into the line
     GET  /queues/dealers/{dealer_id}      one dealer's visits since the floor: run,
@@ -16,10 +19,13 @@ The switches are what the workers last read from config-manager
 (`QueueSwitches.peek`), so a slow config-manager never holds this screen; only a
 switch never read at all is read live. Everything here that touches the switches
 or the job store still runs on a thread, never on the event loop.
+
+The feeder's own switch is the exception: it is a row in our database, set from
+the console, because it has to be pressable (`app/core/feeder.py`).
 """
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.core import dealer_run
@@ -61,7 +67,8 @@ def queues_snapshot() -> Dict[str, Any]:
                 for key in ("running", "last_tick", "last_tick_at", "last_error")
             },
         }
-    return {"feeder": get_feeder().status(), "queues": queues}
+    feeder = get_feeder()
+    return {"feeder": feeder.status(), "feeder_switch": feeder.store.switch(), "queues": queues}
 
 
 @router.get("", status_code=status.HTTP_200_OK, tags=[TAG])
@@ -69,6 +76,60 @@ async def list_queues():
     """Switch, cap, spend so far today (IST), depth and the job in hand, per step."""
     try:
         return await run_in_threadpool(queues_snapshot)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+def _feeder_answer(feeder) -> Dict[str, Any]:
+    return {"feeder": feeder.status(), "feeder_switch": feeder.store.switch()}
+
+
+@router.post("/feeder/start", status_code=status.HTTP_200_OK, tags=[TAG])
+async def start_feeder(
+    from_now: bool = Query(False, description="Skip every visit filed while the feeder was stopped."),
+    by: Optional[str] = Form(None, description="Who pressed Start, if anyone is signed in"),
+):
+    """The feeder reads the CRM again, within one poll interval.
+
+    It resumes from the last visit it dealt with, so every IHB visit filed while it
+    was stopped is queued for intake; `from_now` moves its place to the newest
+    visit first, and those are never queued. 502 when a database fails, and the
+    switch is then left as it was.
+    """
+    feeder = get_feeder()
+
+    def start():
+        if from_now:
+            feeder.skip_to_now()
+        feeder.store.set_switch(True, by or "")
+        return _feeder_answer(feeder)
+
+    try:
+        return await run_in_threadpool(start)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 -- the CRM's newest visit could not be read
+        raise HTTPException(
+            status_code=502, detail=f"Could not read the newest visit, so nothing was started: {exc}"
+        ) from None
+
+
+@router.post("/feeder/stop", status_code=status.HTTP_200_OK, tags=[TAG])
+async def stop_feeder(
+    by: Optional[str] = Form(None, description="Who pressed Stop, if anyone is signed in"),
+):
+    """The feeder stops reading the CRM within one poll interval. Its place is kept.
+
+    Jobs already queued are not touched: the queues' own switches decide those.
+    """
+    feeder = get_feeder()
+
+    def stop():
+        feeder.store.set_switch(False, by or "")
+        return _feeder_answer(feeder)
+
+    try:
+        return await run_in_threadpool(stop)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 

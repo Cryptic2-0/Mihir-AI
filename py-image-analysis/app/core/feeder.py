@@ -1,9 +1,17 @@
 """The feeder: how CRM visits enter the pipeline.
 
-It only ADDS `intake` jobs -- a CRM read and a row, no Gemini -- so it runs
-whenever the service runs, whatever the queue switches say. Switching intake off
-stops the spending, not the noticing: the visits wait in the queue, and none is
-skipped across a restart.
+It only ADDS `intake` jobs -- a CRM read and a row, no Gemini -- so the queue
+switches do not stop it. Switching intake off stops the spending, not the
+noticing: the visits wait in the queue, and none is skipped across a restart.
+
+**Its own switch, in `pipeline_feed_switch`.** The loop starts with the service
+but reads nothing until someone presses Start on the console, and goes quiet
+again within one poll of Stop. No row is off, so a fresh install or a new deploy
+never starts reading the CRM by itself. The row is in the record database rather
+than config-manager because the console sets it, and every process reads the
+same row, so a press reaches both tasks in a rolling deploy. Start resumes from
+where the feeder stopped unless it is started "from now" (`skip_to_now`), which
+moves every source's place to its newest visit first.
 
 It keeps its place in `pipeline_feed`, one row per source (`crm`, `decoy`): the
 newest `dh_id` it has dealt with. On its first run for a source it starts from
@@ -28,8 +36,8 @@ from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CREATE_TABLE_SQL", "FEED_TABLE", "FeedStore", "Feeder", "get_feeder",
-           "reset_feeder", "visits_of_kind"]
+__all__ = ["CREATE_TABLE_SQL", "FEED_TABLE", "FeedStore", "Feeder", "SWITCH_TABLE",
+           "SWITCH_TABLE_SQL", "get_feeder", "reset_feeder", "visits_of_kind"]
 
 FEED_TABLE = "pipeline_feed"
 
@@ -39,6 +47,19 @@ CREATE TABLE IF NOT EXISTS {FEED_TABLE} (
   position    BIGINT    NULL,
   updated_at  TIMESTAMP NULL,
   PRIMARY KEY (source)
+);"""
+
+SWITCH_TABLE = "pipeline_feed_switch"
+# The one row this table holds.
+SWITCH_NAME = "feeder"
+
+SWITCH_TABLE_SQL = f"""\
+CREATE TABLE IF NOT EXISTS {SWITCH_TABLE} (
+  name        TEXT      NOT NULL,
+  enabled     BOOLEAN   NOT NULL DEFAULT FALSE,
+  changed_by  TEXT      NOT NULL DEFAULT '',
+  changed_at  TIMESTAMP NULL,
+  PRIMARY KEY (name)
 );"""
 
 
@@ -74,7 +95,10 @@ def visits_of_kind(db, rows: List[Any], account_type_id: int) -> Tuple[Set[int],
 
 
 class FeedStore:
-    """The `pipeline_feed` table: the place the feeder has reached, per source."""
+    """The `pipeline_feed` table: the place the feeder has reached, per source.
+
+    Also its on/off row in `pipeline_feed_switch`.
+    """
 
     def __init__(self, db=None):
         self._db = db
@@ -84,7 +108,33 @@ class FeedStore:
         if self._db is None:
             self._db = get_record_db()
         self._db.ensure_table(FEED_TABLE, CREATE_TABLE_SQL)
+        self._db.ensure_table(SWITCH_TABLE, SWITCH_TABLE_SQL)
         return self._db
+
+    def switch(self) -> Dict[str, Any]:
+        """`enabled`, and who last pressed Start or Stop and when. No row is off."""
+        row = self.db.select_one(
+            f"SELECT enabled, changed_by, changed_at FROM {SWITCH_TABLE} WHERE name = %s",
+            (SWITCH_NAME,))
+        if not row:
+            return {"enabled": False, "changed_by": "", "changed_at": None}
+        at = row.get("changed_at")
+        return {
+            "enabled": bool(row.get("enabled")),
+            "changed_by": row.get("changed_by") or "",
+            "changed_at": at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(at, datetime)
+            else (str(at) if at else None),
+        }
+
+    def set_switch(self, enabled: bool, changed_by: str = "") -> Dict[str, Any]:
+        self.db.execute(
+            f"INSERT INTO {SWITCH_TABLE} (name, enabled, changed_by, changed_at) "
+            "VALUES (%s, %s, %s, %s) ON CONFLICT (name) DO UPDATE SET "
+            "enabled = EXCLUDED.enabled, changed_by = EXCLUDED.changed_by, "
+            "changed_at = EXCLUDED.changed_at",
+            (SWITCH_NAME, bool(enabled), (changed_by or "").strip()[:200], _now()),
+        )
+        return self.switch()
 
     def position(self, source: str) -> Optional[int]:
         value = self.db.scalar(
@@ -220,14 +270,39 @@ class Feeder:
             entry["position"] = v.dh_id
         return added
 
+    def skip_to_now(self) -> Dict[str, Optional[int]]:
+        """Move every source's place to its newest visit, for a Start "from now".
+
+        Never backwards. Raises when a source cannot be read, before the switch is
+        touched. Synchronous: call it from a thread.
+        """
+        moved: Dict[str, Optional[int]] = {}
+        for name, source in self.sources.items():
+            latest = source().latest_dh_id()
+            position = self.store.position(name)
+            if latest is None:
+                moved[name] = position
+                continue
+            target = max(int(latest), position or 0)
+            self.store.advance(name, target)
+            self._entry(name)["position"] = target
+            moved[name] = target
+        return moved
+
     # --- the loop -------------------------------------------------------------
+
+    def _switched_on(self) -> bool:
+        return bool(self.store.switch()["enabled"])
 
     async def _poll_source(self, source: str) -> None:
         while True:
+            full = False
             try:
-                await self.poll_once(source)
-                full = self._last_batch.get(source, 0) >= max(
-                    1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
+                # Off: our own one-row read, and nothing at all of the source.
+                if await asyncio.to_thread(self._switched_on):
+                    await self.poll_once(source)
+                    full = self._last_batch.get(source, 0) >= max(
+                        1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 -- a loop that dies is worse than one that logs

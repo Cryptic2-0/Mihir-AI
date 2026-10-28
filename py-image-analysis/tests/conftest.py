@@ -148,6 +148,8 @@ from app.core.job_store import TABLE as JOB_TABLE  # noqa: E402
 from app.core.submission_verdict import CREATE_TABLE_SQL as SUBMISSION_DDL, TABLE as SUBMISSION_TABLE  # noqa: E402
 from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL  # noqa: E402
 from app.core.feeder import FEED_TABLE  # noqa: E402
+from app.core.feeder import SWITCH_TABLE as FEED_SWITCH_TABLE  # noqa: E402
+from app.core.feeder import SWITCH_TABLE_SQL as FEED_SWITCH_DDL  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
 from app.core.vision_client import SceneAnalysis  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -274,6 +276,7 @@ def record_db():
             database.ensure_table(VERDICT_RULES_TABLE, VERDICT_RULES_DDL)
             database.ensure_table(JOB_TABLE, JOB_DDL)
             database.ensure_table(FEED_TABLE, FEED_DDL)
+            database.ensure_table(FEED_SWITCH_TABLE, FEED_SWITCH_DDL)
         except RecordDatabaseError:
             if database is not None:
                 database.close()
@@ -311,6 +314,7 @@ def clean_record_tables(record_db):
     record_db.execute(f"DELETE FROM {INTAKE_TABLE}")
     record_db.execute(f"DELETE FROM {JOB_TABLE}")
     record_db.execute(f"DELETE FROM {FEED_TABLE}")
+    record_db.execute(f"DELETE FROM {FEED_SWITCH_TABLE}")
 
 
 class _SuiteRecordDb:

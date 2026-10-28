@@ -159,11 +159,69 @@ def test_a_full_batch_is_followed_at_once(stores):
         raise asyncio.CancelledError
 
     f._sleep = fake_sleep
+    stores.feed.set_switch(True)
     # First pass: a full batch (2 of 2) -> no sleep, poll again; second pass: 1 of 2 -> sleep.
     with pytest.raises(asyncio.CancelledError):
         run(f._poll_source("decoy"))
     assert pending(stores) == [900000001, 900000002, 900000003]
     assert sleeps == [5.0]
+
+
+def test_the_switch_is_off_until_started_and_says_who(stores):
+    assert stores.feed.switch() == {"enabled": False, "changed_by": "", "changed_at": None}
+    on = stores.feed.set_switch(True, " ops ")
+    assert on["enabled"] is True and on["changed_by"] == "ops" and on["changed_at"]
+    assert stores.feed.switch() == on
+    assert stores.feed.set_switch(False)["enabled"] is False
+
+
+def test_a_stopped_feeder_never_reads_its_source(stores):
+    reads = []
+
+    class Watched:
+        def latest_dh_id(self):
+            reads.append("latest")
+            return 5
+
+        def new_since(self, dh_id, limit=500):
+            reads.append("new_since")
+            return []
+
+    f = Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
+               sources={"crm": lambda: Watched()})
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError
+
+    f._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        run(f._poll_source("crm"))
+    assert reads == [] and sleeps == [5.0, 5.0]
+    assert stores.feed.position("crm") is None
+
+    # Started: the next pass reads it.
+    stores.feed.set_switch(True)
+    sleeps.clear()
+    with pytest.raises(asyncio.CancelledError):
+        run(f._poll_source("crm"))
+    assert reads[0] == "latest" and stores.feed.position("crm") == 5
+
+
+def test_skip_to_now_moves_every_source_forward_and_never_back(stores):
+    crm = FakeCrm([visit(1), visit(2)])
+    f = feeder(stores, crm)
+    stores.feed.advance("crm", 1)
+    # The decoy table is empty: its place is left as it is.
+    assert f.skip_to_now() == {"decoy": None, "crm": 2}
+    assert stores.feed.position("crm") == 2
+    stores.feed.advance("crm", 50)
+    assert f.skip_to_now()["crm"] == 50
+    file(stores, 900000001)
+    assert f.skip_to_now()["decoy"] == 900000001
+    assert pending(stores) == []
 
 
 def test_visits_of_kind_keeps_everything_when_the_lookup_fails():
