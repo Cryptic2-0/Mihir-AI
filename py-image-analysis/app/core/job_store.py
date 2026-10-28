@@ -504,6 +504,17 @@ class JobStore:
             )
         ) > 0
 
+    def empty_step(self, step: str) -> int:
+        """Empty one queue: delete every `waiting` job of `step`. The job in hand
+        finishes, failed jobs keep their Re-queue, and history stays. Returns how
+        many went."""
+        return int(
+            self.db.execute(
+                f"DELETE FROM {TABLE} WHERE step = %s AND state = '{STATE_WAITING}'",
+                (_text(step),),
+            )
+        )
+
     def clear(self) -> int:
         return int(self.db.execute(f"DELETE FROM {TABLE}"))
 

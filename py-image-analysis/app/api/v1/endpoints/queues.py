@@ -7,6 +7,7 @@
     POST /queues/feeder/stop              the feeder stops reading the CRM
     GET  /queues/{step}/jobs              a page of one queue's jobs
     POST /queues/jobs/{job_id}/requeue    a failed job back into the line
+    POST /queues/{step}/clear             delete every waiting job of intake or verdict
     GET  /queues/dealers/{dealer_id}      one dealer's visits since the floor: run,
                                           waiting, left to run, cost (app/core/dealer_run.py)
     POST /queues/dealers/{dealer_id}      queue the ones never run (?include_checked=true
@@ -23,6 +24,7 @@ or the job store still runs on a thread, never on the event loop.
 The feeder's own switch is the exception: it is a row in our database, set from
 the console, because it has to be pressable (`app/core/feeder.py`).
 """
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Form, HTTPException, Query, status
@@ -34,6 +36,8 @@ from app.core.job_store import STATES, STEPS, get_job_store
 from app.core.queue_switches import get_queue_switches
 from app.core.record_db import RecordDatabaseError
 from app.core.queue_worker import INR_PER_USD, midnight_ist_local, worker_status
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -174,6 +178,33 @@ async def requeue_job(job_id: int):
             status_code=404, detail="There is no failed job with that id, so nothing was requeued."
         )
     return {"requeued": True, "job": job}
+
+
+# The queues the console may empty.
+CLEARABLE = ("intake", "verdict")
+
+
+@router.post("/{step}/clear", status_code=status.HTTP_200_OK, tags=[TAG])
+async def clear_queue(
+    step: str,
+    by: Optional[str] = Form(None, description="Who pressed Clear, if anyone is signed in"),
+):
+    """Empty the intake or verdict queue: every waiting job is deleted.
+
+    The job in hand finishes, failed jobs keep their Re-queue, and finished jobs stay
+    as history. A cleared visit is not checked unless it is queued again (the
+    Dealer run screen). While the feeder is on it keeps adding new visits to intake.
+    404 for any other queue; 502 when the database fails.
+    """
+    if step not in CLEARABLE:
+        raise HTTPException(
+            status_code=404, detail=f"Only the {' and '.join(CLEARABLE)} queues can be cleared.")
+    try:
+        cleared = await run_in_threadpool(get_job_store().empty_step, step)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    logger.info("Cleared %d waiting %s job(s)%s", cleared, step, f", pressed by {by}" if by else "")
+    return {"step": step, "cleared": cleared}
 
 
 @router.get("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])

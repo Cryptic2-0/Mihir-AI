@@ -380,6 +380,25 @@ def test_a_challenge_finds_only_the_job_it_released(store):
     assert store.released_by_challenge("dh:9", "a" * 64) is None
 
 
+def test_emptying_a_step_takes_only_its_waiting_jobs(store):
+    store.add("intake", subject="dh:2")
+    failed = store.claim("intake")  # dh:2 fails for good
+    for _ in range(3):
+        store.fail(failed["job_id"], "boom", wait_s=0)
+        store.claim("intake")
+    store.add("intake", subject="dh:1")
+    store.claim("intake")  # dh:1 is running
+    store.add("intake", subject="dh:3")
+    store.add("verdict", subject="dh:4")
+
+    assert store.empty_step("intake") == 1  # only dh:3 was waiting
+    assert store.summary("intake")["waiting"] == 0
+    assert store.summary("intake")["running"] == 1
+    assert store.summary("intake")["failed"] == 1
+    assert store.summary("verdict")["waiting"] == 1
+    assert store.empty_step("intake") == 0
+
+
 def test_dropping_a_job_takes_only_a_waiting_one(store):
     first = store.add("verdict", subject="dh:1")
     second = store.add("verdict", subject="dh:2")

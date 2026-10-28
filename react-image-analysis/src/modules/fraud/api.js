@@ -525,6 +525,17 @@ export function startFeeder(base, { fromNow = false } = {}, by = signedInReviewe
   });
 }
 
+/**
+ * Empty the intake or verdict queue: every waiting job is deleted, and the job in
+ * hand finishes. Answers `{step, cleared}`.
+ */
+export function clearQueue(base, step, by = signedInReviewer()) {
+  return send(v1(base, `/queues/${encodeURIComponent(step)}/clear`), {
+    method: "POST",
+    body: form({ by }),
+  });
+}
+
 /** The feeder's Stop: it stops reading the CRM within one poll, and keeps its place. */
 export function stopFeeder(base, by = signedInReviewer()) {
   return send(v1(base, "/queues/feeder/stop"), { method: "POST", body: form({ by }) });

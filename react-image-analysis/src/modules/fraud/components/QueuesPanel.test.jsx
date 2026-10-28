@@ -3,21 +3,21 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import { startFeeder, stopFeeder } from "../api.js";
+import { clearQueue, startFeeder, stopFeeder } from "../api.js";
 import QueuesPanel from "./QueuesPanel.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("../api.js", async (importOriginal) => ({
-  ...await importOriginal(), startFeeder: vi.fn(), stopFeeder: vi.fn(),
+  ...await importOriginal(), clearQueue: vi.fn(), startFeeder: vi.fn(), stopFeeder: vi.fn(),
 }));
 
 const intake = {
   waiting: 0, running: 0, failed: 0, switch: { enabled: true, source: "config-manager" }, worker: {},
 };
 
-function panel(sw) {
+function panel(sw, queues = { intake }) {
   const reload = vi.fn();
-  const data = { feeder: { crm: { position: 42 } }, feeder_switch: sw, queues: { intake } };
+  const data = { feeder: { crm: { position: 42 } }, feeder_switch: sw, queues };
   render(<QueuesPanel baseUrl="/api" queues={{ data, error: "", reload }} />);
   return reload;
 }
@@ -61,5 +61,37 @@ describe("the feeder's Start and Stop", () => {
 
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(stopFeeder).toHaveBeenCalledWith("/api");
+  });
+});
+
+describe("Clear on the intake and verdict queues", () => {
+  const on = { enabled: true, changed_by: "", changed_at: "2026-10-28 09:00:00" };
+  const queues = {
+    intake: { ...intake, waiting: 12 },
+    verdict: { ...intake, waiting: 0 },
+    stage: { ...intake, waiting: 5 },
+  };
+
+  it("is offered only on intake or verdict with jobs waiting", () => {
+    panel(on, queues);
+    expect(screen.getAllByRole("button", { name: /^Clear \d+ waiting$/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Clear 12 waiting" })).toBeTruthy();
+  });
+
+  it("asks first, and clears nothing when told no", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    panel(on, queues);
+    fireEvent.click(screen.getByRole("button", { name: "Clear 12 waiting" }));
+    expect(confirm.mock.calls[0][0]).toContain("Delete the 12 waiting intake job(s)?");
+    expect(clearQueue).not.toHaveBeenCalled();
+  });
+
+  it("clears the queue and re-reads the panel when told yes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    clearQueue.mockResolvedValue({ step: "intake", cleared: 12 });
+    const reload = panel(on, queues);
+    fireEvent.click(screen.getByRole("button", { name: "Clear 12 waiting" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(clearQueue).toHaveBeenCalledWith("/api", "intake");
   });
 });

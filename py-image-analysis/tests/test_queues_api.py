@@ -147,6 +147,27 @@ def test_the_status_screens_never_wait_on_config_manager(client, jobs, monkeypat
     assert client.get("/api/v1/auto/status").json()["running"] is True
 
 
+def test_clear_empties_only_the_waiting_jobs_of_intake_or_verdict(client, jobs):
+    jobs.add("intake", subject="dh:1")
+    jobs.claim("intake")  # dh:1 is running and finishes
+    jobs.add("intake", subject="dh:2")
+    jobs.add("intake", subject="dh:3")
+    jobs.add("verdict", subject="dh:4")
+    jobs.add("stage", subject="dh:5")
+
+    answer = client.post("/api/v1/queues/intake/clear", data={"by": "ops"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"step": "intake", "cleared": 2}
+    queues = client.get("/api/v1/queues").json()["queues"]
+    assert (queues["intake"]["waiting"], queues["intake"]["running"]) == (0, 1)
+    assert queues["verdict"]["waiting"] == 1
+
+    assert client.post("/api/v1/queues/verdict/clear").json()["cleared"] == 1
+    assert client.post("/api/v1/queues/stage/clear").status_code == 404
+    assert client.post("/api/v1/queues/nope/clear").status_code == 404
+    assert client.get("/api/v1/queues").json()["queues"]["stage"]["waiting"] == 1
+
+
 def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeypatch):
     from app.core.record_db import RecordDatabaseError
 

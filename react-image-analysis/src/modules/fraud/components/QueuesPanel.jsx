@@ -1,8 +1,8 @@
 /**
  * The three step queues and the feeder, at the top of the Pipeline screen.
  *
- * Two things can be pressed: the feeder's Start and Stop, and Re-queue on a failed
- * job. The queue switches (queueIntakeEnabled, queueVerdictEnabled,
+ * Three things can be pressed: the feeder's Start and Stop, Clear on the intake and
+ * verdict queues, and Re-queue on a failed job. The queue switches (queueIntakeEnabled, queueVerdictEnabled,
  * queueStageEnabled) live in config-manager and the page only shows what the
  * service read from there -- including when it could not read them:
  * `unreachable`, `stale` and `unset` are drawn as what they are and never as a
@@ -11,7 +11,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge, Btn, GhostButton, Notice, Section } from "./ui.jsx";
-import { getQueueJobs, getQueues, requeueJob, startFeeder, stopFeeder } from "../api.js";
+import {
+  clearQueue,
+  getQueueJobs,
+  getQueues,
+  requeueJob,
+  startFeeder,
+  stopFeeder,
+} from "../api.js";
 import QueueJobs from "./QueueJobs.jsx";
 import { EMPTY, count, shortUrl } from "../lib/format.js";
 import {
@@ -205,6 +212,60 @@ function FeederControl({ baseUrl, sw, crm, onChanged }) {
   );
 }
 
+/** The queues that have a Clear: the two that spend per job as they are worked. */
+const CLEARABLE = new Set(["intake", "verdict"]);
+
+/**
+ * Clear one queue: delete every waiting job, after asking. The job in hand
+ * finishes and failed jobs keep their Re-queue; a cleared visit is checked only if
+ * it is queued again from Dealer run.
+ */
+function ClearQueue({ baseUrl, step, label, waiting, onCleared }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function clear() {
+    if (busy) return;
+    const ask =
+      `Delete the ${count(waiting)} waiting ${label.toLowerCase()} job(s)? ` +
+      "The job in progress finishes and failed jobs stay. Cleared visits are not checked " +
+      "unless they are queued again from Dealer run." +
+      (step === "intake" ? " While the feeder is on, it keeps adding new visits." : "");
+    if (!window.confirm(ask)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await clearQueue(baseUrl, step);
+      onCleared?.();
+    } catch (exc) {
+      if (mounted.current) setError(exc.message);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return (
+    <span className="flex items-center gap-2">
+      {error && <span className="text-destructive">{error}</span>}
+      <Btn
+        size="sm"
+        busy={busy}
+        onClick={clear}
+        title={`Delete every waiting ${label.toLowerCase()} job; the one in progress finishes`}
+      >
+        Clear {count(waiting)} waiting
+      </Btn>
+    </span>
+  );
+}
+
 /** The failed jobs of one queue, each with a Re-queue. Loaded when it is opened. */
 function FailedJobs({ baseUrl, step, failed, onRequeued }) {
   const [jobs, setJobs] = useState(null);
@@ -368,6 +429,17 @@ function QueueRow({ baseUrl, step, label, queue, onChanged, expanded, onNavigate
         {worker.last_error && (
           <span className="text-destructive" title={worker.last_error}>
             Worker error: {worker.last_error}
+          </span>
+        )}
+        {CLEARABLE.has(step) && Number(queue.waiting) > 0 && (
+          <span className="ml-auto">
+            <ClearQueue
+              baseUrl={baseUrl}
+              step={step}
+              label={label}
+              waiting={queue.waiting}
+              onCleared={onChanged}
+            />
           </span>
         )}
       </div>
