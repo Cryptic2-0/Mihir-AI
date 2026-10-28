@@ -1928,6 +1928,7 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_jobs_pending ON pipeline_jobs (step, subject) WHERE state IN ('waiting','running');
 CREATE INDEX IF NOT EXISTS pipeline_jobs_claim ON pipeline_jobs (step, state, job_id);
+CREATE INDEX IF NOT EXISTS pipeline_jobs_subject ON pipeline_jobs (step, subject);
 
 -- --------------------------------------------------------------------------
 -- pipeline_feed -- the feeder's place in each source (crm, decoy): the newest

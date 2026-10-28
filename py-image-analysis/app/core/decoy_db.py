@@ -586,6 +586,15 @@ class DecoyStore:
         )
         return [to_visit(row) for row in rows]
 
+    def filed_between(self, low: int, high: int, limit: int = 500) -> List[VisitDetail]:
+        """`VisitDatabase.filed_between`'s twin: rows with a link, `low < dh_id <= high`."""
+        rows = self.db.select(
+            f"SELECT {_SLIM} FROM {TABLE} WHERE dh_id > %s AND dh_id <= %s AND source_url <> '' "
+            f"ORDER BY dh_id ASC LIMIT %s",
+            (int(low), int(high), max(1, int(limit))),
+        )
+        return [to_visit(row) for row in rows]
+
 
 _decoy_store: Optional[DecoyStore] = None
 

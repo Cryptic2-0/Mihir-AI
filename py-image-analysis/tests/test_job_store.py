@@ -455,3 +455,14 @@ def test_a_table_from_before_the_outcome_column_gains_it(store, record_tables):
     store.claim("stage")
     assert store.finish(a["job_id"], outcome="staged") is True
     assert store.get(a["job_id"])["outcome"] == "staged"
+
+
+def test_known_subjects_counts_every_state(store):
+    store.add("intake", subject="dh:1")
+    done = store.add("intake", subject="dh:2")
+    store.db.execute("UPDATE pipeline_jobs SET state = 'done' WHERE job_id = %s", (done["job_id"],))
+    failed = store.add("intake", subject="dh:3")
+    store.db.execute("UPDATE pipeline_jobs SET state = 'failed' WHERE job_id = %s", (failed["job_id"],))
+    store.add("verdict", subject="dh:4")
+    assert store.known_subjects("intake", ["dh:1", "dh:2", "dh:3", "dh:4", "dh:5"]) == {"dh:1", "dh:2", "dh:3"}
+    assert store.known_subjects("intake", []) == set()

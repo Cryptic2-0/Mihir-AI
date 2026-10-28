@@ -28,6 +28,10 @@ class FakeCrm:
     def new_since(self, dh_id, limit=500):
         return [r for r in sorted(self.rows, key=lambda r: r.dh_id) if r.dh_id > dh_id][:limit]
 
+    def filed_between(self, low, high, limit=500):
+        return [r for r in sorted(self.rows, key=lambda r: r.dh_id)
+                if low < r.dh_id <= high and r.source_url][:limit]
+
     def dealers_of_kind(self, dealer_ids, account_type_id):
         return {d for d in dealer_ids if d in self.allowed}
 
@@ -54,16 +58,18 @@ def stores(record_tables):
         feed=FeedStore(db=record_tables), jobs=JobStore(db=record_tables), decoys=decoys)
 
 
-def settings(batch=10, kind=10):
+def settings(batch=10, kind=10, lookback=500):
     return SimpleNamespace(auto_watcher_batch=batch, auto_watcher_poll_interval_s=5.0,
-                           auto_watcher_account_type_id=0, account_type_id=kind)
+                           auto_watcher_account_type_id=0, account_type_id=kind,
+                           auto_watcher_lookback=lookback)
 
 
-def feeder(stores, crm=None, batch=10):
+def feeder(stores, crm=None, batch=10, lookback=500):
     sources = {"decoy": lambda: stores.decoys}
     if crm is not None:
         sources["crm"] = lambda: crm
-    return Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(batch), sources=sources)
+    return Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(batch, lookback=lookback),
+                  sources=sources)
 
 
 def file(stores, dh_id, **extra):
@@ -231,3 +237,87 @@ def test_visits_of_kind_keeps_everything_when_the_lookup_fails():
 
     keep, dropped = visits_of_kind(Broken(), [visit(1), visit(2)], 10)
     assert keep == {1, 2} and dropped == 0
+
+
+# --- a photo that lands after its visit row -----------------------------------
+#
+# history_version_v7_1 files the visit with no photo; createFollowUp_v4 puts the
+# photo on the same row a moment later. By then the read may have moved past it.
+
+
+def late_crm(**kw):
+    """The feeder has started from visit 100; 101 is filed without its photo, 102 with."""
+    crm = FakeCrm([visit(100)], **kw)
+    return crm
+
+
+def test_a_photo_filed_after_its_visit_is_fed_on_a_later_poll(stores):
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, url=""), visit(102)]
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [102]
+    crm.rows[1] = visit(101)
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [102, 101]
+    assert stores.feed.position("crm") == 102
+    job = stores.jobs.pending_for("intake", "dh:101")
+    assert job["source_url"] == "http://x/101.jpg" and job["meta"]["source"] == "crm"
+
+
+def test_the_look_back_queues_a_visit_once(stores):
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, url=""), visit(102)]
+    run(f.poll_once("crm"))
+    crm.rows[1] = visit(101)
+    run(f.poll_once("crm"))
+    # Finished jobs still count as queued: the visit is not fed a second time.
+    stores.jobs.db.execute("UPDATE pipeline_jobs SET state = 'done'")
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [102, 101]
+
+
+def test_the_look_back_never_reaches_behind_the_first_poll(stores):
+    crm = FakeCrm([visit(n) for n in range(50, 100)])
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows.append(visit(100))
+    assert run(f.poll_once("crm")) == 1
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [100]
+
+
+def test_start_from_now_moves_the_look_back_floor(stores):
+    crm = FakeCrm([visit(n) for n in range(1, 11)])
+    f = feeder(stores, crm)
+    stores.feed.advance("crm", 10)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(n) for n in range(11, 21)]
+    f.skip_to_now()
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == []
+
+
+def test_the_look_back_applies_the_account_filter(stores):
+    crm = late_crm(allowed=("D1",))
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, dealer="OTHER", url=""), visit(102)]
+    run(f.poll_once("crm"))
+    crm.rows[1] = visit(101, dealer="OTHER")
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [102]
+
+
+def test_look_back_zero_turns_it_off(stores):
+    crm = late_crm()
+    f = feeder(stores, crm, lookback=0)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, url=""), visit(102)]
+    run(f.poll_once("crm"))
+    crm.rows[1] = visit(101)
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [102]

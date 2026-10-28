@@ -2145,7 +2145,8 @@ class VisitDatabase:
         # `new_since` applies the floor itself, so 0 cannot reach behind it.
         return _to_int(rows[0][0]) if rows else 0
 
-    def new_since(self, dh_id: int, limit: int = 500) -> List["VisitDetail"]:
+    def new_since(self, dh_id: int, limit: int = 500,
+                  upto: Optional[int] = None) -> List["VisitDetail"]:
         """Every row filed after `dh_id`, oldest of the new ones first.
 
         `dh_id` is the table's own primary key and it *is* indexed, unlike
@@ -2182,16 +2183,20 @@ class VisitDatabase:
         # ingested -- so a watermark set back past `DB_MIN_DATE`, by hand or by
         # a refill, must not hand it visits from before the floor.
         floor_clauses, floor_params = self._floor()
+        # `upto` closes the range for the feeder's look-back, which re-reads a
+        # stretch it has already passed; the forward read leaves it open.
+        ceiling = "AND `dh_id` <= %s " if upto is not None else ""
+        bounds = (int(dh_id), int(upto)) if upto is not None else (int(dh_id),)
         sql = (
             f"SELECT {selected} FROM `{self.table}` "
-            f"WHERE `dh_id` > %s "
+            f"WHERE `dh_id` > %s {ceiling}"
             f"AND `{self.url_column}` IS NOT NULL AND `{self.url_column}` <> '' "
             + "".join(f"AND {clause} " for clause in floor_clauses)
             + "ORDER BY `dh_id` ASC "
             "LIMIT %s"
         )
         found: List[VisitDetail] = []
-        for row in self._select(sql, (int(dh_id), *floor_params, max(1, int(limit)))):
+        for row in self._select(sql, (*bounds, *floor_params, max(1, int(limit)))):
             found.append(
                 VisitDetail(
                     source_url=_to_text(row[0]) or "",
@@ -2209,6 +2214,16 @@ class VisitDatabase:
                 )
             )
         return found
+
+    def filed_between(self, low: int, high: int, limit: int = 500) -> List["VisitDetail"]:
+        """Rows with a photograph and `low < dh_id <= high`, oldest first.
+
+        The visit row is filed before its photograph: `history_version_v7_1`
+        inserts it and `createFollowUp_v4` writes `selfieimage_s3` afterwards. A
+        forward read that passes the row in between never sees the photograph,
+        so the feeder re-reads the stretch behind it with this.
+        """
+        return self.new_since(low, limit, upto=high)
 
     # --- the dealer master ---------------------------------------------------
 

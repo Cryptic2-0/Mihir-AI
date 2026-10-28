@@ -1435,6 +1435,12 @@ class Settings(BaseSettings):
     # detection: a burst larger than this is read ten at a time, each batch
     # followed straight away by the next, until a poll comes back empty.
     auto_watcher_batch: int = 10
+    # How many `dh_id`s behind its place the feeder re-reads each poll, for
+    # visits whose photograph arrived after the read passed them: the CRM files
+    # the visit row first and `createFollowUp_v4` adds the photograph to it a
+    # moment later. Never further back than where this process started or
+    # "Start from now" moved it. 0 turns the look-back off.
+    auto_watcher_lookback: int = 500
     # Every photograph the watcher touches is embedded and judged one at a time,
     # never in lanes -- this service runs one image at a time everywhere, and the
     # watcher is not the exception.

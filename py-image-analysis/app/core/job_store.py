@@ -23,7 +23,7 @@ so a daily cap sees it.
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -119,7 +119,8 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   PRIMARY KEY (job_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_pending ON {TABLE} (step, subject) WHERE state IN ('waiting','running');
-CREATE INDEX IF NOT EXISTS {TABLE}_claim ON {TABLE} (step, state, job_id);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_claim ON {TABLE} (step, state, job_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_subject ON {TABLE} (step, subject);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(JOB_COLUMNS)}) "
@@ -540,6 +541,17 @@ class JobStore:
             (step, _text(subject)),
         )
         return normalise(row) if row is not None else None
+
+    def known_subjects(self, step: str, subjects: List[str]) -> Set[str]:
+        """The subjects that have had a job of this step, in any state."""
+        wanted = [_text(one) for one in subjects if _text(one)]
+        if not wanted:
+            return set()
+        rows = self.db.select(
+            f"SELECT DISTINCT subject FROM {TABLE} WHERE step = %s AND subject = ANY(%s)",
+            (step, wanted),
+        )
+        return {row["subject"] for row in rows}
 
     def released_by_challenge(self, subject: str, intake_id: str) -> Optional[Dict[str, Any]]:
         """The newest intake or verdict job this objection put on the queues, or None.

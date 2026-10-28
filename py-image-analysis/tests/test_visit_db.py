@@ -692,6 +692,17 @@ def test_new_since_filters_on_the_key_and_orders_ascending():
     assert params == (14035174, 100)
 
 
+def test_filed_between_closes_the_range_and_keeps_the_link_rule():
+    """The feeder's look-back: the stretch it already passed, photographs only."""
+    db, statements, _ = db_with_rows([])
+    db.filed_between(100, 600, limit=500)
+    sql, params = statements[0]
+    assert "`dh_id` > %s AND `dh_id` <= %s" in sql
+    assert "`selfieimage_s3` <> ''" in sql
+    assert "ORDER BY `dh_id` ASC" in sql
+    assert params == (100, 600, 500)
+
+
 def test_new_since_only_counts_rows_that_carry_a_link():
     db, statements, _ = db_with_rows([])
     db.new_since(0)

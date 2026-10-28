@@ -22,6 +22,16 @@ then moves the position. A visit of another account type, or without a link,
 moves the position without a job. When an add fails the batch stops there and the
 position stays, so the visit is tried again on the next poll.
 
+**A photograph can arrive after its visit.** The CRM files the visit row first
+(`history_version_v7_1`) and puts the photograph on it afterwards
+(`createFollowUp_v4`). A read that passes the row in between moves on without a
+job, so every poll first re-reads the last `AUTO_WATCHER_LOOKBACK` ids behind the
+position (`filed_between`) and queues any visit that now has a photograph and has
+never had an intake job. It never looks behind the position this process started
+from, or the one "Start from now" moved to, so neither replays old visits. A
+restart resets that floor to the restart position: a visit still waiting for its
+photograph across a restart is missed.
+
 A batch that came back full is followed at once; otherwise the loop sleeps the
 poll interval. A source that fails is logged and recorded in `status()` and does
 not stop the other source: only cancellation ends the loop.
@@ -168,6 +178,9 @@ class Feeder:
         self._sleep = asyncio.sleep
         self._last_batch: Dict[str, int] = {}
         self._status: Dict[str, Dict[str, Any]] = {}
+        # Per source, the furthest back the look-back may read: where this
+        # process started, or where "Start from now" moved the place.
+        self._floor: Dict[str, int] = {}
 
     # --- collaborators, resolved late so import costs nothing -----------------
 
@@ -237,38 +250,70 @@ class Feeder:
             latest = db.latest_dh_id()
             start = 0 if latest is None else int(latest)
             self.store.advance(source, start)
+            self._floor[source] = start
             entry["position"] = start
             return 0
         entry["position"] = position
+        floor = self._floor.setdefault(source, int(position))
+        added = self._late_photos(source, db, int(position), floor)
         batch = max(1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
         rows = db.new_since(position, batch)
         self._last_batch[source] = len(rows)
         if not rows:
-            return 0
-        # The decoy table is never filtered by account type: a row there was filed
-        # by hand, on purpose, on whatever account the person chose.
-        if source == "decoy":
-            keep = {row.dh_id for row in rows}
-        else:
-            keep, _dropped = visits_of_kind(db, rows, self._account_kind())
-        added = 0
+            return added
+        keep = self._of_kind(source, db, rows)
         for v in rows:
             if v.dh_id in keep and (v.source_url or "").strip():
-                self.jobs.add(
-                    "intake",
-                    subject=visit_subject(v.dh_id, v.source_url),
-                    dh_id=v.dh_id,
-                    source_url=v.source_url,
-                    dealer_id=v.dealer_id or "",
-                    post_user=v.post_user or "",
-                    meta={"visit_date": v.visit_date, "latitude": v.latitude,
-                          "longitude": v.longitude, "location": v.location,
-                          "source": source},
-                )
+                self._add(source, v)
                 added += 1
             self.store.advance(source, v.dh_id)
             entry["position"] = v.dh_id
         return added
+
+    def _late_photos(self, source: str, db, position: int, floor: int) -> int:
+        """Queue the visits behind `position` whose photograph came after the read.
+
+        Only ones that never had an intake job: the subject is the visit, so a
+        visit queued once -- whatever became of the job -- is not queued again.
+        """
+        lookback = max(0, int(getattr(self.settings, "auto_watcher_lookback", 0) or 0))
+        low = max(floor, position - lookback)
+        if lookback == 0 or low >= position:
+            return 0
+        rows = db.filed_between(low, position, lookback)
+        known = self.jobs.known_subjects(
+            "intake", [visit_subject(v.dh_id, v.source_url) for v in rows])
+        late = [v for v in rows if visit_subject(v.dh_id, v.source_url) not in known]
+        if not late:
+            return 0
+        keep = self._of_kind(source, db, late)
+        added = 0
+        for v in late:
+            if v.dh_id in keep and (v.source_url or "").strip():
+                self._add(source, v)
+                added += 1
+        return added
+
+    def _of_kind(self, source: str, db, rows) -> Set[int]:
+        # The decoy table is never filtered by account type: a row there was filed
+        # by hand, on purpose, on whatever account the person chose.
+        if source == "decoy":
+            return {row.dh_id for row in rows}
+        keep, _dropped = visits_of_kind(db, rows, self._account_kind())
+        return keep
+
+    def _add(self, source: str, v) -> None:
+        self.jobs.add(
+            "intake",
+            subject=visit_subject(v.dh_id, v.source_url),
+            dh_id=v.dh_id,
+            source_url=v.source_url,
+            dealer_id=v.dealer_id or "",
+            post_user=v.post_user or "",
+            meta={"visit_date": v.visit_date, "latitude": v.latitude,
+                  "longitude": v.longitude, "location": v.location,
+                  "source": source},
+        )
 
     def skip_to_now(self) -> Dict[str, Optional[int]]:
         """Move every source's place to its newest visit, for a Start "from now".
@@ -285,6 +330,7 @@ class Feeder:
                 continue
             target = max(int(latest), position or 0)
             self.store.advance(name, target)
+            self._floor[name] = target
             self._entry(name)["position"] = target
             moved[name] = target
         return moved
