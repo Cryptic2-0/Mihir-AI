@@ -230,7 +230,7 @@ export function useSubjectName(kind, id, given) {
   const found = names[`${kind}:${id}`];
   if (found) return found;
   // The lookup answered and had no name for this id.
-  if (found === null) return kind === "user" ? "name not on record" : "unnamed dealer";
+  if (found === null) return kind === "user" ? "name not on record" : "unnamed IHB";
   // The lookup itself failed -- see the catch in `flush`. Not the same sentence:
   // "no name on record" is a fact about the subject, this is a fact about us.
   if (found === false) return "name unavailable";
@@ -256,7 +256,7 @@ function SubjectName({ kind, id, name, className = "" }) {
         event.stopPropagation();
         openSubject(kind, id);
       }}
-      title={`${label} · ${kind === "user" ? "employee" : "dealer"} ${id}`}
+      title={`${label} · ${kind === "user" ? "employee" : "IHB"} ${id}`}
       className={`text-left underline decoration-dotted decoration-muted-foreground/50
         underline-offset-2 hover:decoration-primary hover:text-primary rounded
         focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40
@@ -394,7 +394,7 @@ export function SubjectPeek({ kind, id, baseUrl, onClose, onNavigate }) {
   // showing the name perfectly well.
   const label =
     kind === "dealer"
-      ? subject?.dealer_name || "unnamed dealer"
+      ? subject?.dealer_name || "unnamed IHB"
       : subject?.label || "name not on record";
 
   return (
@@ -408,7 +408,7 @@ export function SubjectPeek({ kind, id, baseUrl, onClose, onNavigate }) {
           {/* The kind, not the number. The id is the key this overlay was opened
               with and is still in the tooltip on the name that opened it; a
               screen that shows names does not print the number beside them. */}
-          <Chip label="subject">{kind === "user" ? "field employee" : "dealer"}</Chip>
+          <Chip label="subject">{kind === "user" ? "field employee" : "IHB"}</Chip>
           {kind === "user" && subject?.active === true && <Badge word="clear">active</Badge>}
           {flagged > 0 && <Badge word="flagged">{count(flagged)} flagged</Badge>}
         </span>

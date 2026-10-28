@@ -29,6 +29,7 @@ import EvidenceImage from "./EvidenceImage.jsx";
  * same way over a slate-50 band.
  */
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { EMPTY } from "../lib/format.js";
 
@@ -691,7 +692,7 @@ export function DealerSearch({
   value,
   onChange,
   options = [],
-  placeholder = "dealer number or name",
+  placeholder = "IHB number or name",
   className = "w-40",
 }) {
   const [open, setOpen] = useState(false);
@@ -1008,6 +1009,9 @@ export function Modal({
   useEffect(() => {
     if (!open) return undefined;
     function onKey(event) {
+      // Taken already by something open above this one -- a photograph opened
+      // bigger -- whose Escape closes that, not the row.
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         onClose?.();
         return;
@@ -1774,6 +1778,72 @@ export function ImageFrame({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * One photograph as big as the window allows, over everything else on the page.
+ *
+ * Opened from a photograph inside an overlay, so it sits above the overlay and
+ * takes Escape and the arrows before it does: Escape closes the photograph, not
+ * the row somebody was reading, and the arrows do not step rows behind it. A
+ * click anywhere closes it. In a portal, because the overlay's panel animates,
+ * and a fixed box inside a transformed one is fixed to that box, not the window.
+ *
+ * `rotation` is the turn the card was showing, so the photograph is the same way
+ * up bigger as it was small. Turned sideways, its width is bounded by the
+ * window's height and its height by the window's width.
+ */
+export function PhotoLightbox({ src, label, rotation = 0, onClose }) {
+  useEffect(() => {
+    function onKey(event) {
+      if (!["Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  const degrees = turn(rotation);
+  const sideways = degrees === 90 || degrees === 270;
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      onClick={(event) => {
+        // Not on to the overlay's backdrop, which would read it as a click outside.
+        event.stopPropagation();
+        onClose();
+      }}
+      className="fixed inset-0 z-[60] grid place-items-center bg-black/80 p-4 cursor-zoom-out"
+    >
+      <EvidenceImage
+        src={src}
+        alt={label}
+        className="block object-contain rounded-lg shadow-2xl bg-subtle"
+        style={{
+          maxWidth: sideways ? "88vh" : "94vw",
+          maxHeight: sideways ? "94vw" : "88vh",
+          transform: degrees ? `rotate(${degrees}deg)` : undefined,
+        }}
+      />
+      <button
+        type="button"
+        aria-label="Close the photograph"
+        title="Close (Esc)"
+        className="absolute top-4 right-4 w-9 h-9 grid place-items-center rounded-xl border-0
+          bg-white/15 text-white cursor-pointer hover:bg-white/25 focus-visible:outline-none
+          focus-visible:ring-[3px] focus-visible:ring-white/50"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>,
+    document.body,
   );
 }
 

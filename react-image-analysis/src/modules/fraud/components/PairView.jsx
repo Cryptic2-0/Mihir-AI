@@ -19,7 +19,7 @@
  */
 import { useEffect, useState } from "react";
 
-import { ImageFrame } from "./ui.jsx";
+import { ImageFrame, PhotoLightbox } from "./ui.jsx";
 import { DealerName, UserName } from "./Subject.jsx";
 import { photoSrc } from "../api.js";
 import { days, dayOnly, metres } from "../lib/format.js";
@@ -62,8 +62,14 @@ export function Line({ label, children }) {
  *
  * `framed` draws the same three parts as one bordered card -- the Verdict
  * overlay's layout. The turn, the box and the caption do not change.
+ *
+ * A press on the photograph opens it bigger, in the page and the same way up --
+ * never in another tab. `account` is the IHB the photograph's visit is filed
+ * against, named under the card: a pair can span two, and naming only the
+ * upload's left the other photograph anonymous.
  */
-export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed = false }) {
+export function Shot({ url, place, day, user, baseUrl, orientation, turn, account, accountName,
+                       framed = false }) {
   // The server's turn -- measured at ingest for new photographs, guessed from the
   // orientation label for older ones -- plus whatever the reviewer added. The
   // guess gets the direction of a quarter turn wrong often enough that the button
@@ -71,6 +77,8 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed
   const [extra, setExtra] = useState(0);
   useEffect(() => setExtra(0), [url]);
   const rotation = (turn ?? UPRIGHT[orientation] ?? 0) + extra;
+  const [big, setBig] = useState(false);
+  const source = photoSrc(baseUrl, url);
   const turnButton = url ? (
     <button
       type="button"
@@ -88,17 +96,41 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed
       ↻
     </button>
   ) : null;
-  const frame = (
+  const image = (
     <ImageFrame
       // Resolved, not passed straight through: a decoy filed as a file stands
       // in its own link as `decoy://900000014`, which no browser can load.
-      src={photoSrc(baseUrl, url)}
+      src={source}
       alt={`Visit photograph, ${day || "undated"}`}
       ratio="4/3"
       maxHeight="320px"
       rotation={rotation}
       {...(framed ? { className: "", bordered: false } : {})}
     />
+  );
+  const frame = source ? (
+    <>
+      <button
+        type="button"
+        onClick={() => setBig(true)}
+        aria-label={`Open the ${place.toLowerCase()} photograph bigger`}
+        title="Open bigger"
+        className={`block w-full p-0 border-0 bg-transparent cursor-zoom-in focus-visible:outline-none
+          focus-visible:ring-[3px] focus-visible:ring-ring/40 ${framed ? "" : "rounded-2xl"}`}
+      >
+        {image}
+      </button>
+      {big && (
+        <PhotoLightbox
+          src={source}
+          label={`${place} photograph`}
+          rotation={rotation}
+          onClose={() => setBig(false)}
+        />
+      )}
+    </>
+  ) : (
+    image
   );
   const caption = (
     <span className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
@@ -124,7 +156,15 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed
           {turnButton}
         </span>
         {frame}
-        <span className="px-2.5 py-2 border-t border-divider">{caption}</span>
+        <span className="px-2.5 py-2 border-t border-divider flex flex-col gap-0.5 min-w-0">
+          {caption}
+          {account ? (
+            <span className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
+              <span>IHB</span>
+              <DealerName id={account} name={accountName} className="font-semibold text-foreground" />
+            </span>
+          ) : null}
+        </span>
       </figure>
     );
   }
@@ -142,7 +182,7 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed
 
 /**
  * One upload with nothing flagged: the photograph, when and by whom, and the
- * dealer, without the photograph it was compared against.
+ * IHB, without the photograph it was compared against.
  *
  * "Both halves, never one" above is about a FINDING, whose whole claim is that
  * two pictures are alike. With nothing flagged there is no such claim: the other
@@ -171,7 +211,7 @@ export function UploadView({ row, baseUrl }) {
         <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           The visit
         </span>
-        <Line label="dealer">
+        <Line label="IHB">
           {row.dealer_id ? <DealerName id={row.dealer_id} name={row.dealer_name} /> : null}
         </Line>
         <Line label="visited">{dayOnly(row[`${side}_visit_date`]) || null}</Line>
@@ -224,7 +264,7 @@ export default function PairView({ row, baseUrl }) {
         </Line>
         <Line label="taken">{row.days_apart == null ? null : days(row.days_apart)}</Line>
         <Line label="apart">{row.distance_m == null ? null : metres(row.distance_m)}</Line>
-        <Line label="dealer">
+        <Line label="IHB">
           {row.dealer_id ? <DealerName id={row.dealer_id} name={row.dealer_name} /> : null}
         </Line>
         {row.same_user === false && (
@@ -234,7 +274,7 @@ export default function PairView({ row, baseUrl }) {
         )}
         {row.same_dealer === false && (
           <Line label="filed against">
-            <span className="text-destructive">two different dealers</span>
+            <span className="text-destructive">two different IHBs</span>
           </Line>
         )}
       </div>
@@ -281,20 +321,27 @@ function Together({ title, cells }) {
   );
 }
 
-/** The dealer cell, carrying the one finding about the pair's accounts. */
+/**
+ * The IHB cell, carrying the one finding about the pair's accounts. Each card
+ * names its own IHB, so a pair across two says so here rather than naming one.
+ */
 function dealerCell(row) {
-  const split = row.same_dealer === false
-    ? <span className="text-destructive">filed against two different dealers</span>
-    : null;
-  if (row.dealer_id) {
+  if (row.same_dealer === false) {
     return {
-      label: "dealer",
+      label: "filed against",
       words: true,
-      value: <DealerName id={row.dealer_id} name={row.dealer_name} />,
-      note: split,
+      value: <span className="text-destructive">two different IHBs</span>,
     };
   }
-  return split ? { label: "filed against", words: true, value: split } : null;
+  return row.dealer_id
+    ? { label: "IHB", words: true, value: <DealerName id={row.dealer_id} name={row.dealer_name} /> }
+    : null;
+}
+
+/** Which IHB a side's photograph is of, and its name where the row already has it. */
+function sideAccount(row, side) {
+  const id = row[`${side}_dealer_id`] || (side === "left" ? row.dealer_id : null) || null;
+  return { account: id, accountName: id && id === row.dealer_id ? row.dealer_name : undefined };
 }
 
 /**
@@ -319,6 +366,7 @@ export function PairCards({ row, baseUrl }) {
             baseUrl={baseUrl}
             orientation={row[`${side}_orientation`]}
             turn={row[`${side}_turn`]}
+            {...sideAccount(row, side)}
           />
         ))}
       </div>
@@ -359,13 +407,14 @@ export function UploadCard({ row, baseUrl }) {
           baseUrl={baseUrl}
           orientation={row[`${side}_orientation`]}
           turn={row[`${side}_turn`]}
+          {...sideAccount(row, side)}
         />
       </div>
       <Together
         title="The visit"
         cells={[
           row.dealer_id
-            ? { label: "dealer", words: true, value: <DealerName id={row.dealer_id} name={row.dealer_name} /> }
+            ? { label: "IHB", words: true, value: <DealerName id={row.dealer_id} name={row.dealer_name} /> }
             : null,
           visited ? { label: "visited", words: true, value: visited } : null,
         ]}

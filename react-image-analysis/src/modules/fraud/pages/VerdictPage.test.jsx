@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+import { getReviewItem, getVerdicts } from "../api.js";
+import VerdictPage from "./VerdictPage.jsx";
+
+vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
+vi.mock("../api.js", async (importOriginal) => ({
+  ...await importOriginal(), getVerdicts: vi.fn(), getReviewItem: vi.fn(),
+}));
+
+const DETAIL = "Candidate 8 is this same photograph, edited.";
+const FIRST = "https://example.invalid/first.jpg";
+const SECOND = "https://example.invalid/second.jpg";
+const OLDER = "https://example.invalid/older.jpg";
+
+// A pair filed against two IHBs and waiting on head office: the screenshot's row.
+const ROW = {
+  comparison_id: "c1",
+  compared_at: "2026-10-28 10:00:00",
+  flags: [{ key: "same_photo", label: "Same photograph", detail: DETAIL }],
+  rules: [{ id: 1, name: "Edited copy of own photo", outcome: "fraud" }],
+  verdict: "same_photo",
+  band: "same_photo",
+  comparable: true,
+  similarity: 0.81,
+  similarity_pct: 81,
+  days_apart: 130,
+  distance_m: 28,
+  left_url: FIRST,
+  right_url: SECOND,
+  left_visit_date: "2026-10-01",
+  right_visit_date: "2026-06-23",
+  dealer_id: "233120077",
+  left_dealer_id: "233120077",
+  right_dealer_id: "233114087",
+  same_dealer: false,
+  same_user: true,
+  approved: null,
+  judgement: {
+    answered: true,
+    fraud: "fraud",
+    fraud_confidence: 0.9,
+    pair_reason: "One photograph filed twice.",
+    dealer_match: "matches",
+    dealer_compared: [`2026-05-01 ${OLDER}`],
+  },
+  review_state: "awaiting",
+  review_reason: ["fraud"],
+  review_image_id: "img-1",
+  subject: "dh:1",
+  needs_approval: true,
+};
+
+async function openOverlay() {
+  getVerdicts.mockResolvedValue({ verdicts: [ROW], total: 1 });
+  getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+  render(
+    <MemoryRouter initialEntries={["/report/verdict"]}>
+      <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByText(DETAIL));
+  return screen.getByRole("dialog");
+}
+
+const before = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+describe("the verdict list and its overlay", () => {
+  it("has no quick approve buttons, in the list or the overlay", async () => {
+    await openOverlay();
+    expect(screen.queryByTitle("Approve")).toBeNull();
+    expect(screen.queryByTitle("Disapprove")).toBeNull();
+    expect(screen.queryByTitle("Decision")).toBeNull();
+    expect(screen.queryByText("Not decided")).toBeNull();
+  });
+
+  it("opens a photograph bigger in the page, never in another tab", async () => {
+    const overlay = await openOverlay();
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
+
+    fireEvent.click(within(overlay).getByRole("button", { name: "Open the second photograph bigger" }));
+    const big = screen.getByRole("dialog", { name: "Second photograph" });
+    expect(within(big).getByRole("img").getAttribute("src")).toBe(SECOND);
+
+    // Escape closes the photograph and leaves the overlay open.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Second photograph" })).toBeNull();
+    expect(screen.getByRole("dialog")).toBe(overlay);
+
+    fireEvent.click(within(overlay).getByRole("button", { name: "Open the IHB photo of 2026-05-01 bigger" }));
+    const older = screen.getByRole("dialog", { name: "IHB photo of 2026-05-01" });
+    expect(within(older).getByRole("img").getAttribute("src")).toBe(OLDER);
+  });
+
+  it("puts the features first and the verdict texts at the bottom", async () => {
+    const overlay = await openOverlay();
+    const rules = within(overlay).getByText("Rules that fired");
+    const photo = within(overlay).getByRole("button", { name: "Open the second photograph bigger" });
+    const readings = within(overlay).getByText("This pair");
+    const call = within(overlay).getByText("What the model decided");
+    const detail = within(overlay).getByText(DETAIL);
+    const standing = within(overlay).getByText(/held out of a stage reading/);
+
+    expect(before(rules, photo)).toBe(true);
+    expect(before(photo, readings)).toBe(true);
+    for (const text of [call, detail, standing]) expect(before(readings, text)).toBe(true);
+  });
+
+  it("names the IHB behind each photograph, and calls it an IHB", async () => {
+    expect(await openOverlay()).toBeTruthy();
+    const card = (side) =>
+      screen.getByRole("button", { name: `Open the ${side} photograph bigger` }).closest("figure");
+    expect(within(card("first")).getByTitle(/IHB 233120077$/)).toBeTruthy();
+    expect(within(card("second")).getByTitle(/IHB 233114087$/)).toBeTruthy();
+
+    expect(screen.getByText("IHB's visits →")).toBeTruthy();
+    expect(screen.queryByText(/Dealer's visits/)).toBeNull();
+    expect(screen.getByTitle("IHB")).toBeTruthy();
+    expect(screen.queryByTitle("Dealer")).toBeNull();
+    expect(screen.getByPlaceholderText("IHB number or name")).toBeTruthy();
+  });
+});

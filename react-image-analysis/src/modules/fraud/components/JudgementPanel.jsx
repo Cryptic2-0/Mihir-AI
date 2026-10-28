@@ -34,7 +34,9 @@
  * It is a `Notice`, not small print, and it stays however short this panel gets:
  * it is the qualifier on the confidence figure above it.
  */
-import { Badge, Chip, Notice, Section } from "./ui.jsx";
+import { useState } from "react";
+
+import { Badge, Chip, Notice, PhotoLightbox, Section } from "./ui.jsx";
 import EvidenceImage from "./EvidenceImage.jsx";
 import { comparedPhotos } from "../lib/buildingCheck.js";
 import { EMPTY, humanize } from "../lib/format.js";
@@ -71,7 +73,7 @@ const SAFETY_TONE = {
 };
 
 /**
- * The upload against its dealer's other photographs. Resembling them is the
+ * The upload against its IHB's other photographs. Resembling them is the
  * ordinary outcome, so it is outlined; looking like none of them is the finding.
  */
 const DEALER_TONE = {
@@ -82,10 +84,10 @@ const DEALER_TONE = {
 };
 
 const DEALER_WORD = {
-  too_different: "Unlike the dealer's photos",
-  matches: "Like the dealer's photos",
-  no_earlier_photograph: "No other photos of this dealer",
-  indeterminate: "Dealer check not possible",
+  too_different: "Unlike the IHB's photos",
+  matches: "Like the IHB's photos",
+  no_earlier_photograph: "No other photos of this IHB",
+  indeterminate: "IHB check not possible",
 };
 
 /** How many differing scene fields to name before summarising the rest. */
@@ -117,6 +119,43 @@ function workers(count) {
   if (!Number.isFinite(number)) return null;
   if (number === 0) return "nobody";
   return `${number}`;
+}
+
+/**
+ * The photographs of the IHB that Gemini's building check was shown, with their
+ * dates. A press opens one bigger in the page, never in another tab.
+ */
+function ComparedPhotos({ shown }) {
+  const [open, setOpen] = useState(null);
+  if (!shown.length) return null;
+  const name = (one) => (one.day ? `IHB photo of ${one.day}` : "IHB photo, undated");
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[11px] text-muted-foreground">
+        Gemini's building check was shown {shown.length === 1 ? "this photo" : `these ${shown.length} photos`}{" "}
+        of the IHB, newest first
+      </span>
+      <div className="flex gap-2 flex-wrap">
+        {shown.map((one) => (
+          <button
+            key={one.url}
+            type="button"
+            onClick={() => setOpen(one)}
+            aria-label={`Open the ${name(one)} bigger`}
+            title="Open bigger"
+            className="flex flex-col gap-1 w-24 p-0 border-0 bg-transparent text-left cursor-zoom-in
+              rounded-lg focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          >
+            <span className="block w-full aspect-3/4 rounded-lg overflow-hidden bg-subtle border border-border">
+              <EvidenceImage src={one.url} alt="" loading="lazy" className="w-full h-full object-cover" />
+            </span>
+            <span className="text-[10px] font-mono text-muted-foreground">{one.day || "undated"}</span>
+          </button>
+        ))}
+      </div>
+      {open && <PhotoLightbox src={open.url} label={name(open)} onClose={() => setOpen(null)} />}
+    </div>
+  );
 }
 
 /**
@@ -212,7 +251,7 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
             </Badge>
             {judgement.dealer_photos > 0 && (
               <>
-                <Chip label="dealer photos">{judgement.dealer_photos}</Chip>
+                <Chip label="IHB photos">{judgement.dealer_photos}</Chip>
                 <Chip label="best image">{share(judgement.dealer_similarity)}</Chip>
                 <Chip label="best scene">{share(judgement.dealer_scene_agreement)}</Chip>
               </>
@@ -220,33 +259,9 @@ export default function JudgementPanel({ judgement, band, verdict, decidedBy, pl
           </div>
         )}
         {/* What Gemini's building check actually looked at. The figures above
-            are over every photo of the dealer; the building answer comes from
+            are over every photo of the IHB; the building answer comes from
             these alone, so they are drawn, with their dates, beside it. */}
-        {shown.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] text-muted-foreground">
-              Gemini's building check was shown {shown.length === 1 ? "this photo" : `these ${shown.length} photos`}{" "}
-              of the dealer, newest first
-            </span>
-            <div className="flex gap-2 flex-wrap">
-              {shown.map((one) => (
-                <a
-                  key={one.url}
-                  href={one.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={one.url}
-                  className="flex flex-col gap-1 w-24 no-underline"
-                >
-                  <span className="block aspect-3/4 rounded-lg overflow-hidden bg-subtle border border-border">
-                    <EvidenceImage src={one.url} alt="" loading="lazy" className="w-full h-full object-cover" />
-                  </span>
-                  <span className="text-[10px] font-mono text-muted-foreground">{one.day || "undated"}</span>
-                </a>
-              ))}
-            </div>
-          </div>
-        )}
+        <ComparedPhotos shown={shown} />
       </div>
 
       {/* Who was there and what the site was doing. Everything else the
@@ -331,16 +346,77 @@ function SmallCard({ title, aside, children }) {
 }
 
 /**
- * The same reading laid out for the Verdict overlay: the call and how sure of it
- * beside the sentence behind it, then the pair, the dealer's photos and the site
- * as three small cards, then the gaps. The fields, words and tones are the
- * panel's above -- only the arrangement differs -- and the gaps stay a `Notice`
- * for the reason the header gives.
+ * The same reading laid out for the Verdict overlay, in two parts, because the
+ * overlay draws the features first and the verdict in words at its foot:
  *
- * Returns siblings rather than one box, so each lands on the overlay's own gap.
+ *   `JudgementReadings`  the pair, the IHB's photos and the site as three small
+ *                        cards, and the photos the building check was shown
+ *   `ModelCall`          the call and how sure of it beside the sentence behind
+ *                        it, then the gaps that qualify that figure
+ *
+ * The fields, words and tones are the panel's above -- only the arrangement
+ * differs -- and the gaps stay a `Notice` for the reason the header gives. Each
+ * returns siblings rather than one box, so each lands on the overlay's own gap.
  * "This verdict is the model's" is the overlay's footer line, not drawn here.
  */
-export function JudgementCard({ judgement, band, verdict, place, similarity, single = false }) {
+export function JudgementReadings({ judgement, place, similarity, single = false }) {
+  if (!judgement?.answered) return null;
+  const working = workers(judgement.workers_visible);
+  const differences = judgement.scene_differences || [];
+  const dealer = judgement.dealer_match || "";
+  const shown = comparedPhotos(judgement.dealer_compared);
+
+  return (
+    <>
+      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
+        {!single && (
+          <SmallCard title="This pair">
+            <Reading label="image">{share(similarity)}</Reading>
+            <Reading label="scene">{share(judgement.scene_agreement)}</Reading>
+            {differences.length > 0 && (
+              <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
+                Scene differs on {differences.slice(0, DIFFERENCES_SHOWN).map(humanize).join(", ")}
+                {differences.length > DIFFERENCES_SHOWN &&
+                  ` and ${differences.length - DIFFERENCES_SHOWN} more`}
+              </p>
+            )}
+          </SmallCard>
+        )}
+        {dealer && (
+          <SmallCard title={DEALER_WORD[dealer] || humanize(dealer)}>
+            {judgement.dealer_photos > 0 && (
+              <>
+                <Reading label="IHB photos">{judgement.dealer_photos}</Reading>
+                <Reading label="best image">{share(judgement.dealer_similarity)}</Reading>
+                <Reading label="best scene">{share(judgement.dealer_scene_agreement)}</Reading>
+              </>
+            )}
+          </SmallCard>
+        )}
+        {/* Who was there and what the site was doing, and where the ACCOUNT is
+            registered -- not where the photograph was taken. See the header. */}
+        <SmallCard
+          title="site"
+          aside={<Badge word="none">{humanize(judgement.site_activity || "—")}</Badge>}
+        >
+          <Reading label="working">{working}</Reading>
+          <Reading label="safety" words>
+            <Badge word={SAFETY_TONE[judgement.safety_compliance] || "none"}>
+              {humanize(judgement.safety_compliance || "safety not read")}
+            </Badge>
+          </Reading>
+          <Reading label="registered" words>{place || null}</Reading>
+        </SmallCard>
+      </div>
+
+      {/* What Gemini's building check actually looked at -- see the panel above. */}
+      <ComparedPhotos shown={shown} />
+    </>
+  );
+}
+
+/** The model's call, how sure of it and why, and what qualifies it. See `JudgementReadings`. */
+export function ModelCall({ judgement, band, verdict, single = false }) {
   if (!judgement) return null;
 
   if (!judgement.answered) {
@@ -369,10 +445,6 @@ export function JudgementCard({ judgement, band, verdict, place, similarity, sin
   // A fraud call is the genuine fault this overlay is opened for, so it alone
   // takes the destructive colour; every other call is drawn in the ink.
   const alarm = fraud === "fraud";
-  const working = workers(judgement.workers_visible);
-  const differences = judgement.scene_differences || [];
-  const dealer = judgement.dealer_match || "";
-  const shown = comparedPhotos(judgement.dealer_compared);
 
   return (
     <>
@@ -404,74 +476,6 @@ export function JudgementCard({ judgement, band, verdict, place, similarity, sin
           <p className="flex-1 min-w-60 m-0 text-xs text-foreground/85 leading-relaxed">{reason}</p>
         )}
       </div>
-
-      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
-        {!single && (
-          <SmallCard title="This pair">
-            <Reading label="image">{share(similarity)}</Reading>
-            <Reading label="scene">{share(judgement.scene_agreement)}</Reading>
-            {differences.length > 0 && (
-              <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-                Scene differs on {differences.slice(0, DIFFERENCES_SHOWN).map(humanize).join(", ")}
-                {differences.length > DIFFERENCES_SHOWN &&
-                  ` and ${differences.length - DIFFERENCES_SHOWN} more`}
-              </p>
-            )}
-          </SmallCard>
-        )}
-        {dealer && (
-          <SmallCard title={DEALER_WORD[dealer] || humanize(dealer)}>
-            {judgement.dealer_photos > 0 && (
-              <>
-                <Reading label="dealer photos">{judgement.dealer_photos}</Reading>
-                <Reading label="best image">{share(judgement.dealer_similarity)}</Reading>
-                <Reading label="best scene">{share(judgement.dealer_scene_agreement)}</Reading>
-              </>
-            )}
-          </SmallCard>
-        )}
-        {/* Who was there and what the site was doing, and where the ACCOUNT is
-            registered -- not where the photograph was taken. See the header. */}
-        <SmallCard
-          title="site"
-          aside={<Badge word="none">{humanize(judgement.site_activity || "—")}</Badge>}
-        >
-          <Reading label="working">{working}</Reading>
-          <Reading label="safety" words>
-            <Badge word={SAFETY_TONE[judgement.safety_compliance] || "none"}>
-              {humanize(judgement.safety_compliance || "safety not read")}
-            </Badge>
-          </Reading>
-          <Reading label="registered" words>{place || null}</Reading>
-        </SmallCard>
-      </div>
-
-      {/* What Gemini's building check actually looked at -- see the panel above. */}
-      {shown.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[11px] text-muted-foreground">
-            Gemini's building check was shown {shown.length === 1 ? "this photo" : `these ${shown.length} photos`}{" "}
-            of the dealer, newest first
-          </span>
-          <div className="flex gap-2 flex-wrap">
-            {shown.map((one) => (
-              <a
-                key={one.url}
-                href={one.url}
-                target="_blank"
-                rel="noreferrer"
-                title={one.url}
-                className="flex flex-col gap-1 w-24 no-underline"
-              >
-                <span className="block aspect-3/4 rounded-lg overflow-hidden bg-subtle border border-border">
-                  <EvidenceImage src={one.url} alt="" loading="lazy" className="w-full h-full object-cover" />
-                </span>
-                <span className="text-[10px] font-mono text-muted-foreground">{one.day || "undated"}</span>
-              </a>
-            ))}
-          </div>
-        </div>
-      )}
 
       {judgement.gaps?.length > 0 && (
         <Notice tone="warn">

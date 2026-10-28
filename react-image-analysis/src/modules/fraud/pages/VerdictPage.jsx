@@ -24,10 +24,9 @@ import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
-import { JudgementCard } from "../components/JudgementPanel.jsx";
+import { JudgementReadings, ModelCall } from "../components/JudgementPanel.jsx";
 import { PairCards, UploadCard } from "../components/PairView.jsx";
 import {
-  ApprovalButtons,
   Badge,
   Btn,
   ChoiceMenu,
@@ -46,14 +45,7 @@ import {
   SummaryLine,
   areaClass,
 } from "../components/ui.jsx";
-import {
-  clearApproval,
-  decideReview,
-  deleteVerdict,
-  getReviewItem,
-  getVerdicts,
-  setApproval,
-} from "../api.js";
+import { decideReview, deleteVerdict, getReviewItem, getVerdicts } from "../api.js";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
@@ -77,7 +69,11 @@ const REVIEW_WORD = { awaiting: "Awaiting approval", approved: "Approved", uphel
 
 const APPROVAL_WORD = { true: "Approved", false: "Disapproved" };
 
-/** The label under the buttons, and the sortable word in the Decision column. */
+/**
+ * A person's old tick or cross on the pair, in words, for the grid tile. The
+ * quick approve buttons that set it are gone (2026-10-28): the ruling at the
+ * overlay's foot is the one decision this screen takes.
+ */
 function approvalLabel(approved) {
   return approved === true || approved === false ? APPROVAL_WORD[approved] : null;
 }
@@ -89,16 +85,13 @@ function columns(render) {
     ["why", "text", "Why"],
     ["uploaded", "date", "Uploaded"],
     // Names, not numbers. The number is still what the row is keyed by, what
-    // the dealer box searches and what the overlay shows -- see
+    // the IHB box searches and what the overlay shows -- see
     // components/Subject.jsx. The cell value stays the NAME so the column sorts
-    // the way it reads.
-    ["dealer", "id", "Dealer", render.dealer],
+    // the way it reads. Every account here is an IHB OWNER, so it says IHB.
+    ["dealer", "id", "IHB", render.dealer],
     // The CRM site this pair is about, where the account has exactly one.
     ["project", "id", "Project", render.project],
     ["post_user", "id", "Logged by", render.user],
-    // A person's own tick or cross, apart from the model's verdict. Last because
-    // it is the one column a reviewer acts on rather than reads.
-    ["approval_label", "text", "Decision", render.approval],
   ];
 }
 
@@ -125,12 +118,10 @@ function toRow(verdict) {
     dealer_id: verdict.dealer_id || null,
     flag_list: flags,
     why: flags.find((flag) => flag.detail)?.detail || null,
-    // `approved` itself stays a real boolean or null, so the buttons can tell
-    // true, false and undecided apart.
     approval_label: approvalLabel(verdict.approved),
     // The NAME alone, and it is what the column sorts on. The number is on the
     // row already and the overlay draws it.
-    dealer: verdict.dealer_name || (verdict.dealer_id ? "unnamed dealer" : null),
+    dealer: verdict.dealer_name || (verdict.dealer_id ? "unnamed IHB" : null),
   };
 }
 
@@ -219,7 +210,7 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
             </div>
             <span className="px-2 pb-2 flex flex-col gap-px min-w-0">
               <span className="font-mono text-[11px] text-foreground/85 truncate">
-                {row.dealer || "no dealer"}
+                {row.dealer || "no IHB"}
               </span>
               <span className="text-[10px] text-muted-foreground truncate">
                 {dayOnly(row.uploaded)}
@@ -243,8 +234,8 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
  * the pair because a challenged photograph can reach head office with no pair
  * behind it at all -- see app/core/review_record.py.
  *
- * Two pieces: where the photograph stands, first in the overlay because it is the
- * thing to DO with the row, and the ruling itself, pinned to the overlay's foot.
+ * Two pieces: where the photograph stands, last in the overlay's body so it sits
+ * right over the ruling it asks for, and the ruling itself, pinned to the foot.
  */
 
 /** A ground the review was opened on, in the tone the worklist gives it. */
@@ -416,10 +407,13 @@ const LINK =
   "text-foreground cursor-pointer hover:underline underline-offset-2 " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30";
 
-/** The open row: the reasons in full, the two photographs, the facts behind them. */
-function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, onClearApproval,
-                  approving, onDecideReview, deciding, onPrev, onNext, loading, baseUrl,
-                  onNavigate }) {
+/**
+ * The open row. The features first -- the rules that fired, the two photographs
+ * with the IHB behind each, the readings -- and the verdict in words at the foot,
+ * over the ruling: the reasons in full, the model's call, where head office stands.
+ */
+function Details({ row, onClose, onRemove, removing, onDecideReview, deciding, onPrev, onNext,
+                  loading, baseUrl, onNavigate }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
   // would throw somebody out of the row they were reading.
@@ -457,17 +451,6 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
                 {REVIEW_WORD[row.review_state] || row.review_state}
               </Badge>
             )}
-            {/* A person's own decision on the pair, apart from the ruling beside
-                it. Pressing the side already on clears it. */}
-            <Badge word="checked">{approvalLabel(row.approved) || "Not decided"}</Badge>
-            <ApprovalButtons
-              size="sm"
-              value={row.approved}
-              busy={approving === row.comparison_id}
-              onApprove={() => onApprove(row)}
-              onDisapprove={() => onDisapprove(row)}
-              onClear={() => onClearApproval(row)}
-            />
           </div>
           <h2 className="m-0 text-lg font-bold tracking-tight text-foreground">
             {flags.length ? flags.map((flag) => flag.label).join(" · ") : "Nothing flagged"}
@@ -498,13 +481,13 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               View in workflow →
             </button>
           )}
-          {/* Every visit of the dealer, on History: what a reviewer needs to see
-              to judge "unlike the dealer's photos" against the whole account. */}
+          {/* Every visit of the IHB, on History: what a reviewer needs to see
+              to judge "unlike the IHB's photos" against the whole account. */}
           {onNavigate && row.dealer_id && (
             <button
               type="button"
               className={LINK}
-              title="Every visit of this dealer, on History"
+              title="Every visit of this IHB, on History"
               onClick={() =>
                 onNavigate("history", {
                   subject: {
@@ -515,7 +498,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
                 })
               }
             >
-              Dealer's visits →
+              IHB's visits →
             </button>
           )}
           <button
@@ -541,14 +524,40 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         ) : null
       }
     >
-      {/* Where the photograph stands with head office, first because it is the
-          thing to DO with this row -- everything below it is evidence to do it
-          on. Drawn only where the photograph reached the queue at all. */}
-      {row.review_state && <ReviewStanding row={row} baseUrl={baseUrl} />}
+      {/* Which verdict rules fired on this upload -- the rule set's own names, so
+          a reviewer can find the rule on the Rules screen. A note never flags. */}
+      {(row.rules || []).length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] text-muted-foreground mr-1">Rules that fired</span>
+          {row.rules.map((one) => (
+            <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
+          ))}
+        </div>
+      )}
 
-      {/* The label only where it disambiguates: with one flag the heading
-          already named it. `flag.reason` is never drawn — it is a constant per
-          rule, so it says nothing about this row the label has not said. */}
+      {/* The pair and the numbers about the two together -- see
+          components/PairView.jsx. With nothing flagged there is no finding about
+          a pair, so the upload is drawn alone and the photograph it was compared
+          against is left out. */}
+      {flags.length ? (
+        <PairCards row={row} baseUrl={baseUrl} />
+      ) : (
+        <UploadCard row={row} baseUrl={baseUrl} />
+      )}
+
+      {/* The pair, the IHB's photos and the site. The same readings Side by side
+          draws, off the saved row. */}
+      <JudgementReadings
+        judgement={row.judgement}
+        place={row.dealer_place}
+        similarity={row.similarity}
+        single={!flags.length}
+      />
+
+      {/* The verdict in words, at the foot. The label only where it
+          disambiguates: with one flag the heading already named it.
+          `flag.reason` is never drawn — it is a constant per rule, so it says
+          nothing about this row the label has not said. */}
       <div className="flex flex-col gap-2.5">
         {flags.length > 0 ? (
           flags.map((flag) => (
@@ -567,40 +576,20 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
             anything in these photos or nearby records.
           </p>
         )}
-
-        {/* Which verdict rules fired on this upload -- the rule set's own names, so
-            a reviewer can find the rule on the Rules screen. A note never flags. */}
-        {(row.rules || []).length > 0 && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] text-muted-foreground mr-1">Rules that fired</span>
-            {row.rules.map((one) => (
-              <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* The pair and the numbers about the two together -- see
-          components/PairView.jsx. With nothing flagged there is no finding about
-          a pair, so the upload is drawn alone and the photograph it was compared
-          against is left out. */}
-      {flags.length ? (
-        <PairCards row={row} baseUrl={baseUrl} />
-      ) : (
-        <UploadCard row={row} baseUrl={baseUrl} />
-      )}
-
-      {/* How sure the model is of the fraud call, the sentence behind that
-          number, the pair, the dealer's photos and the site. The same readings
-          Side by side draws, off the saved row. */}
-      <JudgementCard
+      {/* How sure the model is of the fraud call and the sentence behind it. */}
+      <ModelCall
         judgement={row.judgement}
         band={row.band}
         verdict={row.verdict}
-        place={row.dealer_place}
-        similarity={row.similarity}
         single={!flags.length}
       />
+
+      {/* Where the photograph stands with head office, last so it sits right over
+          the ruling it asks for. Drawn only where the photograph reached the
+          queue at all. */}
+      {row.review_state && <ReviewStanding row={row} baseUrl={baseUrl} />}
 
       {row.note && (
         <p className="m-0 text-xs text-foreground/85 leading-relaxed border-l-2 border-border pl-3">
@@ -650,8 +639,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState("");
-  // Which row is mid tick-or-cross, by id. One at a time, like `removing`.
-  const [approving, setApproving] = useState("");
   // One ruling at a time, held by the photograph's id -- the key the review is on.
   const [deciding, setDeciding] = useState("");
   // By id, not the row object: a remove re-reads the page and an object would go stale.
@@ -810,51 +797,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     }
   }
 
-  // Patches the approval fields onto the matching row in place, never a full
-  // re-read: the server answers with a `ComparisonVerdict`, not this screen's
-  // flattened row, so only the fields drawn here are lifted out of it.
-  function applyApproval(comparisonId, patch) {
-    setData((current) => ({
-      ...current,
-      rows: current.rows.map((row) =>
-        row.comparison_id === comparisonId
-          ? {
-              ...row,
-              approved: patch.approved ?? null,
-              approved_by: patch.approved_by ?? null,
-              approved_at: patch.approved_at ?? null,
-              approval_label: approvalLabel(patch.approved ?? null),
-            }
-          : row,
-      ),
-    }));
-  }
-
-  async function decide(row, approved) {
-    if (approving) return;
-    setApproving(row.comparison_id);
-    try {
-      applyApproval(row.comparison_id, await setApproval(baseUrl, row.comparison_id, approved));
-    } catch (exc) {
-      setError(exc.message);
-    } finally {
-      setApproving("");
-    }
-  }
-
-  async function clearDecision(row) {
-    if (approving) return;
-    setApproving(row.comparison_id);
-    try {
-      await clearApproval(baseUrl, row.comparison_id);
-      applyApproval(row.comparison_id, { approved: null, approved_by: null, approved_at: null });
-    } catch (exc) {
-      setError(exc.message);
-    } finally {
-      setApproving("");
-    }
-  }
-
   const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
           needsPersonTotal, checkedTotal, saving,
           loadedOffset } = data;
@@ -978,20 +920,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           <ProjectName dealerId={row.dealer_id} />
         ),
       user: (row) => <UserName id={row.post_user} />,
-      approval: (row) => (
-        <ApprovalButtons
-          size="sm"
-          value={row.approved}
-          busy={approving === row.comparison_id}
-          onApprove={() => decide(row, true)}
-          onDisapprove={() => decide(row, false)}
-          onClear={() => clearDecision(row)}
-        />
-      ),
     }),
-    // `baseUrl` too: the handlers close over it, and a memo keyed only on
-    // `approving` would hand a stale base URL to a press made after a repoint.
-    [approving, baseUrl],
+    [],
   );
 
   // A queue emptied by the reason filter has to say which reason: "Nothing needs
@@ -1210,12 +1140,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         }}
         onRemove={remove}
         removing={Boolean(removing)}
-        onApprove={(row) => decide(row, true)}
-        onDisapprove={(row) => decide(row, false)}
-        onClearApproval={clearDecision}
         onDecideReview={rule}
         deciding={deciding}
-        approving={approving}
         loading={Boolean(stepTo)}
         // Disabled while a page turn is in flight: a second press would queue a
         // step against rows that are about to be replaced.
