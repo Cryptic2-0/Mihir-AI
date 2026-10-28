@@ -2541,6 +2541,15 @@ class ComparisonVerdict(BaseModel):
         description="Whether it may be shown as the site without a caveat: matched on the "
                     "ground, or the account's only project.",
     )
+    left_dealer_id: Optional[str] = Field(
+        default=None,
+        description="The IHB the left photograph's visit is filed against. `dealer_id` is "
+                    "the pair's one account, null when the two sides differ; these say "
+                    "which account each photograph is of.",
+    )
+    right_dealer_id: Optional[str] = Field(
+        default=None, description="The same, for the right photograph."
+    )
     left_visit_date: Optional[str] = None
     right_visit_date: Optional[str] = None
     left_post_user: Optional[str] = None

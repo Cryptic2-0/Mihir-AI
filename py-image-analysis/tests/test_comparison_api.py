@@ -205,9 +205,6 @@ def test_no_backend_or_scene_field_ever_reaches_a_response(client):
         "left_image_id", "right_image_id", "left_url_sha256", "right_url_sha256",
         "image_id", "url_sha256", "vector", "embedding", "namespace", "dimension",
         "metadata_json", "scene_text", "content_sha256",
-        # Stored, and deliberately not handed out: the response derives
-        # `same_dealer`/`same_user` from them instead.
-        "left_dealer_id", "right_dealer_id",
     }
     for body in (saved, listed, fetched):
         leaked = forbidden.intersection(body)
@@ -236,6 +233,9 @@ def test_the_log_stores_more_than_the_response_hands_out():
         "reviewer", "note", "same_threshold", "place_threshold", "close_threshold",
         # Layer two's own answer, kept beside the verdict that replaced it.
         "decided_by", "band", "band_bar",
+        # Each photograph's own IHB: the Verdict overlay names both, because a
+        # pair filed against two accounts was naming only the upload's.
+        "left_dealer_id", "right_dealer_id",
         # Layer three: its twenty-odd answers and the shape of the call that got
         # them. Handed out *nested*, under `judgement` -- see the test above, which
         # is why none of these appears at the top level of a response.
@@ -245,7 +245,6 @@ def test_the_log_stores_more_than_the_response_hands_out():
     withheld = set(COMPARISON_COLUMNS) - handed_out
     assert withheld == {
         "left_image_id", "right_image_id", "left_url_sha256", "right_url_sha256",
-        "left_dealer_id", "right_dealer_id",
     }
 
 
@@ -281,6 +280,21 @@ def test_the_visit_context_comes_back_with_it(client):
     assert body["same_dealer"] is True
     assert body["same_user"] is True
     assert body["dealer_id"] == "D1"
+
+
+def test_each_photograph_carries_its_own_ihb(client, monkeypatch):
+    """A pair filed against two IHBs names both, not only the upload's."""
+    monkeypatch.setattr(
+        "app.core.visit_db.get_visit_db",
+        lambda: FakeVisitDb({LEFT: visit(LEFT),
+                             RIGHT: visit(RIGHT, day="2026-08-04", dealer="D2")}),
+    )
+    saved = save(client)
+    listed = client.get("/api/v1/compare").json()["verdicts"][0]
+    fetched = client.get(f"/api/v1/compare/{saved['comparison_id']}").json()
+    for body in (saved, listed, fetched):
+        assert (body["left_dealer_id"], body["right_dealer_id"]) == ("D1", "D2")
+        assert body["same_dealer"] is False
 
 
 def test_a_saved_verdict_is_read_back_unchanged(client):

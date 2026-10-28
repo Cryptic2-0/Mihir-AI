@@ -543,11 +543,11 @@ FLAG_RULES = (
     },
     {
         "key": "too_different",
-        "label": "Unlike the dealer's photos",
+        "label": "Unlike the IHB's photos",
         "columns": ("dealer_match",),
         "values": ("too_different",),
         "detail": "dealer_match_note",
-        "reason": "the photograph looks like none of the dealer's other photographs, by image "
+        "reason": "the photograph looks like none of the IHB's other photographs, by image "
                   "or by scene",
     },
     # **`not_progressing` was a rule here and is gone (2026-10-14).** A site that
