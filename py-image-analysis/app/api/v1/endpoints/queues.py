@@ -97,14 +97,16 @@ async def start_feeder(
 
     It resumes from the last visit it dealt with, so every IHB visit filed while it
     was stopped is queued for intake; `from_now` moves its place to the newest
-    visit first, and those are never queued. 502 when a database fails, and the
-    switch is then left as it was.
+    visit first, and those are never queued. Either way the look-back starts from
+    the place it starts from, so nothing behind it is re-queued. 502 when a
+    database fails, and the switch is then left as it was.
     """
     feeder = get_feeder()
 
     def start():
         if from_now:
             feeder.skip_to_now()
+        feeder.store.pin_floors()
         feeder.store.set_switch(True, by or "")
         return _feeder_answer(feeder)
 
@@ -193,13 +195,17 @@ async def clear_queue(
 
     The job in hand finishes, failed jobs keep their Re-queue, and finished jobs stay
     as history. A cleared visit is not checked unless it is queued again (the
-    Dealer run screen). While the feeder is on it keeps adding new visits to intake.
-    404 for any other queue; 502 when the database fails.
+    Dealer run screen): clearing intake also moves the feeder's look-back floor to
+    its place, or the look-back would queue the cleared visits again. While the
+    feeder is on it keeps adding new visits to intake. 404 for any other queue;
+    502 when the database fails.
     """
     if step not in CLEARABLE:
         raise HTTPException(
             status_code=404, detail=f"Only the {' and '.join(CLEARABLE)} queues can be cleared.")
     try:
+        if step == "intake":
+            await run_in_threadpool(get_feeder().store.pin_floors)
         cleared = await run_in_threadpool(get_job_store().empty_step, step)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None

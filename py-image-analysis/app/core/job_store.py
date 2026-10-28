@@ -23,7 +23,7 @@ so a daily cap sees it.
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -560,16 +560,21 @@ class JobStore:
                 return job
         return None
 
-    def known_subjects(self, step: str, subjects: List[str]) -> Set[str]:
-        """The subjects that have had a job of this step, in any state."""
+    def latest_links(self, step: str, subjects: List[str]) -> Dict[str, str]:
+        """Each subject's newest job of this step, in any state, as its link.
+
+        Subjects with no job are absent. The subject is the visit, so the link
+        says which of its photographs was queued last.
+        """
         wanted = [_text(one) for one in subjects if _text(one)]
         if not wanted:
-            return set()
+            return {}
         rows = self.db.select(
-            f"SELECT DISTINCT subject FROM {TABLE} WHERE step = %s AND subject = ANY(%s)",
+            f"SELECT DISTINCT ON (subject) subject, source_url FROM {TABLE} "
+            "WHERE step = %s AND subject = ANY(%s) ORDER BY subject, job_id DESC",
             (step, wanted),
         )
-        return {row["subject"] for row in rows}
+        return {row["subject"]: row.get("source_url") or "" for row in rows}
 
     def released_by_challenge(self, subject: str, intake_id: str) -> Optional[Dict[str, Any]]:
         """The newest intake or verdict job this objection put on the queues, or None.

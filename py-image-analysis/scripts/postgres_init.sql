@@ -1940,10 +1940,15 @@ CREATE INDEX IF NOT EXISTS pipeline_jobs_dh_id ON pipeline_jobs (dh_id);
 -- Written by app/core/feeder.py, whose CREATE_TABLE_SQL this copies.
 -- --------------------------------------------------------------------------
 
+-- lookback_floor is the furthest back the feeder re-reads for visits whose
+-- photograph arrived late. On a table from before it:
+--   ALTER TABLE pipeline_feed ADD COLUMN IF NOT EXISTS lookback_floor BIGINT NULL;
+
 CREATE TABLE IF NOT EXISTS pipeline_feed (
-  source      TEXT      NOT NULL,
-  position    BIGINT    NULL,
-  updated_at  TIMESTAMP NULL,
+  source          TEXT      NOT NULL,
+  position        BIGINT    NULL,
+  updated_at      TIMESTAMP NULL,
+  lookback_floor  BIGINT    NULL,
   PRIMARY KEY (source)
 );
 

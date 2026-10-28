@@ -321,3 +321,59 @@ def test_look_back_zero_turns_it_off(stores):
     crm.rows[1] = visit(101)
     assert run(f.poll_once("crm")) == 0
     assert pending(stores) == [102]
+
+
+def test_clearing_the_intake_queue_is_not_undone_by_the_look_back(stores):
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101), visit(102)]
+    run(f.poll_once("crm"))
+    stores.jobs.empty_step("intake")
+    stores.feed.pin_floors()  # what Clear does
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == []
+
+
+def test_a_restart_keeps_the_look_back_floor(stores):
+    crm = late_crm()
+    run(feeder(stores, crm).poll_once("crm"))
+    crm.rows += [visit(101, url=""), visit(102)]
+    run(feeder(stores, crm).poll_once("crm"))
+    crm.rows[1] = visit(101)
+    # A third process: the photo of 101 landed after 102 was fed, and is still fed.
+    assert run(feeder(stores, crm).poll_once("crm")) == 1
+    assert pending(stores) == [102, 101]
+
+
+def test_a_failed_account_lookup_skips_the_look_back(stores):
+    """The forward read keeps everything when the lookup fails; the look-back,
+    which re-reads hundreds of rows a poll, waits for the next poll instead."""
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, dealer="OTHER", url=""), visit(102)]
+    run(f.poll_once("crm"))
+    crm.rows[1] = visit(101, dealer="OTHER")
+
+    def broken(*args):
+        raise RuntimeError("dealer_master down")
+
+    crm.dealers_of_kind = broken
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [102]
+
+
+def test_a_visit_filed_again_with_a_new_photo_is_queued_again(stores):
+    """The CRM keeps one row per account a day: a second filing updates it and
+    `createFollowUp_v4` puts the new photo on the same `dh_id`."""
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows.append(visit(101))
+    run(f.poll_once("crm"))
+    stores.jobs.db.execute("UPDATE pipeline_jobs SET state = 'done'")
+    crm.rows[1] = visit(101, url="http://x/101-again.jpg")
+    assert run(f.poll_once("crm")) == 1
+    assert stores.jobs.pending_for("intake", "dh:101")["source_url"] == "http://x/101-again.jpg"
+    assert run(f.poll_once("crm")) == 0

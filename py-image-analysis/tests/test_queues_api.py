@@ -307,3 +307,16 @@ def test_a_challenged_photo_shows_how_many_are_ahead(wired, challenges, jobs, mo
     jobs.claim("verdict")  # dh:1 starts: one fewer ahead
     assert client.get("/api/v1/intake").json()["checks"][0]["verdict_ahead"] == 1
 
+
+def test_clearing_intake_pins_the_feeders_look_back(client, jobs, feeder):
+    """Clear deletes the waiting jobs; the look-back must not queue them again."""
+    feeder.store.advance("crm", 101)
+    assert client.post("/api/v1/queues/intake/clear", data={"by": "ops"}).status_code == 200
+    assert feeder.store.floor("crm") == 101
+
+
+def test_starting_the_feeder_pins_its_look_back(client, feeder):
+    """A Start after a long stop must not re-read visits whose finished jobs were purged."""
+    feeder.store.advance("crm", 101)
+    assert client.post("/api/v1/queues/feeder/start", data={"by": "ops"}).status_code == 200
+    assert feeder.store.floor("crm") == 101

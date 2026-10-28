@@ -20,6 +20,13 @@ With no job (the feeder was off, or the photograph was checked some other way)
 the newest check carrying this `dh_id` answers. A finished job with no check row
 at all falls back on what the step reported: `held` and `rejected_local` are
 refusals, anything else got through.
+
+**A visit can change photograph.** The CRM keeps one row per account a day: a
+second filing updates it, keeps the `dh_id` and `createFollowUp_v4` puts the new
+photograph on it. Given the row's link now (`current_link`), an answer about a
+finished job or a check of another link is not given: the new photograph has
+not been queued yet, so the answer is `not_seen` until the feeder's look-back
+queues it.
 """
 from typing import Any, Dict, List, Optional
 
@@ -54,14 +61,23 @@ def _newest(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return rows[0] if rows else None
 
 
-def visit_status(dh_id: int, jobs, intakes) -> Dict[str, Any]:
-    """`state`, `ahead` (while checking), the check `row` and a `message`."""
+def visit_status(dh_id: int, jobs, intakes, current_link: Optional[str] = None) -> Dict[str, Any]:
+    """`state`, `ahead` (while checking), the check `row` and a `message`.
+
+    `current_link` is the visit's photo link in the CRM now, or None when it
+    could not be read (then nothing is compared).
+    """
+    def another_photo(link: Any) -> bool:
+        return bool(current_link) and str(link or "").strip() != str(current_link).strip()
+
     job = jobs.latest_for_dh(STEP, dh_id)
     if job is not None:
         if job["state"] == STATE_WAITING:
             return _answer(CHECKING, ahead=jobs.ahead(STEP, job["job_id"]))
         if job["state"] == STATE_RUNNING:
             return _answer(CHECKING, ahead=0)
+        if another_photo(job.get("source_url")):
+            return _answer(NOT_SEEN)
         if job["state"] == STATE_FAILED:
             return _answer(FAILED)
 
@@ -70,6 +86,8 @@ def visit_status(dh_id: int, jobs, intakes) -> Dict[str, Any]:
         row = _newest(intakes.all(limit=1, image_id=job["image_id"]))
     if row is None:
         row = _newest(intakes.all(limit=1, dh_id=dh_id))
+        if row is not None and job is None and another_photo(row.get("source_url")):
+            return _answer(NOT_SEEN)
     if row is not None:
         verdict = str(row.get("verdict") or "").lower()
         if verdict == "accept":

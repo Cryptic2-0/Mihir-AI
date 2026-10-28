@@ -32,8 +32,8 @@ def check(intakes, record_tables, *, intake_id, image_id, dh_id, verdict="reuplo
     return intake_id
 
 
-def done(jobs, dh_id, *, image_id="", outcome="", meta=None):
-    job = jobs.add("intake", subject=f"dh:{dh_id}", dh_id=dh_id, meta=meta or {})
+def done(jobs, dh_id, *, image_id="", outcome="", meta=None, source_url=""):
+    job = jobs.add("intake", subject=f"dh:{dh_id}", dh_id=dh_id, source_url=source_url, meta=meta or {})
     jobs.db.execute(
         "UPDATE pipeline_jobs SET state = 'done', image_id = %s, outcome = %s WHERE job_id = %s",
         (image_id, outcome, job["job_id"]),
@@ -105,6 +105,15 @@ def test_a_challenge_release_is_not_the_visits_own_check(jobs, intake_records, r
     assert visit_status(10, jobs, intake_records)["state"] == "refused"
 
 
+def test_a_visit_filed_again_is_not_answered_from_its_old_photo(jobs, intake_records, record_tables):
+    """A second filing that day keeps the `dh_id` and puts a new photo on the row."""
+    check(intake_records, record_tables, intake_id="a" * 64, image_id="img-7", dh_id=7)
+    done(jobs, 7, image_id="img-7", outcome="held", source_url="http://x/7.jpg")
+    assert visit_status(7, jobs, intake_records, current_link="http://x/7.jpg")["state"] == "refused"
+    answer = visit_status(7, jobs, intake_records, current_link="http://x/7-again.jpg")
+    assert answer["state"] == "not_seen" and answer["row"] is None
+
+
 def test_a_done_job_with_no_check_reads_its_outcome(jobs, intake_records):
     done(jobs, 11, outcome="held")
     done(jobs, 12, outcome="queued_fraud")
@@ -156,3 +165,18 @@ def test_the_list_narrows_to_one_employee_and_one_visit(wired, record_tables):
     assert sorted(c["intake_id"] for c in mine["checks"]) == ["a" * 64, "b" * 64]
     assert mine["total"] == 2
     assert [c["intake_id"] for c in one["checks"]] == ["b" * 64]
+
+
+def test_the_route_compares_the_check_with_the_visits_photo_now(wired, record_tables, monkeypatch):
+    from types import SimpleNamespace
+
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/visit.jpg", described=True)
+    monkeypatch.setattr("app.core.visit_db.get_visit_db",
+                        lambda: SimpleNamespace(link_of=lambda dh_id: "https://example.invalid/again.jpg"))
+    assert client.get("/api/v1/intake/visit/4242").json()["state"] == "not_seen"
+
+    monkeypatch.setattr("app.core.visit_db.get_visit_db",
+                        lambda: SimpleNamespace(link_of=lambda dh_id: "https://example.invalid/visit.jpg"))
+    assert client.get("/api/v1/intake/visit/4242").json()["state"] == "refused"

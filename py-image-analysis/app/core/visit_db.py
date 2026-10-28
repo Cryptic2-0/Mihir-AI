@@ -2812,6 +2812,16 @@ class VisitDatabase:
         )
         return dh_id
 
+    def link_of(self, dh_id: int) -> Optional[str]:
+        """One visit's photo link by its key: '' when it has none yet, None when
+        the CRM has no such visit. A primary-key read."""
+        for row in self._select(
+            f"SELECT `{self.url_column}` FROM `{self.table}` WHERE `dh_id` = %s LIMIT 1",
+            (int(dh_id),),
+        ):
+            return (_to_text(row[0]) or "").strip()
+        return None
+
     def delete_visit(self, dh_id: int, link: str) -> bool:
         """Remove a visit the Decoy screen filed: its id AND its link, so nothing
         else can go."""

@@ -1029,3 +1029,15 @@ def test_links_by_user_keeps_to_the_floor_and_the_account_kind():
 def test_links_by_user_needs_a_numeric_employee():
     db, statements, _ = db_with_rows([])
     assert db.links_by_user("not-a-number") == [] and statements == []
+
+
+def test_link_of_reads_one_visits_photo_by_its_key():
+    db, statements, _ = db_with_rows([("https://example.invalid/visit.png",)])
+    assert db.link_of(4242) == "https://example.invalid/visit.png"
+    sql, params = statements[0]
+    assert "WHERE `dh_id` = %s" in sql and params == (4242,)
+
+
+def test_link_of_is_none_for_a_visit_the_crm_does_not_have():
+    db, _, _ = db_with_rows([])
+    assert db.link_of(4242) is None

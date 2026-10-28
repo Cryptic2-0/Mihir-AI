@@ -525,6 +525,21 @@ async def list_checks(
     )
 
 
+def _visit_link(dh_id: int) -> Optional[str]:
+    """The visit's photo link in the CRM now, or None when it cannot be read.
+
+    Imported here, at call time, so a test's patch of `app.core.visit_db` holds.
+    A CRM that cannot be read leaves the answer to the records alone.
+    """
+    try:
+        from app.core.visit_db import get_visit_db
+
+        return get_visit_db().link_of(dh_id)
+    except Exception as exc:  # noqa: BLE001 -- the comparison is a refinement, not the answer
+        logger.warning("Could not read visit %s's photo link from the CRM: %s", dh_id, exc)
+        return None
+
+
 @router.get("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
 async def visit_check(dh_id: int):
     """What became of one CRM visit's photograph, for the Retail CRM app.
@@ -542,9 +557,10 @@ async def visit_check(dh_id: int):
     """
     if not record_db_enabled():
         raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    current_link = await run_in_threadpool(_visit_link, dh_id)
     try:
         answer = await run_in_threadpool(
-            visit_status, dh_id, get_job_store(), get_intake_record_store()
+            visit_status, dh_id, get_job_store(), get_intake_record_store(), current_link
         )
         row = answer["row"]
         check = None

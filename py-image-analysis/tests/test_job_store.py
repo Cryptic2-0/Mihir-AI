@@ -457,12 +457,14 @@ def test_a_table_from_before_the_outcome_column_gains_it(store, record_tables):
     assert store.get(a["job_id"])["outcome"] == "staged"
 
 
-def test_known_subjects_counts_every_state(store):
-    store.add("intake", subject="dh:1")
-    done = store.add("intake", subject="dh:2")
-    store.db.execute("UPDATE pipeline_jobs SET state = 'done' WHERE job_id = %s", (done["job_id"],))
-    failed = store.add("intake", subject="dh:3")
+def test_latest_links_gives_each_subjects_newest_link_in_any_state(store):
+    store.add("intake", subject="dh:1", source_url="http://x/a.jpg")
+    old = store.add("intake", subject="dh:2", source_url="http://x/b.jpg")
+    store.db.execute("UPDATE pipeline_jobs SET state = 'done' WHERE job_id = %s", (old["job_id"],))
+    store.add("intake", subject="dh:2", source_url="http://x/b2.jpg")
+    failed = store.add("intake", subject="dh:3", source_url="http://x/c.jpg")
     store.db.execute("UPDATE pipeline_jobs SET state = 'failed' WHERE job_id = %s", (failed["job_id"],))
-    store.add("verdict", subject="dh:4")
-    assert store.known_subjects("intake", ["dh:1", "dh:2", "dh:3", "dh:4", "dh:5"]) == {"dh:1", "dh:2", "dh:3"}
-    assert store.known_subjects("intake", []) == set()
+    store.add("verdict", subject="dh:4", source_url="http://x/d.jpg")
+    assert store.latest_links("intake", ["dh:1", "dh:2", "dh:3", "dh:4", "dh:5"]) == {
+        "dh:1": "http://x/a.jpg", "dh:2": "http://x/b2.jpg", "dh:3": "http://x/c.jpg"}
+    assert store.latest_links("intake", []) == {}

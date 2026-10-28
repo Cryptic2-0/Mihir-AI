@@ -27,10 +27,14 @@ position stays, so the visit is tried again on the next poll.
 (`createFollowUp_v4`). A read that passes the row in between moves on without a
 job, so every poll first re-reads the last `AUTO_WATCHER_LOOKBACK` ids behind the
 position (`filed_between`) and queues any visit that now has a photograph and has
-never had an intake job. It never looks behind the position this process started
-from, or the one "Start from now" moved to, so neither replays old visits. A
-restart resets that floor to the restart position: a visit still waiting for its
-photograph across a restart is missed.
+never had an intake job, or whose photograph has changed since its job (a second
+filing that day keeps the `dh_id` and puts the new photograph on the same row). It never looks behind its floor,
+`lookback_floor` in `pipeline_feed`: set on the first read of a source, and moved
+to the current place by Start (either kind) and by clearing the intake queue, so
+the look-back never re-queues what those skipped or deleted. The floor is a row,
+so it holds across a restart and across processes. When the account lookup fails
+the look-back waits for the next poll instead of keeping every kind of account,
+which is what the forward read does.
 
 A batch that came back full is followed at once; otherwise the loop sleeps the
 poll interval. A source that fails is logged and recorded in `status()` and does
@@ -42,7 +46,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.core.job_store import get_job_store, visit_subject
-from app.core.record_db import get_record_db
+from app.core.record_db import RecordDatabaseError, get_record_db
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +57,10 @@ FEED_TABLE = "pipeline_feed"
 
 CREATE_TABLE_SQL = f"""\
 CREATE TABLE IF NOT EXISTS {FEED_TABLE} (
-  source      TEXT      NOT NULL,
-  position    BIGINT    NULL,
-  updated_at  TIMESTAMP NULL,
+  source          TEXT      NOT NULL,
+  position        BIGINT    NULL,
+  updated_at      TIMESTAMP NULL,
+  lookback_floor  BIGINT    NULL,
   PRIMARY KEY (source)
 );"""
 
@@ -118,8 +123,25 @@ class FeedStore:
         if self._db is None:
             self._db = get_record_db()
         self._db.ensure_table(FEED_TABLE, CREATE_TABLE_SQL)
+        self._ensure_floor_column(self._db)
         self._db.ensure_table(SWITCH_TABLE, SWITCH_TABLE_SQL)
         return self._db
+
+    @staticmethod
+    def _ensure_floor_column(db) -> None:
+        """Add `lookback_floor` to a table that predates it. Probed first, once per process."""
+        if getattr(db, "_pipeline_feed_floor_ensured", False):
+            return
+        try:
+            db.select(f"SELECT lookback_floor FROM {FEED_TABLE} LIMIT 0")
+        except RecordDatabaseError:
+            try:
+                db.execute(f"ALTER TABLE {FEED_TABLE} ADD COLUMN IF NOT EXISTS lookback_floor BIGINT NULL")
+                logger.info("Added %s.lookback_floor to an older table", FEED_TABLE)
+            except RecordDatabaseError as exc:
+                logger.warning("Could not add %s.lookback_floor: %s", FEED_TABLE, exc)
+                return
+        db._pipeline_feed_floor_ensured = True
 
     def switch(self) -> Dict[str, Any]:
         """`enabled`, and who last pressed Start or Stop and when. No row is off."""
@@ -151,6 +173,21 @@ class FeedStore:
             f"SELECT position FROM {FEED_TABLE} WHERE source = %s", (source,), None)
         return None if value is None else int(value)
 
+    def floor(self, source: str) -> Optional[int]:
+        """The furthest back the look-back may read for this source, or None."""
+        value = self.db.scalar(
+            f"SELECT lookback_floor FROM {FEED_TABLE} WHERE source = %s", (source,), None)
+        return None if value is None else int(value)
+
+    def set_floor(self, source: str, dh_id: int) -> None:
+        self.db.execute(
+            f"UPDATE {FEED_TABLE} SET lookback_floor = %s WHERE source = %s", (int(dh_id), source))
+
+    def pin_floors(self) -> None:
+        """Move every source's floor to its place: what Start and Clear do."""
+        self.db.execute(
+            f"UPDATE {FEED_TABLE} SET lookback_floor = position WHERE position IS NOT NULL")
+
     def advance(self, source: str, dh_id: int) -> None:
         self.db.execute(
             f"INSERT INTO {FEED_TABLE} (source, position, updated_at) VALUES (%s, %s, %s) "
@@ -178,9 +215,6 @@ class Feeder:
         self._sleep = asyncio.sleep
         self._last_batch: Dict[str, int] = {}
         self._status: Dict[str, Dict[str, Any]] = {}
-        # Per source, the furthest back the look-back may read: where this
-        # process started, or where "Start from now" moved the place.
-        self._floor: Dict[str, int] = {}
 
     # --- collaborators, resolved late so import costs nothing -----------------
 
@@ -250,11 +284,15 @@ class Feeder:
             latest = db.latest_dh_id()
             start = 0 if latest is None else int(latest)
             self.store.advance(source, start)
-            self._floor[source] = start
+            self.store.set_floor(source, start)
             entry["position"] = start
             return 0
         entry["position"] = position
-        floor = self._floor.setdefault(source, int(position))
+        floor = self.store.floor(source)
+        if floor is None:
+            # A place kept from before the floor existed: the look-back starts here.
+            floor = int(position)
+            self.store.set_floor(source, floor)
         added = self._late_photos(source, db, int(position), floor)
         batch = max(1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
         rows = db.new_since(position, batch)
@@ -273,20 +311,37 @@ class Feeder:
     def _late_photos(self, source: str, db, position: int, floor: int) -> int:
         """Queue the visits behind `position` whose photograph came after the read.
 
-        Only ones that never had an intake job: the subject is the visit, so a
-        visit queued once -- whatever became of the job -- is not queued again.
+        Only ones whose photograph never had an intake job: the subject is the
+        visit, so the newest job's link says which of its photographs was queued.
         """
         lookback = max(0, int(getattr(self.settings, "auto_watcher_lookback", 0) or 0))
         low = max(floor, position - lookback)
         if lookback == 0 or low >= position:
             return 0
         rows = db.filed_between(low, position, lookback)
-        known = self.jobs.known_subjects(
+        queued = self.jobs.latest_links(
             "intake", [visit_subject(v.dh_id, v.source_url) for v in rows])
-        late = [v for v in rows if visit_subject(v.dh_id, v.source_url) not in known]
+        late = [v for v in rows
+                if (queued.get(visit_subject(v.dh_id, v.source_url)) or "").strip()
+                != (v.source_url or "").strip()]
         if not late:
             return 0
-        keep = self._of_kind(source, db, late)
+        if source == "decoy":
+            keep = {v.dh_id for v in late}
+        else:
+            # Not `visits_of_kind`, which keeps everything when the lookup fails:
+            # here that would queue every kind of account in the window at once.
+            kind = self._account_kind()
+            try:
+                allowed = (db.dealers_of_kind([v.dealer_id for v in late if v.dealer_id], kind)
+                           if kind > 0 else None)
+            except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
+                logger.warning("Feeder: the look-back could not read the accounts behind %d "
+                               "visit(s) of %s, so it waits for the next poll: %s",
+                               len(late), source, exc)
+                return 0
+            keep = ({v.dh_id for v in late} if allowed is None
+                    else {v.dh_id for v in late if v.dealer_id and v.dealer_id in allowed})
         added = 0
         for v in late:
             if v.dh_id in keep and (v.source_url or "").strip():
@@ -330,7 +385,7 @@ class Feeder:
                 continue
             target = max(int(latest), position or 0)
             self.store.advance(name, target)
-            self._floor[name] = target
+            self.store.set_floor(name, target)
             self._entry(name)["position"] = target
             moved[name] = target
         return moved
