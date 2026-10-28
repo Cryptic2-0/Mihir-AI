@@ -109,7 +109,7 @@ from app.core.image_id import content_id
 from app.core.ingest_queue import get_ingest_queue_store
 from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_gate import STAGE_LOCAL, IntakeResult, check_intake
-from app.core.intake_model import rule_catalogue
+from app.core.intake_model import REUPLOAD_RULES, rule_catalogue
 from app.core.intake_record import get_intake_record_store, normalise, to_row
 from app.core.intake_photo import get_intake_photo_store
 from app.core.job_store import (
@@ -120,6 +120,7 @@ from app.core.job_store import (
     get_job_store,
     visit_subject,
 )
+from app.core.visit_check import visit_status
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
@@ -144,6 +145,7 @@ from app.models.schemas import (
     IntakeResponse,
     IntakeRule,
     IntakeRulesResponse,
+    VisitPhotoCheck,
 )
 from app.services.embedding_service import usage_report
 
@@ -364,6 +366,12 @@ async def list_checks(
                     "pipeline asks with, so it reports what the front door made of THAT "
                     "photograph rather than of whichever was checked most recently.",
     ),
+    dh_id: Optional[int] = Query(default=None, description="Narrow to one CRM visit (`dealerhistory.dh_id`)."),
+    post_user: Optional[str] = Query(
+        default=None,
+        description="Narrow to one field officer's checks, by employee id. What the Retail CRM "
+                    "app's Photo checks list asks with.",
+    ),
 ):
     """Every photograph the front door looked at, and what it decided.
 
@@ -436,13 +444,15 @@ async def list_checks(
                 ids = in_states
 
         rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state
+            lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
+                              image_id, pipeline_state, dh_id=dh_id, post_user=post_user)
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state])}",
+            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user])}",
             None,
-            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state),
+            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id,
+                                   pipeline_state, dh_id=dh_id, post_user=post_user),
         )
         mixes = await run_in_threadpool(
             cache.cached, f"intake:mixes:{cache.key([since])}", None,
@@ -513,6 +523,45 @@ async def list_checks(
         enabled=bool(settings.intake_enabled),
         saving=True,
     )
+
+
+@router.get("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
+async def visit_check(dh_id: int):
+    """What became of one CRM visit's photograph, for the Retail CRM app.
+
+    The app files an IHB OWNER visit through the CRM and keeps its `dh_id`. The
+    photograph reaches `dealerhistory` with the follow-up, the feeder queues the
+    visit, and the intake step checks it there -- so the app asks here instead of
+    being sent an answer. `app/core/visit_check.py` says how the answer is read.
+
+    `state` is `not_seen`, `checking` (with `ahead`), `accepted`, `refused` or
+    `failed`. On a refusal `reasons` carries the sentence for the field officer
+    and `check.intake_id` is what `POST /intake/{intake_id}/challenge` is
+    addressed to; `check.challenged` says whether that has happened. Free, and
+    writes nothing.
+    """
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    try:
+        answer = await run_in_threadpool(
+            visit_status, dh_id, get_job_store(), get_intake_record_store()
+        )
+        row = answer["row"]
+        check = None
+        if row is not None:
+            challenges = await run_in_threadpool(
+                get_intake_challenge_store().for_ids, [row["intake_id"]]
+            )
+            check = IntakeCheck(**row, **_challenge_fields(challenges.get(row["intake_id"])))
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
+    reasons = [
+        IntakeReason(rule=name, message=worded.get(name, ""))
+        for name in (check.reasons if check is not None and answer["state"] == "refused" else [])
+    ]
+    return VisitPhotoCheck(dh_id=dh_id, state=answer["state"], ahead=answer["ahead"],
+                           message=answer["message"], reasons=reasons, check=check)
 
 
 @router.get("/{intake_id}/photo", tags=[TAG], responses={

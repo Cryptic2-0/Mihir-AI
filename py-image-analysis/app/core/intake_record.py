@@ -175,7 +175,8 @@ CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_primary_reason ON {TABLE} (primary_reason);
 CREATE INDEX IF NOT EXISTS {TABLE}_idx_dh_id ON {TABLE} (dh_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);
+CREATE INDEX IF NOT EXISTS {TABLE}_idx_post_user ON {TABLE} (post_user);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(INTAKE_COLUMNS)}) "
@@ -487,6 +488,8 @@ class IntakeRecordStore:
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
         pipeline_state: Optional[str] = None,
+        dh_id: Optional[int] = None,
+        post_user: Optional[str] = None,
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -518,6 +521,14 @@ class IntakeRecordStore:
         if source_url:
             clauses.append("source_url = %s")
             params.append(str(source_url).strip())
+        # One CRM visit, and one field officer's checks: what the Retail CRM app
+        # asks with after filing a visit.
+        if dh_id is not None:
+            clauses.append("dh_id = %s")
+            params.append(int(dh_id))
+        if post_user:
+            clauses.append("post_user = %s")
+            params.append(str(post_user).strip())
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -559,6 +570,8 @@ class IntakeRecordStore:
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
         pipeline_state: Optional[str] = None,
+        dh_id: Optional[int] = None,
+        post_user: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -570,7 +583,8 @@ class IntakeRecordStore:
             from app.core.pipeline_record import PipelineStore
             PipelineStore(self.db).db
         where, params = self._where(
-            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
+            dh_id, post_user,
         )
         sql = (
             f"SELECT * FROM {TABLE} {where} "
@@ -595,13 +609,16 @@ class IntakeRecordStore:
         source_url: Optional[str] = None,
         image_id: Optional[str] = None,
         pipeline_state: Optional[str] = None,
+        dh_id: Optional[int] = None,
+        post_user: Optional[str] = None,
     ) -> int:
         """How many rows the same filter matches, for the pager."""
         if pipeline_state:
             from app.core.pipeline_record import PipelineStore
             PipelineStore(self.db).db
         where, params = self._where(
-            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state
+            verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
+            dh_id, post_user,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

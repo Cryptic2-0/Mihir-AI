@@ -120,7 +120,8 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_pending ON {TABLE} (step, subject) WHERE state IN ('waiting','running');
 CREATE INDEX IF NOT EXISTS {TABLE}_claim ON {TABLE} (step, state, job_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_subject ON {TABLE} (step, subject);"""
+CREATE INDEX IF NOT EXISTS {TABLE}_subject ON {TABLE} (step, subject);
+CREATE INDEX IF NOT EXISTS {TABLE}_dh_id ON {TABLE} (dh_id);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(JOB_COLUMNS)}) "
@@ -541,6 +542,23 @@ class JobStore:
             (step, _text(subject)),
         )
         return normalise(row) if row is not None else None
+
+    def latest_for_dh(self, step: str, dh_id: int) -> Optional[Dict[str, Any]]:
+        """The newest job of a step for this visit, in any state, or None.
+
+        Leaves out the jobs a challenge put on the queues: they carry the visit's
+        `dh_id` too, and are a released photograph's run rather than the visit's
+        own check.
+        """
+        rows = self.db.select(
+            f"SELECT * FROM {TABLE} WHERE step = %s AND dh_id = %s ORDER BY job_id DESC LIMIT 20",
+            (step, int(dh_id)),
+        )
+        for row in rows:
+            job = normalise(row)
+            if (job.get("meta") or {}).get("released_by") != "challenge":
+                return job
+        return None
 
     def known_subjects(self, step: str, subjects: List[str]) -> Set[str]:
         """The subjects that have had a job of this step, in any state."""

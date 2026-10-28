@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "SSML Retail CRM app – visit photo check (py-image-analysis)",
-    "description": "The calls the **SSML Retail CRM Android app** (`retailcrmapp`) will make to **py-image-analysis**: check a visit photo before the visit is filed, and let a field executive object when the check sends a photo back.\n\nEvery request uses `{{base_url}}`, which points at stage (`https://py-image-analysis.api.stage.buildyn.com`). To use another host, change it in the collection's **Variables** tab (local: `http://127.0.0.1:8000`).\n\n## How the app uses it\n\n1. **The field executive takes the visit photo.** The app sends it to **Check the photo (upload)** as `file`, with `dealer_id` = the visit's account id (`mVisitAccountId`) and `post_user` = the employee id (`empId`). It leaves `dh_id` empty, because the `dealerhistory` row does not exist until the visit is filed.\n2. **The app acts on the answer.** When the check ran, the answer is HTTP 200 whatever it decided. Branch on the body:\n\n| `status` | `verdict` | What the app does |\n|---|---|---|\n| `ok` | `accept` | Let the visit be submitted. |\n| `ok` | `reupload` | Show each `reasons[].message` and ask for the photo again. Branch on `reasons[].rule`, which is stable, never on the wording. |\n| `error` | `null` | The check could not run. Do not block the visit: an outage must not look like bad photography. |\n\n3. **If the field executive says the refusal is wrong**, the app looks the check up by its `image_id` (the check's answer has no `intake_id`), then sends their reason to **Challenge the refusal**. **Withdraw the challenge** takes it back. A challenge never changes the verdict; that request's description says what it does.\n\nThe app owns the rest of the flow: holding the visit open while the photo is retaken, counting retries, and deciding what happens to a visit whose photo was challenged. The service does none of these.\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | The check ran. A refusal is a 200 with `verdict: reupload`, not an error. |\n| 400 | The file is not an image, or a challenge has a blank reason. |\n| 404 | No check, or no challenge, with that id. |\n| 422 | A required field is missing, such as `file` or `url`. |\n| 502 | A photo link could not be downloaded, or the record database could not be reached. |\n| 503 | The check is switched off on the server (`INTAKE_ENABLED`). |\n\n## Cost and side effects on stage\n\n- A check makes at most one small Gemini call (`gemini-2.5-flash`), about $0.0006–0.0008 (₹0.05–0.07). A photo with no detail in the frame is refused locally for free, and the answer says `stage: local`.\n- Every check writes one row to the `image_intake` table. The photo itself is not kept unless the server is set to keep it.\n- A challenge records the objection beside the verdict. For a photo checked **by link**, it also releases a refused photo into the rest of the pipeline, which costs several times what the check did, and puts it in front of head office. A photo checked **by upload** has no link, so unless the same photo is already in the corpus its challenge releases nothing (`released: false`). Do not run **Challenge the refusal** on stage just to try it.\n- Everything in **4. Error responses** is refused before anything is written or any model is called, so it is safe to run at any time.\n\n## Variables\n\n| Variable | What it holds |\n|---|---|\n| `base_url` | The service. Stage by default. |\n| `dealer_id` | The visit's account id (`mVisitAccountId`). Optional; recorded on the check. |\n| `post_user` | The field executive's employee id (`empId`). Optional; recorded on the check. |\n| `photo_url` | A photo link, for **Check the photo (link)**. |\n| `challenger` | Who is objecting. Free text. |\n| `image_id` | Set by the check requests from their answer. |\n| `intake_id` | Set by **Look up the check**. |\n| `intake_rule_names` | Set by **Intake rules**; the check requests test reason names against it. |\n\n## Things to know\n\n- The service has no authentication. `challenger` is a name the caller sends, and nothing checks it.\n- Rule names on stage today: `unreadable`, `blurred`, `not_construction`, `selfie`, `close_up_only`, and `building_incomplete` (switched off). **Intake rules** lists them with their messages.\n- The check waits on a model call, so give the app's HTTP client a generous read timeout.",
+    "description": "The calls the **SSML Retail CRM app** (Flutter, `ssmlretailcrm`) makes to **py-image-analysis** for IHB OWNER visits: find out what became of a visit's site picture after the visit is filed, list the field executive's recent checks, and let them object when a photo is refused.\n\nEvery request uses `{{base_url}}`, which points at stage (`https://py-image-analysis.api.stage.buildyn.com`). To use another host, change it in the collection's **Variables** tab (local: `http://127.0.0.1:8000`).\n\n## How the app uses it (since 2026-10-28)\n\n1. **The visit is filed the normal way.** `history_version_v7_1.php` files it and returns its `dh_id`; `createFollowUp_v4.php` puts the site picture on that `dealerhistory` row. The app sends the photo nowhere else.\n2. **py-image-analysis checks it from the CRM.** The feeder picks the visit up from `dealerhistory` and the intake step checks the photo. Nothing is sent back to the app.\n3. **The app asks for the answer.** It calls **The visit's photo check** with the `dh_id` every 5 seconds for up to a minute after submitting:\n\n| `state` | What the app shows |\n|---|---|\n| `not_seen` | The photo has not reached the check yet (the feeder picks the visit up from `dealerhistory`). Keep asking. |\n| `checking` | Queued or being checked; `ahead` is how many photos are in front. Keep asking. |\n| `accepted` | Done. |\n| `refused` | Show each `reasons[].message`. Offer **Challenge the refusal** with `check.intake_id`, unless `check.challenged` is already true. |\n| `failed` | The photo could not be checked. Never blocks the visit. |\n\n4. **Later answers** are on the app's Photo checks screen, which calls **My recent checks**.\n5. **If the field executive says a refusal is wrong**, the app sends their reason to **Challenge the refusal** with `check.intake_id`. **Withdraw the challenge** takes it back. A challenge never changes the verdict.\n\nThe requests in **3. Check a photo directly** are the earlier flow (check before filing). The app no longer calls them; they stay for testing the check by hand.\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | The check ran. A refusal is a 200 with `verdict: reupload`, not an error. |\n| 400 | The file is not an image, or a challenge has a blank reason. |\n| 404 | No check, or no challenge, with that id. |\n| 422 | A required field is missing, such as `file` or `url`. |\n| 502 | A photo link could not be downloaded, or the record database could not be reached. |\n| 503 | The check is switched off on the server (`INTAKE_ENABLED`). |\n\n## Cost and side effects on stage\n\n- A check makes at most one small Gemini call (`gemini-2.5-flash`), about $0.0006–0.0008 (₹0.05–0.07). A photo with no detail in the frame is refused locally for free, and the answer says `stage: local`.\n- Every check writes one row to the `image_intake` table. The photo itself is not kept unless the server is set to keep it.\n- A challenge records the objection beside the verdict. For a photo checked **by link**, it also releases a refused photo into the rest of the pipeline, which costs several times what the check did, and puts it in front of head office. A photo checked **by upload** has no link, so unless the same photo is already in the corpus its challenge releases nothing (`released: false`). Do not run **Challenge the refusal** on stage just to try it.\n- Everything in **5. Error responses** is refused before anything is written or any model is called, so it is safe to run at any time.\n\n## Variables\n\n| Variable | What it holds |\n|---|---|\n| `base_url` | The service. Stage by default. |\n| `dealer_id` | The visit's account id (`mVisitAccountId`). Optional; recorded on the check. |\n| `post_user` | The field executive's employee id (`empId`). Optional; recorded on the check. |\n| `photo_url` | A photo link, for **Check the photo (link)**. |\n| `challenger` | Who is objecting. Free text. |\n| `dh_id` | A filed visit's `dealerhistory.dh_id`, for **The visit's photo check**. |\n| `since` | Set by **My recent checks**: 7 days ago. |\n| `image_id` | Set by the check requests from their answer. |\n| `intake_id` | Set by **The visit's photo check** or **Look up the check**. |\n| `intake_rule_names` | Set by **Intake rules**; the check requests test reason names against it. |\n\n## Things to know\n\n- The service has no authentication. `challenger` is a name the caller sends, and nothing checks it.\n- Rule names on stage today: `unreadable`, `blurred`, `not_construction`, `selfie`, `close_up_only`, and `building_incomplete` (switched off). **Intake rules** lists them with their messages.\n- **The visit's photo check** and **My recent checks** are reads and answer at once. A direct check waits on a model call, so it needs a generous read timeout.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -86,7 +86,144 @@
       "description": "Is the service up? `/v1/health` touches no database. `/v1/ready` also checks the record database. Without it, checks still run but nothing is saved, so there would be no check to challenge."
     },
     {
-      "name": "2. Check the photo (before the visit is filed)",
+      "name": "2. After the visit is filed",
+      "description": "What the app calls once `history_version_v7_1.php` has returned the visit's `dh_id`. Both are free and write nothing.",
+      "item": [
+        {
+          "name": "The visit's photo check",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (!pm.collectionVariables.get('dh_id')) {",
+                  "    console.warn('The visit\\'s photo check: no dh_id. Set it to a filed visit. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('one of the five states', function () {",
+                  "    pm.expect(['not_seen', 'checking', 'accepted', 'refused', 'failed']).to.include(body.state);",
+                  "});",
+                  "pm.test('a refusal comes with its wording', function () {",
+                  "    if (body.state !== 'refused') return;",
+                  "    pm.expect(body.reasons).to.not.be.empty;",
+                  "    body.reasons.forEach(r => pm.expect(r.message).to.be.a('string').and.not.empty);",
+                  "});",
+                  "if (body.check) {",
+                  "    pm.collectionVariables.set('intake_id', body.check.intake_id);",
+                  "    pm.collectionVariables.set('image_id', body.check.image_id);",
+                  "}",
+                  "console.log('state ' + body.state + ' | ahead ' + body.ahead + ' | intake_id ' + (body.check && body.check.intake_id) +",
+                  "    ' | challenged ' + (body.check && body.check.challenged));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/visit/{{dh_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "visit",
+                "{{dh_id}}"
+              ]
+            },
+            "description": "What became of the site picture of one visit filed in the CRM, by its `dh_id` (from `history_version_v7_1.php`). Free, and writes nothing.\n\nThe app files the visit the normal way; `createFollowUp_v4.php` puts the photo on the `dealerhistory` row, and py-image-analysis checks it from there. The app asks this every 5 seconds for up to a minute after submitting, then leaves the answer to **My recent checks**.\n\n| `state` | What the app shows |\n|---|---|\n| `not_seen` | The photo has not reached the check yet (the feeder picks the visit up from `dealerhistory`). Keep asking. |\n| `checking` | Queued or being checked; `ahead` is how many photos are in front. Keep asking. |\n| `accepted` | Done. |\n| `refused` | Show each `reasons[].message`. Offer **Challenge the refusal** with `check.intake_id`, unless `check.challenged` is already true. |\n| `failed` | The photo could not be checked. Never blocks the visit. |\n\nBranch on `reasons[].rule`, which is stable, never on the wording. `check` is the check itself (the same shape as a row of `GET /api/v1/intake`), null until there is one.\n\nSkipped when `dh_id` is empty."
+          },
+          "response": []
+        },
+        {
+          "name": "My recent checks",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (!pm.collectionVariables.get('post_user')) {",
+                  "    console.warn('My recent checks: no post_user. Set it to an employee id. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}",
+                  "const from = new Date(Date.now() - 7 * 24 * 3600 * 1000);",
+                  "const two = n => String(n).padStart(2, '0');",
+                  "pm.collectionVariables.set('since', from.getFullYear() + '-' + two(from.getMonth() + 1) + '-' + two(from.getDate()) + ' 00:00:00');"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const wanted = pm.collectionVariables.get('post_user');",
+                  "pm.test('only this employee\\'s checks', function () {",
+                  "    pm.response.json().checks.forEach(c => pm.expect(c.post_user).to.eql(wanted));",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake?post_user={{post_user}}&since={{since}}&limit=50",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake"
+              ],
+              "query": [
+                {
+                  "key": "post_user",
+                  "value": "{{post_user}}",
+                  "description": "The employee id (`empId`)."
+                },
+                {
+                  "key": "since",
+                  "value": "{{since}}",
+                  "description": "Set by the pre-request script: 7 days ago."
+                },
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "Newest first."
+                }
+              ]
+            },
+            "description": "The field executive's site picture checks of the last 7 days, newest first: what the app's **Photo checks** screen lists. `post_user` is the employee id (`empId`); the pre-request script sets `since`. Each row carries `dh_id`, `verdict`, `reasons` (rule names), `source_url` (the photo in the CRM), `dealer_name` and the challenge fields. Free, and writes nothing.\n\nSkipped when `post_user` is empty."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Check a photo directly (not used by the app since 2026-10-28)",
       "item": [
         {
           "name": "Intake rules",
@@ -620,10 +757,10 @@
           "response": []
         }
       ],
-      "description": "Call this once the field executive has taken the visit photo, before the visit is submitted.\n\nSend **Intake rules** first in a run: it stores the current rule names, and the check requests test their answers against them."
+      "description": "The earlier flow: the app checked the photo before the visit was filed. Since 2026-10-28 it files the visit first and asks **The visit's photo check** instead. Kept for testing the check by hand.\n\nCall this once the field executive has taken the visit photo, before the visit is submitted.\n\nSend **Intake rules** first in a run: it stores the current rule names, and the check requests test their answers against them."
     },
     {
-      "name": "3. Field executive disagrees (challenge)",
+      "name": "4. Field executive disagrees (challenge)",
       "item": [
         {
           "name": "Look up the check",
@@ -824,10 +961,10 @@
           "response": []
         }
       ],
-      "description": "For a field executive who says a refusal is wrong.\n\nThe check's answer carries `image_id` but not the `intake_id` the challenge routes need, so the app looks the check up first. What a challenge does depends on whether the photo was checked by link or by upload; read **Challenge the refusal** before sending it."
+      "description": "For a field executive who says a refusal is wrong.\n\n**The visit's photo check** answers with `check.intake_id`, which is what the challenge routes are addressed to. **Look up the check** finds it by `image_id` instead, for a photo checked directly."
     },
     {
-      "name": "4. Error responses the app must handle",
+      "name": "5. Error responses the app must handle",
       "item": [
         {
           "name": "400: the file is not an image",
@@ -1132,6 +1269,41 @@
             "description": "What the app gets when it withdraws a challenge that was never made, or was already withdrawn. Nothing changes.\n\nExpected: `404 {\"detail\": \"No objection recorded for that id.\"}`. The app can treat this as already done."
           },
           "response": []
+        },
+        {
+          "name": "422: a visit check with a dh_id that is not a number",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 422', function () {",
+                  "    pm.response.to.have.status(422);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/visit/not-a-number",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "visit",
+                "not-a-number"
+              ]
+            },
+            "description": "`dh_id` must be a whole number. Refused before anything is read."
+          },
+          "response": []
         }
       ],
       "description": "What the app gets back when a request is wrong or the server cannot do the work. Each of these was checked against stage on 2026-10-26. All of them are refused before anything is written or any model is called, so they are safe to run at any time."
@@ -1197,6 +1369,14 @@
       "value": "",
       "description": "Set by Intake rules; the check requests test reason names against it.",
       "type": "string"
+    },
+    {
+      "key": "dh_id",
+      "value": ""
+    },
+    {
+      "key": "since",
+      "value": ""
     }
   ]
 }

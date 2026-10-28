@@ -3953,6 +3953,30 @@ class IntakeAnswerModel(BaseModel):
     intake_note: Optional[str] = None
 
 
+class VisitPhotoCheck(BaseModel):
+    """What became of one CRM visit's photograph: `GET /api/v1/intake/visit/{dh_id}`.
+
+    For the Retail CRM app, which files the visit through the CRM and is never
+    sent the check's own answer. See `app/core/visit_check.py`.
+    """
+
+    dh_id: int
+    state: str = Field(description="`not_seen`, `checking`, `accepted`, `refused` or `failed`")
+    ahead: Optional[int] = Field(
+        default=None, description="Intake jobs queued before this visit's, while `checking`"
+    )
+    message: str = ""
+    reasons: List[IntakeReason] = Field(
+        default_factory=list,
+        description="On a refusal, every rule the photo tripped with the sentence for the field officer",
+    )
+    check: Optional[IntakeCheck] = Field(
+        default=None,
+        description="The check itself: `intake_id` (what a challenge is addressed to), the photo's "
+                    "`source_url`, the model's answers and any challenge. Null until there is one.",
+    )
+
+
 class IntakeResponse(BaseModel):
     """Whether this photograph may enter the pipeline, and why not if not."""
 

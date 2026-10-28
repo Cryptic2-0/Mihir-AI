@@ -1356,6 +1356,7 @@ CREATE INDEX IF NOT EXISTS image_intake_idx_verdict ON image_intake (verdict);
 CREATE INDEX IF NOT EXISTS image_intake_idx_primary_reason ON image_intake (primary_reason);
 CREATE INDEX IF NOT EXISTS image_intake_idx_dh_id ON image_intake (dh_id);
 CREATE INDEX IF NOT EXISTS image_intake_idx_dealer_id ON image_intake (dealer_id);
+CREATE INDEX IF NOT EXISTS image_intake_idx_post_user ON image_intake (post_user);
 
 -- --------------------------------------------------------------------------
 -- Backfill from the existing CSVs (optional)
@@ -1929,6 +1930,7 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_jobs_pending ON pipeline_jobs (step, subject) WHERE state IN ('waiting','running');
 CREATE INDEX IF NOT EXISTS pipeline_jobs_claim ON pipeline_jobs (step, state, job_id);
 CREATE INDEX IF NOT EXISTS pipeline_jobs_subject ON pipeline_jobs (step, subject);
+CREATE INDEX IF NOT EXISTS pipeline_jobs_dh_id ON pipeline_jobs (dh_id);
 
 -- --------------------------------------------------------------------------
 -- pipeline_feed -- the feeder's place in each source (crm, decoy): the newest
