@@ -24,11 +24,12 @@ import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
-import JudgementPanel from "../components/JudgementPanel.jsx";
-import PairView, { UploadView } from "../components/PairView.jsx";
+import { JudgementCard } from "../components/JudgementPanel.jsx";
+import { PairCards, UploadCard } from "../components/PairView.jsx";
 import {
   ApprovalButtons,
   Badge,
+  Btn,
   ChoiceMenu,
   Chip,
   DealerSearch,
@@ -39,7 +40,6 @@ import {
   Notice,
   PageState,
   Pager,
-  PrimaryButton,
   Section,
   Segmented,
   Spinner,
@@ -233,7 +233,6 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
   );
 }
 
-/** The open row: the reasons in full, the two photographs, the facts behind them. */
 /**
  * The head office ruling on the PHOTOGRAPH, which is not the tick on the pair.
  *
@@ -244,13 +243,19 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
  * the pair because a challenged photograph can reach head office with no pair
  * behind it at all -- see app/core/review_record.py.
  *
- * **The note is required and the server refuses a blank one with a 400.** A
- * ruling with no sentence against it is the one thing the queue exists to
- * prevent, so the buttons stay down until there is one rather than letting the
- * press fail.
+ * Two pieces: where the photograph stands, first in the overlay because it is the
+ * thing to DO with the row, and the ruling itself, pinned to the overlay's foot.
  */
-function ReviewDecision({ row, busy, onDecide, baseUrl }) {
-  const [note, setNote] = useState("");
+
+/** A ground the review was opened on, in the tone the worklist gives it. */
+const GROUND_TONE = { fraud: "flagged", challenge: "challenged" };
+
+/**
+ * Where the photograph stands with head office. While it waits it is tinted in
+ * the accent -- the action to take -- and says why it is held; once ruled it is
+ * the ruling, who made it, and their sentence.
+ */
+function ReviewStanding({ row, baseUrl }) {
   // What the logged verdict says about this photograph: the rules that fired and
   // the judge's own reason. Read off the review item rather than the pair, which
   // carries only the grounds the review was opened on (`review_reason`). Apart
@@ -272,14 +277,35 @@ function ReviewDecision({ row, busy, onDecide, baseUrl }) {
     return () => controller.abort();
   }, [baseUrl, imageId, row.subject, row.review_subject]);
   const waiting = row.review_state === "awaiting";
-  const grounds = (row.review_reason || []).join(", ");
+  const grounds = row.review_reason || [];
+  // Said once. Rule names already on the row's "Rules that fired", and a reason
+  // the finding or the model's card already reads out, are not repeated here.
+  const fired = new Set((row.rules || []).map((one) => one.name));
+  const moreRules = (verdict?.rules || []).filter((name) => !fired.has(name));
+  const readOut = new Set(
+    [...(row.flag_list || []).map((flag) => flag.detail), row.judgement?.pair_reason].filter(Boolean),
+  );
+  const reason = verdict?.reason && !readOut.has(verdict.reason) ? verdict.reason : "";
   return (
-    <div className="flex flex-col gap-2.5 p-4 rounded-lg border border-divider bg-subtle">
-      <span className="flex items-center gap-2 flex-wrap">
-        <Badge word={waiting ? "challenged" : row.review_state}>
+    <div
+      className={`flex flex-col gap-2 px-4 py-3 rounded-xl border ${
+        waiting ? "border-primary/25 bg-primary/5" : "border-border bg-subtle"
+      }`}
+    >
+      <span className="flex items-center gap-2 flex-wrap text-xs">
+        <span className={`font-semibold ${waiting ? "text-primary" : "text-foreground"}`}>
           {REVIEW_WORD[row.review_state] || row.review_state}
-        </Badge>
-        {grounds && <Chip label="why">{grounds}</Chip>}
+        </span>
+        {grounds.length > 0 && (
+          <>
+            <span className="text-muted-foreground">· why</span>
+            {grounds.map((ground) => (
+              <Badge key={ground} word={GROUND_TONE[ground] || "none"}>
+                {ground}
+              </Badge>
+            ))}
+          </>
+        )}
         {row.challenger && <Chip label="objected">{row.challenger}</Chip>}
       </span>
 
@@ -289,67 +315,30 @@ function ReviewDecision({ row, busy, onDecide, baseUrl }) {
         </p>
       )}
 
-      {verdict && (verdict.rules.length > 0 || verdict.reason) && (
-        <div className="flex flex-col gap-1.5">
-          {verdict.rules.length > 0 && (
-            <span className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1">
-                Rules
-              </span>
-              {verdict.rules.map((name) => (
-                <Badge key={name} word="flagged">
-                  {name}
-                </Badge>
-              ))}
-            </span>
-          )}
-          {verdict.reason && (
-            <p className="m-0 text-sm text-foreground/85 leading-relaxed">
-              <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1.5">
-                Reason
-              </span>
-              {verdict.reason}
-            </p>
-          )}
-        </div>
+      {moreRules.length > 0 && (
+        <span className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] text-muted-foreground mr-1">Rules</span>
+          {moreRules.map((name) => (
+            <Badge key={name} word="flagged">
+              {name}
+            </Badge>
+          ))}
+        </span>
+      )}
+      {reason && (
+        <p className="m-0 text-xs text-foreground/85 leading-relaxed">
+          <span className="text-muted-foreground mr-1.5">Reason</span>
+          {reason}
+        </p>
       )}
 
       {waiting ? (
-        <>
-          <p className="m-0 text-[11px] text-muted-foreground leading-relaxed">
-            This photograph was turned away at intake and somebody at the site objected, so
-            it came through on their word. It is held out of a stage reading until head
-            office rules. Write what you decided and why — the ruling is not accepted
-            without it.
-          </p>
-          <textarea
-            className={areaClass}
-            rows={2}
-            value={note}
-            placeholder="Why this goes through, or why the refusal stands"
-            onChange={(event) => setNote(event.target.value)}
-          />
-          <span className="flex items-center gap-2 flex-wrap">
-            <PrimaryButton
-              busy={busy}
-              disabled={busy || !note.trim()}
-              onClick={() => onDecide(row, true, note.trim())}
-            >
-              Let it through
-            </PrimaryButton>
-            <GhostButton
-              disabled={busy || !note.trim()}
-              onClick={() => onDecide(row, false, note.trim())}
-            >
-              Uphold the refusal
-            </GhostButton>
-            {!note.trim() && (
-              <span className="text-[11px] text-muted-foreground">
-                A sentence is required before either button.
-              </span>
-            )}
-          </span>
-        </>
+        <p className="m-0 text-xs text-foreground/80 leading-relaxed">
+          This photograph was turned away at intake and somebody at the site objected, so
+          it came through on their word. It is held out of a stage reading until head
+          office rules. Write what you decided and why — the ruling is not accepted
+          without it.
+        </p>
       ) : (
         <span className="text-[11px] text-muted-foreground">
           {row.review_note ? `“${row.review_note}” — ` : ""}
@@ -361,6 +350,73 @@ function ReviewDecision({ row, busy, onDecide, baseUrl }) {
   );
 }
 
+/**
+ * The ruling, at the foot of the overlay so it stays in reach however long the
+ * evidence above runs. Keyed on the photograph by its caller, so a sentence
+ * typed for one row is never carried onto the next.
+ *
+ * **The note is required and the server refuses a blank one with a 400.** A
+ * ruling with no sentence against it is the one thing the queue exists to
+ * prevent, so the buttons stay down until there is one rather than letting the
+ * press fail.
+ */
+function DecisionBar({ row, busy, onDecide }) {
+  const [note, setNote] = useState("");
+  // Which button was pressed, so the spinner lands on it and not on both.
+  const [pressed, setPressed] = useState(null);
+  const said = note.trim();
+  const press = (approved) => {
+    setPressed(approved);
+    onDecide(row, approved, said);
+  };
+  return (
+    <div className="flex flex-col gap-2.5">
+      <label htmlFor="review-note" className="text-sm font-semibold text-foreground">
+        Why this goes through, or why the refusal stands
+      </label>
+      <textarea
+        id="review-note"
+        className={areaClass}
+        rows={2}
+        value={note}
+        placeholder="Write what you decided and why"
+        onChange={(event) => setNote(event.target.value)}
+      />
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="w-full sm:w-auto sm:mr-auto text-[11px] text-muted-foreground">
+          {said ? "" : "A sentence is required before either button."}
+        </span>
+        <Btn
+          kind="destructive"
+          size="lg"
+          busy={busy && pressed === false}
+          disabled={busy || !said}
+          onClick={() => press(false)}
+        >
+          Uphold the refusal
+        </Btn>
+        <Btn
+          kind="primary"
+          size="lg"
+          busy={busy && pressed === true}
+          disabled={busy || !said}
+          onClick={() => press(true)}
+        >
+          Let it through
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
+// The two ways out of the overlay to another screen, drawn as links: they move
+// somebody elsewhere rather than change anything here.
+const LINK =
+  "inline-flex items-center p-0 border-0 bg-transparent rounded text-xs font-semibold " +
+  "text-foreground cursor-pointer hover:underline underline-offset-2 " +
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30";
+
+/** The open row: the reasons in full, the two photographs, the facts behind them. */
 function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, onClearApproval,
                   approving, onDecideReview, deciding, onPrev, onNext, loading, baseUrl,
                   onNavigate }) {
@@ -379,6 +435,7 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
   }
   if (!row) return null;
   const flags = row.flag_list || [];
+  const subject = row.subject ?? row.review_subject ?? "";
 
   return (
     <Modal
@@ -388,37 +445,23 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
       onNext={onNext}
       maxWidth="900px"
       title={
-        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-          {/* What head office made of the photograph, where it reached them at
-              all. Beside the flags rather than instead of them: the two are
-              different questions about the same row. */}
-          {row.review_state && (
-            <Badge
-              word={row.review_state === "awaiting" ? "challenged" : row.review_state}
-            >
-              {REVIEW_WORD[row.review_state] || row.review_state}
-            </Badge>
-          )}
-          {flags.length ? (
-            flags.map((flag) => (
-              <Badge key={flag.key} word="flagged">
-                {flag.label}
+        <div className="flex flex-col gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* What head office made of the photograph, where it reached them at
+                all. Beside the finding rather than instead of it: the two are
+                different questions about the same row. */}
+            {row.review_state && (
+              <Badge
+                word={row.review_state === "awaiting" ? "challenged" : row.review_state}
+              >
+                {REVIEW_WORD[row.review_state] || row.review_state}
               </Badge>
-            ))
-          ) : (
-            <Badge word="clear">Nothing flagged</Badge>
-          )}
-        </div>
-      }
-      aside={
-        <div className="flex items-center gap-3">
-          {/* A person's own decision, apart from the flags above. Pressing the
-              side already on clears it. */}
-          <div className="flex flex-col items-end gap-1">
-            <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-              {approvalLabel(row.approved) || "Not decided"}
-            </span>
+            )}
+            {/* A person's own decision on the pair, apart from the ruling beside
+                it. Pressing the side already on clears it. */}
+            <Badge word="checked">{approvalLabel(row.approved) || "Not decided"}</Badge>
             <ApprovalButtons
+              size="sm"
               value={row.approved}
               busy={approving === row.comparison_id}
               onApprove={() => onApprove(row)}
@@ -426,12 +469,20 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               onClear={() => onClearApproval(row)}
             />
           </div>
+          <h2 className="m-0 text-lg font-bold tracking-tight text-foreground">
+            {flags.length ? flags.map((flag) => flag.label).join(" · ") : "Nothing flagged"}
+          </h2>
+        </div>
+      }
+      toolbar={
+        <div className="flex items-center gap-4 flex-wrap">
           {/* The same upload, followed through all four steps. Handing over the
               corpus id and this comparison means the Workflow screen scopes
               itself to THIS row rather than to whatever ran most recently. */}
           {onNavigate && (
-            <GhostButton
-              size="sm"
+            <button
+              type="button"
+              className={LINK}
               title="Follow this photograph through the whole pipeline"
               onClick={() =>
                 onNavigate("workflow", {
@@ -445,13 +496,14 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               }
             >
               View in workflow →
-            </GhostButton>
+            </button>
           )}
           {/* Every visit of the dealer, on History: what a reviewer needs to see
               to judge "unlike the dealer's photos" against the whole account. */}
           {onNavigate && row.dealer_id && (
-            <GhostButton
-              size="sm"
+            <button
+              type="button"
+              className={LINK}
               title="Every visit of this dealer, on History"
               onClick={() =>
                 onNavigate("history", {
@@ -464,82 +516,87 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
               }
             >
               Dealer's visits →
-            </GhostButton>
+            </button>
           )}
-          <GhostButton size="sm" onClick={() => onRemove(row)} title="Remove from list">
+          <button
+            type="button"
+            onClick={() => onRemove(row)}
+            title="Remove from list"
+            className="ml-auto h-8 px-3 inline-flex items-center rounded-xl border border-border bg-card
+              text-xs font-semibold text-destructive shadow-sm cursor-pointer hover:bg-destructive/5
+              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          >
             {removing ? "Removing…" : "Remove"}
-          </GhostButton>
+          </button>
         </div>
       }
+      footer={
+        row.review_state === "awaiting" ? (
+          <DecisionBar
+            key={`${row.review_image_id}|${subject}`}
+            row={row}
+            busy={deciding === row.review_image_id}
+            onDecide={onDecideReview}
+          />
+        ) : null
+      }
     >
-      {/* The head office ruling, first because it is the thing to DO with this
-          row -- everything below it is evidence to do it on. Drawn only where the
-          photograph reached the queue at all. */}
-      {row.review_state && (
-        <ReviewDecision
-          row={row}
-          busy={deciding === row.review_image_id}
-          onDecide={onDecideReview}
-          baseUrl={baseUrl}
-        />
-      )}
+      {/* Where the photograph stands with head office, first because it is the
+          thing to DO with this row -- everything below it is evidence to do it
+          on. Drawn only where the photograph reached the queue at all. */}
+      {row.review_state && <ReviewStanding row={row} baseUrl={baseUrl} />}
 
-      {/* The label only where it disambiguates: with one flag the badge in the
-          title already named it. `flag.reason` is never drawn — it is a constant
-          per rule, so it says nothing about this row the label has not said. */}
-      {flags.length > 0 ? (
-        <div className="flex flex-col gap-3">
-          {flags.map((flag) => (
-            <div key={flag.key} className="flex flex-col gap-1 border-l-2 border-primary/40 pl-3">
+      {/* The label only where it disambiguates: with one flag the heading
+          already named it. `flag.reason` is never drawn — it is a constant per
+          rule, so it says nothing about this row the label has not said. */}
+      <div className="flex flex-col gap-2.5">
+        {flags.length > 0 ? (
+          flags.map((flag) => (
+            <div key={flag.key} className="flex flex-col gap-1">
               {flags.length > 1 && (
                 <span className="text-sm font-semibold text-foreground">{flag.label}</span>
               )}
               {flag.detail && (
-                <span className="text-sm text-foreground/85 leading-relaxed">{flag.detail}</span>
+                <p className="m-0 text-sm text-foreground/85 leading-relaxed">{flag.detail}</p>
               )}
             </div>
-          ))}
-        </div>
-      ) : (
-        <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-          Nothing flagged. Not proof the visit is genuine — none of the checks found
-          anything in these photos or nearby records.
-        </p>
-      )}
+          ))
+        ) : (
+          <p className="m-0 text-xs text-muted-foreground leading-relaxed">
+            Nothing flagged. Not proof the visit is genuine — none of the checks found
+            anything in these photos or nearby records.
+          </p>
+        )}
 
-      {/* Which verdict rules fired on this upload -- the rule set's own names, so
-          a reviewer can find the rule on the Rules screen. A note never flags. */}
-      {(row.rules || []).length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] uppercase tracking-wide text-muted-foreground mr-1">
-            Rules that fired
-          </span>
-          {row.rules.map((one) => (
-            <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
-          ))}
-        </div>
-      )}
+        {/* Which verdict rules fired on this upload -- the rule set's own names, so
+            a reviewer can find the rule on the Rules screen. A note never flags. */}
+        {(row.rules || []).length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] text-muted-foreground mr-1">Rules that fired</span>
+            {row.rules.map((one) => (
+              <Badge key={one.id} word={RULE_TONE[one.outcome] || "none"}>{one.name}</Badge>
+            ))}
+          </div>
+        )}
+      </div>
 
-      {/* The pair beside the readings taken off it. Shared with the Workflow
-          screen's verdict step, which grew its own version showing a confidence
-          and no photographs at all -- see components/PairView.jsx. With nothing
-          flagged there is no finding about a pair, so the upload is drawn alone
-          and the photograph it was compared against is left out. */}
+      {/* The pair and the numbers about the two together -- see
+          components/PairView.jsx. With nothing flagged there is no finding about
+          a pair, so the upload is drawn alone and the photograph it was compared
+          against is left out. */}
       {flags.length ? (
-        <PairView row={row} baseUrl={baseUrl} />
+        <PairCards row={row} baseUrl={baseUrl} />
       ) : (
-        <UploadView row={row} baseUrl={baseUrl} />
+        <UploadCard row={row} baseUrl={baseUrl} />
       )}
 
       {/* How sure the model is of the fraud call, the sentence behind that
-          number, who was working, and where the account is registered. The same
-          component Side by side draws, off the saved row — a reviewer who
-          learned to read it there must not have to learn it again here. */}
-      <JudgementPanel
+          number, the pair, the dealer's photos and the site. The same readings
+          Side by side draws, off the saved row. */}
+      <JudgementCard
         judgement={row.judgement}
         band={row.band}
         verdict={row.verdict}
-        decidedBy={row.decided_by}
         place={row.dealer_place}
         similarity={row.similarity}
         single={!flags.length}
@@ -556,15 +613,20 @@ function Details({ row, onClose, onRemove, removing, onApprove, onDisapprove, on
         <Notice tone="warn">{row.reasons.join("; ")}</Notice>
       )}
 
-      <div className="pt-3 border-t border-divider text-[11px] text-muted-foreground flex flex-wrap gap-x-4">
-        <span>Checked {shortDate(row.compared_at)}</span>
-        {row.approved != null && (
-          <span>
-            {row.approved ? "approved" : "disapproved"}
-            {row.approved_by && ` by ${row.approved_by}`}
-            {row.approved_at && ` · ${shortDate(row.approved_at)}`}
-          </span>
-        )}
+      <div className="pt-3 border-t border-dashed border-divider text-[11px] text-muted-foreground flex flex-wrap justify-between gap-x-4 gap-y-1">
+        <span className="flex flex-wrap gap-x-3">
+          {row.decided_by === "judgement" && (
+            <span className="font-semibold text-foreground">This verdict is the model's.</span>
+          )}
+          {row.approved != null && (
+            <span>
+              {row.approved ? "approved" : "disapproved"}
+              {row.approved_by && ` by ${row.approved_by}`}
+              {row.approved_at && ` · ${shortDate(row.approved_at)}`}
+            </span>
+          )}
+        </span>
+        <span className="font-mono">Checked {shortDate(row.compared_at)}</span>
       </div>
     </Modal>
   );

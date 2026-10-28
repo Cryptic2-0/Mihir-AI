@@ -997,9 +997,12 @@ function StepButton({ side, onClick, label }) {
  *   buttons are drawn, the unavailable side disabled; give neither and there are
  *   no buttons at all. Bound to the arrow keys as well — the whole point of a
  *   stepper is not having to aim at anything.
+ * @param toolbar  A second header row under the title, pinned with it.
+ * @param footer   Pinned to the bottom of the panel, for the action the overlay
+ *   is opened to take, so it stays in reach however long the evidence above runs.
  */
 export function Modal({
-  open, onClose, title, aside, children, maxWidth = "900px", onPrev, onNext,
+  open, onClose, title, aside, toolbar, footer, children, maxWidth = "900px", onPrev, onNext,
 }) {
   const steps = Boolean(onPrev || onNext);
   useEffect(() => {
@@ -1051,41 +1054,59 @@ export function Modal({
           <StepButton side="right" onClick={onNext} label="Next" />
         </>
       )}
+      {/* With a footer the panel is held to the viewport and only its body
+          scrolls, so the header and the footer both stay put. A sticky footer in
+          the scrolling backdrop would stop short of the backdrop's padding and
+          leave the evidence showing underneath it. */}
       <div
-        className="w-full bg-card text-card-foreground rounded-2xl shadow-2xl my-auto min-w-0 animate-in"
+        className={`w-full bg-card text-card-foreground rounded-2xl shadow-2xl my-auto min-w-0 animate-in ${
+          footer ? "flex flex-col overflow-hidden max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-4rem)]" : ""
+        }`}
         style={{ maxWidth }}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 flex-wrap px-6 py-4 bg-card border-b border-divider rounded-t-2xl">
-          {typeof title === "string" ? (
-            <h2 className="m-0 text-base font-bold text-foreground">{title}</h2>
-          ) : (
-            title
-          )}
-          <div className="flex items-center gap-2">
-            {aside}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              title="Close (Esc)"
-              className="w-8 h-8 grid place-items-center rounded-xl p-0 border-none bg-transparent cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="15"
-                height="15"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
+        <div className="sticky top-0 z-10 flex flex-col gap-3 px-6 py-4 bg-card border-b border-divider rounded-t-2xl">
+          <div className={`flex ${toolbar ? "items-start" : "items-center"} justify-between gap-3 flex-wrap`}>
+            {typeof title === "string" ? (
+              <h2 className="m-0 text-base font-bold text-foreground">{title}</h2>
+            ) : (
+              title
+            )}
+            <div className="flex items-center gap-2">
+              {aside}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                title="Close (Esc)"
+                className="w-8 h-8 grid place-items-center rounded-xl p-0 border-none bg-transparent cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
               >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  width="15"
+                  height="15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
           </div>
+          {toolbar}
         </div>
-        <div className="px-6 py-5 flex flex-col gap-5 min-w-0">{children}</div>
+        <div
+          className={`px-6 py-5 flex flex-col gap-5 min-w-0 ${
+            footer ? "flex-1 min-h-0 overflow-y-auto scroll-thin" : ""
+          }`}
+        >
+          {children}
+        </div>
+        {footer && (
+          <div className="shrink-0 px-6 py-4 bg-subtle border-t border-divider">{footer}</div>
+        )}
       </div>
     </div>
   );
@@ -1686,6 +1707,8 @@ export function ImageFrame({
   maxHeight = "300px",
   className = "rounded-2xl",
   rotation = 0,
+  // Off where the frame sits flush inside a card that already draws the edge.
+  bordered = true,
 }) {
   const frameRef = useRef(null);
   const [frame, setFrame] = useState(null);
@@ -1711,7 +1734,7 @@ export function ImageFrame({
   return (
     <div
       ref={frameRef}
-      className={`relative flex items-center justify-center overflow-hidden border border-border bg-subtle text-muted-foreground ${className}`}
+      className={`relative flex items-center justify-center overflow-hidden ${bordered ? "border border-border" : ""} bg-subtle text-muted-foreground ${className}`}
       style={{ aspectRatio: ratio, maxHeight }}
     >
       {src ? (

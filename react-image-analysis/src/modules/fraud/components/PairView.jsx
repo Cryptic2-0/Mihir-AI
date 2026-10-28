@@ -9,7 +9,9 @@
  * picture. The two drifted because they were two.
  *
  * So it lives here and both import it. "Matching the template" is then a
- * structural fact rather than a thing somebody has to keep re-checking.
+ * structural fact rather than a thing somebody has to keep re-checking. The
+ * Verdict overlay lays the same pieces out as cards (`PairCards`, `UploadCard`);
+ * the photographs are still `Shot` and the readings are the same fields.
  *
  * **Both halves of the pair, never one.** A single photograph out of a pair says
  * nothing about the finding: the whole claim is that these two are alike, and a
@@ -57,8 +59,11 @@ export function Line({ label, children }) {
  * 3/4 box banded every one of them with white above and below. The SAME box for
  * both halves whatever the shot: two photographs drawn at two different sizes
  * cannot be compared by eye, and comparing them is the whole point.
+ *
+ * `framed` draws the same three parts as one bordered card -- the Verdict
+ * overlay's layout. The turn, the box and the caption do not change.
  */
-export function Shot({ url, place, day, user, baseUrl, orientation, turn }) {
+export function Shot({ url, place, day, user, baseUrl, orientation, turn, framed = false }) {
   // The server's turn -- measured at ingest for new photographs, guessed from the
   // orientation label for older ones -- plus whatever the reviewer added. The
   // guess gets the direction of a quarter turn wrong often enough that the button
@@ -66,42 +71,71 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn }) {
   const [extra, setExtra] = useState(0);
   useEffect(() => setExtra(0), [url]);
   const rotation = (turn ?? UPRIGHT[orientation] ?? 0) + extra;
+  const turnButton = url ? (
+    <button
+      type="button"
+      onClick={() => setExtra((turned) => turned + 90)}
+      title="Turn a quarter clockwise"
+      aria-label={`Turn the ${place.toLowerCase()} photograph a quarter clockwise`}
+      className={`grid place-items-center text-muted-foreground
+        hover:bg-muted hover:text-foreground focus-visible:outline-none
+        focus-visible:ring-[3px] focus-visible:ring-ring/40 ${
+          framed
+            ? "h-7 w-7 rounded-lg border border-border bg-card cursor-pointer"
+            : "h-6 w-6 rounded-xl"
+        }`}
+    >
+      ↻
+    </button>
+  ) : null;
+  const frame = (
+    <ImageFrame
+      // Resolved, not passed straight through: a decoy filed as a file stands
+      // in its own link as `decoy://900000014`, which no browser can load.
+      src={photoSrc(baseUrl, url)}
+      alt={`Visit photograph, ${day || "undated"}`}
+      ratio="4/3"
+      maxHeight="320px"
+      rotation={rotation}
+      {...(framed ? { className: "", bordered: false } : {})}
+    />
+  );
+  const caption = (
+    <span className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
+      <span className={`font-mono ${framed ? "font-semibold text-foreground" : ""}`}>
+        {dayOnly(day) || "undated"}
+      </span>
+      {user ? (
+        <>
+          <span>· by</span>
+          <UserName id={user} />
+        </>
+      ) : null}
+    </span>
+  );
+
+  if (framed) {
+    return (
+      <figure className="m-0 min-w-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden">
+        <span className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-divider">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            {place}
+          </span>
+          {turnButton}
+        </span>
+        {frame}
+        <span className="px-2.5 py-2 border-t border-divider">{caption}</span>
+      </figure>
+    );
+  }
   return (
     <figure className="flex flex-col gap-1.5 min-w-0 m-0">
       <span className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold text-muted-foreground">{place}</span>
-        {url ? (
-          <button
-            type="button"
-            onClick={() => setExtra((turned) => turned + 90)}
-            title="Turn a quarter clockwise"
-            aria-label={`Turn the ${place.toLowerCase()} photograph a quarter clockwise`}
-            className="h-6 w-6 grid place-items-center rounded-xl text-muted-foreground
-              hover:bg-muted hover:text-foreground focus-visible:outline-none
-              focus-visible:ring-[3px] focus-visible:ring-ring/40"
-          >
-            ↻
-          </button>
-        ) : null}
+        {turnButton}
       </span>
-      <ImageFrame
-        // Resolved, not passed straight through: a decoy filed as a file stands
-        // in its own link as `decoy://900000014`, which no browser can load.
-        src={photoSrc(baseUrl, url)}
-        alt={`Visit photograph, ${day || "undated"}`}
-        ratio="4/3"
-        maxHeight="320px"
-        rotation={rotation}
-      />
-      <span className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
-        <span className="font-mono">{dayOnly(day) || "undated"}</span>
-        {user ? (
-          <>
-            <span>· by</span>
-            <UserName id={user} />
-          </>
-        ) : null}
-      </span>
+      {frame}
+      {caption}
     </figure>
   );
 }
@@ -205,5 +239,137 @@ export default function PairView({ row, baseUrl }) {
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A row of `label / value` cells under one heading, ruled between them.
+ *
+ * Flex, not grid: on a narrow overlay the cells wrap, and a grid would leave the
+ * last row with empty tracks drawn in the rule colour. Cells with no value are
+ * left out, for the reason `Line` gives.
+ */
+function Together({ title, cells }) {
+  const shown = cells.filter(Boolean);
+  if (!shown.length) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="m-0 text-sm font-semibold text-foreground">{title}</h3>
+      <div className="rounded-xl border border-border overflow-hidden">
+        <div className="flex flex-wrap -ml-px -mt-px">
+          {shown.map((cell) => (
+            <div
+              key={cell.label}
+              className="flex-1 basis-32 min-w-0 p-3 flex flex-col border-l border-t border-divider"
+            >
+              <span className="text-[11px] text-muted-foreground">{cell.label}</span>
+              <span
+                className={
+                  cell.words
+                    ? "mt-1 text-sm font-semibold text-foreground truncate"
+                    : "mt-0.5 text-xl font-semibold tabular-nums text-foreground"
+                }
+              >
+                {cell.value}
+              </span>
+              {cell.note && <span className="mt-0.5 text-[11px] text-muted-foreground">{cell.note}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The dealer cell, carrying the one finding about the pair's accounts. */
+function dealerCell(row) {
+  const split = row.same_dealer === false
+    ? <span className="text-destructive">filed against two different dealers</span>
+    : null;
+  if (row.dealer_id) {
+    return {
+      label: "dealer",
+      words: true,
+      value: <DealerName id={row.dealer_id} name={row.dealer_name} />,
+      note: split,
+    };
+  }
+  return split ? { label: "filed against", words: true, value: split } : null;
+}
+
+/**
+ * The pair as the Verdict overlay draws it: both photographs as cards, and the
+ * numbers about the two together in a strip under them. The same row and the
+ * same readings as `PairView`, which the Workflow screen keeps.
+ */
+export function PairCards({ row, baseUrl }) {
+  if (!row) return null;
+  const apart = Number(row.days_apart) > 0 ? "apart" : null;
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {["left", "right"].map((side) => (
+          <Shot
+            key={side}
+            framed
+            url={row[`${side}_url`]}
+            place={side === "left" ? "First" : "Second"}
+            day={row[`${side}_visit_date`]}
+            user={row[`${side}_post_user`]}
+            baseUrl={baseUrl}
+            orientation={row[`${side}_orientation`]}
+            turn={row[`${side}_turn`]}
+          />
+        ))}
+      </div>
+      <Together
+        title="The two together"
+        cells={[
+          row.similarity_pct == null ? null : { label: "alike", value: `${row.similarity_pct}%` },
+          row.days_apart == null ? null : { label: "taken", value: days(row.days_apart), note: apart },
+          row.distance_m == null ? null : { label: "distance", value: metres(row.distance_m) },
+          dealerCell(row),
+          row.same_user === false
+            ? {
+                label: "logged by",
+                words: true,
+                value: <span className="text-destructive">two different people</span>,
+              }
+            : null,
+        ]}
+      />
+    </>
+  );
+}
+
+/** `UploadView` in the overlay's cards: the upload alone, for a row with nothing flagged. */
+export function UploadCard({ row, baseUrl }) {
+  if (!row) return null;
+  const side = row.left_url || !row.right_url ? "left" : "right";
+  const visited = row[`${side}_visit_date`] ? dayOnly(row[`${side}_visit_date`]) : null;
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Shot
+          framed
+          url={row[`${side}_url`]}
+          place="Upload"
+          day={row[`${side}_visit_date`]}
+          user={row[`${side}_post_user`]}
+          baseUrl={baseUrl}
+          orientation={row[`${side}_orientation`]}
+          turn={row[`${side}_turn`]}
+        />
+      </div>
+      <Together
+        title="The visit"
+        cells={[
+          row.dealer_id
+            ? { label: "dealer", words: true, value: <DealerName id={row.dealer_id} name={row.dealer_name} /> }
+            : null,
+          visited ? { label: "visited", words: true, value: visited } : null,
+        ]}
+      />
+    </>
   );
 }
