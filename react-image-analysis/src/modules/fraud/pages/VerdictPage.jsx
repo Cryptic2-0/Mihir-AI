@@ -45,7 +45,7 @@ import {
   SummaryLine,
   areaClass,
 } from "../components/ui.jsx";
-import { decideReview, deleteVerdict, getReviewItem, getVerdicts } from "../api.js";
+import { decideReview, getReviewItem, getVerdicts } from "../api.js";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
@@ -412,7 +412,7 @@ const LINK =
  * with the IHB behind each, the readings -- and the verdict in words at the foot,
  * over the ruling: the reasons in full, the model's call, where head office stands.
  */
-function Details({ row, onClose, onRemove, removing, onDecideReview, deciding, onPrev, onNext,
+function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
                   loading, baseUrl, onNavigate }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
@@ -439,26 +439,20 @@ function Details({ row, onClose, onRemove, removing, onDecideReview, deciding, o
       onNext={onNext}
       maxWidth="900px"
       title={
-        <div className="flex flex-col gap-2 min-w-0">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {/* What head office made of the photograph, where it reached them at
-                all. Beside the finding rather than instead of it: the two are
-                different questions about the same row. */}
-            {row.review_state && (
-              <Badge
-                word={row.review_state === "awaiting" ? "challenged" : row.review_state}
-              >
-                {REVIEW_WORD[row.review_state] || row.review_state}
-              </Badge>
-            )}
-          </div>
+        <div className="flex items-center gap-x-4 gap-y-1 flex-wrap min-w-0">
+          {/* What head office made of the photograph, where it reached them at
+              all. Beside the finding rather than instead of it: the two are
+              different questions about the same row. */}
+          {row.review_state && (
+            <Badge
+              word={row.review_state === "awaiting" ? "challenged" : row.review_state}
+            >
+              {REVIEW_WORD[row.review_state] || row.review_state}
+            </Badge>
+          )}
           <h2 className="m-0 text-lg font-bold tracking-tight text-foreground">
             {flags.length ? flags.map((flag) => flag.label).join(" · ") : "Nothing flagged"}
           </h2>
-        </div>
-      }
-      toolbar={
-        <div className="flex items-center gap-4 flex-wrap">
           {/* The same upload, followed through all four steps. Handing over the
               corpus id and this comparison means the Workflow screen scopes
               itself to THIS row rather than to whatever ran most recently. */}
@@ -501,16 +495,6 @@ function Details({ row, onClose, onRemove, removing, onDecideReview, deciding, o
               IHB's visits →
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onRemove(row)}
-            title="Remove from list"
-            className="ml-auto h-8 px-3 inline-flex items-center rounded-xl border border-border bg-card
-              text-xs font-semibold text-destructive shadow-sm cursor-pointer hover:bg-destructive/5
-              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-          >
-            {removing ? "Removing…" : "Remove"}
-          </button>
         </div>
       }
       footer={
@@ -638,7 +622,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const [sort, setSort] = useState({ key: null, dir: "desc" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [removing, setRemoving] = useState("");
   // One ruling at a time, held by the photograph's id -- the key the review is on.
   const [deciding, setDeciding] = useState("");
   // By id, not the row object: a remove re-reads the page and an object would go stale.
@@ -735,21 +718,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   // At once when the screen opens; debounced after that, for the typing.
   useListLoad(load, revision);
-
-  async function remove(row) {
-    if (removing) return;
-    setRemoving(row.comparison_id);
-    try {
-      await deleteVerdict(baseUrl, row.comparison_id);
-      openRow("");
-      load(); // Re-read: a page of 25 minus one is 24 plus whatever moved up.
-      onChanged?.();
-    } catch (exc) {
-      setError(exc.message);
-    } finally {
-      setRemoving("");
-    }
-  }
 
   /**
    * Head office rules on the photograph. The gate, not the tick beside it.
@@ -1138,8 +1106,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           openRow("");
           setStepTo(null);
         }}
-        onRemove={remove}
-        removing={Boolean(removing)}
         onDecideReview={rule}
         deciding={deciding}
         loading={Boolean(stepTo)}
