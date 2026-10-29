@@ -28,6 +28,7 @@ import { useSearchWriter } from "../lib/searchWriter.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
+import FraudEmployees from "../components/FraudEmployees.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -1348,6 +1349,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
           </div>
         </Section>
       )}
+
+      {/* Head office's upheld rulings, per employee, while nobody is chosen. */}
+      {!chosen && <FraudEmployees baseUrl={baseUrl} live={live} revision={revision} />}
 
       {/* The skeleton only while there is nothing to replace, and only for a
           slow load. Once a subject is on screen, a page turn keeps the list as

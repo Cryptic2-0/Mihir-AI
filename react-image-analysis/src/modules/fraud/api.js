@@ -1348,6 +1348,15 @@ export function getHistory(base, kind, id, params, signal) {
  * Both describe the subject's WHOLE filing, so neither can be derived from the
  * fifty rows `getHistory` returns.
  */
+/**
+ * Every field employee with a ruling head office upheld: confirmed frauds and
+ * refusals upheld, counted apart, each with their rulings. See
+ * `GET /history/fraud-employees`.
+ */
+export function getFraudEmployees(base, signal) {
+  return send(v1(base, "/history/fraud-employees"), { method: "GET", signal });
+}
+
 export function getHistoryBreakdown(base, kind, id, params, signal) {
   const path = kind === "dealer" ? "dealers" : "users";
   return send(

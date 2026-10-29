@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { findFieldUsers, getHistory, getHistoryBreakdown } from "../api.js";
+import { findFieldUsers, getFraudEmployees, getHistory, getHistoryBreakdown } from "../api.js";
 import { historySubject, routeFor, screenFromLocation } from "../routes.js";
 import HistoryPage from "./HistoryPage.jsx";
 
@@ -12,6 +12,7 @@ vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
+  getFraudEmployees: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -65,6 +66,9 @@ beforeEach(() => {
     };
   });
   getHistoryBreakdown.mockResolvedValue({ counterparts: [], months: [], counterpart_total: 0 });
+  getFraudEmployees.mockResolvedValue({ employees: [
+    { emp_id: "3453", name: "Ekramul Haque", frauds: 23, refusals_upheld: 0, items: [] },
+  ], untied: 0, excluded_reviewers: [] });
 });
 
 afterEach(() => {
@@ -144,5 +148,17 @@ describe("History keeps its place", () => {
     await screen.findByRole("heading", { name: "An IHB" });
     expect(getHistoryBreakdown.mock.calls.every((call) => call[1] === "dealer")).toBe(true);
     expect(getHistory.mock.calls.every((call) => call[1] === "dealer")).toBe(true);
+  });
+
+  it("shows the fraud employees while nobody is chosen", async () => {
+    open("/history");
+    expect(await screen.findByRole("heading", { name: "Fraud employees" })).toBeTruthy();
+    expect(await screen.findByText("Ekramul Haque")).toBeTruthy();
+  });
+
+  it("does not show them with somebody open", async () => {
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    expect(screen.queryByRole("heading", { name: "Fraud employees" })).toBeNull();
   });
 });
