@@ -26,9 +26,27 @@ function reportUrl(path, params, hash = "") {
   return path + (search ? "?" + search : "") + hash;
 }
 
+const HISTORY_KINDS = new Set(["user", "dealer"]);
+
+/**
+ * The person or IHB History is showing, read off its path (`/history/user/4666`),
+ * so Back, a reload and a shared link all land on them. The label rides in the
+ * navigation state when the link that got here had one; otherwise it is blank
+ * and the page names them from what it loads.
+ */
+export function historySubject(pathname, state = null) {
+  const match = String(pathname || "").match(/(?:^|\/)history\/(user|dealer)\/([^/]+)\/?$/);
+  if (!match) return null;
+  const [, kind, raw] = match;
+  const id = decodeURIComponent(raw);
+  const given = state?.subject;
+  const label = given && given.kind === kind && String(given.id) === id ? given.label || "" : "";
+  return { kind, id, label };
+}
+
 export function screenFromLocation(pathname) {
   const path = pathname.replace(/^\/fraud(?=\/|$)/, "").replace(/^\/+|\/+$/g, "");
-  if (path === "history") return "history";
+  if (path === "history" || path.startsWith("history/")) return "history";
   if (path === "decoy") return "decoy";
   if (path === "dealer-run" || path.startsWith("dealer-run/")) return "dealer";
   if (path === "workflow" || path.startsWith("workflow/")) return "workflow";
@@ -48,7 +66,12 @@ export function routeFor(screen, options = {}) {
     const path = "/report/" + screen;
     return reportUrl(path, options.filters || {}, options.hash || "");
   }
-  if (screen === "history") return "/history";
+  if (screen === "history") {
+    const { kind, id } = options.subject || {};
+    return HISTORY_KINDS.has(kind) && id
+      ? "/history/" + kind + "/" + encodeURIComponent(id)
+      : "/history";
+  }
   if (screen === "decoy") return "/decoy";
   if (screen === "dealer") {
     return options.dealerId ? "/dealer-run/" + encodeURIComponent(options.dealerId) : "/dealer-run";

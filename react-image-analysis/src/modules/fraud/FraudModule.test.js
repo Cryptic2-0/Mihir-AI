@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canonicalLocation, pipelineDestination, routeFor, screenFromLocation } from "./routes.js";
+import { canonicalLocation, historySubject, pipelineDestination, routeFor, screenFromLocation } from "./routes.js";
 
 describe("fraud module routes", () => {
   it.each([
@@ -20,6 +20,18 @@ describe("fraud module routes", () => {
     ["/dealer-run/233100001", "dealer"],
   ])("maps %s to %s", (path, screen) => {
     expect(screenFromLocation(path)).toBe(screen);
+  });
+
+  it("keeps the History subject in the URL", () => {
+    expect(routeFor("history", { subject: { kind: "user", id: "4666", label: "Ruhul" } })).toBe("/history/user/4666");
+    expect(routeFor("history", { subject: { kind: "dealer", id: "233114087" } })).toBe("/history/dealer/233114087");
+    expect(routeFor("history")).toBe("/history");
+    expect(screenFromLocation("/history/user/4666")).toBe("history");
+    expect(historySubject("/history/dealer/233114087")).toEqual({ kind: "dealer", id: "233114087", label: "" });
+    expect(historySubject("/history/user/4666", { subject: { kind: "user", id: "4666", label: "Ruhul" } }).label).toBe("Ruhul");
+    expect(historySubject("/history/user/4666", { subject: { kind: "dealer", id: "4666", label: "Other" } }).label).toBe("");
+    expect(historySubject("/history")).toBeNull();
+    expect(historySubject("/history/robot/1")).toBeNull();
   });
 
   it("keeps the dealer of a dealer run in the URL, so a demo link can be shared", () => {

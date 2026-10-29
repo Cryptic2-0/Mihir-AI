@@ -18,7 +18,7 @@ import { SubjectProvider } from "./components/Subject.jsx";
 import { EvidenceImageProvider } from "./components/EvidenceImage.jsx";
 import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
-import { canonicalLocation, routeFor, screenFromLocation } from "./routes.js";
+import { canonicalLocation, historySubject, routeFor, screenFromLocation } from "./routes.js";
 
 /**
  * Detection's two halves, in the order they happen to a photograph, and the one
@@ -166,6 +166,11 @@ export default function FraudModule() {
   );
 
   const subject = useMemo(() => workflowSubject(location), [location]);
+  // History's person comes from its path, so Back and reloads keep them.
+  const historyAsked = useMemo(
+    () => historySubject(location.pathname, location.state),
+    [location.pathname, location.state],
+  );
   const shared = {
     baseUrl: DEFAULT_BASE,
     // Optimistic on purpose: a page starts fetching while the check is still
@@ -263,7 +268,7 @@ export default function FraudModule() {
             {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
             {screen === "rules" && <RulesPage {...shared} />}
             {screen === "history" && (
-              <HistoryPage {...shared} onNavigate={navigate} subject={location.state?.subject || null} />
+              <HistoryPage {...shared} onNavigate={navigate} subject={historyAsked} />
             )}
           </>
         )}
