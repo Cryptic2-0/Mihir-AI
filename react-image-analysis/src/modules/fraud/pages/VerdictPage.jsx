@@ -70,11 +70,7 @@ const SHOW = [
   { value: "all", label: "All" },
 ];
 
-const PIPELINE_STATES = [
-  { value: "in_review", label: "In review" },
-  { value: "cleared", label: "Cleared" },
-  { value: "closed", label: "Closed" },
-];
+const PIPELINE_WORD = { in_review: "In review", cleared: "Cleared", closed: "Closed" };
 
 /** One labelled control inside the Filters menu. */
 function FilterRow({ label, children }) {
@@ -906,7 +902,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   }
 
   // How many of the Filters menu's own filters are on, for its label.
-  const menuFilters = [Boolean(reason), Boolean(pipelineState), states.length > 0].filter(Boolean).length;
+  const menuFilters = [Boolean(reason), states.length > 0].filter(Boolean).length;
 
   // Only the states something is actually filed in, each with how many accounts.
   // Read off every saved row rather than off the page, so the list does not
@@ -1098,14 +1094,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
                   empty="All reasons"
                 />
               </FilterRow>
-              <FilterRow label="Status">
-                <ChoiceMenu
-                  options={PIPELINE_STATES}
-                  value={pipelineState}
-                  onChange={(next) => narrow({ pipelineState: next, show: "all", reason: "" })}
-                  empty="All statuses"
-                />
-              </FilterRow>
               <FilterRow label="State">
                 <MultiSelect
                   options={stateOptions}
@@ -1124,6 +1112,26 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               )}
             </div>
           </Dropdown>
+          {/* The pipeline status is the tabs' question asked another way, so it
+              has no control of its own (Soumya, 2026-10-29). It still arrives on
+              the Pipeline screen's In review / Cleared / Closed links, and a
+              filter in force is never hidden: it shows here, with a way off. */}
+          {pipelineState && (
+            <span className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-xl border border-primary/40
+              bg-primary/10 text-xs font-semibold text-primary">
+              Status: {PIPELINE_WORD[pipelineState] || pipelineState}
+              <button
+                type="button"
+                aria-label="Remove the status filter"
+                title="Remove the status filter"
+                onClick={() => narrow({ pipelineState: "" })}
+                className="w-5 h-5 grid place-items-center rounded-lg border-0 bg-transparent text-primary
+                  cursor-pointer hover:bg-primary/15"
+              >
+                ×
+              </button>
+            </span>
+          )}
           <Segmented
             className="ml-auto"
             options={[

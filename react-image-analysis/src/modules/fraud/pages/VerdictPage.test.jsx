@@ -186,8 +186,10 @@ describe("the verdict list and its overlay", () => {
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
     expect(screen.queryByText("All states")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Filters (2)" }));
+    expect(screen.getByText("Status: In review")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
     expect(screen.getByText("All states")).toBeTruthy();
+    expect(screen.queryByText("All statuses")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
 
     await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].flag).toBeUndefined());

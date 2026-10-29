@@ -95,14 +95,15 @@ describe("pipeline links reuse existing screens", () => {
   it("opens review states in Detection without the default worklist hiding completed rows", async () => {
     open();
     fireEvent.click(await screen.findByRole("link", { name: /In review/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
-    await screen.findByRole("button", { name: "In review" });
+    // The status the link carried shows as a chip -- the only place it appears.
+    expect(await screen.findByText("Status: In review")).toBeTruthy();
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?pipeline_state=in_review");
     expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "in_review", needs_person: undefined }), expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("button", { name: "In review" }));
-    fireEvent.click(screen.getByRole("option", { name: "Closed" }));
-    await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "closed", needs_person: undefined }), expect.any(AbortSignal)));
-    expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?pipeline_state=closed");
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.queryByText("All statuses")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove the status filter" }));
+    await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: undefined }), expect.any(AbortSignal)));
+    expect(screen.queryByText("Status: In review")).toBeNull();
   });
 
   it.each(["in_review", "cleared", "closed"])("infers All for bookmarked %s links without adding show=all", async (state) => {
@@ -120,7 +121,7 @@ describe("pipeline links reuse existing screens", () => {
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?show=flagged&pipeline_state=cleared");
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
     await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "cleared", needs_person: undefined }), expect.any(AbortSignal)));
-    fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: undefined, needs_person: true }), expect.any(AbortSignal)));
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict");
