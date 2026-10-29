@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+
+import { findFieldUsers, getHistory, getHistoryBreakdown } from "../api.js";
+import { historySubject, routeFor, screenFromLocation } from "../routes.js";
+import HistoryPage from "./HistoryPage.jsx";
+
+vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
+vi.mock("../api.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
+}));
+vi.mock("../components/Subject.jsx", () => ({
+  DealerName: () => null, ProjectName: () => null, UserName: () => null,
+}));
+
+const NAME = "Ruhul Amin Sheikh";
+const PERSON = { emp_id: 4666, name: NAME, label: NAME, code: "EMP4666" };
+const visit = (dh_id) => ({ dh_id, visit_date: "2026-10-01", entry_timestamp: "2026-10-01 10:00:00" });
+
+function Harness() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const onNavigate = (screen, options = {}) =>
+    navigate(routeFor(screen, options), { state: { subject: options.subject || null } });
+  return (
+    <>
+      <output aria-label="Current URL">{location.pathname}{location.search}</output>
+      <button onClick={() => navigate("/workflow/x")}>Go elsewhere</button>
+      <button onClick={() => navigate(-1)}>Browser back</button>
+      {screenFromLocation(location.pathname) === "history" && (
+        <HistoryPage
+          baseUrl="/api"
+          live
+          revision={0}
+          onNavigate={onNavigate}
+          subject={historySubject(location.pathname, location.state)}
+        />
+      )}
+    </>
+  );
+}
+
+function open(url = "/history") {
+  return render(<MemoryRouter initialEntries={[url]}><Harness /></MemoryRouter>);
+}
+
+const url = () => screen.getByLabelText("Current URL").textContent;
+
+beforeEach(() => {
+  findFieldUsers.mockResolvedValue({ users: [PERSON] });
+  getHistory.mockImplementation(async (_base, _kind, id) => {
+    if (String(id) === "999999") throw new Error("No such field employee");
+    return {
+      kind: "user", user: PERSON, visits: [visit(1), visit(2)], total: 60,
+      coverage: { known: true, visits: 60, flagged: 0 },
+    };
+  });
+  getHistoryBreakdown.mockResolvedValue({ counterparts: [], months: [], counterpart_total: 0 });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+describe("History keeps its place", () => {
+  it("brings the employee back after leaving the page and pressing Back", async () => {
+    open("/history");
+    fireEvent.change(screen.getByPlaceholderText("name or employee id"), { target: { value: "Ruhul" } });
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(NAME) }));
+    await waitFor(() => expect(url()).toBe("/history/user/4666"));
+    expect(await screen.findByRole("heading", { name: NAME })).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Go elsewhere"));
+    fireEvent.click(screen.getByText("Browser back"));
+
+    expect(await screen.findByRole("heading", { name: NAME })).toBeTruthy();
+    expect(screen.queryByText("Nobody chosen yet")).toBeNull();
+  });
+
+  it("opens a link to a person with no label in hand, and names them from the answer", async () => {
+    open("/history/user/4666");
+    expect(await screen.findByRole("heading", { name: NAME })).toBeTruthy();
+    expect(getHistory.mock.calls[0][2]).toBe(4666);
+  });
+
+  it("shows the error for a person who does not exist", async () => {
+    open("/history/user/999999");
+    expect(await screen.findByText(/No such field employee/)).toBeTruthy();
+  });
+
+  it("keeps the visit page and the open visit across Back", async () => {
+    open("/history/user/4666?offset=50&visit=2");
+    await waitFor(() => expect(getHistory).toHaveBeenCalled());
+    expect(getHistory.mock.calls.at(-1)[3]).toMatchObject({ offset: 50 });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+});

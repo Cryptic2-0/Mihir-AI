@@ -22,6 +22,8 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  * most recently and call it the top of the list.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useDropMissingOpen } from "../lib/useOpenParam.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
@@ -844,7 +846,15 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // and slow as it always was. Typing again goes back to `ours`.
   const [scope, setScope] = useState("ours");
   useEffect(() => setScope("ours"), [term, kind]);
-  const [chosen, setChosen] = useState(null);
+  // Who is open comes from the URL (`/history/user/4666`), so Back, a reload and
+  // a shared link all land on them. Picking somebody navigates; it never sets
+  // this directly.
+  const chosen = useMemo(() => {
+    if (!asked?.id) return null;
+    return asked.kind === "dealer"
+      ? { emp_id: 0, code: String(asked.id), label: asked.label || "" }
+      : { emp_id: Number(asked.id), code: "", label: asked.label || "" };
+  }, [asked?.kind, asked?.id, asked?.label]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -852,7 +862,24 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // The visit-list filters. Held apart from `chosen` so switching subject keeps
   // nothing: a location typed for one person means nothing for the next.
   const [narrow, setNarrow] = useState(NO_FILTERS);
-  const [offset, setOffset] = useState(0);
+  // The page and the open visit, in the URL (`?offset=50&visit=<dh_id>`) so Back
+  // reopens them. Replaced, never pushed: paging and stepping through visits are
+  // one place on the screen. One writer for both, because a handler often moves
+  // both at once and two separate writes in one click would lose the first.
+  const [params, setParams] = useSearchParams();
+  const pending = useRef(params);
+  pending.current = params;
+  const writeQuery = useCallback((patch) => {
+    const query = new URLSearchParams(pending.current);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === null || value === undefined || value === "" || value === 0) query.delete(key);
+      else query.set(key, String(value));
+    }
+    pending.current = query;
+    setParams(query, { replace: true });
+  }, [setParams]);
+  const offset = Math.max(Number(params.get("offset")) || 0, 0);
+  const setOffset = useCallback((next) => writeQuery({ offset: next }), [writeQuery]);
   // Which page `data.visits` actually holds. Not the same as `offset`, which
   // changes the moment somebody pages: the two differ for as long as a fetch is
   // out, and that gap tells a pending page turn whether its rows landed.
@@ -871,7 +898,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const [railFilter, setRailFilter] = useState("");
   // The open visit, by `dh_id` rather than by the object: a re-read behind the
   // overlay must reopen the fresh row, not pin the stale one.
-  const [openId, setOpenId] = useState(null);
+  const visitParam = params.get("visit") || "";
+  const openId = visitParam === "" ? null : Number.isNaN(Number(visitParam)) ? visitParam : Number(visitParam);
+  const setOpenId = useCallback((id) => writeQuery({ visit: id ?? "" }), [writeQuery]);
   // The same id, written synchronously. `openId` is only visible to the next
   // render, so two arrow presses inside one frame -- what holding the key down
   // does -- both read the index of the row BEFORE either, and the second is
@@ -929,19 +958,17 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // Choosing somebody sets the subject; the fetch is an effect on it and the
   // offset, so paging and a re-read go through one path rather than three
   // handlers that each have to remember to keep `loadedOffset` honest.
+  //
+  // A new entry in the browser's history, so Back returns to whoever was open
+  // before. What belonged to the last person is cleared when the URL's person
+  // changes -- see the effect on `subjectKey` below.
   const choose = useCallback((option) => {
-    setChosen(option);
     setOptions([]);
     setTerm("");
-    setOffset(0);
-    setOpenId(null);
-    setBreakdown(null);
-    setRailFilter("");
-    // A location or a date window typed for one person means nothing for the
-    // next, and a filter carried across silently makes the new history look
-    // shorter than it is.
-    setNarrow(NO_FILTERS);
-  }, []);
+    onNavigate?.("history", {
+      subject: { kind, id: String(idOf(option)), label: option?.label || "" },
+    });
+  }, [kind, idOf, onNavigate]);
 
   const load = useCallback(
     (signal) => {
@@ -1079,20 +1106,25 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // Arrived from a name clicked somewhere else: open on that subject rather
   // than on an empty search box. Keyed on `asked.at`, which `App` stamps on
   // every navigation, so clicking the same name twice reopens it.
+  //
+  // The person is the URL's now, so this only follows it: the kind, and on a
+  // CHANGE of person the things that belonged to the last one -- a location or
+  // a date window typed for one person means nothing for the next, and a
+  // filter carried across silently makes the new history look shorter than it
+  // is. Not on the first render: a page opened by Back keeps its URL's page and
+  // open visit.
+  const subjectKey = asked?.id ? `${asked.kind}:${asked.id}` : "";
+  const shownKey = useRef(subjectKey);
   useEffect(() => {
-    if (!asked?.id) return;
-    setKind(asked.kind === "dealer" ? "dealer" : "user");
-    setChosen(
-      asked.kind === "dealer"
-        ? { emp_id: 0, code: String(asked.id), label: asked.label || "unnamed dealer" }
-        : { emp_id: Number(asked.id), code: "", label: asked.label || "name not on record" },
-    );
-    setOffset(0);
-    setOpenId(null);
+    if (asked?.id) setKind(asked.kind === "dealer" ? "dealer" : "user");
+    if (shownKey.current === subjectKey) return;
+    shownKey.current = subjectKey;
+    setData(null);
     setBreakdown(null);
     setRailFilter("");
     setNarrow(NO_FILTERS);
-  }, [asked?.id, asked?.kind, asked?.at]);
+    setStepTo(null);
+  }, [subjectKey, asked?.id, asked?.kind]);
 
   /**
    * Switch between field employees and dealers, clearing what belonged to the
@@ -1105,22 +1137,28 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
    */
   const switchKind = useCallback((next) => {
     setKind(next);
-    setChosen(null);
+    // Back to the search, as its own step in the browser's history.
+    if (asked?.id) onNavigate?.("history");
     setData(null);
     setBreakdown(null);
     setOptions([]);
     setTerm("");
     setRailFilter("");
-    setOffset(0);
-    setOpenId(null);
     setNarrow(NO_FILTERS);
-  }, []);
+  }, [asked?.id, onNavigate]);
 
   const visits = data?.visits || [];
   const total = data?.total || 0;
   const pages = Math.max(Math.ceil(total / PAGE), 1);
   const page = Math.floor(offset / PAGE);
   const openAt = visits.findIndex((row) => row.dh_id === openId);
+  // A visit in the URL that the loaded page does not hold (a stale link) closes.
+  useDropMissingOpen(
+    visitParam,
+    visits.map((row) => String(row.dh_id)),
+    Boolean(data) && !loading && loadedOffset === offset && !stepTo,
+    setOpenId,
+  );
 
   /**
    * Step one visit, turning the page when the step runs off the end of it.
