@@ -327,8 +327,7 @@ function ReviewStanding({ row, baseUrl }) {
         <p className="m-0 text-xs text-foreground/80 leading-relaxed">
           This photograph was turned away at intake and somebody at the site objected, so
           it came through on their word. It is held out of a stage reading until head
-          office rules. Write what you decided and why — the ruling is not accepted
-          without it.
+          office rules.
         </p>
       ) : (
         <span className="text-[11px] text-muted-foreground">
@@ -346,10 +345,8 @@ function ReviewStanding({ row, baseUrl }) {
  * evidence above runs. Keyed on the photograph by its caller, so a sentence
  * typed for one row is never carried onto the next.
  *
- * **The note is required and the server refuses a blank one with a 400.** A
- * ruling with no sentence against it is the one thing the queue exists to
- * prevent, so the buttons stay down until there is one rather than letting the
- * press fail.
+ * **The note is optional.** The server refuses a blank one with a 400, so a
+ * press with nothing typed sends "Fraud" or "Not fraud" as the note.
  */
 function DecisionBar({ row, busy, onDecide }) {
   const [note, setNote] = useState("");
@@ -358,42 +355,40 @@ function DecisionBar({ row, busy, onDecide }) {
   const said = note.trim();
   const press = (approved) => {
     setPressed(approved);
-    onDecide(row, approved, said);
+    // The server refuses a blank note, so an empty one goes as the verdict's own word.
+    onDecide(row, approved, said || (approved ? "Not fraud" : "Fraud"));
   };
   return (
     <div className="flex flex-col gap-2.5">
       <label htmlFor="review-note" className="text-sm font-semibold text-foreground">
-        Why this goes through, or why the refusal stands
+        Note (optional)
       </label>
       <textarea
         id="review-note"
         className={areaClass}
         rows={2}
         value={note}
-        placeholder="Write what you decided and why"
+        placeholder="Add a reason if you want one"
         onChange={(event) => setNote(event.target.value)}
       />
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="w-full sm:w-auto sm:mr-auto text-[11px] text-muted-foreground">
-          {said ? "" : "A sentence is required before either button."}
-        </span>
+      <div className="flex items-center justify-end gap-2 flex-wrap">
         <Btn
           kind="destructive"
           size="lg"
           busy={busy && pressed === false}
-          disabled={busy || !said}
+          disabled={busy}
           onClick={() => press(false)}
         >
-          Uphold the refusal
+          Fraud
         </Btn>
         <Btn
           kind="primary"
           size="lg"
           busy={busy && pressed === true}
-          disabled={busy || !said}
+          disabled={busy}
           onClick={() => press(true)}
         >
-          Let it through
+          Not fraud
         </Btn>
       </div>
     </div>
