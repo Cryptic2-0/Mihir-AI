@@ -40,6 +40,7 @@ is the authority and this copy is the safety net, applied through
 fails when they drift.
 """
 import hashlib
+import json
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -684,6 +685,7 @@ class ComparisonRecordStore:
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
+        rule: Optional[str] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -765,6 +767,18 @@ class ComparisonRecordStore:
             params += values
         if decided is not None:
             clauses.append(_DECIDED_SQL if decided else f"NOT ({_DECIDED_SQL})")
+        if rule:
+            # One fraud type: a verdict rule that fired on the upload, read off the
+            # photograph's NEWEST verdict in the log -- what the row shows as
+            # "Rules that fired". Finer than `flag`: an edited copy on the same
+            # account and on another are two rules under one "Same photograph".
+            clauses.append(
+                "COALESCE(NULLIF((SELECT v.rules FROM image_verdicts v WHERE v.image_id = COALESCE("
+                f"NULLIF({TABLE}.left_image_id, ''), (SELECT u.image_id FROM image_urls u "
+                f"WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '' LIMIT 1)) "
+                "ORDER BY v.judged_at DESC NULLS LAST, v.verdict_id LIMIT 1), ''), '[]')::jsonb @> %s::jsonb"
+            )
+            params.append(json.dumps([{"id": str(rule).strip()}]))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -782,6 +796,7 @@ class ComparisonRecordStore:
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
+        rule: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -791,9 +806,14 @@ class ComparisonRecordStore:
             from app.core.url_record import UrlRecordStore
             PipelineStore(self.db).db
             UrlRecordStore(self.db).db
+        if rule:
+            from app.core.url_record import UrlRecordStore
+            from app.core.verdict_record import VerdictRecordStore
+            UrlRecordStore(self.db).db
+            VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided,
+            decided, rule,
         )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
@@ -816,6 +836,7 @@ class ComparisonRecordStore:
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
+        rule: Optional[str] = None,
     ) -> int:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -825,9 +846,14 @@ class ComparisonRecordStore:
             from app.core.url_record import UrlRecordStore
             PipelineStore(self.db).db
             UrlRecordStore(self.db).db
+        if rule:
+            from app.core.url_record import UrlRecordStore
+            from app.core.verdict_record import VerdictRecordStore
+            UrlRecordStore(self.db).db
+            VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided,
+            decided, rule,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

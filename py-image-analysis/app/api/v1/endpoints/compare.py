@@ -798,6 +798,13 @@ async def list_verdicts(
                     "judge found its pair. A photograph head office has ruled on is not "
                     "on it, whatever its pairs raise: it is under `decided`.",
     ),
+    rule: Optional[str] = Query(
+        None,
+        pattern="^[a-z0-9_]{1,64}$",
+        description="One fraud type: a verdict rule that fired on the upload, by its id "
+                    "(`edited_copy_own_photo`, `edited_copy_other_account`, ...). `rule_mix` "
+                    "lists the ones that have fired. Finer than `flag`.",
+    ),
     decided: Optional[bool] = Query(
         None,
         description="True is only the rows whose photograph head office has ruled on, "
@@ -895,14 +902,20 @@ async def list_verdicts(
 
         rows = await run_in_threadpool(
             store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
-            awaiting, needs_person, pipeline_state, decided,
+            awaiting, needs_person, pipeline_state, decided, rule,
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided])}",
+            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
             None,
             lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                                pipeline_state, decided),
+                                pipeline_state, decided, rule),
+        )
+        # The fraud types on offer: each verdict rule that has fired, and on how
+        # many photographs. Its own cache entry, so a pickers block cached before
+        # it existed is never read back without it.
+        rule_mix = await run_in_threadpool(
+            cache.cached, "compare:rule_mix", None, lambda: _rule_mix(store)
         )
         mix = pickers["mix"]
         fraud_mix = pickers["fraud_mix"]
@@ -976,6 +989,7 @@ async def list_verdicts(
         mix=mix,
         fraud_mix=fraud_mix,
         flag_mix=flag_mix,
+        rule_mix=rule_mix,
         state_mix=state_mix,
         recent_dealers=recent_dealers,
         flagged_total=flagged_total,
@@ -990,12 +1004,25 @@ async def list_verdicts(
         fraud=fraud,
         flagged=flagged,
         flag=flag,
+        rule=rule,
         awaiting=awaiting,
         needs_person=needs_person,
         decided=decided,
         state=state or None,
         saving=True,
     )
+
+
+def _rule_mix(store) -> List[Dict[str, Any]]:
+    """The verdict rules that have fired, for the fraud-type menu. Read through the
+    list's own database, the one the filter reads. Never fatal."""
+    try:
+        from app.core.verdict_record import VerdictRecordStore
+
+        return VerdictRecordStore(store.db).rule_mix()
+    except Exception as exc:  # noqa: BLE001 -- a menu must not fail the list
+        logger.warning("Could not count the verdict rules that fired: %s", exc)
+        return []
 
 
 def _pickers(store) -> Dict[str, Any]:

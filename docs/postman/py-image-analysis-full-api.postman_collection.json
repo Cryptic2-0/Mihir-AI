@@ -2280,6 +2280,18 @@
                   "value": "",
                   "description": "Optional. The Verdict screen's default: rows raising a reason OR waiting on a person. Wider than `flagged` on purpose -- a photograph argued back in past the door is work until somebody rules on it, however clean the judge found its pair.",
                   "disabled": true
+                },
+                {
+                  "key": "decided",
+                  "value": "true",
+                  "disabled": true,
+                  "description": "True: only rows whose photograph head office has ruled on (the Decided tab). `needs_person` leaves those out."
+                },
+                {
+                  "key": "rule",
+                  "value": "edited_copy_other_account",
+                  "disabled": true,
+                  "description": "One fraud type: a verdict rule that fired, by id (`rule_mix` lists them). Finer than `flag`."
                 }
               ]
             },

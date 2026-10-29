@@ -219,6 +219,22 @@ class VerdictRecordStore:
             found.setdefault(row.get("image_id") or "", normalise(row))
         return found
 
+    def rule_mix(self) -> List[Dict[str, Any]]:
+        """Each verdict rule that fired, with how many photographs it fired on --
+        on each photograph's NEWEST verdict, so a re-judged photo counts once,
+        under what it says now. Most photographs first. The Verdict screen's
+        fraud-type menu."""
+        rows = self.db.select(
+            "SELECT rule->>'id' AS id, MAX(rule->>'name') AS name, MAX(rule->>'outcome') AS outcome, "
+            "COUNT(DISTINCT newest.image_id) AS photos FROM ("
+            f"  SELECT DISTINCT ON (image_id) image_id, rules FROM {TABLE} "
+            "  WHERE image_id <> '' ORDER BY image_id, judged_at DESC NULLS LAST, verdict_id"
+            ") AS newest, jsonb_array_elements(COALESCE(NULLIF(newest.rules, ''), '[]')::jsonb) AS rule "
+            "WHERE rule->>'id' IS NOT NULL GROUP BY 1 ORDER BY 4 DESC, 2"
+        )
+        return [{"id": row["id"], "name": row["name"] or row["id"], "outcome": row["outcome"] or "",
+                 "photos": int(row["photos"] or 0)} for row in rows]
+
     def recent(self, limit: int = 200) -> List[Dict[str, Any]]:
         """The newest verdicts, newest first. What a replay reads."""
         rows = self.db.select(

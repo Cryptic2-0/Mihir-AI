@@ -1529,3 +1529,48 @@ def test_pipeline_links_filter_detection_by_the_uploaded_photo_and_count(client,
     assert body["total"] == 0 and body["verdicts"] == []
     assert client.get("/api/v1/compare?pipeline_state=cleared").json()["total"] == 2
     assert client.get("/api/v1/compare?pipeline_state=unknown").status_code == 422
+
+
+def _judged_by_rules(record_db, image_id, *rules):
+    """A verdict log row for one photograph, with the rules that fired on it."""
+    import json
+
+    from app.core.verdict_record import TABLE as VERDICTS, VerdictRecordStore
+
+    VerdictRecordStore(record_db).db  # noqa: B018 -- the table, in the test schema
+    record_db.execute(
+        f"INSERT INTO {VERDICTS} (verdict_id, image_id, judged_at, rules) VALUES (%s, %s, now(), %s)",
+        (f"v-{image_id}", image_id,
+         json.dumps([{"id": rule, "name": rule.replace("_", " ").capitalize(), "outcome": outcome}
+                     for rule, outcome in rules])),
+    )
+
+
+def test_the_list_filters_by_the_fraud_type_that_fired(client, record_db):
+    """Each verdict rule is a fraud type: an edited copy on the same account and on
+    another are two filters, not one "Same photograph"."""
+    from app.core.verdict_record import TABLE as VERDICTS, VerdictRecordStore
+
+    VerdictRecordStore(record_db).db  # noqa: B018
+    record_db.execute(f"DELETE FROM {VERDICTS}")  # the test schema's log, not emptied between tests
+    own = save(client, LEFT, RIGHT)
+    other = save(client, THIRD, RIGHT)
+    _judged_by_rules(record_db, "img-left", ("edited_copy_own_photo", "suspected"))
+    _judged_by_rules(record_db, "img-third", ("edited_copy_other_account", "fraud"),
+                     ("shared_between_accounts", "suspected"))
+
+    mine = client.get("/api/v1/compare", params={"rule": "edited_copy_own_photo"}).json()
+    theirs = client.get("/api/v1/compare", params={"rule": "edited_copy_other_account"}).json()
+
+    assert [row["comparison_id"] for row in mine["verdicts"]] == [own["comparison_id"]]
+    assert mine["total"] == 1 and mine["rule"] == "edited_copy_own_photo"
+    assert [row["comparison_id"] for row in theirs["verdicts"]] == [other["comparison_id"]]
+    mix = {one["id"]: one for one in mine["rule_mix"]}
+    assert mix["edited_copy_own_photo"]["photos"] == 1
+    assert mix["edited_copy_other_account"]["outcome"] == "fraud"
+    assert set(mix) == {"edited_copy_own_photo", "edited_copy_other_account", "shared_between_accounts"}
+
+
+def test_a_fraud_type_that_is_not_a_rule_id_is_refused(client):
+    assert client.get("/api/v1/compare", params={"rule": "x; DROP"}).status_code == 422
+

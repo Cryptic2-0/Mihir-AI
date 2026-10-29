@@ -2678,6 +2678,12 @@ class ComparisonVerdictsResponse(BaseModel):
                     "table, narrowed only by `dealer_id`, so the counters do not move "
                     "while paging. `key` is what `flag` takes.",
     )
+    rule_mix: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Each verdict rule that has fired -- `{id, name, outcome, photos}`, most "
+                    "photographs first, counted on each photograph's newest verdict. `id` is "
+                    "what `rule` takes: the fraud types.",
+    )
     flagged_total: int = Field(
         default=0,
         description="Rows raising **at least one** reason. Deliberately not the sum of "
@@ -2759,6 +2765,8 @@ class ComparisonVerdictsResponse(BaseModel):
                     "OR waiting on a person. Wider than `flagged`, because a challenged "
                     "photograph with a clean verdict is still work.",
     )
+    rule: Optional[str] = Field(
+        default=None, description="The fraud-type filter this page was read with, a verdict rule id.")
     decided: Optional[bool] = Field(
         default=None,
         description="The Decided filter this page was read with: true is only the rows "
