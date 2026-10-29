@@ -51,7 +51,14 @@ import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js"
 
 const PAGE = 25;
 const BADGES_IN_A_CELL = 2;
-const DEFAULT_FILTERS = { show: "flagged", reason: "", dealerId: "", states: [], offset: 0, pipelineState: "" };
+// `rule` is the fraud type: one verdict rule that fired ("Edited copy on another
+// account"), finer than `reason`, which is the flag it raised ("Same photograph").
+const DEFAULT_FILTERS = {
+  show: "flagged", reason: "", rule: "", dealerId: "", states: [], offset: 0, pipelineState: "",
+};
+
+/** A rule's outcome, as its menu hint. */
+const OUTCOME_WORD = { fraud: "fraud", suspected: "suspected", note: "a note, never flags" };
 const defaultsFor = (params) => ({ ...DEFAULT_FILTERS, show: defaultVerdictView(params) });
 
 // "Needs a look" is wider than the flags: a photograph somebody objected their
@@ -625,7 +632,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // Opens on the work, not the archive: `flagged` is the question this screen asks.
   const [filters, setFilters] = useReportFilters(defaultsFor);
   const [data, setData] = useState({
-    rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
+    rows: [], total: 0, flagMix: [], ruleMix: [], stateMix: [], recentDealers: [],
     flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, decidedTotal: 0, checkedTotal: 0,
     saving: true,
     // Which page `rows` actually holds. Not the same as `filters.offset`, which
@@ -675,7 +682,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   );
   useEffect(() => window.localStorage.setItem("vv.verdictView", view), [view]);
 
-  const { show, reason, dealerId, states, offset, pipelineState } = filters;
+  const { show, reason, rule: fraudType, dealerId, states, offset, pipelineState } = filters;
   // The dependency `load` keys on. An array literal is a new object every render,
   // so a `useCallback` depending on `states` directly would rebuild on each one
   // and the effect below would refetch forever.
@@ -696,7 +703,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   // What a load was for, so a list still showing the last filter's rows is not
   // read as this filter's (the open row would be dropped as missing).
-  const listKey = [offset, show, reason, dealerId, stateKey, pipelineState].join("|");
+  const listKey = [offset, show, reason, fraudType, dealerId, stateKey, pipelineState].join("|");
   const load = useCallback(
     (signal) => {
       if (!live) return;
@@ -715,6 +722,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           awaiting: show === "challenged" ? true : undefined,
           decided: show === "decided" ? true : undefined,
           flag: reason || undefined,
+          rule: fraudType || undefined,
           dealer_id: dealerId.trim() || undefined,
           // Repeated once per state by `query()`. Undefined rather than an empty
           // array when nothing is chosen: `state=` would be a filter for the
@@ -728,6 +736,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             rows: (body.verdicts || []).map(toRow),
             total: body.total || 0,
             flagMix: body.flag_mix || [],
+            ruleMix: body.rule_mix || [],
             stateMix: body.state_mix || [],
             recentDealers: body.recent_dealers || [],
             flaggedTotal: body.flagged_total || 0,
@@ -747,7 +756,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         })
         .finally(() => setLoading(false));
     },
-    [baseUrl, live, offset, show, reason, dealerId, stateKey, pipelineState],
+    [baseUrl, live, offset, show, reason, fraudType, dealerId, stateKey, pipelineState],
   );
 
   // At once when the screen opens; debounced after that, for the typing.
@@ -831,7 +840,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     load();
   }
 
-  const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
+  const { rows, total, flagMix, ruleMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
           needsPersonTotal, decidedTotal, checkedTotal, saving,
           loadedOffset, loadedKey, loadCount } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
@@ -895,14 +904,15 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // one even though the tiles set it: a filter you can turn on from a tile and
   // can only turn off from that same tile is a filter somebody loses.
   const filtered =
-    show !== "flagged" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0 || Boolean(pipelineState);
+    show !== "flagged" || Boolean(reason) || Boolean(fraudType) || Boolean(dealerId.trim()) || states.length > 0
+    || Boolean(pipelineState);
 
   function clearFilters() {
     setFilters(DEFAULT_FILTERS);
   }
 
   // How many of the Filters menu's own filters are on, for its label.
-  const menuFilters = [Boolean(reason), states.length > 0].filter(Boolean).length;
+  const menuFilters = [Boolean(fraudType), Boolean(reason), states.length > 0].filter(Boolean).length;
 
   // Only the states something is actually filed in, each with how many accounts.
   // Read off every saved row rather than off the page, so the list does not
@@ -1081,6 +1091,22 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             panelClass="w-72"
           >
             <div className="flex flex-col gap-2.5 p-2.5">
+              {/* The fraud types: each verdict rule that has fired, with on how
+                  many photographs -- an edited copy on the same account and on
+                  another are two types under one "Same photograph" reason. */}
+              <FilterRow label="Fraud type">
+                <ChoiceMenu
+                  options={ruleMix.map((one) => ({
+                    value: one.id,
+                    label: one.name,
+                    note: count(one.photos),
+                    hint: OUTCOME_WORD[one.outcome] || one.outcome,
+                  }))}
+                  value={fraudType}
+                  onChange={(next) => narrow({ rule: next })}
+                  empty="All fraud types"
+                />
+              </FilterRow>
               <FilterRow label="Reason">
                 <ChoiceMenu
                   options={flagMix.map((one) => ({

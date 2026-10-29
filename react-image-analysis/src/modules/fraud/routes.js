@@ -9,7 +9,7 @@ function reportParams(path, params) {
   const next = new URLSearchParams(params);
   if (!/^\/report\/(pipeline|verdict|stage|intake|challenged)$/.test(path)) return next;
   if (next.get("offset") === "0") next.delete("offset");
-  for (const key of ["dealer_id", "pipeline_state", "reason"]) {
+  for (const key of ["dealer_id", "pipeline_state", "reason", "rule"]) {
     if (next.get(key) === "") next.delete(key);
   }
   if (path === "/report/verdict" && next.get("show") === defaultVerdictView(next)) next.delete("show");

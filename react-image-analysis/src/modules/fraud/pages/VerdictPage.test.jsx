@@ -287,4 +287,24 @@ describe("the verdict list and its overlay", () => {
       expect(url()).toBe("/report/verdict?open=c2");
     });
   });
+
+  it("filters by fraud type: each verdict rule that fired", async () => {
+    getVerdicts.mockResolvedValue({ verdicts: [ROW], total: 1, rule_mix: [
+      { id: "edited_copy_own_photo", name: "Edited copy of own photo", outcome: "suspected", photos: 82 },
+      { id: "edited_copy_other_account", name: "Edited copy on another account", outcome: "fraud", photos: 71 },
+    ] });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByText(DETAIL);
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "All fraud types" }));
+    fireEvent.click(screen.getByRole("option", { name: /Edited copy on another account/ }));
+
+    await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].rule).toBe("edited_copy_other_account"));
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeTruthy();
+  });
 });
