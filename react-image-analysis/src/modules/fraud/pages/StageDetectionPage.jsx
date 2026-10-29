@@ -11,6 +11,8 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
+import { useReportFilters } from "../lib/useReportFilters.js";
+import { useDropMissingOpen, useOpenParam } from "../lib/useOpenParam.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
@@ -281,15 +283,17 @@ function ReadingModal({ reading, onClose, onPrev, onNext, loading, ladderSet, ba
   );
 }
 
+const STAGE_FILTERS = { stages: [], dealerId: "", offset: 0 };
+
 export default function StageDetectionPage({
-  baseUrl, live, revision, onNavigate, subject: asked,
+  baseUrl, live, revision, onNavigate,
 }) {
   // One filter object and one writer for it, which is VerdictPage's shape and
   // for its stated reason: the offset and the filters are written in a single
-  // update, so paging cannot race a filter change.
-  const [filters, setFilters] = useState({
-    stages: [], dealerId: "", offset: 0,
-  });
+  // update, so paging cannot race a filter change. In the URL
+  // (`?stage=plinth&dealer_id=…&offset=25`), so Back and links keep them; a link
+  // from another screen names its IHB there too.
+  const [filters, setFilters] = useReportFilters(STAGE_FILTERS, { words: ["stages"] });
   const [data, setData] = useState({
     readings: [], total: 0, saving: true,
     // Which page `readings` actually holds. Not the same as `filters.offset`,
@@ -309,7 +313,7 @@ export default function StageDetectionPage({
   // end of it to open when it arrives.
   const [stepTo, setStepTo] = useState(null);
 
-  const [openId, setOpenId] = useState("");
+  const [openId, setOpenId] = useOpenParam();
   // The same id, written synchronously. `openId` is only visible to the next
   // render, so two arrow presses inside one frame -- what holding the key down
   // does -- both read the index of the row BEFORE either, and the second is
@@ -327,17 +331,6 @@ export default function StageDetectionPage({
     () => window.localStorage.getItem("vv.stageView") || "list",
   );
   useEffect(() => window.localStorage.setItem("vv.stageView", view), [view]);
-
-  // Arrived from a dealer named somewhere else -- a visit on the History page,
-  // a row on a worklist. Opens filtered to that account rather than on the whole
-  // corpus, which is the question the person clicking had.
-  //
-  // Keyed on `asked.at`, which `App` stamps on every navigation, so arriving
-  // twice at the same dealer re-applies the filter instead of looking broken.
-  useEffect(() => {
-    if (asked?.kind !== "dealer" || !asked?.id) return;
-    setFilters((current) => ({ ...current, dealerId: String(asked.id), offset: 0 }));
-  }, [asked?.id, asked?.kind, asked?.at]);
 
   // The ladder, from the server. One cheap call -- it reads `stage_model`, not
   // the database, so it answers even when the stage database is unreachable.
@@ -445,6 +438,13 @@ export default function StageDetectionPage({
   const openAt = useMemo(
     () => readings.findIndex((one) => one.image_id === openId),
     [readings, openId],
+  );
+  // An `open` the loaded page does not hold (a stale link) closes.
+  useDropMissingOpen(
+    openId,
+    readings.map((one) => one.image_id),
+    loaded && !busy && loadedOffset === offset && !stepTo,
+    setOpenId,
   );
   const open = openAt >= 0 ? readings[openAt] : null;
 

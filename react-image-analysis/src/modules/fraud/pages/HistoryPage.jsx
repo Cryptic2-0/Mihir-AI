@@ -408,13 +408,8 @@ function VisitDetail({ row, onClose, onPrev, onNext, loading, onNavigate }) {
                 size="sm"
                 title="Floor readings for this dealer's sites"
                 onClick={() =>
-                  onNavigate("stage", {
-                    subject: {
-                      kind: "dealer",
-                      id: String(row.dealer_id),
-                      label: row.dealer_name || "this dealer",
-                    },
-                  })
+                  // The IHB in the link itself, so Back and a reload keep it.
+                  onNavigate("stage", { filters: { dealer_id: String(row.dealer_id) } })
                 }
               >
                 Stage detection →

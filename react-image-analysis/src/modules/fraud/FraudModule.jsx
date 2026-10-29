@@ -254,7 +254,7 @@ export default function FraudModule() {
             {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
             {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
             {screen === "stage" && (
-              <StageDetectionPage {...shared} onNavigate={navigate} subject={location.state?.subject || null} />
+              <StageDetectionPage {...shared} onNavigate={navigate} />
             )}
             {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
             {screen === "decoy" && (

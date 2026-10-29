@@ -31,6 +31,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
+import { useDropMissingOpen, useOpenParam } from "../lib/useOpenParam.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
@@ -494,7 +495,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   // The row whose photograph and readings are open. Held by id rather than by the
   // object, so a refresh behind the overlay reopens the fresh row instead of
   // pinning the one that was on screen when it was clicked.
-  const [openId, setOpenId] = useState(null);
+  // In the URL (`?open=`), so Back from another screen reopens it.
+  const [openId, setOpenId] = useOpenParam();
   // The same id, written synchronously. `openId` is only visible to the next
   // render, so two arrow presses inside one frame -- which is what holding the
   // key down does -- both read the index of the row BEFORE either of them, and
@@ -594,6 +596,13 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   // `checks` on every load, so a refresh behind the overlay steps through the
   // fresh page rather than the one that was on screen when it was opened.
   const openAt = checks.findIndex((row) => row.intake_id === openId);
+  // An `open` the loaded page does not hold (a stale link) closes.
+  useDropMissingOpen(
+    openId,
+    checks.map((row) => row.intake_id),
+    loaded && !busy && loadedOffset === offset && !stepTo,
+    setOpenId,
+  );
   const pages = Math.max(Math.ceil(total / PAGE), 1);
   const page = Math.floor(offset / PAGE);
 

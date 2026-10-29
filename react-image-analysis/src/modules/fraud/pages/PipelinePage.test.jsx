@@ -135,6 +135,17 @@ describe("pipeline links reuse existing screens", () => {
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?show=all");
   });
 
+  it("keeps the open Turned away row in the URL", async () => {
+    getIntakeChecks.mockResolvedValue({ checks: [{
+      intake_id: "i1", verdict: "reupload", source_url: "https://photos.invalid/image/i1.jpg",
+      checked_at: "2026-10-28 10:00:00", reasons: [],
+    }], total: 1 });
+    open("/report/intake");
+    const rows = await screen.findAllByRole("row");
+    fireEvent.click(rows[1]);
+    await waitFor(() => expect(screen.getByLabelText("Current URL").textContent).toContain("open=i1"));
+  });
+
   it("expands intake jobs in the existing queue panel and previews the photo", async () => {
     open();
     fireEvent.click(await screen.findByRole("link", { name: /Waiting for intake/ }));

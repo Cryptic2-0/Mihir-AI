@@ -18,6 +18,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
+import { useDropMissingOpen, useOpenParam } from "../lib/useOpenParam.js";
 import { defaultVerdictView } from "../routes.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
@@ -648,8 +649,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const [error, setError] = useState("");
   // One ruling at a time, held by the photograph's id -- the key the review is on.
   const [deciding, setDeciding] = useState("");
-  // By id, not the row object: a remove re-reads the page and an object would go stale.
-  const [openId, setOpenId] = useState("");
+  // By id, not the row object: a remove re-reads the page and an object would go
+  // stale. In the URL (`?open=`), so Back from another screen reopens it.
+  const [openId, setOpenId] = useOpenParam();
   // The same id, written synchronously. `openId` is only visible to the next
   // render, so two arrow presses inside one frame -- what holding the key down
   // does -- both read the index of the row BEFORE either, and the second is
@@ -835,6 +837,14 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     [rows, openId],
   );
   const open = openAt >= 0 ? rows[openAt] : null;
+  // An `open` the loaded page does not hold (a stale link, a row since ruled
+  // off the list) closes rather than waiting for a row that will not come.
+  useDropMissingOpen(
+    openId,
+    rows.map((row) => row.comparison_id),
+    loaded && !loading && loadedOffset === offset && !stepTo,
+    setOpenId,
+  );
   const pages = Math.max(Math.ceil(total / PAGE), 1);
   const page = Math.floor(offset / PAGE);
 

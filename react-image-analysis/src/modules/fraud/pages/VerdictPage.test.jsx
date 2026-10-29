@@ -2,7 +2,7 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { decideReview, getReviewItem, getVerdicts } from "../api.js";
 import VerdictPage from "./VerdictPage.jsx";
@@ -193,5 +193,60 @@ describe("the verdict list and its overlay", () => {
     await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].flag).toBeUndefined());
     expect(getVerdicts.mock.calls.at(-1)[1].pipeline_state).toBeUndefined();
     expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
+
+  describe("the open row survives Back", () => {
+    function Harness() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return (
+        <>
+          <output aria-label="Current URL">{location.pathname}{location.search}</output>
+          <button onClick={() => navigate("/workflow/x")}>Go elsewhere</button>
+          <button onClick={() => navigate(-1)}>Browser back</button>
+          {location.pathname === "/report/verdict" && (
+            <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+          )}
+        </>
+      );
+    }
+    const NEXT = { ...ROW, comparison_id: "c2", review_image_id: "img-2",
+      flags: [{ key: "same_photo", label: "Same photograph", detail: "The second pair." }] };
+    function mount(url) {
+      getVerdicts.mockResolvedValue({ verdicts: [ROW, NEXT], total: 2 });
+      getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+      render(
+        <MemoryRouter initialEntries={["/report/pipeline", url]} initialIndex={1}>
+          <Harness />
+        </MemoryRouter>,
+      );
+    }
+    const url = () => screen.getByLabelText("Current URL").textContent;
+
+    it("keeps the open row in the URL, and Back from another screen reopens it", async () => {
+      mount("/report/verdict");
+      fireEvent.click(await screen.findByText(DETAIL));
+      expect(url()).toBe("/report/verdict?open=c1");
+      fireEvent.click(screen.getByText("Go elsewhere"));
+      fireEvent.click(screen.getByText("Browser back"));
+      const overlay = await screen.findByRole("dialog");
+      expect(within(overlay).getByText(DETAIL)).toBeTruthy();
+    });
+
+    it("steps through rows without adding Back steps", async () => {
+      mount("/report/verdict");
+      fireEvent.click(await screen.findByText(DETAIL));
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(url()).toBe("/report/verdict?open=c2");
+      fireEvent.click(screen.getByText("Browser back"));
+      expect(url()).toBe("/report/pipeline");
+    });
+
+    it("drops an open id that is not on the page", async () => {
+      mount("/report/verdict?open=gone");
+      await screen.findByText(DETAIL);
+      await waitFor(() => expect(url()).toBe("/report/verdict"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 });

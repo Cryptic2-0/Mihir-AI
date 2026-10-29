@@ -1,15 +1,21 @@
 import { useSearchParams } from "react-router-dom";
 
-const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipeline_state" };
+const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipeline_state", stages: "stage" };
 
 // Keep inbound report links, the visible controls and browser history in sync.
-export function useReportFilters(defaults) {
+// `words` names the list filters whose values are words (stage names) rather
+// than numbers (state ids), so they are read back as text.
+export function useReportFilters(defaults, { words = [] } = {}) {
   const [params, setParams] = useSearchParams();
   const resolveDefaults = (query) => typeof defaults === "function" ? defaults(query) : defaults;
   const read = (query) => Object.fromEntries(Object.entries(resolveDefaults(query)).map(([key, fallback]) => {
     const name = PARAMS[key] || key;
     let value = query.get(name) ?? fallback;
-    if (Array.isArray(fallback)) value = query.getAll(name).map(Number).filter(Number.isSafeInteger);
+    if (Array.isArray(fallback)) {
+      value = words.includes(key)
+        ? query.getAll(name).filter(Boolean)
+        : query.getAll(name).map(Number).filter(Number.isSafeInteger);
+    }
     else if (typeof fallback === "number") {
       value = Number(value);
       if (!Number.isSafeInteger(value) || value < 0) value = fallback;
