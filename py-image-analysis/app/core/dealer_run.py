@@ -7,7 +7,8 @@ exactly what they do for a visit the feeder found -- intake, verdict, stage --
 so what the demo shows is the pipeline itself, not a copy of it.
 
 **Which visits:** the visit index (`visit_points`): every visit of the dealer
-with a photo and a position, filed on or after DB_MIN_DATE. The index already
+-- or, with `kind="user"`, every visit one field employee filed, whichever IHB it
+was for -- with a photo and a position, filed on or after DB_MIN_DATE. The index already
 applies the floor, so nothing older can be queued from here.
 
 **Checked, and not paid for twice.** A visit counts as checked once it has been
@@ -49,19 +50,26 @@ _PIPELINE_WORDS = {
 }
 
 
-def _visits(db, dealer_id: str) -> List[Dict[str, Any]]:
+# Whose visits: the IHB they were filed against, or the employee who filed them.
+KINDS = {"dealer": "dealer_id", "user": "post_user"}
+
+
+def _visits(db, key: str, kind: str = "dealer") -> List[Dict[str, Any]]:
+    column = KINDS[kind]
     return db.select(
         "SELECT dh_id, source_url, dealer_id, post_user, visit_date, latitude, longitude, location "
-        "FROM visit_points WHERE dealer_id = %s AND source_url <> '' ORDER BY dh_id LIMIT %s",
-        (str(dealer_id).strip(), MAX_VISITS))
+        f"FROM visit_points WHERE {column} = %s AND source_url <> '' ORDER BY dh_id LIMIT %s",
+        (str(key).strip(), MAX_VISITS))
 
 
-def _dealer_name(dealer_id: str) -> Optional[str]:
-    """The dealer's name from the CRM directory, or None. Never fatal."""
+def _name(key: str, kind: str = "dealer") -> Optional[str]:
+    """The IHB's or the employee's name from the CRM directory, or None. Never fatal."""
     try:
         from app.core.crm_directory import get_crm_directory
 
-        return get_crm_directory().dealer_names([dealer_id]).get(str(dealer_id)) or None
+        directory = get_crm_directory()
+        names = directory.user_names([key]) if kind == "user" else directory.dealer_names([key])
+        return names.get(str(key)) or None
     except Exception:  # noqa: BLE001 -- a name is a courtesy, the run does not need it
         return None
 
@@ -82,14 +90,15 @@ def _status(jobs: List[Dict[str, Any]], verdict: Optional[Dict[str, Any]], pipel
     return "done" if jobs else "not run"
 
 
-def overview(dealer_id: str, *, db=None) -> Dict[str, Any]:
-    """Where every visit of the dealer stands, what is left to run, and its cost.
+def overview(dealer_id: str, *, kind: str = "dealer", db=None) -> Dict[str, Any]:
+    """Where every visit of the dealer (or employee) stands, what is left to run,
+    and its cost. `dealer_id` is the employee's id when `kind` is `user`.
 
     Synchronous: call it off the event loop.
     """
     db = db or get_record_db()
     key = str(dealer_id).strip()
-    visits = _visits(db, key)
+    visits = _visits(db, key, kind)
     subjects = [visit_subject(v["dh_id"], v["source_url"]) for v in visits]
     JobStore(db).db  # noqa: B018 -- the table exists before it is read
     jobs = db.select(
@@ -131,9 +140,12 @@ def overview(dealer_id: str, *, db=None) -> Dict[str, Any]:
     steps: Dict[str, Counter] = {}
     for job in jobs:
         steps.setdefault(job["step"], Counter())[job["state"]] += 1
+    name = _name(key, kind) if visits else None
     return {
+        "kind": kind,
         "dealer_id": key,
-        "dealer_name": _dealer_name(key) if visits else None,
+        # The subject's name: the IHB's, or the employee's for a `user` run.
+        "dealer_name": name,
         "visits": len(rows),
         "first_date": visits[0]["visit_date"] if visits else None,
         "last_date": visits[-1]["visit_date"] if visits else None,
@@ -153,19 +165,21 @@ def overview(dealer_id: str, *, db=None) -> Dict[str, Any]:
     }
 
 
-def queue(dealer_id: str, *, include_checked: bool = False, db=None) -> Dict[str, Any]:
-    """Queue the dealer's visits that have not run (or every visit not already
-    waiting, with `include_checked`), oldest first, exactly as the feeder does."""
+def queue(dealer_id: str, *, kind: str = "dealer", include_checked: bool = False,
+          db=None) -> Dict[str, Any]:
+    """Queue the dealer's (or employee's) visits that have not run (or every visit
+    not already waiting, with `include_checked`), oldest first, exactly as the
+    feeder does."""
     db = db or get_record_db()
     key = str(dealer_id).strip()
-    before = overview(key, db=db)
+    before = overview(key, kind=kind, db=db)
     # Never one already in the line: the job store would hand the pending job back.
     targets = {row["subject"] for row in before["rows"]
                if row["status"] == "not run"
                or (include_checked and row["status"] not in ("waiting", "running"))}
     jobs = JobStore(db)
     added: List[int] = []
-    for visit in _visits(db, key):  # oldest first
+    for visit in _visits(db, key, kind):  # oldest first
         subject = visit_subject(visit["dh_id"], visit["source_url"])
         if subject not in targets:
             continue
@@ -182,4 +196,4 @@ def queue(dealer_id: str, *, include_checked: bool = False, db=None) -> Dict[str
         )
         added.append(int(job["job_id"]))
     return {"dealer_id": key, "queued": len(added), "job_ids": added,
-            "overview": overview(key, db=db)}
+            "overview": overview(key, kind=kind, db=db)}

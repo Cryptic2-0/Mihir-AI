@@ -213,6 +213,30 @@ async def clear_queue(
     return {"step": step, "cleared": cleared}
 
 
+@router.get("/users/{emp_id}", status_code=status.HTTP_200_OK, tags=[TAG])
+async def employee_run_overview(emp_id: str):
+    """Every visit one field employee filed since the date floor, whichever IHB it
+    was for: run, waiting, left to run, cost. The Dealer run screen's employee side."""
+    try:
+        return await run_in_threadpool(lambda: dealer_run.overview(emp_id, kind="user"))
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.post("/users/{emp_id}", status_code=status.HTTP_200_OK, tags=[TAG])
+async def employee_run_queue(
+    emp_id: str,
+    include_checked: bool = Query(False, description="Also re-run visits already checked."),
+):
+    """Queue one employee's visits through intake, verdict and stage, oldest first.
+    The same rules as a dealer's run."""
+    try:
+        return await run_in_threadpool(
+            lambda: dealer_run.queue(emp_id, kind="user", include_checked=include_checked))
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
 @router.get("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
 async def dealer_run_overview(dealer_id: str):
     """Every visit of one dealer since the date floor: run, waiting, left to run, cost."""

@@ -96,3 +96,19 @@ def test_the_api_previews_and_queues_a_dealer(visits, client):
     queued = client.post(f"/api/v1/queues/dealers/{DEALER}")
     assert queued.status_code == 200 and queued.json()["queued"] == 2
     assert client.get(f"/api/v1/queues/dealers/{DEALER}").json()["pending"] == 3
+
+
+def test_an_employees_run_covers_every_visit_they_filed(visits):
+    """U1 filed all five visits, across both dealers."""
+    found = dealer_run.overview("U1", kind="user", db=visits)
+
+    assert (found["kind"], found["visits"]) == ("user", 5)
+    assert (found["checked"], found["pending"], found["to_queue"]) == (1, 1, 3)
+    assert dealer_run.overview(DEALER, db=visits)["kind"] == "dealer"
+    assert dealer_run.queue("U1", kind="user", db=visits)["queued"] == 3
+
+
+def test_the_api_previews_and_queues_an_employee(visits, client):
+    preview = client.get("/api/v1/queues/users/U1")
+    assert preview.status_code == 200 and preview.json()["to_queue"] == 3
+    assert client.post("/api/v1/queues/users/U1").json()["queued"] == 3
