@@ -1215,6 +1215,13 @@ class Settings(BaseSettings):
     same_building_photos: int = 3
     # The longest side each picture is shrunk to before it is sent.
     same_building_max_px: int = 768
+    # How many candidates the judge is SHOWN, as photographs, beside the upload's
+    # own: those the copy check matched first, then the most similar. 0 sends
+    # none, and the judge reads only the numbers and the questionnaires -- which
+    # called two different brick houses 0.947 alike and 5 km apart "reused"
+    # (2026-10-29). 258 tokens a photograph, measured. Shrunk to JUDGE_IMAGE_PX.
+    judge_images: int = 0
+    judge_image_px: int = 512
     same_building_max_output_tokens: int = 200
 
     # And one number layer three does NOT pay for. `scene_verdict` derives

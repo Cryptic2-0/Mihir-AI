@@ -254,6 +254,89 @@ async def test_no_photographs_are_sent(judging):
     assert len(judge.parts) == 2, "the evidence, then the instruction. Nothing else"
 
 
+def _tiny_jpeg(colour=(120, 60, 30)):
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (40, 30), colour).save(out, "JPEG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def photos(monkeypatch):
+    """Every photograph fetches as a tiny JPEG; `fetched` records which, in order."""
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        if "unreachable" in url:
+            raise OSError("no route")
+        return _tiny_jpeg(), "image/jpeg"
+
+    monkeypatch.setattr("app.core.image_fetch.fetch_image", fetch)
+    return fetched
+
+
+async def test_the_judge_sees_the_upload_and_its_closest_candidates(judging, photos, monkeypatch):
+    """2026-10-29: a judge reading only the numbers called two different brick
+    houses, 0.947 alike and 5 km apart, a reused photo. With JUDGE_IMAGES set it
+    is shown the upload and the candidates it is likeliest to name."""
+    monkeypatch.setattr(judging, "judge_images", 2, raising=False)
+    judge = FakeJudge()
+    near = candidate_side(index=1, image_id="img-1", source_url="https://x/1.png", similarity=0.80)
+    best = candidate_side(index=2, image_id="img-2", source_url="https://x/2.png", similarity=0.95)
+    next_ = candidate_side(index=3, image_id="img-3", source_url="https://x/3.png", similarity=0.90)
+
+    judgement = await judge_upload(found(near, best, next_), client=judge, settings=judging)
+
+    assert len(judge.inline_images) == 3
+    labels = [part["text"] for part in judge.parts if "text" in part and part["text"].startswith("PHOTOGRAPH")]
+    assert labels == ["PHOTOGRAPH OF THE UPLOAD", "PHOTOGRAPH OF CANDIDATE [2]", "PHOTOGRAPH OF CANDIDATE [3]"]
+    # The evidence first, then the photographs, and the instruction still last.
+    assert judge.parts[0]["text"].startswith("THE EVIDENCE")
+    assert "inlineData" not in judge.parts[-1]
+    assert judge.parts[-1]["text"] == judge._inner.prompt
+    assert judgement.images_sent == 3
+
+
+async def test_a_candidate_the_pixels_matched_is_always_shown(judging, photos, monkeypatch):
+    """The copy check's own match is the one a reviewer must be able to check by eye."""
+    monkeypatch.setattr(judging, "judge_images", 1, raising=False)
+    judge = FakeJudge()
+    viewed = candidate_side(index=1, image_id="img-1", source_url="https://x/1.png", similarity=0.70,
+                            near_copy="same_view")
+    best = candidate_side(index=2, image_id="img-2", source_url="https://x/2.png", similarity=0.95)
+
+    await judge_upload(found(viewed, best), client=judge, settings=judging)
+
+    labels = [part["text"] for part in judge.parts if "text" in part and part["text"].startswith("PHOTOGRAPH")]
+    assert labels == ["PHOTOGRAPH OF THE UPLOAD", "PHOTOGRAPH OF CANDIDATE [1]"]
+
+
+async def test_no_photographs_go_when_the_upload_cannot_be_fetched(judging, photos, monkeypatch):
+    """A candidate's picture with no upload to set it beside answers nothing."""
+    monkeypatch.setattr(judging, "judge_images", 2, raising=False)
+    judge = FakeJudge()
+    upload = upload_side()
+    upload.source_url = "https://unreachable.invalid/u.png"
+
+    judgement = await judge_upload(found(candidate_side(), upload=upload), client=judge, settings=judging)
+
+    assert judge.inline_images == []
+    assert judgement.images_sent == 0
+    assert any("photograph" in gap and "could not be fetched" in gap for gap in judgement.gaps)
+
+
+def test_the_cost_ceiling_counts_the_photographs(judging, monkeypatch):
+    from app.core.judgement import worst_case_cost
+
+    without = worst_case_cost(judging, candidates=5)
+    monkeypatch.setattr(judging, "judge_images", 3, raising=False)
+    assert worst_case_cost(judging, candidates=5) > without
+
+
 async def test_every_questionnaire_field_is_sent_for_every_photograph(judging):
     """All fifty-five, for the upload and for each candidate. Not a digest.
 

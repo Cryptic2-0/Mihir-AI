@@ -54,6 +54,7 @@ collapsing duplicate detection everywhere, cross-dealer reuse included.
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import json
 import logging
@@ -124,6 +125,9 @@ _LIST_FIELDS = frozenset(
 # that can come in *under* the real bill is not a ceiling at all.
 _TOKENS_PER_QUESTIONNAIRE = 640
 _TOKENS_PER_MATCH_BLOCK = 60
+# One photograph inlined, at any size this corpus has: 258 tokens flat (measured
+# 2026-08-28, countTokens). JUDGE_IMAGES adds one per photograph shown.
+_TOKENS_PER_IMAGE = 258
 _TOKENS_PROMPT = 1200
 
 
@@ -174,6 +178,9 @@ class Brief:
     # Gemini's word on whether it is the account's building, a
     # `same_building.SameBuilding`; None when it was not asked.
     same_building: Any = None
+    # The photographs the judge is shown, `(label, jpeg bytes)`, upload first.
+    # Empty unless JUDGE_IMAGES is set; see `_attach_photos`.
+    images: List[Any] = field(default_factory=list)
 
     def render(self) -> str:
         """The brief as the one text part of the request.
@@ -1531,10 +1538,16 @@ class GeminiJudgeClient(GeminiHTTPClient):
         if self.thinking is not None:
             generation_config["thinkingConfig"] = self.thinking
 
-        # Two text parts and no others. The evidence first, then the instruction
-        # that says how to answer -- which is where an instruction following a
-        # long body of evidence belongs.
-        parts = [{"text": _labelled(brief)}, {"text": self.prompt}]
+        # The evidence first, then the photographs it names (when JUDGE_IMAGES
+        # is set), each under the label its text block carries, then the
+        # instruction that says how to answer -- which is where an instruction
+        # following a long body of evidence belongs.
+        parts = [{"text": _labelled(brief)}]
+        for label, data in brief.images:
+            parts.append({"text": label})
+            parts.append({"inlineData": {"mimeType": "image/jpeg",
+                                         "data": base64.b64encode(data).decode("ascii")}})
+        parts.append({"text": self.prompt})
         return await self.post("generateContent", {
             "contents": [{"parts": parts}],
             "generationConfig": generation_config,
@@ -1808,6 +1821,9 @@ def worst_case_cost(settings=None, candidates: int = 1) -> float:
     per_call_input = _TOKENS_PROMPT + sides * (
         _TOKENS_PER_QUESTIONNAIRE + _TOKENS_PER_MATCH_BLOCK
     )
+    shown = min(max(0, int(getattr(settings, "judge_images", 0) or 0)), max(0, int(candidates)))
+    if shown:
+        per_call_input += _TOKENS_PER_IMAGE * (1 + shown)
     return Usage(
         vision_input_tokens=per_call_input * rungs,
         vision_output_tokens=int(getattr(settings, "judge_max_output_tokens", 400)) * rungs,
@@ -1937,6 +1953,59 @@ def _bill_same_building(judgement: Judgement, brief: Brief, settings) -> None:
         judgement.gaps.append(f"Gemini's building check did not answer: {said.error}"[:300])
 
 
+def _shown(brief: Brief, count: int) -> List[Candidate]:
+    """The candidates to show as photographs: those the copy check matched by
+    their pixels first -- the match a reviewer must be able to check by eye --
+    then the most similar, which are the ones the judge is likeliest to name."""
+    def similarity(one: Candidate) -> float:
+        return float(one.similarity) if one.similarity is not None else -1.0
+
+    matched = sorted((one for one in brief.candidates if getattr(one, "near_copy", None)),
+                     key=similarity, reverse=True)
+    rest = sorted((one for one in brief.candidates if not getattr(one, "near_copy", None)),
+                  key=similarity, reverse=True)
+    return [*matched, *rest][:count]
+
+
+async def _attach_photos(brief: Brief, settings) -> None:
+    """Fetch the photographs JUDGE_IMAGES asks for onto `brief.images`. Never raises.
+
+    The upload's first: a candidate's picture with nothing to set it beside
+    answers nothing, so an upload that cannot be fetched sends none and says so
+    among the gaps. A candidate that cannot be fetched is left out and named.
+    """
+    count = max(0, int(getattr(settings, "judge_images", 0) or 0))
+    if not count or not brief.candidates:
+        return
+    from app.core import image_fetch
+    from app.core.same_building import _shrink
+
+    px = max(64, int(getattr(settings, "judge_image_px", 512) or 512))
+    chosen = _shown(brief, count)
+
+    async def one(url: str) -> Optional[bytes]:
+        try:
+            data, _ = await image_fetch.fetch_image(url)
+            return await asyncio.to_thread(_shrink, data, px)
+        except Exception as exc:  # noqa: BLE001 -- a missing picture is a gap, not a failure
+            logger.info("Could not fetch %s for the judge: %s", url, exc)
+            return None
+
+    pictures = await asyncio.gather(one(brief.upload.source_url), *(one(c.source_url) for c in chosen))
+    upload, rest = pictures[0], pictures[1:]
+    if upload is None:
+        brief.gaps.append("the upload's photograph could not be fetched, so no photograph was "
+                          "shown and the judge read only the text")
+        return
+    brief.images = [("PHOTOGRAPH OF THE UPLOAD", upload)]
+    for candidate, data in zip(chosen, rest):
+        if data is None:
+            brief.gaps.append(f"candidate [{candidate.index}]'s photograph could not be fetched, "
+                              "so it was not shown")
+            continue
+        brief.images.append((f"PHOTOGRAPH OF CANDIDATE [{candidate.index}]", data))
+
+
 async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) -> Judgement:
     """`judge_upload` past the switch: settle, refuse, or ask."""
     # Free, and it answers the case the product exists for. Before the ceiling,
@@ -1987,9 +2056,12 @@ async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) 
             settings,
         )
 
+    await _attach_photos(brief, settings)
     try:
         judge = client or get_judge_client()
-        return await judge.judge(brief)
+        judgement = await judge.judge(brief)
+        judgement.images_sent = len(brief.images)
+        return judgement
     except GeminiAPIError as exc:
         logger.warning("The judge could not answer: %s", exc)
         billed = from_usage_metadata(exc.usage)
