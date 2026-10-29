@@ -136,6 +136,12 @@ describe("pipeline links reuse existing screens", () => {
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/verdict?show=all");
   });
 
+  it("asks only for challenged photos on the Challenged view", async () => {
+    render(<MemoryRouter initialEntries={["/report/challenged"]}><IntakeLogPage baseUrl="/api" live challengedOnly /></MemoryRouter>);
+    await waitFor(() => expect(getIntakeChecks).toHaveBeenCalled());
+    expect(getIntakeChecks.mock.calls.at(-1)[1]).toMatchObject({ challenged: true });
+  });
+
   it("keeps the open Turned away row in the URL", async () => {
     getIntakeChecks.mockResolvedValue({ checks: [{
       intake_id: "i1", verdict: "reupload", source_url: "https://photos.invalid/image/i1.jpg",

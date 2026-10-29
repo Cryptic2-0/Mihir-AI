@@ -452,7 +452,7 @@ function CheckDetail({ check, onClose, baseUrl, onPrev, onNext, loading, onNavig
   );
 }
 
-export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
+export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, challengedOnly = false }) {
   const [checks, setChecks] = useState([]);
   const [total, setTotal] = useState(0);
   const [verdictMix, setVerdictMix] = useState([]);
@@ -539,6 +539,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           // Repeated once per state by `query()`. Undefined when nothing is
           // chosen: `state=` would filter for the state whose id is blank.
           state: stateKey ? stateKey.split(",").map(Number) : undefined,
+          // The Challenged view: only refusals somebody objected to.
+          challenged: challengedOnly ? true : undefined,
         },
         signal,
       )
@@ -569,7 +571,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           if (!signal?.aborted) setBusy(false);
         });
     },
-    [baseUrl, live, offset, verdict, reason, dealerId, stateKey, pipelineState],
+    [baseUrl, live, offset, verdict, reason, dealerId, stateKey, pipelineState, challengedOnly],
   );
 
   // At once when the screen opens; debounced after that, for the typing.

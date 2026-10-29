@@ -9,6 +9,7 @@ describe("fraud module routes", () => {
     ["/report/verdict", "verdict"],
     ["/report/stage", "stage"],
     ["/report/intake", "intake"],
+    ["/report/challenged", "challenged"],
     // The Detection tab itself, which opens on the first of its two halves.
     ["/report/detection", "verdict"],
     // A report route nobody serves falls back rather than blanking the screen.
@@ -20,6 +21,11 @@ describe("fraud module routes", () => {
     ["/dealer-run/233100001", "dealer"],
   ])("maps %s to %s", (path, screen) => {
     expect(screenFromLocation(path)).toBe(screen);
+  });
+
+  it("gives the Challenged view its own report route", () => {
+    expect(routeFor("challenged")).toBe("/report/challenged");
+    expect(routeFor("challenged", { filters: { verdict: "reupload", offset: 0 } })).toBe("/report/challenged");
   });
 
   it("keeps the History subject in the URL", () => {

@@ -1,4 +1,5 @@
-const REPORT_SCREENS = new Set(["pipeline", "verdict", "stage", "intake"]);
+// `challenged` is Turned away narrowed to the refusals somebody objected to.
+const REPORT_SCREENS = new Set(["pipeline", "verdict", "stage", "intake", "challenged"]);
 
 export function defaultVerdictView(params) {
   return params.get("reason") || !params.get("pipeline_state") ? "flagged" : "all";
@@ -6,13 +7,13 @@ export function defaultVerdictView(params) {
 
 function reportParams(path, params) {
   const next = new URLSearchParams(params);
-  if (!/^\/report\/(pipeline|verdict|stage|intake)$/.test(path)) return next;
+  if (!/^\/report\/(pipeline|verdict|stage|intake|challenged)$/.test(path)) return next;
   if (next.get("offset") === "0") next.delete("offset");
   for (const key of ["dealer_id", "pipeline_state", "reason"]) {
     if (next.get(key) === "") next.delete(key);
   }
   if (path === "/report/verdict" && next.get("show") === defaultVerdictView(next)) next.delete("show");
-  if (path === "/report/intake" && next.get("verdict") === "reupload") next.delete("verdict");
+  if (/^\/report\/(intake|challenged)$/.test(path) && next.get("verdict") === "reupload") next.delete("verdict");
   if (path === "/report/pipeline") {
     if (next.get("state") === "") next.delete("state");
     if (next.get("queue_state") === "active") next.delete("queue_state");

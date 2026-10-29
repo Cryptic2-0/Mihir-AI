@@ -32,6 +32,8 @@ import { canonicalLocation, historySubject, routeFor, screenFromLocation } from 
 const DETECTION_VIEWS = [
   { value: "verdict", label: "Flagged pairs" },
   { value: "intake", label: "Turned away" },
+  // The refusals an employee objected to, whatever head office made of them.
+  { value: "challenged", label: "Challenged" },
 ];
 
 const DETECTION_SCREENS = new Set(DETECTION_VIEWS.map((view) => view.value));
@@ -48,6 +50,7 @@ const SCREEN_COPY = {
   verdict: ["Pipeline report", "Flagged pairs, duplicate photos, unmoved sites and unreadable images."],
   stage: ["Pipeline report", "Construction progress inferred from the photographs filed for each site."],
   intake: ["Pipeline report", "Photographs rejected before they were embedded or indexed."],
+  challenged: ["Pipeline report", "Refused photographs an employee objected to, and what head office made of them."],
   decoy: ["Decoy upload", "File a controlled visit photograph and follow it through the real pipeline."],
   dealer: ["Dealer run", "Every visit of one dealer since 1 April, through the real queues."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
@@ -257,6 +260,7 @@ export default function FraudModule() {
               <StageDetectionPage {...shared} onNavigate={navigate} />
             )}
             {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
+            {screen === "challenged" && <IntakeLogPage {...shared} onNavigate={navigate} challengedOnly />}
             {screen === "decoy" && (
               <DecoyPage
                 {...shared}
