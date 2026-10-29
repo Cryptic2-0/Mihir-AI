@@ -180,3 +180,19 @@ def test_the_route_compares_the_check_with_the_visits_photo_now(wired, record_ta
     monkeypatch.setattr("app.core.visit_db.get_visit_db",
                         lambda: SimpleNamespace(link_of=lambda dh_id: "https://example.invalid/visit.jpg"))
     assert client.get("/api/v1/intake/visit/4242").json()["state"] == "refused"
+
+
+def test_the_list_narrows_to_the_challenged_checks(wired, record_tables, challenges):
+    """The Challenged view: the refusals somebody objected to, whatever came of it."""
+    client, intakes = wired
+    check(intakes, record_tables, intake_id="a" * 64, image_id="img-1", dh_id=1)
+    check(intakes, record_tables, intake_id="b" * 64, image_id="img-2", dh_id=2)
+    challenges.put({"intake_id": "b" * 64, "challenged": True, "challenger": "ravi.k",
+                    "reason": "The house is in the frame"})
+
+    objected = client.get("/api/v1/intake", params={"challenged": True}).json()
+    others = client.get("/api/v1/intake", params={"challenged": False}).json()
+
+    assert [c["intake_id"] for c in objected["checks"]] == ["b" * 64]
+    assert objected["total"] == 1
+    assert [c["intake_id"] for c in others["checks"]] == ["a" * 64]

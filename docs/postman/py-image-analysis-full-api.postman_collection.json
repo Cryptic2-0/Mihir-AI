@@ -768,6 +768,12 @@
                   "value": "",
                   "description": "Optional. One field officer's checks, by employee id.",
                   "disabled": true
+                },
+                {
+                  "key": "challenged",
+                  "value": "true",
+                  "disabled": true,
+                  "description": "True: only the refusals somebody objected to, whatever head office made of it (the console's Challenged view). False: the rest."
                 }
               ]
             },

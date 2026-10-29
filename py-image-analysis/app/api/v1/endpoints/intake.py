@@ -372,6 +372,11 @@ async def list_checks(
         description="Narrow to one field officer's checks, by employee id. What the Retail CRM "
                     "app's Photo checks list asks with.",
     ),
+    challenged: Optional[bool] = Query(
+        default=None,
+        description="True: only the refusals somebody objected to, whatever head office made "
+                    "of it -- the console's Challenged view. False: the rest.",
+    ),
 ):
     """Every photograph the front door looked at, and what it decided.
 
@@ -445,14 +450,16 @@ async def list_checks(
 
         rows = await run_in_threadpool(
             lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
-                              image_id, pipeline_state, dh_id=dh_id, post_user=post_user)
+                              image_id, pipeline_state, dh_id=dh_id, post_user=post_user,
+                              challenged=challenged)
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user])}",
+            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user, challenged])}",
             None,
             lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id,
-                                   pipeline_state, dh_id=dh_id, post_user=post_user),
+                                   pipeline_state, dh_id=dh_id, post_user=post_user,
+                                   challenged=challenged),
         )
         mixes = await run_in_threadpool(
             cache.cached, f"intake:mixes:{cache.key([since])}", None,

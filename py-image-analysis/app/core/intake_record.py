@@ -490,6 +490,7 @@ class IntakeRecordStore:
         pipeline_state: Optional[str] = None,
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
+        challenged: Optional[bool] = None,
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -529,6 +530,11 @@ class IntakeRecordStore:
         if post_user:
             clauses.append("post_user = %s")
             params.append(str(post_user).strip())
+        # The refusals somebody objected to, whatever head office made of it:
+        # the console's Challenged view.
+        if challenged is not None:
+            objected = "intake_id IN (SELECT intake_id FROM image_intake_challenges WHERE challenged = 1)"
+            clauses.append(objected if challenged else f"NOT ({objected})")
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -572,6 +578,7 @@ class IntakeRecordStore:
         pipeline_state: Optional[str] = None,
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
+        challenged: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -582,9 +589,12 @@ class IntakeRecordStore:
         if pipeline_state:
             from app.core.pipeline_record import PipelineStore
             PipelineStore(self.db).db
+        if challenged is not None:
+            from app.core.intake_challenge import IntakeChallengeStore
+            IntakeChallengeStore(self.db).db
         where, params = self._where(
             verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
-            dh_id, post_user,
+            dh_id, post_user, challenged,
         )
         sql = (
             f"SELECT * FROM {TABLE} {where} "
@@ -611,14 +621,18 @@ class IntakeRecordStore:
         pipeline_state: Optional[str] = None,
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
+        challenged: Optional[bool] = None,
     ) -> int:
         """How many rows the same filter matches, for the pager."""
         if pipeline_state:
             from app.core.pipeline_record import PipelineStore
             PipelineStore(self.db).db
+        if challenged is not None:
+            from app.core.intake_challenge import IntakeChallengeStore
+            IntakeChallengeStore(self.db).db
         where, params = self._where(
             verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
-            dh_id, post_user,
+            dh_id, post_user, challenged,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
