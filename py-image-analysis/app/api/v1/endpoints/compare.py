@@ -457,7 +457,7 @@ def _reviews(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 _REVIEW_STATE = {None: "awaiting", True: "approved", False: "upheld"}
 
 
-def _fired_rules(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+def _fired_rules(rows: List[Dict[str, Any]], store=None) -> Dict[str, List[Dict[str, Any]]]:
     """The rules that fired on each row's upload, off the verdict log. One query.
 
     Keyed by `comparison_id`, through `_photo_ids`: `left_image_id` is blank on
@@ -472,15 +472,20 @@ def _fired_rules(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     if not ids:
         return {}
     try:
-        from app.core.verdict_record import get_verdict_record_store
+        from app.core.verdict_record import VerdictRecordStore, get_verdict_record_store
 
-        found = get_verdict_record_store().for_ids(set(ids.values()))
+        # Through the list's own database when there is one: the log the
+        # fraud-type filter reads is the log these come from.
+        log = VerdictRecordStore(store.db) if store is not None else get_verdict_record_store()
+        found = log.for_ids(set(ids.values()))
     except Exception as exc:  # noqa: BLE001 -- see the docstring
         logger.warning("Could not read the verdict log for a page of verdicts: %s", exc)
         return {}
     return {
         comparison: [
-            {key: one.get(key) for key in ("id", "name", "family", "outcome")}
+            # `reason` is the rule's own sentence, filled in from the facts: the
+            # popup's evidence for a row the older flag list has no word for.
+            {key: one.get(key) for key in ("id", "name", "family", "outcome", "kind", "reason")}
             for one in found[image_id].get("rules") or []
         ]
         for comparison, image_id in ids.items()
@@ -970,7 +975,7 @@ async def list_verdicts(
         # What the head office queue says about each row's photograph. One read
         # for the page, beside the approvals -- see `_reviews`.
         reviews = await run_in_threadpool(_reviews, rows)
-        fired = await run_in_threadpool(_fired_rules, rows)
+        fired = await run_in_threadpool(_fired_rules, rows, store)
     except RecordDatabaseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 

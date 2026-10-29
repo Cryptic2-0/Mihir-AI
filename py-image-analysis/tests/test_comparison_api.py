@@ -1541,7 +1541,8 @@ def _judged_by_rules(record_db, image_id, *rules):
     record_db.execute(
         f"INSERT INTO {VERDICTS} (verdict_id, image_id, judged_at, rules) VALUES (%s, %s, now(), %s)",
         (f"v-{image_id}", image_id,
-         json.dumps([{"id": rule, "name": rule.replace("_", " ").capitalize(), "outcome": outcome}
+         json.dumps([{"id": rule, "name": rule.replace("_", " ").capitalize(), "outcome": outcome,
+                      "reason": f"Reason for {rule}."}
                      for rule, outcome in rules])),
     )
 
@@ -1569,6 +1570,10 @@ def test_the_list_filters_by_the_fraud_type_that_fired(client, record_db):
     assert mix["edited_copy_own_photo"]["photos"] == 1
     assert mix["edited_copy_other_account"]["outcome"] == "fraud"
     assert set(mix) == {"edited_copy_own_photo", "edited_copy_other_account", "shared_between_accounts"}
+    # Each row says why, in the rule's own words: the popup's evidence for a
+    # row the older flag list has no word for.
+    fired = mine["verdicts"][0]["rules"][0]
+    assert (fired["id"], fired["reason"]) == ("edited_copy_own_photo", "Reason for edited_copy_own_photo.")
 
 
 def test_a_fraud_type_that_is_not_a_rule_id_is_refused(client):
