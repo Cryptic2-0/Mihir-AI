@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { dealerIdFromPath, estimateLine, isRunning, outcomeRows } from "./dealerRun.js";
+import { dealerIdFromPath, estimateLine, isRunning, outcomeRows, runSubjectFromPath } from "./dealerRun.js";
 
 const overview = {
   visits: 4,
@@ -16,6 +16,10 @@ describe("dealer run", () => {
     expect(dealerIdFromPath("/dealer-run/233100001")).toBe("233100001");
     expect(dealerIdFromPath("/dealer-run")).toBe("");
     expect(dealerIdFromPath("/fraud/dealer-run/233100001/")).toBe("233100001");
+    // An employee's run: `/dealer-run/user/<emp_id>`.
+    expect(runSubjectFromPath("/dealer-run/user/4666")).toEqual({ kind: "user", id: "4666" });
+    expect(runSubjectFromPath("/dealer-run/233100001")).toEqual({ kind: "dealer", id: "233100001" });
+    expect(runSubjectFromPath("/dealer-run")).toEqual({ kind: "dealer", id: "" });
   });
 
   it("is running while any visit waits or runs", () => {

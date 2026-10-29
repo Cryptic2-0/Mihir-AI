@@ -485,15 +485,17 @@ export function getQueues(base, signal) {
 
 /** One dealer's visits since the date floor: run, waiting, left to run, cost.
  *  See app/core/dealer_run.py. */
-export function getDealerRun(base, dealerId, signal) {
-  return send(v1(base, `/queues/dealers/${encodeURIComponent(dealerId)}`), { method: "GET", signal });
+export function getDealerRun(base, dealerId, signal, kind = "dealer") {
+  const path = kind === "user" ? "users" : "dealers";
+  return send(v1(base, `/queues/${path}/${encodeURIComponent(dealerId)}`), { method: "GET", signal });
 }
 
 /** Queue the dealer's visits never run (or, with includeChecked, every one not
  *  already waiting) on the intake queue, oldest first. */
-export function queueDealerRun(base, dealerId, { includeChecked = false } = {}) {
+export function queueDealerRun(base, dealerId, { includeChecked = false, kind = "dealer" } = {}) {
+  const path = kind === "user" ? "users" : "dealers";
   return send(
-    v1(base, `/queues/dealers/${encodeURIComponent(dealerId)}${query({ include_checked: includeChecked || "" })}`),
+    v1(base, `/queues/${path}/${encodeURIComponent(dealerId)}${query({ include_checked: includeChecked || "" })}`),
     { method: "POST" },
   );
 }

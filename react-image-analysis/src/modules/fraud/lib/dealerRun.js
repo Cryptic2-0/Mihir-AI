@@ -7,6 +7,16 @@ export function dealerIdFromPath(pathname) {
   return match ? decodeURIComponent(match[1]) : "";
 }
 
+/**
+ * Whose run the URL names: an IHB (`/dealer-run/<id>`) or a field employee
+ * (`/dealer-run/user/<emp_id>`), `{kind, id}`; the bare screen is `{dealer, ""}`.
+ */
+export function runSubjectFromPath(pathname) {
+  const user = String(pathname || "").match(/dealer-run\/user\/([^/]+)\/?$/);
+  if (user) return { kind: "user", id: decodeURIComponent(user[1]) };
+  return { kind: "dealer", id: dealerIdFromPath(pathname) };
+}
+
 /** Whether any of the dealer's visits is still waiting or running. */
 export function isRunning(overview) {
   return Boolean(overview && overview.pending > 0);

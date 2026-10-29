@@ -45,6 +45,8 @@ describe("fraud module routes", () => {
   it("keeps the dealer of a dealer run in the URL, so a demo link can be shared", () => {
     expect(routeFor("dealer")).toBe("/dealer-run");
     expect(routeFor("dealer", { dealerId: "233100001" })).toBe("/dealer-run/233100001");
+    expect(routeFor("dealer", { dealerId: "4666", kind: "user" })).toBe("/dealer-run/user/4666");
+    expect(screenFromLocation("/dealer-run/user/4666")).toBe("dealer");
   });
 
   it("keeps workflow image identity in the URL", () => {

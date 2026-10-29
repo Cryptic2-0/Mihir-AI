@@ -81,7 +81,9 @@ export function routeFor(screen, options = {}) {
   }
   if (screen === "decoy") return "/decoy";
   if (screen === "dealer") {
-    return options.dealerId ? "/dealer-run/" + encodeURIComponent(options.dealerId) : "/dealer-run";
+    if (!options.dealerId) return "/dealer-run";
+    const id = encodeURIComponent(options.dealerId);
+    return options.kind === "user" ? "/dealer-run/user/" + id : "/dealer-run/" + id;
   }
   if (screen === "workflow") {
     const id = options.subject?.image_id;

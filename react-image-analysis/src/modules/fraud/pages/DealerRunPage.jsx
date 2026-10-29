@@ -6,7 +6,11 @@
  * them on the same intake, verdict and stage queues the feeder uses. The page then
  * follows them, re-reading every few seconds while any is in the line.
  *
- * The dealer is in the URL (`/dealer-run/<id>`), so a demo can be shared as a link.
+ * A field employee's visits run the same way, whichever IHB they were for.
+ * Found with the same search History uses -- by name or number, IHB or employee.
+ *
+ * Whose run is in the URL (`/dealer-run/<id>`, `/dealer-run/user/<emp_id>`), so a
+ * demo can be shared as a link.
  * See app/core/dealer_run.py for what counts as checked and what a run costs.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -14,19 +18,19 @@ import { useLocation } from "react-router-dom";
 
 import {
   Badge,
-  Btn,
-  Field,
   GhostButton,
   Notice,
   PrimaryButton,
+  SearchInput,
   Section,
+  Segmented,
+  Spinner,
   Stat,
   StatRow,
   Toggle,
-  fieldClass,
 } from "../components/ui.jsx";
-import { getDealerRun, queueDealerRun } from "../api.js";
-import { dealerIdFromPath, estimateLine, isRunning, outcomeRows } from "../lib/dealerRun.js";
+import { findDealersForHistory, findFieldUsers, getDealerRun, queueDealerRun } from "../api.js";
+import { estimateLine, isRunning, outcomeRows, runSubjectFromPath } from "../lib/dealerRun.js";
 
 /** How often to re-read while the dealer's visits are in the line. */
 const POLL_MS = 5000;
@@ -39,8 +43,12 @@ function plural(count, word) {
 
 export default function DealerRunPage({ baseUrl, live, onNavigate }) {
   const location = useLocation();
-  const dealerId = dealerIdFromPath(location.pathname);
-  const [input, setInput] = useState(dealerId);
+  const { kind: runKind, id: dealerId } = runSubjectFromPath(location.pathname);
+  // The search box: whose kind it looks for, what was typed, and what matched.
+  const [kind, setKind] = useState(runKind);
+  const [term, setTerm] = useState("");
+  const [options, setOptions] = useState([]);
+  const [searching, setSearching] = useState(false);
   const [overview, setOverview] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -56,7 +64,7 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
       }
       setLoading(true);
       try {
-        setOverview(await getDealerRun(baseUrl, id, signal));
+        setOverview(await getDealerRun(baseUrl, id, signal, runKind));
         setError("");
       } catch (exc) {
         if (exc.name !== "AbortError") setError(exc.message);
@@ -64,17 +72,51 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
         setLoading(false);
       }
     },
-    [baseUrl],
+    [baseUrl, runKind],
   );
 
-  // The dealer in the URL is the dealer shown.
+  // Search as you type, the History screen's way: names or numbers, our own copy
+  // of who has filed, after a short pause.
   useEffect(() => {
-    setInput(dealerId);
+    const text = term.trim();
+    if (!live || text.length < 2) {
+      setOptions([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setSearching(true);
+      const ask = kind === "user" ? findFieldUsers : findDealersForHistory;
+      ask(baseUrl, text, 25, controller.signal)
+        .then((body) => setOptions(body.users || []))
+        .catch((exc) => {
+          if (exc.name !== "AbortError") setError(exc.message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearching(false);
+        });
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [baseUrl, live, term, kind]);
+
+  const choose = (option) => {
+    const id = String(kind === "user" ? option.emp_id : option.code || option.emp_id);
+    setTerm("");
+    setOptions([]);
+    onNavigate("dealer", { dealerId: id, kind });
+  };
+
+  // Whoever is in the URL is whoever is shown.
+  useEffect(() => {
+    setKind(runKind);
     setNotice("");
     const controller = new AbortController();
     load(dealerId, controller.signal);
     return () => controller.abort();
-  }, [dealerId, load]);
+  }, [dealerId, runKind, load]);
 
   // While any of its visits is waiting or running, read again.
   useEffect(() => {
@@ -82,14 +124,6 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
     const timer = setTimeout(() => load(dealerId), POLL_MS);
     return () => clearTimeout(timer);
   }, [dealerId, live, overview, load]);
-
-  const lookUp = (event) => {
-    event.preventDefault();
-    const id = input.trim();
-    if (!id) return;
-    if (id === dealerId) load(id);
-    else onNavigate("dealer", { dealerId: id });
-  };
 
   const toRun = overview
     ? includeChecked
@@ -102,7 +136,7 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
     setError("");
     setNotice("");
     try {
-      const body = await queueDealerRun(baseUrl, dealerId, { includeChecked });
+      const body = await queueDealerRun(baseUrl, dealerId, { includeChecked, kind: runKind });
       setOverview(body.overview);
       setNotice(
         body.queued
@@ -121,25 +155,57 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <Section title="Dealer">
-        <form onSubmit={lookUp} className="flex items-end gap-3 flex-wrap">
-          <Field label="Dealer number" hint="The CRM account id of the IHB dealer" className="w-72">
-            <input
-              className={fieldClass}
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              inputMode="numeric"
-              placeholder="e.g. 233154296"
+      <Section title="Whose visits">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <Segmented
+              value={kind}
+              onChange={(next) => {
+                setKind(next);
+                setTerm("");
+                setOptions([]);
+              }}
+              options={[
+                { value: "dealer", label: "IHB" },
+                { value: "user", label: "Field employee" },
+              ]}
             />
-          </Field>
-          <Btn type="submit" busy={loading} disabled={!input.trim()}>
-            Look up
-          </Btn>
-        </form>
+            <SearchInput
+              value={term}
+              onChange={setTerm}
+              placeholder={kind === "user" ? "name or employee id" : "IHB name or number"}
+              className="w-60"
+            />
+            {(searching || loading) && <Spinner />}
+          </div>
+          {options.length > 0 && (
+            <div className="flex flex-col divide-y divide-divider border-y border-divider">
+              {options.map((one) => (
+                <button
+                  key={`${one.emp_id}-${one.code || ""}`}
+                  type="button"
+                  onClick={() => choose(one)}
+                  className="py-2.5 px-1 flex items-center justify-between gap-3 text-left hover:bg-muted"
+                >
+                  <span className="text-xs font-semibold text-foreground truncate">{one.label}</span>
+                  <span className="text-[11px] text-muted-foreground font-mono whitespace-nowrap">
+                    {kind === "user" ? one.emp_id : one.code}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {term.trim().length >= 2 && !searching && options.length === 0 && (
+            <span className="text-[11px] text-muted-foreground">
+              Nobody this service has seen matches “{term.trim()}”.
+            </span>
+          )}
+        </div>
         <p className="m-0 text-xs text-muted-foreground">
-          Every visit of the dealer filed on or after 1 April with a photo runs through the same
-          intake, verdict and stage queues as a visit the feeder finds. Each queue's switch and
-          daily cap apply, so a run never spends past them.
+          Every visit of the IHB -- or every visit the field employee filed, whichever IHB it was
+          for -- filed on or after 1 April with a photo runs through the same intake, verdict and
+          stage queues as a visit the feeder finds. Each queue's switch and daily cap apply, so a
+          run never spends past them.
         </p>
       </Section>
 
@@ -148,7 +214,8 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
 
       {overview && overview.visits === 0 && (
         <Notice tone="warn">
-          Dealer {overview.dealer_id} has no visit with a photo filed on or after 1 April.
+          {runKind === "user" ? "Employee" : "IHB"} {overview.dealer_id} has no visit with a photo
+          filed on or after 1 April.
         </Notice>
       )}
 
@@ -158,7 +225,7 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
             title={
               overview.dealer_name
                 ? `${overview.dealer_name} · ${overview.dealer_id}`
-                : `Dealer ${overview.dealer_id}`
+                : `${runKind === "user" ? "Employee" : "IHB"} ${overview.dealer_id}`
             }
             aside={
               <span className="text-xs text-muted-foreground">
