@@ -339,25 +339,41 @@ def _flag_predicate(key: Optional[str] = None) -> tuple:
 # awaiting a ruling (stage, 2026-10-26). It sits on the pair the review names,
 # or, naming none, on the photograph's most similar pair -- `lead_pairs` below
 # is the same rule.
-_AWAITING_SQL = (
-    "EXISTS (SELECT 1 FROM image_reviews r WHERE r.decision IS NULL AND ("
-    f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
-    "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
-    f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
-    ") AND (r.subject = '' OR (("
-    f"  (r.source_url <> '' AND r.source_url = {TABLE}.left_url)"
-    f"  OR r.comparison_id = {TABLE}.comparison_id)"
-    f"  AND (r.dealer_id = '' OR {TABLE}.left_dealer_id = '' OR r.dealer_id = {TABLE}.left_dealer_id)"
-    f"  AND (r.visit_date = '' OR {TABLE}.left_visit_date IS NULL"
-    f"       OR LEFT(r.visit_date, 10) = {TABLE}.left_visit_date::text))) AND ("
-    f"  r.comparison_id = {TABLE}.comparison_id"
-    "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
-    f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
-    f"      AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
-    f"           OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
-    f"               AND o.comparison_id < {TABLE}.comparison_id))))"
-    "))"
-)
+#
+# The same join answers "head office has ruled on this photograph" with
+# `decision IS NOT NULL`: one row per photograph for the Decided list
+# (`_DECIDED_SQL`), and every pair of the photograph (`_RULED_SQL`, without the
+# one-pair clause) for taking it off "Needs a look" -- a ruled photograph is not
+# work on any of its pairs, however many of them raise a reason.
+def _review_sql(decision: str, one_per_photo: bool = True) -> str:
+    pair = (
+        " AND ("
+        f"  r.comparison_id = {TABLE}.comparison_id"
+        "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
+        f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
+        f"      AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
+        f"           OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
+        f"               AND o.comparison_id < {TABLE}.comparison_id))))"
+        ")"
+    ) if one_per_photo else ""
+    return (
+        f"EXISTS (SELECT 1 FROM image_reviews r WHERE {decision} AND ("
+        f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
+        "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
+        f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
+        ") AND (r.subject = '' OR (("
+        f"  (r.source_url <> '' AND r.source_url = {TABLE}.left_url)"
+        f"  OR r.comparison_id = {TABLE}.comparison_id)"
+        f"  AND (r.dealer_id = '' OR {TABLE}.left_dealer_id = '' OR r.dealer_id = {TABLE}.left_dealer_id)"
+        f"  AND (r.visit_date = '' OR {TABLE}.left_visit_date IS NULL"
+        f"       OR LEFT(r.visit_date, 10) = {TABLE}.left_visit_date::text)))"
+        f"{pair})"
+    )
+
+
+_AWAITING_SQL = _review_sql("r.decision IS NULL")
+_DECIDED_SQL = _review_sql("r.decision IS NOT NULL")
+_RULED_SQL = _review_sql("r.decision IS NOT NULL", one_per_photo=False)
 
 
 def comparison_id(left_url: str, right_url: str) -> str:
@@ -667,6 +683,7 @@ class ComparisonRecordStore:
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
+        decided: Optional[bool] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -738,10 +755,16 @@ class ComparisonRecordStore:
             # one predicate rather than two filters ORed in the browser, for the
             # reason `flagged` is in SQL at all -- a page of twenty with three
             # pieces of work in it is not a page of three.
+            #
+            # A photograph head office has ruled on is not work on any of its
+            # pairs, flagged or not: it is on the Decided list instead (stage,
+            # 2026-10-29, where ruled flagged pairs stayed on "Needs a look").
             predicate, values = _flag_predicate()
-            both = f"(({predicate}) OR {_AWAITING_SQL})"
+            both = f"((({predicate}) OR {_AWAITING_SQL}) AND NOT {_RULED_SQL})"
             clauses.append(both if needs_person else f"NOT {both}")
             params += values
+        if decided is not None:
+            clauses.append(_DECIDED_SQL if decided else f"NOT ({_DECIDED_SQL})")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -758,8 +781,9 @@ class ComparisonRecordStore:
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
+        decided: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
-        if awaiting is not None or needs_person is not None:
+        if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
             ReviewStore(self.db).db
         if pipeline_state:
@@ -768,7 +792,8 @@ class ComparisonRecordStore:
             PipelineStore(self.db).db
             UrlRecordStore(self.db).db
         where, params = self._where(
-            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
+            decided,
         )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
@@ -790,8 +815,9 @@ class ComparisonRecordStore:
         awaiting: Optional[bool] = None,
         needs_person: Optional[bool] = None,
         pipeline_state: Optional[str] = None,
+        decided: Optional[bool] = None,
     ) -> int:
-        if awaiting is not None or needs_person is not None:
+        if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
             ReviewStore(self.db).db
         if pipeline_state:
@@ -800,7 +826,8 @@ class ComparisonRecordStore:
             PipelineStore(self.db).db
             UrlRecordStore(self.db).db
         where, params = self._where(
-            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state
+            verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
+            decided,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

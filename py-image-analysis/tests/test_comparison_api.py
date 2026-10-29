@@ -1390,6 +1390,33 @@ def test_a_ruling_takes_the_row_off_the_worklist(client):
     assert client.get("/api/v1/compare", params={"awaiting": True}).json()["total"] == 0
 
 
+def test_a_flagged_photograph_head_office_ruled_on_moves_to_decided(client, judging):
+    """Stage, 2026-10-29: a ruled photograph whose pair raised a reason stayed on
+    "Needs a look" for raising it. Ruled is not work: it moves to Decided, one row
+    per photograph, every pair of it off the worklist."""
+    from app.core.review_record import get_review_store
+
+    _judged(judging, pair="same_photo", pair_reason="one picture twice")
+    close = save(client, LEFT, RIGHT)
+    save(client, LEFT, THIRD)
+    _review_on()
+    assert client.get("/api/v1/compare", params={"decided": True}).json()["total"] == 0
+
+    get_review_store().decide("img-left", approved=False, reviewer="head office",
+                              note="one picture filed twice")
+
+    work = client.get("/api/v1/compare", params={"needs_person": True}).json()
+    assert work["total"] == 0
+    assert work["needs_person_total"] == 0
+    decided = client.get("/api/v1/compare", params={"decided": True}).json()
+    assert [row["comparison_id"] for row in decided["verdicts"]] == [close["comparison_id"]]
+    assert decided["decided_total"] == 1
+    assert decided["decided"] is True
+    # The reason filter narrows the decided list as it does the worklist.
+    assert client.get("/api/v1/compare",
+                      params={"decided": True, "flag": "too_similar"}).json()["total"] == 1
+
+
 def test_the_join_finds_the_photograph_by_link_when_the_id_column_is_blank(wired, client):
     """The case that would otherwise be invisible.
 

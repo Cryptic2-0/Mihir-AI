@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { getReviewItem, getVerdicts } from "../api.js";
@@ -127,5 +127,25 @@ describe("the verdict list and its overlay", () => {
     expect(screen.getByTitle("IHB")).toBeTruthy();
     expect(screen.queryByTitle("Dealer")).toBeNull();
     expect(screen.getByPlaceholderText("IHB number or name")).toBeTruthy();
+  });
+
+  it("keeps ruled photographs off Needs a look and lists them under Decided", async () => {
+    getVerdicts.mockResolvedValue({ verdicts: [ROW], total: 1, decided_total: 4 });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict?reason=too_similar&pipeline_state=in_review"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByText(DETAIL);
+    expect(getVerdicts.mock.calls.at(-1)[1]).toMatchObject({ needs_person: true, flag: "too_similar" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Decided" }));
+
+    await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].decided).toBe(true));
+    const asked = getVerdicts.mock.calls.at(-1)[1];
+    expect(asked.needs_person).toBeUndefined();
+    // The reason and the pipeline status stay: "the decided reused photographs".
+    expect(asked).toMatchObject({ flag: "too_similar", pipeline_state: "in_review" });
   });
 });

@@ -2697,6 +2697,11 @@ class ComparisonVerdictsResponse(BaseModel):
                     "\"Needs a look\" list (`needs_person=true`), and the number printed "
                     "under that name. Narrowed by `dealer_id` only, like the other totals.",
     )
+    decided_total: int = Field(
+        default=0,
+        description="Photographs head office has ruled on, approved or upheld -- the length "
+                    "of the Decided list (`decided=true`). Narrowed by `dealer_id` only.",
+    )
     state_mix: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="The states the saved rows' dealers are registered in, commonest first: "
@@ -2753,6 +2758,11 @@ class ComparisonVerdictsResponse(BaseModel):
         description="The Verdict screen's default filter, echoed back: rows raising a reason "
                     "OR waiting on a person. Wider than `flagged`, because a challenged "
                     "photograph with a clean verdict is still work.",
+    )
+    decided: Optional[bool] = Field(
+        default=None,
+        description="The Decided filter this page was read with: true is only the rows "
+                    "whose photograph head office has ruled on.",
     )
     saving: bool = Field(
         default=True,

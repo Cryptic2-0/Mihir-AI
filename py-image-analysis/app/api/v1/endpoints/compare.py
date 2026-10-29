@@ -795,7 +795,14 @@ async def list_verdicts(
         description="The Verdict screen's default: rows raising a reason OR waiting on a "
                     "person. Wider than `flagged` on purpose -- a photograph argued back in "
                     "past the door is work until somebody rules on it, however clean the "
-                    "judge found its pair.",
+                    "judge found its pair. A photograph head office has ruled on is not "
+                    "on it, whatever its pairs raise: it is under `decided`.",
+    ),
+    decided: Optional[bool] = Query(
+        None,
+        description="True is only the rows whose photograph head office has ruled on, "
+                    "approved or upheld -- one row per photograph, on the pair the review "
+                    "names. False is the rest.",
     ),
 ):
     """Every saved verdict, newest first.
@@ -888,13 +895,14 @@ async def list_verdicts(
 
         rows = await run_in_threadpool(
             store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
-            awaiting, needs_person, pipeline_state,
+            awaiting, needs_person, pipeline_state, decided,
         )
         total = await run_in_threadpool(
             cache.cached,
-            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state])}",
+            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided])}",
             None,
-            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state),
+            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
+                                pipeline_state, decided),
         )
         mix = pickers["mix"]
         fraud_mix = pickers["fraud_mix"]
@@ -913,14 +921,15 @@ async def list_verdicts(
         # `needs_person_total` is the two together, counted the way the "Needs a
         # look" list is filtered -- the number printed under that name.
         counters = await run_in_threadpool(
-            # `counts`, not `counters`: a block cached before `needs_person_total`
-            # existed is never read back.
-            cache.cached, f"compare:counts:{cache.key([number, ids])}", None,
+            # `tallies`: a block cached before `decided_total` existed is never
+            # read back.
+            cache.cached, f"compare:tallies:{cache.key([number, ids])}", None,
             lambda: {
                 "flag_mix": store.flag_mix(number, ids),
                 "flagged_total": store.count(None, number, ids, None, True),
                 "awaiting_total": store.count(None, number, ids, None, None, None, True),
                 "needs_person_total": store.count(None, number, ids, None, None, None, None, True),
+                "decided_total": store.count(None, number, ids, decided=True),
                 "checked_total": store.count(None, number, ids, None, None),
             },
         )
@@ -928,6 +937,7 @@ async def list_verdicts(
         flagged_total = counters["flagged_total"]
         awaiting_total = counters["awaiting_total"]
         needs_person_total = counters["needs_person_total"]
+        decided_total = counters["decided_total"]
         checked_total = counters["checked_total"]
         # One query for the whole page's approvals rather than one per row --
         # see `ApprovalRecordStore.for_ids`.
@@ -971,6 +981,7 @@ async def list_verdicts(
         flagged_total=flagged_total,
         awaiting_total=awaiting_total,
         needs_person_total=needs_person_total,
+        decided_total=decided_total,
         checked_total=checked_total,
         limit=limit,
         offset=offset,
@@ -981,6 +992,7 @@ async def list_verdicts(
         flag=flag,
         awaiting=awaiting,
         needs_person=needs_person,
+        decided=decided,
         state=state or None,
         saving=True,
     )

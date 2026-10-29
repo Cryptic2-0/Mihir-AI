@@ -58,11 +58,19 @@ const defaultsFor = (params) => ({ ...DEFAULT_FILTERS, show: defaultVerdictView(
 // judge found its pair. The server decides that with one predicate -- see
 // `needs_person` in app/api/v1/endpoints/compare.py -- rather than this screen
 // asking twice and stitching two pages together.
+//
+// "Decided" is the photographs head office has ruled on, approved or upheld. They
+// leave "Needs a look" the moment the ruling lands, however their pairs are
+// flagged (stage, 2026-10-29), and are read back here.
 const SHOW = [
   { value: "flagged", label: "Needs a look" },
   { value: "challenged", label: "Awaiting approval" },
+  { value: "decided", label: "Decided" },
   { value: "all", label: "Everything" },
 ];
+
+/** The views a reason narrows: both are about pairs that raise one. */
+const REASON_VIEWS = new Set(["flagged", "decided"]);
 
 /** What head office made of the photograph, in the words the badge prints. */
 const REVIEW_WORD = { awaiting: "Awaiting approval", approved: "Approved", upheld: "Flag upheld" };
@@ -605,7 +613,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const [filters, setFilters] = useReportFilters(defaultsFor);
   const [data, setData] = useState({
     rows: [], total: 0, flagMix: [], stateMix: [], recentDealers: [],
-    flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, checkedTotal: 0, saving: true,
+    flaggedTotal: 0, awaitingTotal: 0, needsPersonTotal: 0, decidedTotal: 0, checkedTotal: 0,
+    saving: true,
     // Which page `rows` actually holds. Not the same as `filters.offset`, which
     // changes the moment somebody pages: the two differ for as long as a fetch
     // is out, and that gap tells a pending page turn whether its rows landed.
@@ -653,12 +662,12 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   const narrow = (patch) =>
     setFilters((current) => {
       const next = { ...current, ...patch, offset: patch.offset ?? 0 };
-      if (next.reason) next.show = "flagged";
+      if (next.reason && !REASON_VIEWS.has(next.show)) next.show = "flagged";
       // A reason is a property of the pair and `challenged` is a property of the
       // photograph, so the two together are a real question -- but not one this
       // screen offers, and a control that silently kept both would show a list
       // neither button describes.
-      if (next.show !== "flagged") next.reason = "";
+      if (!REASON_VIEWS.has(next.show)) next.reason = "";
       return next;
     });
 
@@ -678,6 +687,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           // for `all` -- false asks for the rows that are neither.
           needs_person: show === "flagged" ? true : undefined,
           awaiting: show === "challenged" ? true : undefined,
+          decided: show === "decided" ? true : undefined,
           flag: reason || undefined,
           dealer_id: dealerId.trim() || undefined,
           // Repeated once per state by `query()`. Undefined rather than an empty
@@ -697,6 +707,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             flaggedTotal: body.flagged_total || 0,
             awaitingTotal: body.awaiting_total || 0,
             needsPersonTotal: body.needs_person_total || 0,
+            decidedTotal: body.decided_total || 0,
             checkedTotal: body.checked_total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
@@ -761,7 +772,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   }
 
   const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
-          needsPersonTotal, checkedTotal, saving,
+          needsPersonTotal, decidedTotal, checkedTotal, saving,
           loadedOffset } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
   // stepper needs the neighbours. Recomputed from `rows`, so an approval or a
@@ -896,6 +907,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       : show === "challenged"
         ? "Nothing is waiting on a ruling. A photograph appears here when somebody at the "
           + "site objects to it being turned away, or when a pair is flagged."
+        : show === "decided"
+          ? "Head office has not ruled on anything here yet."
         : "Nothing checked yet. Compare two photos and record a verdict, or leave Auto watch running.";
 
   // Before the first answer: not the screen, because every tile here starts at
@@ -948,6 +961,13 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               danger={awaitingTotal > 0}
               active={show === "challenged"}
               onClick={() => narrow({ show: show === "challenged" ? "flagged" : "challenged" })}
+            />
+            <SummaryLine
+              label="Decided"
+              value={count(decidedTotal)}
+              note="ruled on by head office"
+              active={show === "decided"}
+              onClick={() => narrow({ show: show === "decided" ? "flagged" : "decided" })}
             />
             <SummaryLine
               label="Raising a reason"
