@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
@@ -7,6 +7,7 @@ import { ChromeVisibilityProvider, useChromeVisibility } from '@/context/ChromeV
 import { titleCase } from '@/lib/fields';
 import ThemePalette from '@/shared/layout/ThemePalette';
 import ConsoleTopHeader from './ConsoleTopHeader';
+import { useScrollMemory } from './useScrollMemory';
 import OrgHierarchyModal from '@/modules/org/components/OrgHierarchyModal';
 import WatcherLight from '@/modules/fraud/components/WatcherLight.jsx';
 import {
@@ -40,6 +41,9 @@ export default function ConsoleLayout() {
 }
 
 function ConsoleLayoutInner() {
+  // The panel that scrolls; Back puts it where it was (see useScrollMemory).
+  const mainRef = useRef<HTMLElement | null>(null);
+  useScrollMemory(mainRef);
   const { theme } = useTheme();
   const { user, signOut } = useAuth();
   const { topHeaderHidden } = useChromeVisibility();
@@ -282,7 +286,7 @@ function ConsoleLayoutInner() {
           >
             <ConsoleTopHeader onShowOrgModal={() => setShowOrgModal(true)} />
           </div>
-          <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
+          <main ref={mainRef} className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
             <Outlet />
           </main>
         </div>
