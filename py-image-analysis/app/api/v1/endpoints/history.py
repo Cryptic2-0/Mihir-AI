@@ -24,9 +24,15 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.config import get_settings
+from app.core.comparison_record import get_comparison_record_store
+from app.core.fraud_employees import build_report
 from app.core.history import coverage_for, outcomes_for_urls
 from app.core.crm_directory import get_crm_directory
+from app.core.intake_model import REUPLOAD_RULES
+from app.core.intake_record import get_intake_record_store
 from app.core.record_db import RecordDatabaseError
+from app.core.review_record import get_review_store
 from app.core.visit_db import FieldUser, VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     BreakdownMonth,
@@ -36,6 +42,7 @@ from app.models.schemas import (
     DealerOption,
     FieldUserModel,
     FieldUsersResponse,
+    FraudEmployeesResponse,
     HistoryResponse,
     VisitRow,
 )
@@ -45,6 +52,83 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 TAG = "History"
+
+
+def _fraud_report() -> dict:
+    """Read the upheld rulings and what explains them, and build the report.
+
+    See `app/core/fraud_employees.py` for what counts. The CRM and the name
+    directory are asked once each, for the whole list; either failing leaves
+    the report without those fields rather than failing it.
+    """
+    from app.api.v1.endpoints.compare import _flags, _judgement_from_row
+
+    excluded = [one.strip() for one in str(get_settings().fraud_report_excluded_reviewers or "").split(",")
+                if one.strip()]
+    rulings = [row for row in get_review_store().all(limit=None, decided=True)
+               if row.get("decision") is False]
+    try:
+        filers = get_visit_db().filers_of([row.get("dh_id") for row in rulings])
+    except Exception as exc:  # noqa: BLE001 -- the pair and the intake check still name most filers
+        logger.warning("Fraud report: could not read the visits' filers from the CRM: %s", exc)
+        filers = {}
+    comparisons = get_comparison_record_store()
+    pairs = {}
+    for key in {str(row.get("comparison_id") or "").strip() for row in rulings} - {""}:
+        found = comparisons.get(key)
+        if found:
+            pairs[key] = {
+                "left_post_user": found.get("left_post_user"),
+                "right_url": found.get("right_url"),
+                "right_dealer_id": found.get("right_dealer_id"),
+                "flags": [flag.model_dump() for flag in _flags(_judgement_from_row(found))],
+            }
+    worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
+    checks = get_intake_record_store()
+    intakes = {}
+    for key in {str(row.get("intake_id") or "").strip() for row in rulings} - {""}:
+        found = checks.get(key)
+        if found:
+            intakes[key] = {
+                "post_user": found.get("post_user"),
+                "reasons": [worded.get(name, name) for name in found.get("reasons") or []],
+            }
+    report = build_report(rulings, filers=filers, pairs=pairs, intakes=intakes, excluded=excluded)
+    people = report["employees"]
+    ihbs = {one for person in people for item in person["items"]
+            for one in (item["ihb_id"], item["matched_ihb_id"]) if one}
+    try:
+        directory = get_crm_directory()
+        names = directory.user_names([person["emp_id"] for person in people]) if people else {}
+        ihb_names = directory.dealer_names(sorted(ihbs)) if ihbs else {}
+    except Exception as exc:  # noqa: BLE001 -- the ids are on the rows either way
+        logger.warning("Fraud report: could not read names: %s", exc)
+        names, ihb_names = {}, {}
+    for person in people:
+        person["name"] = names.get(str(person["emp_id"]))
+        for item in person["items"]:
+            item["ihb_name"] = ihb_names.get(str(item["ihb_id"])) if item["ihb_id"] else None
+            item["matched_ihb_name"] = (ihb_names.get(str(item["matched_ihb_id"]))
+                                        if item["matched_ihb_id"] else None)
+    report["excluded_reviewers"] = excluded
+    return report
+
+
+@router.get("/fraud-employees", response_model=FraudEmployeesResponse, tags=[TAG])
+async def fraud_employees() -> FraudEmployeesResponse:
+    """Every field employee with a ruling head office upheld, most frauds first.
+
+    Confirmed frauds (the fraud check flagged the photograph and head office
+    agreed) and refusals upheld (refused at intake, challenged, the refusal
+    stood) are counted apart; each employee carries their rulings, newest
+    first. Approvals, open rows, withdrawn objections, test reviewers and decoys
+    are left out. 502 when the record database cannot be read.
+    """
+    try:
+        report = await _in_threadpool(_fraud_report)
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return FraudEmployeesResponse(**report)
 
 
 def _user_model(found) -> FieldUserModel:

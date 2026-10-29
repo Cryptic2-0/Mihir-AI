@@ -617,6 +617,11 @@ class Settings(BaseSettings):
     # has cleared it, and only a fraud finding opens a review.
     review_required_for_challenge: bool = True
 
+    # Reviewers whose rulings are tests, not head office's word: left off the
+    # fraud employee report (History > Fraud employees). Comma-separated, case
+    # does not matter.
+    fraud_report_excluded_reviewers: str = "smoke-test"
+
     # --- The pipeline state -------------------------------------------------
     # Whether `image_pipeline` is written: one row per photograph saying which of
     # the gates it has reached, and when it got there.

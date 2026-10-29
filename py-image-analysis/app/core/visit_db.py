@@ -2822,6 +2822,25 @@ class VisitDatabase:
             return (_to_text(row[0]) or "").strip()
         return None
 
+    def filers_of(self, dh_ids: Iterable[Any]) -> Dict[int, Dict[str, str]]:
+        """Who filed each visit, and against which IHB, by its key: one
+        primary-key `IN (...)` read. Ids that are not whole numbers are skipped;
+        a visit the CRM no longer has is simply absent."""
+        wanted = sorted({int(one) for one in dh_ids if str(one or "").strip().isdigit()})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT `dh_id`, `{self.user_column}`, `{self.dealer_column}` FROM `{self.table}` "
+            f"WHERE `dh_id` IN ({marks})",
+            tuple(wanted),
+        )
+        return {
+            int(row[0]): {"post_user": (_to_text(row[1]) or "").strip(),
+                          "dealer_id": (_to_text(row[2]) or "").strip()}
+            for row in rows
+        }
+
     def delete_visit(self, dh_id: int, link: str) -> bool:
         """Remove a visit the Decoy screen filed: its id AND its link, so nothing
         else can go."""

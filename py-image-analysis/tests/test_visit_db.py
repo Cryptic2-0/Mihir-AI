@@ -1041,3 +1041,16 @@ def test_link_of_reads_one_visits_photo_by_its_key():
 def test_link_of_is_none_for_a_visit_the_crm_does_not_have():
     db, _, _ = db_with_rows([])
     assert db.link_of(4242) is None
+
+
+def test_filers_of_reads_each_visits_filer_by_its_key():
+    db, statements, _ = db_with_rows([(4242, "4666", "233")])
+    assert db.filers_of([4242, "4242", None, "x"]) == {4242: {"post_user": "4666", "dealer_id": "233"}}
+    sql, params = statements[0]
+    assert "`dh_id` IN (%s)" in sql and params == (4242,)
+
+
+def test_filers_of_asks_nothing_for_no_visits():
+    db, statements, _ = db_with_rows([])
+    assert db.filers_of([]) == {}
+    assert statements == []

@@ -5050,6 +5050,45 @@ class VisitRow(BaseModel):
     comparison_id: Optional[str] = None
 
 
+class FraudItem(BaseModel):
+    """One upheld ruling on an employee's visit: a confirmed fraud or a refusal upheld."""
+
+    kind: str = Field(description="`fraud`: the fraud check flagged it and head office agreed. "
+                                  "`refusal`: refused at intake, challenged, and the refusal stood.")
+    dh_id: Optional[int] = None
+    visit_date: Optional[str] = None
+    ihb_id: Optional[str] = None
+    ihb_name: Optional[str] = None
+    photo_url: Optional[str] = None
+    matched_url: Optional[str] = Field(default=None, description="The photograph it matched, for a fraud with a pair.")
+    matched_ihb_id: Optional[str] = None
+    matched_ihb_name: Optional[str] = None
+    finding: Optional[str] = Field(default=None, description="What was found: the flag labels.")
+    detail: Optional[str] = None
+    why_refused: Optional[str] = Field(default=None, description="The intake check's reasons, worded.")
+    note: Optional[str] = Field(default=None, description="Head office's sentence.")
+    reviewer: Optional[str] = None
+    decided_at: Optional[str] = None
+
+
+class FraudEmployee(BaseModel):
+    emp_id: str
+    name: Optional[str] = None
+    frauds: int = 0
+    refusals_upheld: int = 0
+    last_ruling_at: Optional[str] = None
+    items: List[FraudItem] = Field(default_factory=list)
+
+
+class FraudEmployeesResponse(BaseModel):
+    """Every field employee with a ruling head office upheld, most frauds first."""
+
+    employees: List[FraudEmployee] = Field(default_factory=list)
+    untied: int = Field(default=0, description="Upheld rulings no employee could be tied to.")
+    excluded_reviewers: List[str] = Field(
+        default_factory=list, description="Reviewers whose rulings were left out as tests.")
+
+
 class HistoryResponse(BaseModel):
     """One subject's history: who they are, what we examined, and the visits."""
 
