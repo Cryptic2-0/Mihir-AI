@@ -135,7 +135,14 @@ function toRow(verdict) {
   const left = verdict.left_visit_date || "";
   const right = verdict.right_visit_date || "";
   const newerIsRight = right >= left;
-  const flags = verdict.flags || [];
+  // A row only a verdict rule raised -- "AI judge says reused", "Shared between
+  // accounts" -- has no word in the older flag list. Its rules stand in, with
+  // their own sentences, so the list names the reason instead of "Nothing
+  // flagged" and an empty Why (2026-10-29).
+  const raised = (verdict.rules || []).filter((one) => one.outcome === "fraud" || one.outcome === "suspected");
+  const flags = (verdict.flags || []).length
+    ? verdict.flags
+    : raised.map((one) => ({ key: one.id, label: one.name, detail: one.reason || "" }));
   return {
     ...verdict,
     uploaded: (newerIsRight ? right : left) || null,
@@ -451,7 +458,10 @@ function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
     );
   }
   if (!row) return null;
+  // Flags, or the verdict rules standing in for them (`toRow`): either way a
+  // claim about the pair, so the photo it was matched against is drawn.
   const flags = row.flag_list || [];
+  const claims = flags.length > 0;
   const subject = row.subject ?? row.review_subject ?? "";
 
   return (
@@ -543,10 +553,10 @@ function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
       )}
 
       {/* The pair and the numbers about the two together -- see
-          components/PairView.jsx. With nothing flagged there is no finding about
-          a pair, so the upload is drawn alone and the photograph it was compared
-          against is left out. */}
-      {flags.length ? (
+          components/PairView.jsx. With nothing flagged and no rule raised there
+          is no finding about a pair, so the upload is drawn alone and the
+          photograph it was compared against is left out. */}
+      {claims ? (
         <PairCards row={row} baseUrl={baseUrl} />
       ) : (
         <UploadCard row={row} baseUrl={baseUrl} />
@@ -558,7 +568,7 @@ function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
         judgement={row.judgement}
         place={row.dealer_place}
         similarity={row.similarity}
-        single={!flags.length}
+        single={!claims}
       />
 
       {/* The verdict in words, at the foot. The label only where it
@@ -590,7 +600,7 @@ function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
         judgement={row.judgement}
         band={row.band}
         verdict={row.verdict}
-        single={!flags.length}
+        single={!claims}
       />
 
       {/* Where the photograph stands with head office, last so it sits right over

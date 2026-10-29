@@ -307,4 +307,31 @@ describe("the verdict list and its overlay", () => {
     await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].rule).toBe("edited_copy_other_account"));
     expect(screen.getByRole("button", { name: "Filters (1)" })).toBeTruthy();
   });
+
+  it("shows the evidence of a row only a verdict rule flagged", async () => {
+    const RULE = "The AI judge called this a reused photo, and the two are 0.95 alike.";
+    const JUDGE = "Candidate 1 shows the same scaffold, re-photographed off a screen.";
+    const ruled = {
+      ...ROW, comparison_id: "c9", flags: [],
+      rules: [{ id: "judge_reused", name: "AI judge says reused", outcome: "suspected", reason: RULE }],
+      judgement: { ...ROW.judgement, fraud: "suspected", pair_reason: JUDGE },
+    };
+    getVerdicts.mockResolvedValue({ verdicts: [ruled], total: 1 });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict?open=c9"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    const overlay = await screen.findByRole("dialog");
+
+    expect(within(overlay).getByRole("heading", { level: 2 }).textContent).toBe("AI judge says reused");
+    expect(within(overlay).queryByText("Nothing flagged")).toBeNull();
+    expect(within(overlay).getByText(RULE)).toBeTruthy();
+    expect(within(overlay).getByText(JUDGE)).toBeTruthy();
+    // The photo the rule set it beside, not the upload alone.
+    expect(within(overlay).getByRole("button", { name: "Open the second photograph bigger" })).toBeTruthy();
+    // And the list behind says the same: the rule as the verdict, its sentence as the Why.
+    expect(screen.getAllByText(RULE).length).toBe(2);
+  });
 });
