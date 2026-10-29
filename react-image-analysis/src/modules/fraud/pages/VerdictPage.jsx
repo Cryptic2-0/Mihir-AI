@@ -64,10 +64,26 @@ const defaultsFor = (params) => ({ ...DEFAULT_FILTERS, show: defaultVerdictView(
 // flagged (stage, 2026-10-29), and are read back here.
 const SHOW = [
   { value: "flagged", label: "Needs a look" },
-  { value: "challenged", label: "Awaiting approval" },
+  { value: "challenged", label: "Awaiting" },
   { value: "decided", label: "Decided" },
-  { value: "all", label: "Everything" },
+  { value: "all", label: "All" },
 ];
+
+const PIPELINE_STATES = [
+  { value: "in_review", label: "In review" },
+  { value: "cleared", label: "Cleared" },
+  { value: "closed", label: "Closed" },
+];
+
+/** One labelled control inside the Filters menu. */
+function FilterRow({ label, children }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-[11px] font-semibold text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
+}
 
 /** The views a reason narrows: both are about pairs that raise one. */
 const REASON_VIEWS = new Set(["flagged", "decided"]);
@@ -870,6 +886,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     setFilters(DEFAULT_FILTERS);
   }
 
+  // How many of the Filters menu's own filters are on, for its label.
+  const menuFilters = [Boolean(reason), Boolean(pipelineState), states.length > 0].filter(Boolean).length;
+
   // Only the states something is actually filed in, each with how many accounts.
   // Read off every saved row rather than off the page, so the list does not
   // shrink as somebody narrows with it.
@@ -1029,55 +1048,68 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         }
         bodyless
       >
-        {/* One band of controls, not three labelled boxes. The reason sits
-            beside the state filter as the same kind of button, with each
-            reason's count in its menu -- one control, not a second copy of it
-            inside the summary. */}
+        {/* One short band: what to look at, which IHB, and everything else in
+            one Filters menu that says how many are on (Soumya, 2026-10-29: the
+            band had eleven controls). No Refresh: the list re-reads after every
+            ruling and whenever the screen's revision moves. */}
         <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
           <Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} />
-          <ChoiceMenu
-            options={["in_review", "cleared", "closed"].map((value) => ({
-              value, label: value === "in_review" ? "In review" : value === "cleared" ? "Cleared" : "Closed",
-            }))}
-            value={pipelineState}
-            onChange={(next) => narrow({ pipelineState: next, show: "all", reason: "" })}
-            empty="All pipeline statuses"
-          />
           <DealerSearch
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
           />
-          <ChoiceMenu
-            options={flagMix.map((one) => ({
-              value: one.key,
-              label: one.label,
-              note: count(one.rows),
-              hint: one.reason,
-            }))}
-            value={reason}
-            onChange={(next) => narrow({ reason: next })}
-            empty="All reasons"
-          />
-          <MultiSelect
-            options={stateOptions}
-            value={states}
-            onChange={(next) => narrow({ states: next })}
-            empty="All states"
-            word="states"
-          />
-          {filtered && (
-            <GhostButton size="sm" onClick={clearFilters}>
-              Clear filters
-            </GhostButton>
-          )}
-          <GhostButton size="sm" onClick={() => load()}>
-            Refresh
-          </GhostButton>
+          <Dropdown
+            label={menuFilters ? `Filters (${menuFilters})` : "Filters"}
+            align="left"
+            scroll={false}
+            panelClass="w-72"
+          >
+            <div className="flex flex-col gap-2.5 p-2.5">
+              <FilterRow label="Reason">
+                <ChoiceMenu
+                  options={flagMix.map((one) => ({
+                    value: one.key,
+                    label: one.label,
+                    note: count(one.rows),
+                    hint: one.reason,
+                  }))}
+                  value={reason}
+                  onChange={(next) => narrow({ reason: next })}
+                  empty="All reasons"
+                />
+              </FilterRow>
+              <FilterRow label="Status">
+                <ChoiceMenu
+                  options={PIPELINE_STATES}
+                  value={pipelineState}
+                  onChange={(next) => narrow({ pipelineState: next, show: "all", reason: "" })}
+                  empty="All statuses"
+                />
+              </FilterRow>
+              <FilterRow label="State">
+                <MultiSelect
+                  options={stateOptions}
+                  value={states}
+                  onChange={(next) => narrow({ states: next })}
+                  empty="All states"
+                  word="states"
+                />
+              </FilterRow>
+              {/* Everything back to how the screen opens, the tab and the IHB
+                  search included -- as it always did. */}
+              {filtered && (
+                <GhostButton size="sm" onClick={clearFilters}>
+                  Clear filters
+                </GhostButton>
+              )}
+            </div>
+          </Dropdown>
           <Segmented
+            className="ml-auto"
             options={[
-              { value: "list", label: "List" },
-              { value: "grid", label: "Grid" },
+              { value: "list", label: <span title="List" aria-label="List">☰</span> },
+              { value: "grid", label: <span title="Grid" aria-label="Grid">▦</span> },
             ]}
             value={view}
             onChange={setView}

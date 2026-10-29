@@ -568,6 +568,8 @@ export function Dropdown({
   tone = "default",
   panelClass = "min-w-56",
   className = "",
+  // Off for a panel holding menus of its own: a scrolling panel would clip them.
+  scroll = true,
 }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
@@ -614,8 +616,8 @@ export function Dropdown({
       {open && (
         <div
           className={`absolute z-30 mt-1 ${align === "left" ? "left-0" : "right-0"} ${panelClass}
-            max-h-96 overflow-y-auto scroll-thin bg-card border border-border rounded-xl shadow-xl
-            p-1 divide-y divide-divider`}
+            ${scroll ? "max-h-96 overflow-y-auto scroll-thin divide-y divide-divider" : ""}
+            bg-card border border-border rounded-xl shadow-xl p-1`}
         >
           {children}
         </div>

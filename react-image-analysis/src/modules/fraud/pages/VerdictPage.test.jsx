@@ -173,4 +173,25 @@ describe("the verdict list and its overlay", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(decideReview.mock.calls[1][1]).toBe("img-2");
   });
+
+  it("keeps the reason, state and status in one Filters menu, with no Refresh", async () => {
+    getVerdicts.mockResolvedValue({ verdicts: [ROW], total: 1 });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict?reason=too_similar&pipeline_state=in_review"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByText(DETAIL);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(screen.queryByText("All states")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters (2)" }));
+    expect(screen.getByText("All states")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(getVerdicts.mock.calls.at(-1)[1].flag).toBeUndefined());
+    expect(getVerdicts.mock.calls.at(-1)[1].pipeline_state).toBeUndefined();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
 });
