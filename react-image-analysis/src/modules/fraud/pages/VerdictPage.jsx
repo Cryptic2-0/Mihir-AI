@@ -621,8 +621,12 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     loadedOffset: 0,
   });
   // A step that ran off the end of the page: which page it waits for, and which
-  // end of it to open when it arrives.
+  // end of it to open when it arrives. `afterLoad`, when set, also waits for a
+  // load newer than that one -- a re-read of the same page.
   const [stepTo, setStepTo] = useState(null);
+  // How many answers have landed, so a re-read of the page already showing can
+  // be told apart from the page as it was.
+  const loads = useRef(0);
   const [sort, setSort] = useState({ key: null, dir: "desc" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -711,6 +715,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             checkedTotal: body.checked_total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
+            loadCount: (loads.current += 1),
           });
           setLoaded(true);
         })
@@ -764,6 +769,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         ),
       }));
       onChanged?.();
+      moveOn(row);
     } catch (exc) {
       setError(exc.message);
     } finally {
@@ -771,9 +777,40 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     }
   }
 
+  /**
+   * After a ruling, the next row in the list -- the reviewer is working through
+   * a queue, and the row just ruled on has nothing left to do.
+   *
+   * On the same page it opens at once. Off the end of the page it depends on the
+   * view: in Needs a look and Awaiting approval the ruled row leaves the list, so
+   * the next page's first row slides onto this one -- the page is re-read and its
+   * last row opened, where a page turn would skip that row. Elsewhere the ruled
+   * row stays and it is an ordinary step. After the last row of all, the overlay
+   * closes. The page is re-read either way, so the counts and the list catch up.
+   */
+  function moveOn(row) {
+    const at = rows.findIndex((one) => one.comparison_id === row.comparison_id);
+    if (at >= 0 && at + 1 < rows.length) {
+      openRow(rows[at + 1].comparison_id);
+      load();
+      return;
+    }
+    if (page + 1 < pages) {
+      if (show === "flagged" || show === "challenged") {
+        setStepTo({ offset, edge: "last", afterLoad: loads.current, skip: row.comparison_id });
+        load();
+      } else {
+        step(1);
+      }
+      return;
+    }
+    openRow("");
+    load();
+  }
+
   const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
           needsPersonTotal, decidedTotal, checkedTotal, saving,
-          loadedOffset } = data;
+          loadedOffset, loadCount } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
   // stepper needs the neighbours. Recomputed from `rows`, so an approval or a
   // reload behind the overlay steps through the fresh page.
@@ -813,14 +850,14 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // STARTS, and resolving on it would open a row of the page being left.
   useEffect(() => {
     if (!stepTo || loadedOffset !== stepTo.offset) return;
-    if (!rows.length) {
-      setStepTo(null);
-      return;
-    }
+    if (stepTo.afterLoad != null && !(loadCount > stepTo.afterLoad)) return;
     const at = stepTo.edge === "first" ? 0 : rows.length - 1;
-    openRow(rows[at].comparison_id);
+    // The row just ruled on, still there because the re-read raced the ruling,
+    // is not the next one: close rather than open it again.
+    const target = rows[at] && rows[at].comparison_id !== stepTo.skip ? rows[at] : null;
+    openRow(target ? target.comparison_id : "");
     setStepTo(null);
-  }, [stepTo, loadedOffset, rows, openRow]);
+  }, [stepTo, loadedOffset, loadCount, rows, openRow]);
   const chosen = flagMix.find((one) => one.key === reason) || null;
 
   // Anything narrowing the list away from what it opens on. The reason counts as

@@ -4,12 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { getReviewItem, getVerdicts } from "../api.js";
+import { decideReview, getReviewItem, getVerdicts } from "../api.js";
 import VerdictPage from "./VerdictPage.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("../api.js", async (importOriginal) => ({
-  ...await importOriginal(), getVerdicts: vi.fn(), getReviewItem: vi.fn(),
+  ...await importOriginal(), getVerdicts: vi.fn(), getReviewItem: vi.fn(), decideReview: vi.fn(),
 }));
 
 const DETAIL = "Candidate 8 is this same photograph, edited.";
@@ -147,5 +147,30 @@ describe("the verdict list and its overlay", () => {
     expect(asked.needs_person).toBeUndefined();
     // The reason and the pipeline status stay: "the decided reused photographs".
     expect(asked).toMatchObject({ flag: "too_similar", pipeline_state: "in_review" });
+  });
+
+  it("moves on to the next row once a photograph is ruled on, and closes after the last", async () => {
+    const NEXT_DETAIL = "Candidate 3 is the same scaffold, recoloured.";
+    const next = {
+      ...ROW, comparison_id: "c2", review_image_id: "img-2", subject: "dh:2",
+      flags: [{ key: "same_photo", label: "Same photograph", detail: NEXT_DETAIL }],
+    };
+    getVerdicts.mockResolvedValue({ verdicts: [ROW, next], total: 2 });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    decideReview.mockResolvedValue({ note: "Fraud", reviewer: "soumya" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText(DETAIL));
+
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Fraud" }));
+    await waitFor(() => expect(within(screen.getByRole("dialog")).getByText(NEXT_DETAIL)).toBeTruthy());
+    expect(decideReview.mock.calls[0][1]).toBe("img-1");
+
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Not fraud" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(decideReview.mock.calls[1][1]).toBe("img-2");
   });
 });
