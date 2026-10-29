@@ -249,4 +249,40 @@ describe("the verdict list and its overlay", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
+
+  describe("opening a row keeps the rest of the address", () => {
+    function Harness() {
+      const location = useLocation();
+      return (
+        <>
+          <output aria-label="Current URL">{location.pathname}{location.search}</output>
+          <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+        </>
+      );
+    }
+    const NEXT = { ...ROW, comparison_id: "c2", review_image_id: "img-2",
+      flags: [{ key: "same_photo", label: "Same photograph", detail: "The second pair." }] };
+    function mount(url) {
+      getVerdicts.mockResolvedValue({ verdicts: [ROW, NEXT], total: 2 });
+      getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+      render(<MemoryRouter initialEntries={[url]}><Harness /></MemoryRouter>);
+    }
+    const url = () => screen.getByLabelText("Current URL").textContent;
+
+    it("keeps the chosen tab when a row is opened", async () => {
+      mount("/report/verdict");
+      await screen.findByText(DETAIL);
+      fireEvent.click(screen.getByRole("button", { name: "All" }));
+      await waitFor(() => expect(url()).toBe("/report/verdict?show=all"));
+      fireEvent.click(await screen.findByText(DETAIL));
+      expect(url()).toBe("/report/verdict?show=all&open=c1");
+    });
+
+    it("steps on from the row a link opened", async () => {
+      mount("/report/verdict?open=c1");
+      await screen.findByRole("dialog");
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(url()).toBe("/report/verdict?open=c2");
+    });
+  });
 });

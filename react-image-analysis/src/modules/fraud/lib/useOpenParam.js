@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useSearchWriter } from "./searchWriter.js";
 
 /**
  * Which row an overlay has open, kept in the URL (`?open=<id>`) so Back from
@@ -11,20 +12,18 @@ import { useSearchParams } from "react-router-dom";
  * other param is left as it was; an empty id removes the param.
  */
 export function useOpenParam(name = "open") {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const write = useSearchWriter();
   const id = params.get(name) || "";
+  // Stable, and always written against the query as it stands now -- see
+  // `searchWriter.js`. Callers keep it in `useCallback(..., [])` handlers.
   const setId = useCallback(
     (next) =>
-      setParams(
-        (current) => {
-          const query = new URLSearchParams(current);
-          if (next) query.set(name, String(next));
-          else query.delete(name);
-          return query;
-        },
-        { replace: true },
-      ),
-    [name, setParams],
+      write((query) => {
+        if (next) query.set(name, String(next));
+        else query.delete(name);
+      }, { replace: true }),
+    [name, write],
   );
   return [id, setId];
 }

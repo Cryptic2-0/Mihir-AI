@@ -488,6 +488,9 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   // out, and that gap is what tells a pending page turn whether its rows have
   // landed yet.
   const [loadedOffset, setLoadedOffset] = useState(0);
+  // What the rows on screen were loaded for -- see VerdictPage's `listKey`.
+  const listKey = [offset, verdict, reason, dealerId, stateKey, pipelineState].join("|");
+  const [loadedKey, setLoadedKey] = useState("");
   // A step that ran off the end of the page: which page it is waiting for, and
   // which end of it to open when it arrives.
   const [stepTo, setStepTo] = useState(null);
@@ -507,6 +510,11 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
     openIdRef.current = id;
     setOpenId(id);
   }, []);
+  // Seeded from the URL too: a row reopened by Back or a link is where the next
+  // arrow press steps from, not row 0.
+  useEffect(() => {
+    openIdRef.current = openId;
+  }, [openId]);
   // Table or wall. Kept in localStorage because it is a reading preference, not
   // a filter — somebody who works in the grid should not have to choose it again
   // every time they come back to the screen.
@@ -547,6 +555,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
           setError("");
           setLoaded(true);
           setLoadedOffset(offset);
+          setLoadedKey(listKey);
         })
         .catch((exc) => {
           // `loaded` is deliberately NOT set here. A first load that failed has
@@ -600,7 +609,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate }) {
   useDropMissingOpen(
     openId,
     checks.map((row) => row.intake_id),
-    loaded && !busy && loadedOffset === offset && !stepTo,
+    loaded && !busy && loadedKey === listKey && !stepTo,
     setOpenId,
   );
   const pages = Math.max(Math.ceil(total / PAGE), 1);

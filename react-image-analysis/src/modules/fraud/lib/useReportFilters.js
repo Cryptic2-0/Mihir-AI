@@ -1,4 +1,5 @@
 import { useSearchParams } from "react-router-dom";
+import { useSearchWriter } from "./searchWriter.js";
 
 const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipeline_state", stages: "stage" };
 
@@ -6,7 +7,10 @@ const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipelin
 // `words` names the list filters whose values are words (stage names) rather
 // than numbers (state ids), so they are read back as text.
 export function useReportFilters(defaults, { words = [] } = {}) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  // Through the shared writer, so an update builds on the query as it stands
+  // now -- including another hook's write earlier in the same click.
+  const write = useSearchWriter();
   const resolveDefaults = (query) => typeof defaults === "function" ? defaults(query) : defaults;
   const read = (query) => Object.fromEntries(Object.entries(resolveDefaults(query)).map(([key, fallback]) => {
     const name = PARAMS[key] || key;
@@ -22,7 +26,7 @@ export function useReportFilters(defaults, { words = [] } = {}) {
     }
     return [key, value];
   }));
-  return [read(params), (update) => setParams((current) => {
+  return [read(params), (update) => write((current) => {
     const next = typeof update === "function" ? update(read(current)) : update;
     const query = new URLSearchParams(current);
     for (const [key, fallback] of Object.entries(resolveDefaults(current))) {

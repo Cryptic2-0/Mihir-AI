@@ -24,6 +24,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useDropMissingOpen } from "../lib/useOpenParam.js";
+import { useSearchWriter } from "../lib/searchWriter.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
@@ -832,7 +833,10 @@ const NO_FILTERS = {
 export default function HistoryPage({ baseUrl, live, revision, onNavigate, subject: asked }) {
   // `user` is a field employee, `dealer` an account. One box, two subjects --
   // the searches differ and the history does not.
-  const [kind, setKind] = useState("user");
+  // The search box's kind; with somebody open, theirs -- read off the URL in
+  // the same render, so an IHB link never asks for employee 0 first.
+  const [searchKind, setKind] = useState("user");
+  const kind = asked?.id ? (asked.kind === "dealer" ? "dealer" : "user") : searchKind;
   const [term, setTerm] = useState("");
   const [options, setOptions] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -847,9 +851,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const chosen = useMemo(() => {
     if (!asked?.id) return null;
     return asked.kind === "dealer"
-      ? { emp_id: 0, code: String(asked.id), label: asked.label || "" }
-      : { emp_id: Number(asked.id), code: "", label: asked.label || "" };
-  }, [asked?.kind, asked?.id, asked?.label]);
+      ? { emp_id: 0, code: String(asked.id) }
+      : { emp_id: Number(asked.id), code: "" };
+    // Not the label: the bar names them from the answer, and a label that came
+    // and went with the navigation state re-read the whole history.
+  }, [asked?.kind, asked?.id]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -861,24 +867,24 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // reopens them. Replaced, never pushed: paging and stepping through visits are
   // one place on the screen. One writer for both, because a handler often moves
   // both at once and two separate writes in one click would lose the first.
-  const [params, setParams] = useSearchParams();
-  const pending = useRef(params);
-  pending.current = params;
-  const writeQuery = useCallback((patch) => {
-    const query = new URLSearchParams(pending.current);
+  const [params] = useSearchParams();
+  const write = useSearchWriter();
+  const writeQuery = useCallback((patch) => write((query) => {
     for (const [key, value] of Object.entries(patch)) {
       if (value === null || value === undefined || value === "" || value === 0) query.delete(key);
       else query.set(key, String(value));
     }
-    pending.current = query;
-    setParams(query, { replace: true });
-  }, [setParams]);
+  }, { replace: true }), [write]);
   const offset = Math.max(Number(params.get("offset")) || 0, 0);
   const setOffset = useCallback((next) => writeQuery({ offset: next }), [writeQuery]);
   // Which page `data.visits` actually holds. Not the same as `offset`, which
   // changes the moment somebody pages: the two differ for as long as a fetch is
   // out, and that gap tells a pending page turn whether its rows landed.
   const [loadedOffset, setLoadedOffset] = useState(0);
+  // What the visits on screen were loaded for: the person, the page and the
+  // filters. Back from one person to another shows the last one's visits for a
+  // render, and they must not count as this person's.
+  const [loadedKey, setLoadedKey] = useState("");
   // A step that ran off the end of the page: which page it waits for, and which
   // end of it to open when it arrives.
   const [stepTo, setStepTo] = useState(null);
@@ -905,6 +911,11 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     openIdRef.current = id;
     setOpenId(id);
   }, []);
+  // Seeded from the URL too: a row reopened by Back or a link is where the next
+  // arrow press steps from, not row 0.
+  useEffect(() => {
+    openIdRef.current = openId;
+  }, [openId]);
   // Wall or table. Its own localStorage key, not Verdict's or Turned away's:
   // the three screens are read differently and a person may want one of each.
   const [view, setView] = useState(
@@ -965,6 +976,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     });
   }, [kind, idOf, onNavigate]);
 
+  const listKey = `${kind}:${chosen ? idOf(chosen) : ""}|${offset}|${JSON.stringify(narrow)}`;
   const load = useCallback(
     (signal) => {
       if (!live || !chosen) return;
@@ -992,6 +1004,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         .then((body) => {
           setData(body);
           setLoadedOffset(offset);
+          setLoadedKey(listKey);
         })
         .catch((exc) => {
           if (exc.name !== "AbortError") {
@@ -1111,7 +1124,6 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const subjectKey = asked?.id ? `${asked.kind}:${asked.id}` : "";
   const shownKey = useRef(subjectKey);
   useEffect(() => {
-    if (asked?.id) setKind(asked.kind === "dealer" ? "dealer" : "user");
     if (shownKey.current === subjectKey) return;
     shownKey.current = subjectKey;
     setData(null);
@@ -1151,7 +1163,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   useDropMissingOpen(
     visitParam,
     visits.map((row) => String(row.dh_id)),
-    Boolean(data) && !loading && loadedOffset === offset && !stepTo,
+    Boolean(data) && !loading && loadedKey === listKey && !stepTo,
     setOpenId,
   );
 

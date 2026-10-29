@@ -109,4 +109,14 @@ describe('scroll position per history entry', () => {
     act(() => { vi.advanceTimersByTime(200); });
     expect(main.scrollTop).toBe(800);
   });
+
+  it('restores it on Back when a row was opened just before leaving', () => {
+    const main = mount();
+    scrollTo(main, 800);
+    fireEvent.click(screen.getByText('Open a row'));
+    fireEvent.click(screen.getByText('Go to b'));
+    fireEvent.click(screen.getByText('Back'));
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(main.scrollTop).toBe(800);
+  });
 });

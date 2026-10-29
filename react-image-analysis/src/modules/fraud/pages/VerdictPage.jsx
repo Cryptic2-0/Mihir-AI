@@ -661,6 +661,11 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
     openIdRef.current = id;
     setOpenId(id);
   }, []);
+  // Seeded from the URL too: a row reopened by Back or a link is where the next
+  // arrow press steps from, not row 0.
+  useEffect(() => {
+    openIdRef.current = openId;
+  }, [openId]);
   // Whether the first answer has come back. `loading` alone cannot stand in for
   // it: it is true on every refresh, and putting the loading card back over a
   // screen somebody is already reading is worse than a moment of stale figures.
@@ -693,6 +698,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       return next;
     });
 
+  // What a load was for, so a list still showing the last filter's rows is not
+  // read as this filter's (the open row would be dropped as missing).
+  const listKey = [offset, show, reason, dealerId, stateKey, pipelineState].join("|");
   const load = useCallback(
     (signal) => {
       if (!live) return;
@@ -733,6 +741,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             checkedTotal: body.checked_total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
+            loadedKey: listKey,
             loadCount: (loads.current += 1),
           });
           setLoaded(true);
@@ -828,7 +837,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   const { rows, total, flagMix, stateMix, recentDealers, flaggedTotal, awaitingTotal,
           needsPersonTotal, decidedTotal, checkedTotal, saving,
-          loadedOffset, loadCount } = data;
+          loadedOffset, loadedKey, loadCount } = data;
   // Where the open row sits in the page: the overlay needs the row, and its
   // stepper needs the neighbours. Recomputed from `rows`, so an approval or a
   // reload behind the overlay steps through the fresh page.
@@ -842,7 +851,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   useDropMissingOpen(
     openId,
     rows.map((row) => row.comparison_id),
-    loaded && !loading && loadedOffset === offset && !stepTo,
+    loaded && !loading && loadedKey === listKey && !stepTo,
     setOpenId,
   );
   const pages = Math.max(Math.ceil(total / PAGE), 1);

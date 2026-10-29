@@ -323,6 +323,11 @@ export default function StageDetectionPage({
     openIdRef.current = id;
     setOpenId(id);
   }, []);
+  // Seeded from the URL too: a row reopened by Back or a link is where the next
+  // arrow press steps from, not row 0.
+  useEffect(() => {
+    openIdRef.current = openId;
+  }, [openId]);
 
   // Table or wall. In localStorage because it is a reading preference, not a
   // filter. Its own key, not Verdict's or Turned away's: the three screens are
@@ -358,6 +363,8 @@ export default function StageDetectionPage({
   // render, so a `useCallback` depending on `stages` directly would rebuild on
   // each one and the effect below would refetch for ever.
   const stageKey = stages.join(",");
+  // What the rows on screen were loaded for -- see VerdictPage's `listKey`.
+  const listKey = [offset, dealerId, stageKey].join("|");
 
   const narrow = (patch) =>
     setFilters((current) => ({ ...current, ...patch, offset: patch.offset ?? 0 }));
@@ -388,6 +395,7 @@ export default function StageDetectionPage({
             total: body.total || 0,
             saving: body.saving !== false,
             loadedOffset: offset,
+            loadedKey: listKey,
           });
           // Only on success. Set in a `finally` it was also set when the read
           // FAILED, so the card below could never draw its error branch and the
@@ -422,7 +430,7 @@ export default function StageDetectionPage({
     }
   }
 
-  const { readings, total, saving, loadedOffset } = data;
+  const { readings, total, saving, loadedOffset, loadedKey } = data;
   // `tmt_balance` as a sortable number beside the nested object the cell draws
   // from: DataTable sorts on the row value, and sorting on `[object Object]`
   // puts every row in insertion order while looking like it worked.
@@ -443,7 +451,7 @@ export default function StageDetectionPage({
   useDropMissingOpen(
     openId,
     readings.map((one) => one.image_id),
-    loaded && !busy && loadedOffset === offset && !stepTo,
+    loaded && !busy && loadedKey === listKey && !stepTo,
     setOpenId,
   );
   const open = openAt >= 0 ? readings[openAt] : null;

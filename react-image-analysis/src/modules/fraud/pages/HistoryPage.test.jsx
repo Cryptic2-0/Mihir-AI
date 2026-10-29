@@ -30,6 +30,7 @@ function Harness() {
     <>
       <output aria-label="Current URL">{location.pathname}{location.search}</output>
       <button onClick={() => navigate("/workflow/x")}>Go elsewhere</button>
+      <button onClick={() => navigate("/history/dealer/99")}>Go to IHB 99</button>
       <button onClick={() => navigate(-1)}>Browser back</button>
       {screenFromLocation(location.pathname) === "history" && (
         <HistoryPage
@@ -52,8 +53,12 @@ const url = () => screen.getByLabelText("Current URL").textContent;
 
 beforeEach(() => {
   findFieldUsers.mockResolvedValue({ users: [PERSON] });
-  getHistory.mockImplementation(async (_base, _kind, id) => {
+  getHistory.mockImplementation(async (_base, kind, id) => {
     if (String(id) === "999999") throw new Error("No such field employee");
+    if (kind === "dealer") {
+      return { kind: "dealer", dealer: { dealer_id: "99", code: "99", label: "An IHB" },
+        visits: [visit(7)], total: 1, coverage: { known: true, visits: 1, flagged: 0 } };
+    }
     return {
       kind: "user", user: PERSON, visits: [visit(1), visit(2)], total: 60,
       coverage: { known: true, visits: 60, flagged: 0 },
@@ -98,5 +103,46 @@ describe("History keeps its place", () => {
     await waitFor(() => expect(getHistory).toHaveBeenCalled());
     expect(getHistory.mock.calls.at(-1)[3]).toMatchObject({ offset: 50 });
     expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("keeps the person when a visit is opened after choosing them", async () => {
+    open("/history");
+    fireEvent.change(screen.getByPlaceholderText("name or employee id"), { target: { value: "Ruhul" } });
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(NAME) }));
+    await screen.findByRole("heading", { name: NAME });
+    fireEvent.click(document.querySelector("[data-visit='1']") || screen.getAllByRole("button", { name: /2026-10-01/ })[0]);
+    await waitFor(() => expect(url()).toMatch(/^\/history\/user\/4666\?visit=/));
+    expect(screen.queryByText("Nobody chosen yet")).toBeNull();
+  });
+
+  it("keeps the open visit when Back returns from another person", async () => {
+    open("/history/user/4666?visit=1");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByText("Go to IHB 99"));
+    await screen.findByRole("heading", { name: "An IHB" });
+    fireEvent.click(screen.getByText("Browser back"));
+    await screen.findByRole("heading", { name: NAME });
+    expect(url()).toBe("/history/user/4666?visit=1");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("reads the history once when a visit is opened", async () => {
+    open("/history");
+    fireEvent.change(screen.getByPlaceholderText("name or employee id"), { target: { value: "Ruhul" } });
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(NAME) }));
+    await screen.findByRole("heading", { name: NAME });
+    await waitFor(() => expect(getHistoryBreakdown).toHaveBeenCalled());
+    const before = getHistory.mock.calls.length;
+    fireEvent.click(screen.getAllByRole("button", { name: /2026-10-01/ })[0]);
+    await screen.findByRole("dialog");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(getHistory.mock.calls.length).toBe(before);
+  });
+
+  it("never asks for employee 0 on an IHB link", async () => {
+    open("/history/dealer/99");
+    await screen.findByRole("heading", { name: "An IHB" });
+    expect(getHistoryBreakdown.mock.calls.every((call) => call[1] === "dealer")).toBe(true);
+    expect(getHistory.mock.calls.every((call) => call[1] === "dealer")).toBe(true);
   });
 });

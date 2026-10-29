@@ -38,7 +38,13 @@ export function historySubject(pathname, state = null) {
   const match = String(pathname || "").match(/(?:^|\/)history\/(user|dealer)\/([^/]+)\/?$/);
   if (!match) return null;
   const [, kind, raw] = match;
-  const id = decodeURIComponent(raw);
+  let id;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    // A broken escape is no subject -- not a crash of the whole module.
+    return null;
+  }
   const given = state?.subject;
   const label = given && given.kind === kind && String(given.id) === id ? given.label || "" : "";
   return { kind, id, label };

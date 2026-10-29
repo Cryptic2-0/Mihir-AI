@@ -44,6 +44,7 @@ export function useScrollMemory(ref: RefObject<HTMLElement | null>) {
   keyRef.current = location.key;
   const memory = useRef<Record<string, number>>(readStore());
   const lastPath = useRef(location.pathname);
+  const lastKey = useRef(location.key);
 
   useEffect(() => {
     const node = ref.current;
@@ -67,14 +68,26 @@ export function useScrollMemory(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const node = ref.current;
     const samePage = lastPath.current === location.pathname;
+    const leftKey = lastKey.current;
     lastPath.current = location.pathname;
+    lastKey.current = location.key;
     if (!node) return undefined;
+    if (navigation === 'REPLACE' && samePage) {
+      // Opening a row or paging replaces the entry, and the router gives the
+      // replacement a new key: carry the position over, or Back to it finds none.
+      memory.current[location.key] = memory.current[leftKey] ?? node.scrollTop;
+      return undefined;
+    }
     if (navigation !== 'POP') {
       if (!samePage) node.scrollTop = 0;
       return undefined;
     }
     const saved = memory.current[location.key];
-    if (saved === undefined) return undefined;
+    if (saved === undefined) {
+      // Nothing noted for this entry: its top, not wherever the page left was.
+      if (!samePage) node.scrollTop = 0;
+      return undefined;
+    }
     const started = Date.now();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const attempt = () => {

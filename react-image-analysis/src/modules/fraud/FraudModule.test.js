@@ -32,6 +32,8 @@ describe("fraud module routes", () => {
     expect(historySubject("/history/user/4666", { subject: { kind: "dealer", id: "4666", label: "Other" } }).label).toBe("");
     expect(historySubject("/history")).toBeNull();
     expect(historySubject("/history/robot/1")).toBeNull();
+    // A broken escape is no subject, not a crash of the whole module.
+    expect(historySubject("/history/user/%E0")).toBeNull();
   });
 
   it("keeps the dealer of a dealer run in the URL, so a demo link can be shared", () => {
