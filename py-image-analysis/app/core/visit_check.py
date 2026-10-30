@@ -3,7 +3,9 @@
 The Retail CRM app files an IHB OWNER visit through the CRM and keeps the
 `dh_id` it got back. It never sends the photograph here: `createFollowUp_v4`
 puts it on the `dealerhistory` row, the feeder queues the visit for intake, and
-the app asks by `dh_id` what became of it.
+the app asks by `dh_id` what became of it. Since 2026-10-30 the app also says when
+the photograph is saved (`POST /intake/visit/{dh_id}`), which queues the visit and
+runs its check at once, then answers from these same records.
 
 Two records answer that, in this order:
 

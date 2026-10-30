@@ -377,3 +377,16 @@ def test_a_visit_filed_again_with_a_new_photo_is_queued_again(stores):
     assert run(f.poll_once("crm")) == 1
     assert stores.jobs.pending_for("intake", "dh:101")["source_url"] == "http://x/101-again.jpg"
     assert run(f.poll_once("crm")) == 0
+
+
+def test_a_visit_the_app_already_had_checked_is_not_queued_again(stores):
+    """The app's call checks a visit before the feeder reaches it."""
+    crm = late_crm()
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101), visit(102)]
+    stores.jobs.add("intake", subject="dh:101", dh_id=101, source_url="http://x/101.jpg")
+    stores.jobs.db.execute("UPDATE pipeline_jobs SET state = 'done'")
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [101, 102]
+    assert stores.feed.position("crm") == 102

@@ -468,3 +468,13 @@ def test_latest_links_gives_each_subjects_newest_link_in_any_state(store):
     assert store.latest_links("intake", ["dh:1", "dh:2", "dh:3", "dh:4", "dh:5"]) == {
         "dh:1": "http://x/a.jpg", "dh:2": "http://x/b2.jpg", "dh:3": "http://x/c.jpg"}
     assert store.latest_links("intake", []) == {}
+
+
+def test_claim_job_takes_that_waiting_job_and_only_once(store):
+    first = store.add("intake", subject="dh:1")
+    second = store.add("intake", subject="dh:2")
+    taken = store.claim_job(second["job_id"])
+    assert taken["job_id"] == second["job_id"] and taken["state"] == "running"
+    assert store.claim_job(second["job_id"]) is None
+    assert store.latest_for("intake", "dh:1")["state"] == "waiting"
+    assert store.claim("intake")["job_id"] == first["job_id"]

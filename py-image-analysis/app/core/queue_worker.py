@@ -39,6 +39,7 @@ __all__ = [
     "RUNNERS",
     "keep_switches_warm",
     "midnight_ist_local",
+    "run_now",
     "start_workers",
     "stop_workers",
     "worker_status",
@@ -137,7 +138,8 @@ class QueueWorker:
         self._last_tick = word
         self._last_tick_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    async def _tick(self) -> str:
+    async def _paused(self) -> Optional[str]:
+        """"off" or "capped" when the step may not run a job now, else None."""
         step = self.step
         if not await asyncio.to_thread(self.switches.enabled, step):
             return "off"
@@ -146,6 +148,28 @@ class QueueWorker:
             spent = await asyncio.to_thread(self.store.spent_since, step, self._boundary())
             if spent * INR_PER_USD >= cap:
                 return "capped"
+        return None
+
+    async def run_one(self, job_id: int) -> str:
+        """Run this one job now, out of turn, under the same switch and daily cap.
+
+        "off" or "capped" leave it waiting for its turn; "taken" when a worker
+        claimed it first. The lease is not asked: the claim is atomic, so only
+        one process can ever run the job.
+        """
+        paused = await self._paused()
+        if paused:
+            return paused
+        job = await asyncio.to_thread(self.store.claim_job, job_id)
+        if job is None:
+            return "taken"
+        return await self._work(job)
+
+    async def _tick(self) -> str:
+        step = self.step
+        paused = await self._paused()
+        if paused:
+            return paused
         # Before the sweep as well as the claim: a job that looks stale from a
         # standing-by process may be one the holder is still running.
         if self._lease is not None and not await asyncio.to_thread(self._lease.holds):
@@ -294,6 +318,21 @@ class QueueWorker:
 
 _workers: Dict[str, QueueWorker] = {}
 _warmer: Optional[asyncio.Task] = None
+
+
+async def run_now(step: str, job_id: int, *, settings, run: Optional[Callable[..., Any]] = None,
+                  store=None, switches=None,
+                  boundary: Callable[[], str] = midnight_ist_local) -> str:
+    """Run one queued job now: `QueueWorker.run_one` on a worker of its own, so
+    the step's own worker and its status are left alone. The step's runner is
+    read from RUNNERS at call time."""
+    if run is None:
+        def run(job, _step=step):
+            return RUNNERS[_step](job, settings=settings)
+    worker = QueueWorker(step, run, store=store or get_job_store(),
+                         switches=switches or get_queue_switches(), settings=settings,
+                         boundary=boundary)
+    return await worker.run_one(job_id)
 
 
 async def keep_switches_warm(switches=None, *, every_s: float = PAUSED_SLEEP_S,

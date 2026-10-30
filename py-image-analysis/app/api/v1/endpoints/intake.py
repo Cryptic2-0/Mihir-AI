@@ -96,6 +96,7 @@ other queue -- the work the release creates, one job per released photograph.
 What is still not here: notifying the field officer, holding the visit open, and
 counting the retries. All of that belongs to whatever owns the upload.
 """
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -146,6 +147,7 @@ from app.models.schemas import (
     IntakeRule,
     IntakeRulesResponse,
     VisitPhotoCheck,
+    VisitPhotoSaved,
 )
 from app.services.embedding_service import usage_report
 
@@ -547,24 +549,8 @@ def _visit_link(dh_id: int) -> Optional[str]:
         return None
 
 
-@router.get("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
-async def visit_check(dh_id: int):
-    """What became of one CRM visit's photograph, for the Retail CRM app.
-
-    The app files an IHB OWNER visit through the CRM and keeps its `dh_id`. The
-    photograph reaches `dealerhistory` with the follow-up, the feeder queues the
-    visit, and the intake step checks it there -- so the app asks here instead of
-    being sent an answer. `app/core/visit_check.py` says how the answer is read.
-
-    `state` is `not_seen`, `checking` (with `ahead`), `accepted`, `refused` or
-    `failed`. On a refusal `reasons` carries the sentence for the field officer
-    and `check.intake_id` is what `POST /intake/{intake_id}/challenge` is
-    addressed to; `check.challenged` says whether that has happened. Free, and
-    writes nothing.
-    """
-    if not record_db_enabled():
-        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
-    current_link = await run_in_threadpool(_visit_link, dh_id)
+async def _answer_visit(dh_id: int, current_link: Optional[str]) -> VisitPhotoCheck:
+    """The visit's answer as the app reads it, from the records alone."""
     try:
         answer = await run_in_threadpool(
             visit_status, dh_id, get_job_store(), get_intake_record_store(), current_link
@@ -585,6 +571,131 @@ async def visit_check(dh_id: int):
     ]
     return VisitPhotoCheck(dh_id=dh_id, state=answer["state"], ahead=answer["ahead"],
                            message=answer["message"], reasons=reasons, check=check)
+
+
+@router.get("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
+async def visit_check(dh_id: int):
+    """What became of one CRM visit's photograph, for the Retail CRM app.
+
+    The app files an IHB OWNER visit through the CRM and keeps its `dh_id`. The
+    photograph reaches `dealerhistory` with the follow-up, the feeder queues the
+    visit, and the intake step checks it there -- so the app asks here instead of
+    being sent an answer. `app/core/visit_check.py` says how the answer is read.
+
+    `state` is `not_seen`, `checking` (with `ahead`), `accepted`, `refused` or
+    `failed`. On a refusal `reasons` carries the sentence for the field officer
+    and `check.intake_id` is what `POST /intake/{intake_id}/challenge` is
+    addressed to; `check.challenged` says whether that has happened. Free, and
+    writes nothing.
+    """
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    current_link = await run_in_threadpool(_visit_link, dh_id)
+    return await _answer_visit(dh_id, current_link)
+
+
+# How often the app's call re-reads the answer while a queue worker runs its check.
+VISIT_CHECK_POLL_S = 1.0
+# The checks the app's call started, held so none is collected while it runs.
+_running_checks: set = set()
+
+
+def _saved_visit(dh_id: int, settings):
+    """The visit as the CRM has it now: `(visit, None)`, or `(None, (status, detail))`
+    when there is nothing this route should check. Raises when the CRM cannot be read."""
+    from app.core.feeder import account_kind
+    from app.core.visit_db import get_visit_db
+
+    db = get_visit_db()
+    link = db.link_of(dh_id)
+    if link is None:
+        return None, (404, f"The CRM has no visit {dh_id}.")
+    if not link:
+        return None, (409, f"Visit {dh_id} has no photo yet: send this once createFollowUp_v4 "
+                           "has saved it.")
+    rows = db.filed_between(dh_id - 1, dh_id, 1)
+    if not rows:
+        return None, (422, f"Visit {dh_id} is older than the data floor, so it is not checked.")
+    visit = rows[0]
+    kind = account_kind(settings)
+    if kind > 0 and (not visit.dealer_id
+                     or visit.dealer_id not in db.dealers_of_kind([visit.dealer_id], kind)):
+        return None, (422, f"Visit {dh_id} is not on an IHB account, so it is not checked.")
+    return visit, None
+
+
+def _log_failed_check(task: "asyncio.Task") -> None:
+    _running_checks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("The app's visit check could not run: %s", task.exception())
+
+
+@router.post("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
+async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
+    """The Retail CRM app saying a visit's photograph is saved: check it now and answer.
+
+    The app sends this once `createFollowUp_v4` has put the photograph on the
+    `dealerhistory` row. The visit is read from the CRM, queued for intake as
+    the feeder would queue it, and its job is run at once -- out of turn, under
+    the intake queue's switch and daily cap -- so the answer comes back in this
+    call: about 7 s on stage. The fraud check carries on behind it, as for any
+    visit, and the feeder does not queue the visit a second time.
+
+    The answer is the same `VisitPhotoCheck` as `GET /intake/visit/{dh_id}`.
+    `checking` comes back when the check is not done within `VISIT_CHECK_WAIT_S`
+    (25 s), or the intake queue is switched off or capped (the visit then waits
+    its turn); the app asks `GET` for the answer later. Sending it again does not
+    check the photo again: a photo already answered is answered from the record.
+
+    400 without `photo_saved`; 404 for a visit the CRM does not have; 409 when
+    the visit has no photo yet; 422 for a visit on another kind of account or
+    older than the data floor; 502 when the CRM or the record cannot be read.
+    """
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    if not body.photo_saved:
+        raise HTTPException(status_code=400, detail="Send this once the visit's photo is saved.")
+    settings = get_settings()
+    try:
+        visit, refusal = await run_in_threadpool(_saved_visit, dh_id, settings)
+    except Exception as exc:  # noqa: BLE001 -- any CRM failure is the same answer to the app
+        raise HTTPException(status_code=502, detail=f"The CRM could not be read: {exc}") from None
+    if refusal is not None:
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
+
+    from app.core.feeder import queue_visit
+    from app.core.queue_worker import run_now
+
+    jobs = get_job_store()
+    try:
+        state = (await run_in_threadpool(
+            visit_status, dh_id, jobs, get_intake_record_store(), visit.source_url))["state"]
+        job = None
+        if state in ("not_seen", "failed"):
+            job = await run_in_threadpool(queue_visit, jobs, "crm", visit)
+        elif state == "checking":
+            job = await run_in_threadpool(
+                jobs.pending_for, "intake", visit_subject(dh_id, visit.source_url))
+    except RecordDatabaseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    loop = asyncio.get_running_loop()
+    wait_s = max(0.0, float(getattr(settings, "visit_check_wait_s", 25.0)))
+    deadline = loop.time() + wait_s
+    task = None
+    if job is not None and job["state"] == JOB_WAITING:
+        task = asyncio.create_task(run_now("intake", job["job_id"], settings=settings))
+        _running_checks.add(task)
+        task.add_done_callback(_log_failed_check)
+        await asyncio.wait({task}, timeout=wait_s)
+    answer = await _answer_visit(dh_id, visit.source_url)
+    # A queue worker (or another call) already has the job: wait for its answer.
+    elsewhere = task is None or (task.done() and not task.cancelled()
+                                 and task.exception() is None and task.result() == "taken")
+    while elsewhere and answer.state == "checking" and loop.time() < deadline:
+        await asyncio.sleep(VISIT_CHECK_POLL_S)
+        answer = await _answer_visit(dh_id, visit.source_url)
+    return answer
 
 
 @router.get("/{intake_id}/photo", tags=[TAG], responses={

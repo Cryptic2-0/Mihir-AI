@@ -1453,6 +1453,12 @@ class Settings(BaseSettings):
     # moment later. Never further back than where this process started or
     # "Start from now" moved it. 0 turns the look-back off.
     auto_watcher_lookback: int = 500
+    # How long `POST /api/v1/intake/visit/{dh_id}` -- the Retail CRM app saying a
+    # visit's photograph is saved -- waits for the entry check before answering
+    # `checking` and letting it finish behind. Measured on stage 2026-10-30 over
+    # 1,597 checks: 7 s median, 9 s at the 90th percentile, 70 s at worst (a
+    # rate limit). The app's own timeout must be longer than this.
+    visit_check_wait_s: float = 25.0
     # Every photograph the watcher touches is embedded and judged one at a time,
     # never in lanes -- this service runs one image at a time everywhere, and the
     # watcher is not the exception.

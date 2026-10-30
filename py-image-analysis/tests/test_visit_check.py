@@ -196,3 +196,152 @@ def test_the_list_narrows_to_the_challenged_checks(wired, record_tables, challen
     assert [c["intake_id"] for c in objected["checks"]] == ["b" * 64]
     assert objected["total"] == 1
     assert [c["intake_id"] for c in others["checks"]] == ["a" * 64]
+
+
+# --- the app's call: the photo is saved, check it now ----------------------------
+
+
+class Crm:
+    """One CRM visit as the route reads it."""
+
+    def __init__(self, link="https://example.invalid/77.jpg", dealer="D1", allowed=("D1",),
+                 dated=True):
+        from app.core.visit_db import VisitDetail
+
+        self.link = link
+        self.allowed = set(allowed)
+        self.row = VisitDetail(source_url=link or "", dh_id=77, dealer_id=dealer,
+                               post_user="ravi.k", location="Pune", latitude=18.5,
+                               longitude=73.8, visit_date="2026-10-30")
+        self.dated = dated
+
+    def link_of(self, dh_id):
+        return self.link
+
+    def filed_between(self, low, high, limit=500):
+        return [self.row] if self.dated and low < 77 <= high and self.link else []
+
+    def dealers_of_kind(self, dealer_ids, account_type_id):
+        return {d for d in dealer_ids if d in self.allowed}
+
+
+@pytest.fixture
+def app_call(wired, record_tables, monkeypatch):
+    """The route with the job store on the test database, a fake CRM visit 77,
+    the queue switched on and a stand-in intake step."""
+    import app.api.v1.endpoints.intake as module
+    import app.core.queue_worker as worker
+    from app.core.steps import StepResult
+
+    client, intakes = wired
+    jobs = JobStore(record_tables)
+    monkeypatch.setattr(module, "get_job_store", lambda: jobs)
+    monkeypatch.setattr(worker, "get_job_store", lambda: jobs)
+
+    class On:
+        def enabled(self, step):
+            return True
+
+        def cap_inr(self, step):
+            return None
+
+    monkeypatch.setattr(worker, "get_queue_switches", lambda: On())
+    crm = Crm()
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: crm)
+    ran = type("Ran", (list,), {"slow": 0})()
+
+    async def intake_step(job, settings=None):
+        ran.append(job["dh_id"])
+        if ran.slow:
+            import asyncio
+
+            await asyncio.sleep(ran.slow)
+        check(intakes, record_tables, intake_id="e" * 64, image_id="img-77", dh_id=77)
+        record_tables.execute(f"UPDATE {INTAKE_TABLE} SET source_url = %s WHERE intake_id = %s",
+                              (crm.link, "e" * 64))
+        return StepResult(None, "held", image_id="img-77")
+
+    monkeypatch.setitem(worker.RUNNERS, "intake", intake_step)
+    return client, jobs, crm, ran
+
+
+def saved(client, dh_id=77, **body):
+    return client.post(f"/api/v1/intake/visit/{dh_id}", json={"photo_saved": True, **body})
+
+
+def test_the_app_call_checks_the_photo_and_answers_in_the_same_call(app_call):
+    client, jobs, _, ran = app_call
+    answer = saved(client)
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["state"] == "refused" and body["check"]["intake_id"] == "e" * 64
+    assert body["reasons"][0]["rule"] == "building_incomplete"
+    assert ran == [77]
+    job = jobs.latest_for_dh("intake", 77)
+    assert job["state"] == "done" and job["subject"] == "dh:77"
+    assert job["post_user"] == "ravi.k" and job["meta"]["source"] == "crm"
+
+
+def test_the_app_call_twice_checks_once(app_call):
+    client, _, _, ran = app_call
+    saved(client)
+    assert saved(client).json()["state"] == "refused"
+    assert ran == [77]
+
+
+def test_a_slow_check_answers_checking(app_call, monkeypatch):
+    """Past VISIT_CHECK_WAIT_S the call answers `checking`; the check goes on."""
+    import app.api.v1.endpoints.intake as module
+    from app.config import get_settings
+
+    client, _, _, ran = app_call
+    quick = get_settings().model_copy(update={"visit_check_wait_s": 0.05})
+    monkeypatch.setattr(module, "get_settings", lambda: quick)
+    ran.slow = 0.5
+    assert saved(client).json()["state"] == "checking"
+    assert ran == [77]
+
+
+def test_the_app_call_needs_the_photo_saved(app_call):
+    client, _, _, ran = app_call
+    assert saved(client, photo_saved=False).status_code == 400
+    assert ran == []
+
+
+def test_the_app_call_for_a_visit_the_crm_does_not_have_is_404(app_call):
+    client, _, crm, ran = app_call
+    crm.link = None
+    assert saved(client).status_code == 404
+    assert ran == []
+
+
+def test_the_app_call_before_the_photo_lands_is_409(app_call):
+    client, _, crm, ran = app_call
+    crm.link = ""
+    assert saved(client).status_code == 409
+    assert ran == []
+
+
+def test_the_app_call_for_another_kind_of_account_is_422(app_call):
+    client, jobs, crm, ran = app_call
+    crm.allowed = set()
+    assert saved(client).status_code == 422
+    assert ran == [] and jobs.latest_for_dh("intake", 77) is None
+
+
+def test_the_app_call_with_the_queue_off_leaves_the_visit_waiting(app_call, monkeypatch):
+    import app.core.queue_worker as worker
+
+    client, jobs, _, ran = app_call
+
+    class Off:
+        def enabled(self, step):
+            return False
+
+        def cap_inr(self, step):
+            return None
+
+    monkeypatch.setattr(worker, "get_queue_switches", lambda: Off())
+    body = saved(client).json()
+    assert body["state"] == "checking" and ran == []
+    assert jobs.latest_for_dh("intake", 77)["state"] == "waiting"

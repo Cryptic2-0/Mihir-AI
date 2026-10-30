@@ -139,6 +139,11 @@ _CLAIM_SQL = (
     "RETURNING *"
 )
 
+_CLAIM_ONE_SQL = (
+    f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
+    f"WHERE job_id = %s AND state = '{STATE_WAITING}' RETURNING *"
+)
+
 
 def _text(value: Any, limit: Optional[int] = None) -> str:
     if value is None:
@@ -367,6 +372,15 @@ class JobStore:
         """The oldest ready job of a step, atomically marked `running`."""
         now = self._now()
         claimed = self.db.select(_CLAIM_SQL, (now, step, now))
+        return normalise(claimed[0]) if claimed else None
+
+    def claim_job(self, job_id: int) -> Optional[Dict[str, Any]]:
+        """This job, atomically marked `running` if it is still waiting, else None.
+
+        Out of turn: the Retail CRM app's call checks its own visit now rather
+        than after the queue ahead of it (`POST /intake/visit/{dh_id}`).
+        """
+        claimed = self.db.select(_CLAIM_ONE_SQL, (self._now(), int(job_id)))
         return normalise(claimed[0]) if claimed else None
 
     def finish(

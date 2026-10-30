@@ -509,3 +509,53 @@ def test_a_failing_tick_backs_off_up_to_a_minute_and_resets_on_success():
     with pytest.raises(asyncio.CancelledError):
         go(worker._loop())
     assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 2.0, 2.0]
+
+
+def test_run_now_runs_that_job_out_of_turn(store):
+    from app.core.queue_worker import run_now
+
+    store.add("intake", subject="dh:1")
+    wanted = store.add("intake", subject="dh:2")
+    ran = []
+
+    async def run(job):
+        ran.append(job["subject"])
+        return StepResult("verdict", "queued_fraud", image_id="img-2")
+
+    assert go(run_now("intake", wanted["job_id"], run=run, store=store,
+                      switches=Switches(), settings=Settings())) == "done"
+    assert ran == ["dh:2"]
+    assert store.latest_for("intake", "dh:2")["state"] == "done"
+    assert store.latest_for("intake", "dh:1")["state"] == "waiting"
+    assert store.pending_for("verdict", "dh:2")["image_id"] == "img-2"
+
+
+def test_run_now_leaves_the_job_waiting_when_the_step_is_off_or_capped(store):
+    from app.core.queue_worker import run_now
+
+    a = store.add("intake", subject="dh:1")
+    store.claim("intake")
+    store.finish(a["job_id"], cost_usd=400 / 88.0)
+    wanted = store.add("intake", subject="dh:2")
+
+    async def run(job):
+        raise AssertionError("must not run")
+
+    for switches, word in ((Switches(on=False), "off"), (Switches(cap=400.0), "capped")):
+        assert go(run_now("intake", wanted["job_id"], run=run, store=store,
+                          switches=switches, settings=Settings(),
+                          boundary=lambda: "2000-01-01 00:00:00")) == word
+    assert store.latest_for("intake", "dh:2")["state"] == "waiting"
+
+
+def test_run_now_does_not_run_a_job_a_worker_already_took(store):
+    from app.core.queue_worker import run_now
+
+    wanted = store.add("intake", subject="dh:1")
+    store.claim("intake")
+
+    async def run(job):
+        raise AssertionError("must not run twice")
+
+    assert go(run_now("intake", wanted["job_id"], run=run, store=store,
+                      switches=Switches(), settings=Settings())) == "taken"

@@ -36,6 +36,11 @@ so it holds across a restart and across processes. When the account lookup fails
 the look-back waits for the next poll instead of keeping every kind of account,
 which is what the forward read does.
 
+**The Retail CRM app can get there first.** It tells the API when a visit's
+photograph is saved (`POST /api/v1/intake/visit/{dh_id}`), which queues and checks
+it at once; the forward read then passes that visit without a second job, as the
+look-back does.
+
 A batch that came back full is followed at once; otherwise the loop sleeps the
 poll interval. A source that fails is logged and recorded in `status()` and does
 not stop the other source: only cancellation ends the loop.
@@ -51,7 +56,8 @@ from app.core.record_db import RecordDatabaseError, get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = ["CREATE_TABLE_SQL", "FEED_TABLE", "FeedStore", "Feeder", "SWITCH_TABLE",
-           "SWITCH_TABLE_SQL", "get_feeder", "reset_feeder", "visits_of_kind"]
+           "SWITCH_TABLE_SQL", "account_kind", "get_feeder", "queue_visit", "reset_feeder",
+           "visits_of_kind"]
 
 FEED_TABLE = "pipeline_feed"
 
@@ -107,6 +113,38 @@ def visits_of_kind(db, rows: List[Any], account_type_id: int) -> Tuple[Set[int],
         return every, 0
     keep = {row.dh_id for row in rows if row.dealer_id and row.dealer_id in allowed}
     return keep, len(every) - len(keep)
+
+
+def account_kind(settings) -> int:
+    """The account type the CRM visits are read for (IHB OWNER)."""
+    override = int(getattr(settings, "auto_watcher_account_type_id", 0) or 0)
+    if override > 0:
+        return override
+    return int(getattr(settings, "account_type_id", 0) or 0)
+
+
+def queue_visit(jobs, source: str, v) -> Dict[str, Any]:
+    """Queue one visit's photograph for intake: the feeder's add, and the app's."""
+    return jobs.add(
+        "intake",
+        subject=visit_subject(v.dh_id, v.source_url),
+        dh_id=v.dh_id,
+        source_url=v.source_url,
+        dealer_id=v.dealer_id or "",
+        post_user=v.post_user or "",
+        meta={"visit_date": v.visit_date, "latitude": v.latitude,
+              "longitude": v.longitude, "location": v.location,
+              "source": source},
+    )
+
+
+def _queued_already(jobs, rows) -> Set[int]:
+    """The visits whose photograph, as the CRM has it now, already had an intake
+    job: the newest job's link says which of the visit's photographs was queued."""
+    queued = jobs.latest_links("intake", [visit_subject(v.dh_id, v.source_url) for v in rows])
+    return {v.dh_id for v in rows
+            if (queued.get(visit_subject(v.dh_id, v.source_url)) or "").strip()
+            == (v.source_url or "").strip()}
 
 
 class FeedStore:
@@ -245,10 +283,7 @@ class Feeder:
         return self._sources
 
     def _account_kind(self) -> int:
-        override = int(getattr(self.settings, "auto_watcher_account_type_id", 0) or 0)
-        if override > 0:
-            return override
-        return int(getattr(self.settings, "account_type_id", 0) or 0)
+        return account_kind(self.settings)
 
     def _entry(self, source: str) -> Dict[str, Any]:
         return self._status.setdefault(source, {
@@ -299,7 +334,8 @@ class Feeder:
         self._last_batch[source] = len(rows)
         if not rows:
             return added
-        keep = self._of_kind(source, db, rows)
+        # The Retail CRM app's call may have checked a visit before this read.
+        keep = self._of_kind(source, db, rows) - _queued_already(self.jobs, rows)
         for v in rows:
             if v.dh_id in keep and (v.source_url or "").strip():
                 self._add(source, v)
@@ -319,11 +355,8 @@ class Feeder:
         if lookback == 0 or low >= position:
             return 0
         rows = db.filed_between(low, position, lookback)
-        queued = self.jobs.latest_links(
-            "intake", [visit_subject(v.dh_id, v.source_url) for v in rows])
-        late = [v for v in rows
-                if (queued.get(visit_subject(v.dh_id, v.source_url)) or "").strip()
-                != (v.source_url or "").strip()]
+        queued = _queued_already(self.jobs, rows)
+        late = [v for v in rows if v.dh_id not in queued]
         if not late:
             return 0
         if source == "decoy":
@@ -358,17 +391,7 @@ class Feeder:
         return keep
 
     def _add(self, source: str, v) -> None:
-        self.jobs.add(
-            "intake",
-            subject=visit_subject(v.dh_id, v.source_url),
-            dh_id=v.dh_id,
-            source_url=v.source_url,
-            dealer_id=v.dealer_id or "",
-            post_user=v.post_user or "",
-            meta={"visit_date": v.visit_date, "latitude": v.latitude,
-                  "longitude": v.longitude, "location": v.location,
-                  "source": source},
-        )
+        queue_visit(self.jobs, source, v)
 
     def skip_to_now(self) -> Dict[str, Optional[int]]:
         """Move every source's place to its newest visit, for a Start "from now".
