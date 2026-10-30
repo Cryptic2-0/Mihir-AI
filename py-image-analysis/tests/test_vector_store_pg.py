@@ -619,6 +619,19 @@ def _dimension(width):
     {"n": {"$ne": 0}},
     {"n": {"$in": [2, 1]}},
     {"lat": {"$gt": float("nan")}},
+    # A console user can type these; the database refuses them in jsonb, and that
+    # refusal must not stop the SQL filter for everybody (review, 2026-10-30).
+    {"u": "a\x00b"},
+    {"u\x00": "v"},
+    {"u": "\ud800"},
+    {"u": {"$in": ["a", "b\x00"]}},
+    # Past 2**53 a float8 comparison and Python's disagree; past float range,
+    # float() itself raises.
+    {"n": {"$gt": 2 ** 60}},
+    {"n": {"$gt": 10 ** 400}},
+    {"n": 2 ** 60},
+    # More than the statement should carry as separate parameters.
+    {"u": {"$in": [str(n) for n in range(1001)]}},
 ])
 def test_a_filter_with_no_exact_sql_form_is_left_to_the_scan(filter_metadata):
     assert build_filter_sql(filter_metadata) is None
@@ -759,3 +772,68 @@ def test_an_index_walk_that_comes_back_short_is_finished_by_the_exact_path(walki
     hits = walking.search(unit(1, 0, 0, 0), top_k=4, filter_metadata={"user": "ravi"})
 
     assert _ids(hits) == ["far0", "far1", "far2", "far3"]
+
+
+def test_a_failure_that_is_not_the_data_does_not_stop_the_sql_filter(store, record_tables, monkeypatch):
+    """Only a row the database cannot read as jsonb blocks the SQL filter for
+    FILTER_RETRY_S. A dropped connection or a timeout answers this search by the
+    scan and leaves the next one to try SQL again (review, 2026-10-30)."""
+    from app.core.record_db import RecordDatabaseError
+
+    _spread(store)
+    real = store._filtered_ids
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RecordDatabaseError("Could not connect to the record database: timeout")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_filtered_ids", flaky)
+    assert _ids(store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})) == [
+        "p00", "p03", "p06"]
+    assert store._filter_blocked_until == float("-inf")
+    store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    assert len(calls) >= 2, "the SQL filter was tried again"
+
+
+def test_a_failed_index_walk_is_finished_exactly_without_blocking(walking, monkeypatch):
+    _spread(walking, count=30)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the walk failed")
+
+    monkeypatch.setattr(walking, "_search_indexed_filtered", broken)
+    hits = walking.search(unit(1, 0, 0, 0), top_k=4, filter_metadata={"user": "asha"})
+    assert _ids(hits) == ["p01", "p02", "p04", "p05"]
+    assert walking._filter_blocked_until == float("-inf")
+
+
+def test_an_index_walks_hits_are_checked_against_the_filter(walking, monkeypatch):
+    """The exact path checks every row against `matches_filter` again; the walk's
+    hits are checked too, so a SQL clause looser than the filter cannot leak rows.
+    The walk is stood in for: on thirty near-identical test vectors a real HNSW
+    walk returns anything from one row to all of them."""
+    _spread(walking, count=30)
+    leaked = [("p01", 0.99, {"user": "asha"}), ("p00", 0.98, {"user": "ravi"}),
+              ("p03", 0.97, {"user": "ravi"}), ("p06", 0.96, {"user": "ravi"})]
+    monkeypatch.setattr(walking, "_search_indexed_filtered", lambda *args, **kwargs: list(leaked))
+    hits = walking.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    assert _ids(hits) == ["p00", "p03", "p06"]
+
+
+def test_counting_the_matches_does_not_read_the_embeddings(store, record_tables):
+    """Telling a narrow filter from a loose one needs only the ids: reading
+    `cap + 1` full embeddings to throw them away was 12 MB a search."""
+    _spread(store)
+    statements = []
+    real = record_tables.select
+    record_tables.select = lambda sql, *args, **kw: statements.append(sql) or real(sql, *args, **kw)
+    try:
+        store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    finally:
+        record_tables.select = real
+    probes = [sql for sql in statements if "LATERAL" in sql]
+    assert probes and "embedding" not in probes[0].split("FROM")[0], probes
+

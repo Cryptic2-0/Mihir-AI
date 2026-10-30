@@ -103,3 +103,19 @@ def test_the_fraud_filters_are_built_from_the_photographs_own_user_and_place():
     assert "latitude" in filters["same_user_same_area"]
     assert recall.fraud_filters(get_settings(), {"latitude": 21.5, "longitude": 84.7}) == {}
     assert set(recall.fraud_filters(get_settings(), {"post_user": "7"})) == {"same_user_anywhere"}
+
+
+def _report(**by_threshold):
+    return {"unfiltered": {"duplicate_recall": by_threshold}}
+
+
+def test_the_gate_fails_below_the_bar_and_passes_above_it():
+    assert recall.gate(_report(**{"0.95": {"pairs": 50, "recall": 0.9}}), 0.99)[0] == 1
+    assert recall.gate(_report(**{"0.95": {"pairs": 50, "recall": 1.0}}), 0.99)[0] == 0
+
+
+def test_a_sample_with_no_duplicates_is_no_evidence_not_a_pass():
+    """Recall over zero pairs is not 1.0 (review, 2026-10-30)."""
+    code, message = recall.gate(_report(**{"0.95": {"pairs": 0, "recall": None}}), 0.99)
+    assert code == 2 and "no evidence" in message
+

@@ -37,11 +37,16 @@ same photograph (header optional), and reports how many the index finds in its t
 `k`, and how many an exact scan finds -- the second is the ceiling: a labelled pair
 the exact scan misses is a threshold or embedding fact, not an index miss.
 
-Read-only. It reads vectors and writes nothing. The exact pass transfers the namespace
-once (about 700 MB at 113,000 photographs), so run it where the database is close.
+It writes no results, but it is not strictly read-only: building the store adds the
+index column and index if they are missing, and a search fills that column for rows
+written without it -- the same housekeeping the service itself does. The exact pass
+transfers the namespace once (about 700 MB at 113,000 photographs), so run it where the
+database is close, and run `--filtered` at a quiet hour: each filtered search parses
+every row's metadata.
 
 The exit status is 1 when the duplicate recall at the first threshold is below
-`--min-duplicate-recall` (default 0.99), so it can gate a deploy or a pgvector upgrade.
+`--min-duplicate-recall` (default 0.99), so it can gate a deploy or a pgvector upgrade,
+and 2 when the sample held no duplicate pair at that threshold: no evidence either way.
 """
 import argparse
 import csv
@@ -383,6 +388,20 @@ def render(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def gate(report: Dict[str, Any], min_recall: float) -> Tuple[int, str]:
+    """`(exit status, sentence)` for the duplicate recall at the first threshold:
+    1 below the bar, 2 when no duplicate pair was sampled -- recall over nothing is
+    no evidence, not a pass -- else 0."""
+    first = next(iter(report["unfiltered"]["duplicate_recall"].items()), None)
+    if first is None or not first[1].get("pairs") or first[1].get("recall") is None:
+        where = first[0] if first else "any threshold"
+        return 2, f"NO EVIDENCE: no duplicate pair at {where} in this sample, so no evidence either way"
+    threshold, row = first
+    if row["recall"] < min_recall:
+        return 1, f"FAIL: duplicate recall {row['recall']} at {threshold} is below {min_recall}"
+    return 0, f"OK: duplicate recall {row['recall']} at {threshold}"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level="WARNING")
@@ -390,11 +409,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(render(report))
     if args.json:
         args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    first = next(iter(report["unfiltered"]["duplicate_recall"].values()), None)
-    if first and first["recall"] is not None and first["recall"] < args.min_duplicate_recall:
-        print(f"\nFAIL: duplicate recall {first['recall']} is below {args.min_duplicate_recall}")
-        return 1
-    return 0
+    code, sentence = gate(report, args.min_duplicate_recall)
+    print()
+    print(sentence)
+    return code
 
 
 if __name__ == "__main__":

@@ -341,13 +341,34 @@ def validate_filter(filter_metadata: Optional[Dict[str, Any]]) -> None:
                     )
 
 
+# Past 2**53 an integer is no longer a float8 exactly, so SQL's comparison and
+# Python's can disagree; past float range, float() itself raises.
+_EXACT_INT = 2 ** 53
+# More listed values than this go to the scan rather than into one statement.
+_LIST_MAX = 1000
+
+
+def _clean_text(value: str) -> bool:
+    """Text jsonb can hold: no NUL and no lone surrogate. jsonb refuses both, and
+    a console filter carrying one must not fail the statement (review, 2026-10-30)."""
+    if "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _scalar(value: Any) -> bool:
     """A string or a finite number: the values SQL and Python compare identically."""
     if isinstance(value, bool) or value is None:
         return False
     if isinstance(value, float):
         return value == value and value not in (float("inf"), float("-inf"))
-    return isinstance(value, (str, int))
+    if isinstance(value, int):
+        return abs(value) <= _EXACT_INT
+    return isinstance(value, str) and _clean_text(value)
 
 
 def _number(value: Any) -> bool:
@@ -383,6 +404,8 @@ def build_filter_sql(filter_metadata: Optional[Dict[str, Any]],
     because PostgreSQL does not promise to evaluate `AND` left to right.
     """
     validate_filter(filter_metadata)
+    if any(not _clean_text(str(key)) for key in (filter_metadata or {})):
+        return None
     clauses: List[str] = []
     params: List[Any] = []
     field = f"({document} -> %s)"
@@ -396,7 +419,7 @@ def build_filter_sql(filter_metadata: Optional[Dict[str, Any]],
 
     def listed(key: str, operand: Any) -> Optional[str]:
         items = list(operand) if isinstance(operand, (list, tuple)) else [operand]
-        if not all(_exact(item) for item in items):
+        if len(items) > _LIST_MAX or not all(_exact(item) for item in items):
             return None
         if not items:
             return "FALSE"
@@ -442,6 +465,22 @@ def build_filter_sql(filter_metadata: Optional[Dict[str, Any]],
             else:  # unreachable after validate_filter
                 return None
     return (" AND ".join(clauses) if clauses else "TRUE"), params
+
+
+# SQLSTATEs that mean a stored row cannot be read as jsonb (or a number in it
+# overflows): a fault in the data, which will fail every filtered statement until
+# the row is fixed. Anything else -- a lost connection, a timeout -- is a moment.
+_DATA_ERRORS = {"22P02", "22P05", "22003", "22023"}
+
+
+def _is_data_error(exc: BaseException) -> bool:
+    seen = 0
+    while exc is not None and seen < 5:
+        if getattr(exc, "sqlstate", None) in _DATA_ERRORS:
+            return True
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return False
 
 
 # --- the store ----------------------------------------------------------------
@@ -711,7 +750,10 @@ class PgVectorStore(VectorStore):
 
     def search(self, query_embedding, top_k=5, filter_metadata=None):
         """Nearest neighbours: through the pgvector index when unfiltered and
-        available, else by scanning the namespace (see the module docstring).
+        available; with a filter, in SQL -- exact up to `vector_filter_exact_max`
+        matches, approximate past it (the index walked with the filter applied,
+        as unfiltered searches are approximate) -- else by scanning the namespace
+        (see the module docstring and `_search_filtered`).
 
         Returns `(id, score, metadata)` triples with the score as cosine
         similarity clamped to [0, 1] -- the scale the fraud thresholds in
@@ -801,19 +843,21 @@ class PgVectorStore(VectorStore):
                          filter_metadata: Dict[str, Any]) -> Optional[List[SearchHit]]:
         """A filtered search answered in the database, or None to scan instead.
 
-        The filter runs in SQL, so only the rows that pass cross the wire -- a
-        visit's area or one user is a handful of rows, not the corpus. Up to
-        `vector_filter_exact_max` of them are scored exactly. Past that the filter
-        is loose enough that the index is the faster way: it is walked with the
-        filter applied (an iterative scan, pgvector 0.8 on), and if that returns
-        fewer than `top_k` -- it stopped at `hnsw.max_scan_tuples` -- the matching
-        rows are read in batches and scored exactly, so a short answer is never
-        returned for a filter that has `top_k` matches.
+        The filter runs in SQL, so only the rows that pass cross the wire. Their
+        ids are counted first -- no embeddings -- and up to
+        `vector_filter_exact_max` of them are then read and scored exactly. Past
+        that the filter is loose enough that the index is the faster way: it is
+        walked with the filter applied (an iterative scan, pgvector 0.8 on). That
+        answer is APPROXIMATE, as an unfiltered indexed search is: the index can
+        pass over a true neighbour. If the walk returns fewer than `top_k`, or
+        fails, the matching rows are read in batches and scored exactly, so a
+        short answer is never returned for a filter that has `top_k` matches.
 
         None, leaving the scan to answer, when the filter has no exact SQL form
-        (see `build_filter_sql`) or the statement failed -- a row whose metadata
-        is not JSON fails the cast -- in which case the SQL filter is not tried
-        again for `FILTER_RETRY_S`.
+        (see `build_filter_sql`) or a statement fails. Only a failure of the data
+        -- a row the database cannot read as jsonb -- stops the SQL filter for
+        `FILTER_RETRY_S`; a dropped connection or a timeout does not, so one bad
+        moment does not send every filtered search to the scan for five minutes.
         """
         compiled = build_filter_sql(filter_metadata)
         if compiled is None or time.monotonic() < self._filter_blocked_until:
@@ -821,19 +865,31 @@ class PgVectorStore(VectorStore):
         where, params = compiled
         cap = max(1, int(self.settings.vector_filter_exact_max))
         try:
-            rows = self._filtered_rows(where, params, cursor="", limit=cap + 1)
-            if len(rows) <= cap:
-                return self._best_of(rows, query, top_k, filter_metadata)
+            ids = self._filtered_ids(where, params, limit=cap + 1)
+            if len(ids) <= cap:
+                return self._best_of(self._rows_by_id(ids), query, top_k, filter_metadata)
             if self.indexed and self._index.iterative:
-                hits = self._search_indexed_filtered(
-                    [float(value) for value in query], top_k, where, params)
+                try:
+                    hits = self._search_indexed_filtered(
+                        [float(value) for value in query], top_k, where, params)
+                except Exception as exc:  # noqa: BLE001 -- the exact pass answers instead
+                    logger.warning("The filtered index walk failed (%s); scoring the matches "
+                                   "exactly instead", exc)
+                    hits = []
+                # Checked again here, as the exact path checks every row: a clause
+                # looser than the filter cannot leak a row into the answer.
+                hits = [hit for hit in hits if matches_filter(hit[2], filter_metadata)]
                 if len(hits) >= top_k:
-                    return hits
+                    return hits[:top_k]
             return self.search_filtered_exact(query, top_k, filter_metadata)
         except Exception as exc:  # noqa: BLE001 -- the scan answers instead, slower and never wrong
-            self._filter_blocked_until = time.monotonic() + FILTER_RETRY_S
-            logger.warning("The vector filter could not run in SQL (%s); scanning, and not "
-                           "trying again for %.0f s", exc, FILTER_RETRY_S)
+            if _is_data_error(exc):
+                self._filter_blocked_until = time.monotonic() + FILTER_RETRY_S
+                logger.warning("The vector filter could not run in SQL (%s); scanning, and not "
+                               "trying again for %.0f s", exc, FILTER_RETRY_S)
+            else:
+                logger.warning("The vector filter could not run in SQL this time (%s); "
+                               "scanning", exc)
             return None
 
     def search_filtered_exact(self, query, top_k: int,
@@ -862,6 +918,26 @@ class PgVectorStore(VectorStore):
                  filter_metadata: Optional[Dict[str, Any]]) -> List[SearchHit]:
         best = self._rank_rows(rows, query, top_k, filter_metadata, [])
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
+
+    def _filtered_ids(self, where: str, params: List[Any], *, limit: int) -> List[str]:
+        """Up to `limit` ids that satisfy the compiled filter: what tells a narrow
+        filter from a loose one, without reading a single embedding."""
+        rows = self.db.select(
+            f"SELECT t.doc_id FROM {TABLE} t, "
+            "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
+            f"WHERE t.namespace = %s AND t.dimension = %s AND {where} LIMIT %s",
+            [self.namespace, self.dimension, *params, limit],
+        )
+        return [row["doc_id"] for row in rows]
+
+    def _rows_by_id(self, ids: List[str]) -> List[Dict[str, Any]]:
+        if not ids:
+            return []
+        return self.db.select(
+            f"SELECT doc_id, embedding, metadata_json FROM {TABLE} "
+            "WHERE namespace = %s AND dimension = %s AND doc_id = ANY(%s)",
+            [self.namespace, self.dimension, list(ids)],
+        )
 
     def _filtered_rows(self, where: str, params: List[Any], *, cursor: str,
                        limit: int) -> List[Dict[str, Any]]:
