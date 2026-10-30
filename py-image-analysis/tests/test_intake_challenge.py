@@ -646,3 +646,25 @@ def test_a_released_job_already_running_is_not_called_back(
     assert body["queue_state"] == "running"
     assert "cannot be called back" in body["message"]
     assert jobs.get(running["job_id"])["state"] == "running"
+
+
+def test_a_challenge_to_a_free_local_refusal_is_recorded_and_not_released(wired, record_tables, monkeypatch):
+    """A photo the free local check refused (a black frame) has nothing to judge:
+    the objection is kept, nothing is queued. The stage run on 2026-10-30 found a
+    black frame released, judged and put in front of head office."""
+    from app.core.intake_record import TABLE as INTAKE_TABLE
+
+    client, jobs, intake_id = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/black.jpg", described=True)
+    record_tables.execute(
+        f"UPDATE {INTAKE_TABLE} SET stage = 'local', reasons = 'unreadable', "
+        "primary_reason = 'unreadable' WHERE intake_id = %s", (intake_id,))
+
+    answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
+                         data={"reason": "The camera was covered", "challenger": "ravi.k"})
+
+    assert answer.status_code == 200
+    assert answer.json()["challenged"] is True
+    assert answer.json()["released"] is False
+    assert record_tables.select("SELECT * FROM pipeline_jobs", []) == []

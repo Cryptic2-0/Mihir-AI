@@ -1251,6 +1251,19 @@ def _release_challenged(row: dict, intake_id: str) -> Optional[dict]:
                        intake_id)
         return None
 
+    if str(row.get("stage") or "").strip() == STAGE_LOCAL:
+        # Refused by the free local check (gate 0): nothing was described, so a
+        # fraud check would judge nothing and read as clean. The objection is
+        # kept; nothing is released. The stage run of 2026-10-30 found a black
+        # frame released, judged and sent to head office for want of this check.
+        logger.info("Intake check %s was refused by the local check, so the challenge "
+                    "is recorded and not released", intake_id)
+        try:
+            return store.release(intake_id, released=False)
+        except Exception as exc:  # noqa: BLE001 -- a log must not fail the objection
+            logger.warning("Could not record the unreleased challenge of %s: %s", intake_id, exc)
+            return None
+
     source_url = str(row.get("source_url") or "").strip()
     if not source_url and not _has_original(intake_id):
         # False, not null: the question was reached and the answer is no. A
