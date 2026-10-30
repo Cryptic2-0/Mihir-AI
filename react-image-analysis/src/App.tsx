@@ -27,29 +27,35 @@ function ConsoleShell() {
   );
 }
 
+export function ConsoleRoutes() {
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/signup" element={<Signup />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route element={<RequireAuth />}>
+        <Route element={<ConsoleShell />}>
+          <Route index element={<Navigate to="/rules" replace />} />
+          <Route path="account" element={<Account />} />
+          <Route path="fraud/*" element={<ModuleRoute />} />
+          <Route path="report/*" element={<ModuleRoute />} />
+          <Route path="rules" element={<ModuleRoute />} />
+          <Route path="workflow/*" element={<ModuleRoute />} />
+          <Route path="history/*" element={<ModuleRoute />} />
+          <Route path="decoy" element={<ModuleRoute />} />
+          <Route path="dealer-run/*" element={<ModuleRoute />} />
+          <Route path="*" element={<Navigate to="/rules" replace />} />
+        </Route>
+      </Route>
+    </Routes>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter basename={BASENAME}>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/signup" element={<Signup />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
-          <Route element={<RequireAuth />}>
-            <Route element={<ConsoleShell />}>
-              <Route index element={<Navigate to="/rules" replace />} />
-              <Route path="account" element={<Account />} />
-              <Route path="fraud/*" element={<ModuleRoute />} />
-              <Route path="report/*" element={<ModuleRoute />} />
-              <Route path="rules" element={<ModuleRoute />} />
-              <Route path="workflow/*" element={<ModuleRoute />} />
-              <Route path="history" element={<ModuleRoute />} />
-              <Route path="decoy" element={<ModuleRoute />} />
-              <Route path="dealer-run/*" element={<ModuleRoute />} />
-              <Route path="*" element={<Navigate to="/rules" replace />} />
-            </Route>
-          </Route>
-        </Routes>
+        <ConsoleRoutes />
       </BrowserRouter>
     </AuthProvider>
   );
