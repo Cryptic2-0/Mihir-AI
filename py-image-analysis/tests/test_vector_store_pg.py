@@ -246,7 +246,7 @@ class _Explaining:
         self._cursor, self._plans = cursor, plans
 
     def execute(self, sql, params=None):
-        if sql.lstrip().startswith("SELECT doc_id"):
+        if sql.lstrip().startswith(("SELECT doc_id", "SELECT t.doc_id")):
             self._cursor.execute("EXPLAIN " + sql, params)
             self._plans.append(" ".join(str(next(iter(row.values()))) for row in self._cursor.fetchall()))
         return self._cursor.execute(sql, params)
@@ -532,3 +532,230 @@ def test_nearest_among_an_empty_set_or_none_wanted_is_nothing(store):
     assert store.nearest_among(unit(1, 0, 0, 0), [], top_k=3) == []
     assert store.nearest_among(unit(1, 0, 0, 0), ["a"], top_k=0) == []
     assert store.nearest_among(unit(1, 0, 0, 0), ["missing"], top_k=3) == []
+
+
+# --- filters answered in SQL ----------------------------------------------------
+
+from app.core import vector_store_pg
+from app.core.vector_store_pg import _metadata_of, build_filter_sql, validate_filter
+
+# Every shape of value a filter can meet: numbers as numbers and as strings, a
+# boolean (Python's True == 1), a JSON null, a list, a missing field, a wrong type.
+_METADATA = {
+    "a": {"u": "ravi", "lat": 21.5, "n": 5},
+    "b": {"u": "asha", "lat": 22.0, "n": "5"},
+    "c": {"u": "ravi"},
+    "d": {"lat": "north"},
+    "e": {"u": True, "lat": True},
+    "f": {"u": 1, "lat": 1, "n": 5.0},
+    "g": {},
+    "h": {"tags": ["x"], "u": "ravi", "lat": 21.5},
+    "i": {"u": "RAVI", "lat": -3},
+    "j": {"u": None, "lat": None},
+    "k": {"u": 0, "lat": 0.0},
+}
+_FILTERS = [
+    {"u": "ravi"},
+    {"u": {"$ne": "ravi"}},
+    {"u": {"$eq": "asha"}},
+    {"lat": {"$gte": 21.5, "$lt": 22}},
+    {"lat": {"$gt": 0}},
+    {"lat": {"$lte": 1}},
+    {"lat": {"$gte": 0.5}},
+    {"n": 5},
+    {"n": {"$eq": 5.0}},
+    {"n": {"$in": [5, "5"]}},
+    {"u": {"$in": ["ravi", "asha"]}},
+    {"u": {"$nin": ["ravi", "asha"]}},
+    {"u": {"$in": []}},
+    {"u": {"$nin": []}},
+    {"u": {"$exists": True}},
+    {"u": {"$exists": False}},
+    {"tags": {"$exists": True}},
+    {"u": "ravi", "lat": 21.5},
+    {"u": "ravi", "lat": {"$gte": 21, "$lte": 22}},
+    {"missing": {"$ne": "x"}},
+    {"missing": {"$nin": ["x"]}},
+]
+
+
+@pytest.mark.parametrize("filter_metadata", _FILTERS, ids=[json.dumps(f) for f in _FILTERS])
+def test_the_sql_filter_selects_exactly_what_matches_filter_selects(
+        record_tables, filter_metadata):
+    """The SQL form is held to `matches_filter`, row for row, on every kind of value."""
+    store = PgVectorStore(namespace="", database=record_tables, use_pgvector=False,
+                          settings=_dimension(4))
+    record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+    store.upsert(list(_METADATA), [unit(1, 0, 0, 0)] * len(_METADATA), list(_METADATA.values()))
+
+    compiled = build_filter_sql(filter_metadata)
+    assert compiled is not None, "these filters all have an exact SQL form"
+    where, params = compiled
+    in_sql = {row["doc_id"] for row in record_tables.select(
+        f"SELECT t.doc_id FROM {VECTOR_TABLE} t, "
+        "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
+        f"WHERE t.namespace = '' AND {where}", params)}
+    in_python = {row["doc_id"] for row in record_tables.select(
+        f"SELECT doc_id, metadata_json FROM {VECTOR_TABLE}")
+        if matches_filter(_metadata_of(row), filter_metadata)}
+
+    assert in_sql == in_python, (sorted(in_sql ^ in_python), where)
+    record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
+
+
+def _dimension(width):
+    from app.config import get_settings
+
+    return get_settings().model_copy(update={"embedding_dimension": width})
+
+
+@pytest.mark.parametrize("filter_metadata", [
+    {"flag": True},                       # a boolean operand
+    {"x": None},                          # a null operand
+    {"u": {"$gt": "m"}},                  # strings order by collation in SQL
+    {"u": {"$in": ["a", None]}},          # a null among the listed
+    {"tags": ["x"]},                      # a list as a value
+    {"n": 1},                             # Python's True == 1
+    {"n": {"$ne": 0}},
+    {"n": {"$in": [2, 1]}},
+    {"lat": {"$gt": float("nan")}},
+])
+def test_a_filter_with_no_exact_sql_form_is_left_to_the_scan(filter_metadata):
+    assert build_filter_sql(filter_metadata) is None
+
+
+def test_an_empty_filter_selects_everything():
+    assert build_filter_sql({}) == ("TRUE", [])
+
+
+def test_field_names_travel_as_parameters_never_in_the_sql():
+    where, params = build_filter_sql({"x'; DROP TABLE image_vectors; --": "v"})
+    assert "DROP" not in where and "x'; DROP TABLE image_vectors; --" in params
+
+
+def test_an_unsupported_filter_is_refused_before_any_row_is_read(store):
+    """`matches_filter` only raised on reaching the operator, so a row failing an
+    earlier key answered 'nothing' instead of refusing the filter."""
+    store.upsert(["a"], [unit(1, 0, 0, 0)], [{"user": "asha"}])
+    with pytest.raises(VectorStoreError, match=r"\$or"):
+        store.search(unit(1, 0, 0, 0), filter_metadata={"user": "ravi", "$or": []})
+    with pytest.raises(VectorStoreError, match=r"\$regex"):
+        validate_filter({"user": "ravi", "dealer": {"$regex": "d.*"}})
+
+
+def _spread(store, count=12):
+    """`count` photos at known distances; every third is ravi's."""
+    store.upsert([f"p{n:02d}" for n in range(count)],
+                 [unit(1, n / 20, 0, 0) for n in range(count)],
+                 [{"user": "ravi" if n % 3 == 0 else "asha", "lat": 20.0 + n} for n in range(count)])
+
+
+def _ids(hits):
+    return [doc_id for doc_id, _score, _meta in hits]
+
+
+def test_a_filtered_search_ranks_only_the_rows_that_pass(store):
+    _spread(store)
+    hits = store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    assert _ids(hits) == ["p00", "p03", "p06"]
+    assert all(meta["user"] == "ravi" for _id, _score, meta in hits)
+
+
+def test_a_filtered_search_agrees_with_the_scan_it_replaces(store, record_tables):
+    """The SQL filter and the exact scan are the same question asked two ways."""
+    _spread(store)
+    scan = PgVectorStore(namespace="", database=record_tables, settings=store.settings,
+                         use_pgvector=False)
+    for flt in ({"user": "ravi"}, {"lat": {"$gte": 23, "$lt": 29}},
+                {"user": {"$ne": "ravi"}, "lat": {"$lte": 28}}, {"user": "nobody"}):
+        expected = scan._search_scan_only(unit(1, 0.1, 0, 0), 5, flt)
+        assert store.search(unit(1, 0.1, 0, 0), top_k=5, filter_metadata=flt) == expected
+
+
+def test_a_filter_matching_more_than_the_exact_cap_is_still_exact(store):
+    """Past `vector_filter_exact_max` the rows are streamed in batches, not dropped."""
+    _spread(store, count=30)
+    store.settings = store.settings.model_copy(update={"vector_filter_exact_max": 3})
+    store.batch_size = 4
+    hits = store.search(unit(1, 0, 0, 0), top_k=5, filter_metadata={"user": "asha"})
+    assert _ids(hits) == ["p01", "p02", "p04", "p05", "p07"]
+
+
+def test_a_failed_sql_filter_falls_back_to_the_scan_and_is_not_retried_at_once(
+        store, record_tables, caplog):
+    """A row whose text is not JSON fails the cast for the whole statement; the scan
+    skips that row, so the answer is the same and only the speed is lost."""
+    import logging
+
+    _spread(store)
+    record_tables.execute(
+        f"UPDATE {VECTOR_TABLE} SET metadata_json = %s WHERE doc_id = 'p01'", ("{not json",))
+
+    with caplog.at_level(logging.WARNING, logger="app.core.vector_store_pg"):
+        hits = store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    assert _ids(hits) == ["p00", "p03", "p06"]
+    assert any("could not run in SQL" in r.getMessage() for r in caplog.records)
+
+    statements = []
+    real = record_tables.select
+    record_tables.select = lambda sql, *args, **kw: statements.append(sql) or real(sql, *args, **kw)
+    try:
+        again = store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    finally:
+        record_tables.select = real
+    assert _ids(again) == ["p00", "p03", "p06"]
+    assert not any("LATERAL" in sql for sql in statements), "it did not try the SQL filter again"
+
+
+def test_a_filter_with_no_sql_form_is_answered_by_the_scan(store):
+    _spread(store)
+    store.upsert(["flagged"], [unit(1, 0, 0, 0)], [{"user": "ravi", "tags": ["x"]}])
+    hits = store.search(unit(1, 0, 0, 0), top_k=2, filter_metadata={"tags": ["x"]})
+    assert _ids(hits) == ["flagged"]
+
+
+@pytest.fixture
+def walking(indexed, monkeypatch):
+    """An indexed store that takes the filtered index walk, on a pgvector too old for
+    the iterative scan: the walk's SQL runs as it would on 0.8, minus the two settings
+    this server does not have (their stand-ins are harmless custom ones)."""
+    indexed.settings = indexed.settings.model_copy(update={"vector_filter_exact_max": 2})
+    indexed._index.iterative = True
+    monkeypatch.setattr(vector_store_pg, "_ITERATIVE_SQL", "")
+    monkeypatch.setattr(vector_store_pg, "_MAX_SCAN_SQL", ", set_config('uzi.max_scan', %s, true)")
+    return indexed
+
+
+def test_a_loose_filter_walks_the_index_with_the_filter_applied(walking, record_tables):
+    from contextlib import contextmanager
+
+    _spread(walking, count=30)
+    plans, real = [], record_tables.transaction
+
+    @contextmanager
+    def explaining():
+        with real() as cursor:
+            yield _Explaining(cursor, plans)
+
+    record_tables.transaction = explaining
+    try:
+        hits = walking.search(unit(1, 0, 0, 0), top_k=4, filter_metadata={"user": "asha"})
+    finally:
+        record_tables.transaction = real
+
+    assert _ids(hits) == ["p01", "p02", "p04", "p05"]
+    assert plans and f"{VECTOR_TABLE}_idx_embedding_v" in plans[-1], plans
+
+
+def test_an_index_walk_that_comes_back_short_is_finished_by_the_exact_path(walking):
+    """Without an iterative scan the index hands back its `ef_search` nearest and the
+    filter then drops most of them; a short answer must never be returned for a
+    filter that has `top_k` matches. Here the 40 nearest are all non-matching."""
+    walking.upsert([f"near{n:02d}" for n in range(60)],
+                   [unit(1, n / 1000, 0, 0) for n in range(60)], [{"user": "asha"}] * 60)
+    walking.upsert([f"far{n}" for n in range(6)],
+                   [unit(1, 5 + n, 0, 0) for n in range(6)], [{"user": "ravi"}] * 6)
+
+    hits = walking.search(unit(1, 0, 0, 0), top_k=4, filter_metadata={"user": "ravi"})
+
+    assert _ids(hits) == ["far0", "far1", "far2", "far3"]

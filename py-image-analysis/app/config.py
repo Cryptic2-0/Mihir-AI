@@ -1646,6 +1646,16 @@ class Settings(BaseSettings):
     # memory: 2,000 x 1,536 float32 is 12 MiB, so a 1M-vector namespace is
     # searched without ever holding 6 GiB.
     vector_scan_batch: int = 2000
+    # A filtered search (a visit's area, a user, a dealer) is answered in the
+    # database: the filter runs in SQL and only the rows that pass are read back.
+    # When at most this many pass, they are scored exactly. More than that, the
+    # pgvector index is walked with the filter applied (pgvector 0.8's iterative
+    # scan), and the exact path takes over if that comes back short. 2,000 x 1,536
+    # float32 is 12 MiB, the same bound `vector_scan_batch` puts on a batch.
+    vector_filter_exact_max: int = 2000
+    # How many index entries a filtered index walk may visit before it gives up
+    # (pgvector's `hnsw.max_scan_tuples`, 20,000 by default).
+    vector_filter_max_scan_tuples: int = 50000
 
     @model_validator(mode="after")
     def _vector_store_is_configured(self):

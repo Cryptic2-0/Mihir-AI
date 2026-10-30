@@ -149,3 +149,30 @@ switching the image back to `postgres:15`. Otherwise a table that still uses the
 The look-alike search works as it is up to roughly 10,000 photos. If the corpus fill
 goes further before pgvector is in place, do option C first so uploads do not slow
 down.
+
+## Filtered searches, and how to know the index is not missing duplicates
+
+A search with a metadata filter (one user, one area: the fraud stages) used to read every
+vector of the namespace and filter it in Python. It now runs the filter in SQL and reads
+back only the rows that pass: up to `VECTOR_FILTER_EXACT_MAX` (2,000) are scored exactly,
+which covers a user or an area. A looser filter walks the HNSW index with the filter
+applied (pgvector 0.8's iterative scan), and if that returns fewer than asked for, the
+matching rows are read in batches and scored exactly. The scan is still the answer when the
+server has no pgvector, when a filter cannot be written exactly in SQL, and when the SQL
+filter fails (a row whose metadata is not JSON).
+
+The index is approximate, so measure what it misses against the exact answer, on
+photographs already in the corpus, before and after a pgvector upgrade or an index change:
+
+```
+python -m scripts.measure_vector_recall --sample 500 --top-k 10 --filtered
+python -m scripts.measure_vector_recall --labels pairs.csv      # human-judged same-photo pairs
+```
+
+The number to watch is **duplicate recall** (exact neighbours at 0.95 and above that the
+index also returned); the command exits 1 when it is below 0.99. Run it close to the
+database: the exact pass reads the namespace once.
+
+Not yet done: the metadata is `TEXT`, so the filter parses it as jsonb per row. A stored
+`jsonb` column with an expression or GIN index would make a filtered search independent of
+the corpus size, at the price of an `ALTER TABLE` on a table whose rows carry 6 KB vectors.

@@ -38,9 +38,23 @@ column is already there. Rows written without the column after that -- by the
 old task finishing its job through a deploy -- are filled by the next search
 once `REFILL_S` has passed.
 
-A search with a metadata filter still scans, because filtering after an index
-`LIMIT` would silently drop matches. So does every search where the extension is
-missing or the column is another width. The scan reads the namespace in
+A search with a metadata filter is answered in the database too, because
+filtering after an index `LIMIT` would silently drop matches and reading the whole
+namespace to filter it here moves the corpus for a handful of rows. The filter is
+translated to SQL over the metadata as jsonb (`build_filter_sql`, held to
+`matches_filter` row for row by tests) and only the rows that pass are read back:
+up to `VECTOR_FILTER_EXACT_MAX` of them are scored exactly here -- which is what
+the fraud stages' own filters (one user, one area) always are. A looser filter
+walks the index with the filter applied (pgvector 0.8's iterative scan) and, if
+that comes back with fewer than `top_k`, reads the matching rows in batches and
+scores them exactly, so a short answer is never given for a filter that has
+`top_k` matches. `scripts/measure_vector_recall.py` measures what the index misses.
+
+The scan answers when the extension is missing or the column is another width,
+when a filter has no exact SQL form (a boolean or null operand, a list value, an
+ordered comparison on a string), and when the SQL filter fails -- one row whose
+metadata is not JSON fails the cast for the statement, and the SQL filter is then
+not tried again for `FILTER_RETRY_S`. The scan reads the namespace in
 batches of `VECTOR_SCAN_BATCH` and takes the dot product of each against the
 query in numpy. Every stored vector is unit length (`_l2_normalize` in
 app/core/gemini_client.py), so that dot product IS the cosine similarity, and
@@ -66,6 +80,8 @@ __all__ = [
     "encode_vector",
     "decode_vector",
     "matches_filter",
+    "validate_filter",
+    "build_filter_sql",
 ]
 
 TABLE = "image_vectors"
@@ -153,6 +169,13 @@ _PLAN_SQL = ("SELECT set_config('enable_seqscan', 'off', true), "
 # without this a search returns fewer than it asked for. Relaxed order is sorted
 # back in Python.
 _ITERATIVE_SQL = ", set_config('hnsw.iterative_scan', 'relaxed_order', true)"
+# A filtered walk of the index, which may have to pass over many entries to find
+# `k` that satisfy the filter: allowed this many (the default is 20,000).
+_MAX_SCAN_SQL = ", set_config('hnsw.max_scan_tuples', %s, true)"
+# The filter reads the metadata as jsonb, parsed once per row. A row whose text is
+# not JSON fails that cast and so the whole statement; searches then use the scan
+# (which skips such a row) and do not try the SQL filter again for this long.
+FILTER_RETRY_S = 300.0
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 # How long a process searches before it looks again for rows written without the
 # column. One query that finds nothing, the rest of the time.
@@ -295,6 +318,132 @@ def matches_filter(metadata: Optional[Dict[str, Any]], filter_metadata: Optional
     return True
 
 
+def validate_filter(filter_metadata: Optional[Dict[str, Any]]) -> None:
+    """Raise `VectorStoreError` for any key or operator this backend does not implement.
+
+    `matches_filter` refuses these too, but only when it reaches them: a row that
+    fails an earlier condition returns False first, so a filter with an unsupported
+    operator in a later key was refused or silently answered "nothing" depending on
+    the data. Checked once, up front, before any search runs.
+    """
+    for key, condition in (filter_metadata or {}).items():
+        if key.startswith("$"):
+            raise VectorStoreError(
+                f"The vector store does not implement the '{key}' filter. "
+                "Use flat field conditions."
+            )
+        if isinstance(condition, dict):
+            for operator in condition:
+                if operator not in _OPERATORS:
+                    raise VectorStoreError(
+                        f"The vector store does not implement the '{operator}' "
+                        f"filter operator (on field '{key}')."
+                    )
+
+
+def _scalar(value: Any) -> bool:
+    """A string or a finite number: the values SQL and Python compare identically."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, float):
+        return value == value and value not in (float("inf"), float("-inf"))
+    return isinstance(value, (str, int))
+
+
+def _number(value: Any) -> bool:
+    return _scalar(value) and not isinstance(value, str)
+
+
+def _exact(value: Any) -> bool:
+    """A scalar SQL equality agrees with Python's on.
+
+    Python says `True == 1` and `False == 0`; jsonb keeps a boolean and a number
+    apart. So 0 and 1 are not translated for equality, and a filter on them reads
+    the rows here instead.
+    """
+    return _scalar(value) and not (_number(value) and value in (0, 1))
+
+
+def build_filter_sql(filter_metadata: Optional[Dict[str, Any]],
+                     document: str = "j.m") -> Optional[Tuple[str, List[Any]]]:
+    """A metadata filter as a SQL condition over a jsonb `document`, or None.
+
+    Returns `(sql, params)` meaning exactly what `matches_filter` means, for the
+    filters it can say that about: equality, `$ne`, `$in`, `$nin` and `$exists` on
+    strings and finite numbers, and the ordered comparisons on numbers. Anything
+    else -- a boolean or null operand, a list or object value, an ordered
+    comparison on a string (SQL orders strings by collation, Python by code point),
+    equality with 0 or 1 (Python's `True == 1`) -- returns None, and the caller
+    reads the rows and filters them here instead.
+    A filter is never approximated: it is translated exactly or not at all.
+
+    Field names travel as parameters. A value that is missing, or of another type
+    than the operand, does not match, as in `matches_filter`: the ordered
+    comparisons read a number only after checking the field is one, in a CASE
+    because PostgreSQL does not promise to evaluate `AND` left to right.
+    """
+    validate_filter(filter_metadata)
+    clauses: List[str] = []
+    params: List[Any] = []
+    field = f"({document} -> %s)"
+
+    def equals(key: str, operand: Any) -> bool:
+        if not _exact(operand):
+            return False
+        clauses.append(f"{field} = %s::jsonb")
+        params.extend([key, json.dumps(operand)])
+        return True
+
+    def listed(key: str, operand: Any) -> Optional[str]:
+        items = list(operand) if isinstance(operand, (list, tuple)) else [operand]
+        if not all(_exact(item) for item in items):
+            return None
+        if not items:
+            return "FALSE"
+        params.append(key)
+        params.extend(json.dumps(item) for item in items)
+        return f"{field} IN ({', '.join(['%s::jsonb'] * len(items))})"
+
+    for key, condition in (filter_metadata or {}).items():
+        if not isinstance(condition, dict):
+            if not equals(key, condition):
+                return None
+            continue
+        for operator, operand in condition.items():
+            if operator == "$eq":
+                if not equals(key, operand):
+                    return None
+            elif operator == "$ne":
+                if not _exact(operand):
+                    return None
+                clauses.append(f"{field} IS DISTINCT FROM %s::jsonb")
+                params.extend([key, json.dumps(operand)])
+            elif operator in ("$gt", "$gte", "$lt", "$lte"):
+                if not _number(operand):
+                    return None
+                sign = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}[operator]
+                # A boolean compares as 0 or 1, as it does in Python.
+                clauses.append(
+                    f"(CASE jsonb_typeof({document} -> %s) "
+                    f"WHEN 'number' THEN ({document} ->> %s)::float8 "
+                    f"WHEN 'boolean' THEN (CASE WHEN ({document} ->> %s) = 'true' "
+                    f"THEN 1.0 ELSE 0.0 END) END) {sign} %s")
+                params.extend([key, key, key, float(operand)])
+            elif operator in ("$in", "$nin"):
+                clause = listed(key, operand)
+                if clause is None:
+                    return None
+                clauses.append(clause if operator == "$in"
+                               else f"NOT COALESCE({clause}, FALSE)")
+            elif operator == "$exists":
+                present = f"COALESCE(jsonb_typeof({document} -> %s), 'null') <> 'null'"
+                clauses.append(present if operand else f"NOT ({present})")
+                params.append(key)
+            else:  # unreachable after validate_filter
+                return None
+    return (" AND ".join(clauses) if clauses else "TRUE"), params
+
+
 # --- the store ----------------------------------------------------------------
 
 
@@ -322,6 +471,8 @@ class PgVectorStore(VectorStore):
         # The process's pgvector setup on this table, or None to scan.
         self._index: Optional[_Index] = None
         self.refill_s = REFILL_S
+        # Monotonic time before which the SQL filter is not tried (it failed).
+        self._filter_blocked_until = float("-inf")
 
     @property
     def db(self):
@@ -584,38 +735,173 @@ class PgVectorStore(VectorStore):
         top_k = max(0, int(top_k))
         if top_k == 0:
             return []
+        validate_filter(filter_metadata)
         if not filter_metadata and self.indexed:
             return self._search_indexed([float(value) for value in query], top_k)
+        if filter_metadata:
+            hits = self._search_filtered(query, top_k, filter_metadata)
+            if hits is not None:
+                return hits
 
+        return self._search_scan_only(query, top_k, filter_metadata)
+
+    def _search_scan_only(self, query, top_k: int,
+                          filter_metadata: Optional[Dict[str, Any]]) -> List[SearchHit]:
+        """The exact answer: every row of the namespace read and scored here. The
+        definition the indexed and the SQL-filtered searches are held to."""
+        import numpy
+
+        query = numpy.asarray(list(query), dtype=_DTYPE)
+        norm = float(numpy.linalg.norm(query))
+        query = query / norm if norm else query
         best: List[SearchHit] = []
         for batch in self._scan():
-            kept = [row for row in batch if matches_filter(_metadata_of(row), filter_metadata)]
-            if not kept:
-                continue
-            matrix = _as_matrix((row["embedding"] for row in kept), self.dimension)
-            # Stored vectors are already unit length, but a norm of zero would
-            # divide to NaN and a NaN sorts unpredictably, so guard rather than
-            # trust. `where=` leaves the zero rows at zero, which scores them
-            # last, which is where a vector of no direction belongs.
-            norms = numpy.linalg.norm(matrix, axis=1)
-            scores = matrix @ query
-            scores = numpy.divide(scores, norms, out=numpy.zeros_like(scores), where=norms > 0)
-
-            # Only this batch's own best `top_k` can survive the merge, so the
-            # partition keeps the sort off the other 1,990 rows.
-            if scores.size > top_k:
-                candidates = numpy.argpartition(-scores, top_k - 1)[:top_k]
-            else:
-                candidates = range(scores.size)
-            for position in candidates:
-                row = kept[int(position)]
-                score = max(0.0, min(1.0, float(scores[int(position)])))
-                best.append((row["doc_id"], score, _metadata_of(row)))
-
-            if len(best) > top_k * 4:
-                best = sorted(best, key=lambda hit: -hit[1])[:top_k]
-
+            best = self._rank_rows(batch, query, top_k, filter_metadata, best)
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
+
+    def _rank_rows(self, rows: List[Dict[str, Any]], query, top_k: int,
+                   filter_metadata: Optional[Dict[str, Any]],
+                   best: List[SearchHit]) -> List[SearchHit]:
+        """Score one batch of rows against the query and merge its best into `best`.
+
+        Rows are checked against the filter here too, whether or not SQL already
+        applied it: the check is cheap, and it is what makes the scan's answer the
+        definition the SQL filter is held to.
+        """
+        import numpy
+
+        kept = [row for row in rows if matches_filter(_metadata_of(row), filter_metadata)]
+        if not kept:
+            return best
+        matrix = _as_matrix((row["embedding"] for row in kept), self.dimension)
+        # Stored vectors are already unit length, but a norm of zero would
+        # divide to NaN and a NaN sorts unpredictably, so guard rather than
+        # trust. `where=` leaves the zero rows at zero, which scores them
+        # last, which is where a vector of no direction belongs.
+        norms = numpy.linalg.norm(matrix, axis=1)
+        scores = matrix @ query
+        scores = numpy.divide(scores, norms, out=numpy.zeros_like(scores), where=norms > 0)
+
+        # Only this batch's own best `top_k` can survive the merge, so the
+        # partition keeps the sort off the other 1,990 rows.
+        if scores.size > top_k:
+            candidates = numpy.argpartition(-scores, top_k - 1)[:top_k]
+        else:
+            candidates = range(scores.size)
+        for position in candidates:
+            row = kept[int(position)]
+            score = max(0.0, min(1.0, float(scores[int(position)])))
+            best.append((row["doc_id"], score, _metadata_of(row)))
+
+        if len(best) > top_k * 4:
+            best = sorted(best, key=lambda hit: -hit[1])[:top_k]
+        return best
+
+    def _search_filtered(self, query, top_k: int,
+                         filter_metadata: Dict[str, Any]) -> Optional[List[SearchHit]]:
+        """A filtered search answered in the database, or None to scan instead.
+
+        The filter runs in SQL, so only the rows that pass cross the wire -- a
+        visit's area or one user is a handful of rows, not the corpus. Up to
+        `vector_filter_exact_max` of them are scored exactly. Past that the filter
+        is loose enough that the index is the faster way: it is walked with the
+        filter applied (an iterative scan, pgvector 0.8 on), and if that returns
+        fewer than `top_k` -- it stopped at `hnsw.max_scan_tuples` -- the matching
+        rows are read in batches and scored exactly, so a short answer is never
+        returned for a filter that has `top_k` matches.
+
+        None, leaving the scan to answer, when the filter has no exact SQL form
+        (see `build_filter_sql`) or the statement failed -- a row whose metadata
+        is not JSON fails the cast -- in which case the SQL filter is not tried
+        again for `FILTER_RETRY_S`.
+        """
+        compiled = build_filter_sql(filter_metadata)
+        if compiled is None or time.monotonic() < self._filter_blocked_until:
+            return None
+        where, params = compiled
+        cap = max(1, int(self.settings.vector_filter_exact_max))
+        try:
+            rows = self._filtered_rows(where, params, cursor="", limit=cap + 1)
+            if len(rows) <= cap:
+                return self._best_of(rows, query, top_k, filter_metadata)
+            if self.indexed and self._index.iterative:
+                hits = self._search_indexed_filtered(
+                    [float(value) for value in query], top_k, where, params)
+                if len(hits) >= top_k:
+                    return hits
+            return self.search_filtered_exact(query, top_k, filter_metadata)
+        except Exception as exc:  # noqa: BLE001 -- the scan answers instead, slower and never wrong
+            self._filter_blocked_until = time.monotonic() + FILTER_RETRY_S
+            logger.warning("The vector filter could not run in SQL (%s); scanning, and not "
+                           "trying again for %.0f s", exc, FILTER_RETRY_S)
+            return None
+
+    def search_filtered_exact(self, query, top_k: int,
+                              filter_metadata: Dict[str, Any]) -> List[SearchHit]:
+        """Every row that passes the SQL filter, read in batches and scored exactly.
+
+        The answer the index walk is measured against (`scripts/measure_vector_recall.py`)
+        and what a walk that came back short is finished with. `query` is a unit
+        vector as `search` prepares it. Raises where `_search_filtered` would fall
+        back: a filter with no SQL form, or a statement that fails.
+        """
+        compiled = build_filter_sql(filter_metadata)
+        if compiled is None:
+            raise VectorStoreError("This filter has no exact SQL form; use search()")
+        where, params = compiled
+        best: List[SearchHit] = []
+        cursor = ""
+        while True:
+            batch = self._filtered_rows(where, params, cursor=cursor, limit=self.batch_size)
+            best = self._rank_rows(batch, query, top_k, filter_metadata, best)
+            if len(batch) < self.batch_size:
+                return sorted(best, key=lambda hit: -hit[1])[:top_k]
+            cursor = batch[-1]["doc_id"]
+
+    def _best_of(self, rows: List[Dict[str, Any]], query, top_k: int,
+                 filter_metadata: Optional[Dict[str, Any]]) -> List[SearchHit]:
+        best = self._rank_rows(rows, query, top_k, filter_metadata, [])
+        return sorted(best, key=lambda hit: -hit[1])[:top_k]
+
+    def _filtered_rows(self, where: str, params: List[Any], *, cursor: str,
+                       limit: int) -> List[Dict[str, Any]]:
+        """Up to `limit` rows after `cursor` (by `doc_id`) that satisfy the compiled filter."""
+        return self.db.select(
+            f"SELECT t.doc_id, t.embedding, t.metadata_json FROM {TABLE} t, "
+            "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
+            f"WHERE t.namespace = %s AND t.dimension = %s AND t.doc_id > %s AND {where} "
+            "ORDER BY t.doc_id LIMIT %s",
+            [self.namespace, self.dimension, cursor, *params, limit],
+        )
+
+    def _search_indexed_filtered(self, query: List[float], top_k: int, where: str,
+                                 params: List[Any]) -> List[SearchHit]:
+        """The index walked with the filter applied, pgvector 0.8's iterative scan.
+
+        `OFFSET 0` keeps the metadata parse a per-row step beside the index scan, so
+        the planner still orders by the index and the filter is checked on each entry
+        the scan hands up; the iterative scan keeps handing them up until `top_k`
+        have passed or `hnsw.max_scan_tuples` entries have been visited.
+        """
+        self._refill_if_due()
+        schema = self._index.schema
+        distance = f"t.{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
+        literal = vector_literal(query)
+        plan = _PLAN_SQL + _ITERATIVE_SQL + _MAX_SCAN_SQL
+        with self.db.transaction() as cursor:
+            cursor.execute(plan, (str(min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))),
+                                  str(int(self.settings.vector_filter_max_scan_tuples))))
+            cursor.execute(
+                f"SELECT t.doc_id, t.metadata_json, {distance} AS distance FROM {TABLE} t, "
+                "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
+                f"WHERE t.namespace = %s AND t.dimension = %s AND t.{INDEX_COLUMN} IS NOT NULL "
+                f"AND {where} ORDER BY {distance} LIMIT %s",
+                (literal, self.namespace, self.dimension, *params, literal, top_k),
+            )
+            rows = cursor.fetchall()
+        hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
+                 _metadata_of(row)) for row in rows]
+        return sorted(hits, key=lambda hit: -hit[1])
 
     def nearest_among(self, query_embedding, doc_ids: Iterable[Any], top_k: int = 3) -> List[SearchHit]:
         """The `top_k` of these ids closest to the query. Not part of `VectorStore`.
