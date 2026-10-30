@@ -663,3 +663,20 @@ def test_with_no_record_database_the_queue_says_so_rather_than_failing(
     assert client.post("/api/v1/review/img-anything",
                        json={"approved": True, "note": "nothing to rule on"}
                        ).status_code == 404
+
+
+def test_a_ruling_moves_the_funnel_row_of_its_own_visit(monkeypatch):
+    """The ruling names its visit, so ruling on a copy cannot move the genuine
+    visit's row (stage run, 2026-10-30)."""
+    import app.api.v1.endpoints.review as endpoint
+
+    marked = []
+
+    class Pipeline:
+        def mark(self, image_id, state, **fields):
+            marked.append((image_id, state, fields))
+
+    monkeypatch.setattr(endpoint, "get_pipeline_store", lambda: Pipeline())
+    endpoint._move_pipeline("img-1", "closed", "dh:12")
+    endpoint._move_pipeline("img-1", "cleared", "")
+    assert marked == [("img-1", "closed", {"dh_id": 12}), ("img-1", "cleared", {})]

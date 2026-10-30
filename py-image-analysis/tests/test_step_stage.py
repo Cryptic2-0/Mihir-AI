@@ -153,3 +153,15 @@ async def test_an_unreadable_gate_leaves_an_existing_reading_alone(monkeypatch, 
         await step_stage.run_stage(_job())
     assert "img-1" in keeper.rows
     assert keeper.deleted == []
+
+
+async def test_the_reading_is_marked_against_its_visit(monkeypatch):
+    """The stage step says which visit it moves, so a copy's reading cannot move
+    the row of the visit that filed the photo first. A ruling's stage job names
+    its visit in `review_subject`."""
+    from app.core.step_stage import _visit_of
+
+    assert _visit_of({"subject": "dh:900000002", "dh_id": 900000002, "meta": {}}) == 900000002
+    assert _visit_of({"subject": "review:ab12", "dh_id": None,
+                      "meta": {"review_subject": "dh:77"}}) == 77
+    assert _visit_of({"subject": "url:https://x/a.jpg", "dh_id": None, "meta": {}}) is None

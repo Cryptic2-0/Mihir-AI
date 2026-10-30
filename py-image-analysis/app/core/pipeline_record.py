@@ -427,6 +427,11 @@ def _insert_sql(given: Iterable[str]) -> str:
         f"VALUES ({', '.join(['%s'] * len(PIPELINE_COLUMNS))}) "
         "ON CONFLICT (image_id) DO UPDATE SET "
         + ", ".join(clauses)
+        # The visit that filed the photograph first keeps the row: the same
+        # bytes filed on another visit (a copy) must not move it. A caller that
+        # names no visit, or a row that has none yet, moves it as before.
+        + f" WHERE {TABLE}.dh_id IS NULL OR EXCLUDED.dh_id IS NULL"
+        + f" OR {TABLE}.dh_id = EXCLUDED.dh_id"
         # Read back with `.select` at the call site and not `.execute`, because
         # `RecordDatabase.execute` gives back a rowcount and throws the rows
         # away. `RETURNING *` is how `mark` hands the caller the row the database
@@ -761,11 +766,13 @@ class PipelineStore:
             )
             if written:
                 return normalise(written[0])
-            # The `DO UPDATE` has no `WHERE`, so this should be unreachable: the
-            # statement either inserts or updates, and returns the row either way.
-            # Handled rather than trusted, because the alternative to a branch
-            # here is an IndexError inside the one method whose entire contract is
-            # that it does not fail.
+            # No row back: the photograph's row belongs to another visit (the
+            # `WHERE` on the update), so it stays as that visit left it.
+            held = self.get(row["image_id"])
+            if held is not None:
+                logger.info("Left %s at %s: its row belongs to visit %s, not %s",
+                            row["image_id"], held.get("state"), held.get("dh_id"), row.get("dh_id"))
+                return held
             logger.warning("The pipeline upsert for %s returned no row", row["image_id"])
             return normalise(row)
         except Exception as exc:  # noqa: BLE001 -- never fatal, see the docstring

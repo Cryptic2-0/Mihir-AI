@@ -10,7 +10,7 @@ nothing and calls no model:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Optional, Any, Dict
 
 from starlette.concurrency import run_in_threadpool
 
@@ -26,6 +26,17 @@ logger = logging.getLogger(__name__)
 __all__ = ["run_stage"]
 
 
+def _visit_of(job) -> Optional[int]:
+    """The visit a stage job reads for: a ruling's job names it in
+    `review_subject`, any other carries its own `dh_id`. None when neither says."""
+    for subject in ((job.get("meta") or {}).get("review_subject"), job.get("subject")):
+        text = str(subject or "")
+        if text.startswith("dh:") and text[3:].isdigit():
+            return int(text[3:])
+    dh_id = job.get("dh_id")
+    return int(dh_id) if str(dh_id or "").isdigit() else None
+
+
 async def run_stage(job: Dict[str, Any], *, settings=None) -> StepResult:
     """Write the floor reading of one cleared photo. See the module docstring."""
     image_id = str(job.get("image_id") or "").strip()
@@ -39,7 +50,9 @@ async def run_stage(job: Dict[str, Any], *, settings=None) -> StepResult:
     if out.get("read_failed") or out.get("write_failed"):
         raise StepFailure(message or "the stage reading could not be read or written")
     if out.get("written"):
-        await run_in_threadpool(lambda: get_pipeline_store().mark(image_id, STATE_STAGED))
+        visit = _visit_of(job)
+        await run_in_threadpool(lambda: get_pipeline_store().mark(
+            image_id, STATE_STAGED, **({"dh_id": visit} if visit is not None else {})))
         return StepResult(None, STATE_STAGED, image_id=image_id)
     return StepResult(None, STATE_CLEARED, image_id=image_id,
                       note=message or "no stage reading was written")

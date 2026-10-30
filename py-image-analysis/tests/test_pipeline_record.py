@@ -621,3 +621,27 @@ def test_the_table_declares_the_three_ways_it_is_read():
     assert "released     SMALLINT      NULL" in CREATE_TABLE_SQL, (
         "SMALLINT NULL and never BOOLEAN: nobody having objected is its own fact"
     )
+
+
+def test_a_second_visit_with_the_same_photo_leaves_the_first_visits_row(pipeline):
+    """The same bytes filed on a second visit (a copy) must not move the row of
+    the visit that filed them first: rejecting the copy closed the genuine visit
+    on stage on 2026-10-30. The copy's own progress is in its review and verdict."""
+    pipeline.mark("img-shared", "staged", dh_id=1, dealer_id="A")
+    out = pipeline.mark("img-shared", "closed", dh_id=2, dealer_id="B")
+    row = pipeline.get("img-shared")
+    assert (row["state"], row["dh_id"], row["dealer_id"]) == ("staged", 1, "A")
+    assert out["state"] == "staged" and out["dh_id"] == 1
+
+
+def test_the_same_visit_still_moves_its_row(pipeline):
+    pipeline.mark("img-own", "in_review", dh_id=1)
+    pipeline.mark("img-own", "closed", dh_id=1)
+    assert pipeline.get("img-own")["state"] == "closed"
+
+
+def test_a_row_with_no_visit_is_claimed_by_the_first_that_names_one(pipeline):
+    pipeline.mark("img-free", "described")
+    pipeline.mark("img-free", "queued_fraud", dh_id=5)
+    row = pipeline.get("img-free")
+    assert (row["state"], row["dh_id"]) == ("queued_fraud", 5)

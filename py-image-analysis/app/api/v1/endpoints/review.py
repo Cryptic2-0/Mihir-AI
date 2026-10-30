@@ -776,7 +776,8 @@ async def decide_review(image_id: str, decision: ReviewDecision):
         )
 
     await run_in_threadpool(
-        _move_pipeline, image_id, STATE_CLEARED if decision.approved else STATE_CLOSED
+        _move_pipeline, image_id, STATE_CLEARED if decision.approved else STATE_CLOSED,
+        decision.subject or "",
     )
     dossier = await run_in_threadpool(_dossier, [decided])
     return _item(decided, dossier)
@@ -857,7 +858,7 @@ async def reopen_review(
             status_code=404,
             detail="No decided review for that image -- there is nothing here to undo.",
         )
-    await run_in_threadpool(_move_pipeline, image_id, STATE_IN_REVIEW)
+    await run_in_threadpool(_move_pipeline, image_id, STATE_IN_REVIEW, subject or "")
     dossier = await run_in_threadpool(_dossier, [reopened])
     return _item(reopened, dossier)
 
@@ -867,7 +868,7 @@ def _reopen(image_id: str, reason: str, subject: str = "") -> Optional[Dict[str,
     return get_review_store().reopen(image_id, reason=reason, subject=subject)
 
 
-def _move_pipeline(image_id: str, state: str) -> None:
+def _move_pipeline(image_id: str, state: str, subject: str = "") -> None:
     """Move the photograph's funnel row to follow a decision. NEVER fatal.
 
     The ruling is already saved by the time this runs, and this row is a note
@@ -888,8 +889,12 @@ def _move_pipeline(image_id: str, state: str) -> None:
         logger.debug("PIPELINE_STATE_ENABLED is off, so %s was not moved to %s",
                      image_id, state)
         return
+    # The ruling's own visit, so ruling on a copy cannot move the row of the
+    # visit that filed the photograph first (see `PipelineStore.mark`).
+    text = str(subject or "")
+    visit = {"dh_id": int(text[3:])} if text.startswith("dh:") and text[3:].isdigit() else {}
     try:
-        get_pipeline_store().mark(image_id, state)
+        get_pipeline_store().mark(image_id, state, **visit)
     except Exception as exc:  # noqa: BLE001 -- a ruling outlives its funnel row
         logger.warning("Recorded the decision on %s but could not move it to %s: %s",
                        image_id, state, exc)
