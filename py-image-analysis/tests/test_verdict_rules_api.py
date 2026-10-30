@@ -143,9 +143,10 @@ def test_each_verdict_row_carries_the_rules_fired_on_its_upload(monkeypatch):
     monkeypatch.setattr("app.core.verdict_record.get_verdict_record_store", lambda: _Logged())
     found = _fired_rules([{"comparison_id": "c1", "left_image_id": "img_a"},
                           {"comparison_id": "c2", "left_image_id": "img_b"}])
-    # Keyed by the row, and slim: what a chip needs, not the reason or the facts.
+    # Keyed by the row: what a chip needs and the rule's own reason, not the facts.
     assert found == {"c1": [{"id": "different_building", "name": "Different building",
-                             "family": "same_area", "outcome": "suspected"}]}
+                             "family": "same_area", "outcome": "suspected", "kind": None,
+                             "reason": "Unlike all 3."}]}
 
 
 def test_a_log_that_cannot_be_read_leaves_the_rows_without_rules(monkeypatch):
