@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canonicalLocation, historySubject, pipelineDestination, routeFor, screenFromLocation } from "./routes.js";
+import { canonicalLocation, historySubject, pipelineDestination, routeFor, safeDecode, screenFromLocation } from "./routes.js";
 
 describe("fraud module routes", () => {
   it.each([
@@ -107,5 +107,12 @@ describe("fraud module routes", () => {
     expect(routeFor("verdict", { filters: { pipeline_state: "cleared", show: "flagged", dealer_id: "42", offset: 50 } })).toBe(
       "/report/verdict?pipeline_state=cleared&show=flagged&dealer_id=42&offset=50",
     );
+  });
+});
+
+describe("safeDecode", () => {
+  it("decodes an escape and gives null for a broken one", () => {
+    expect(safeDecode("a%20b")).toBe("a b");
+    expect(safeDecode("%E0")).toBeNull();
   });
 });

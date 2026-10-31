@@ -35,17 +35,22 @@ const HISTORY_KINDS = new Set(["user", "dealer"]);
  * navigation state when the link that got here had one; otherwise it is blank
  * and the page names them from what it loads.
  */
+/** decodeURIComponent that gives null, not a throw, for a broken escape like `%E0`. */
+export function safeDecode(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function historySubject(pathname, state = null) {
   const match = String(pathname || "").match(/(?:^|\/)history\/(user|dealer)\/([^/]+)\/?$/);
   if (!match) return null;
   const [, kind, raw] = match;
-  let id;
-  try {
-    id = decodeURIComponent(raw);
-  } catch {
-    // A broken escape is no subject -- not a crash of the whole module.
-    return null;
-  }
+  const id = safeDecode(raw);
+  // A broken escape is no subject -- not a crash of the whole module.
+  if (id === null) return null;
   const given = state?.subject;
   const label = given && given.kind === kind && String(given.id) === id ? given.label || "" : "";
   return { kind, id, label };

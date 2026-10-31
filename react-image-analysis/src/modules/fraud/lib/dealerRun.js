@@ -1,10 +1,12 @@
 // The Dealer run screen's words, kept out of the component so they can be tested.
 // See app/core/dealer_run.py for what the numbers mean.
 
+import { safeDecode } from "../routes.js";
+
 /** The dealer number in `/dealer-run/<id>`, or "" on the bare screen. */
 export function dealerIdFromPath(pathname) {
   const match = String(pathname || "").match(/dealer-run\/([^/]+)\/?$/);
-  return match ? decodeURIComponent(match[1]) : "";
+  return match ? safeDecode(match[1]) ?? "" : "";
 }
 
 /**
@@ -13,7 +15,7 @@ export function dealerIdFromPath(pathname) {
  */
 export function runSubjectFromPath(pathname) {
   const user = String(pathname || "").match(/dealer-run\/user\/([^/]+)\/?$/);
-  if (user) return { kind: "user", id: decodeURIComponent(user[1]) };
+  if (user) return { kind: "user", id: safeDecode(user[1]) ?? "" };
   return { kind: "dealer", id: dealerIdFromPath(pathname) };
 }
 

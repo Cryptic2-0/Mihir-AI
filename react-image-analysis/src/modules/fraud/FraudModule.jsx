@@ -16,9 +16,10 @@ import VerdictPage from "./pages/VerdictPage.jsx";
 import WorkflowPage from "./pages/WorkflowPage.jsx";
 import { SubjectProvider } from "./components/Subject.jsx";
 import { EvidenceImageProvider } from "./components/EvidenceImage.jsx";
+import ScreenBoundary from "./components/ScreenBoundary.jsx";
 import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
-import { canonicalLocation, historySubject, routeFor, screenFromLocation } from "./routes.js";
+import { canonicalLocation, historySubject, routeFor, safeDecode, screenFromLocation } from "./routes.js";
 
 /**
  * Detection's two halves, in the order they happen to a photograph, and the one
@@ -61,8 +62,9 @@ function workflowSubject(location) {
   if (location.state?.subject) return location.state.subject;
   const match = location.pathname.match(/^\/workflow\/([^/]+)$/);
   if (match) {
-    const imageId = decodeURIComponent(match[1]);
-    return { image_id: imageId, label: imageId };
+    const imageId = safeDecode(match[1]);
+    // A broken escape names no image.
+    if (imageId !== null) return { image_id: imageId, label: imageId };
   }
   const sourceUrl = new URLSearchParams(location.search).get("source_url");
   return sourceUrl ? { source_url: sourceUrl, label: sourceUrl } : null;
@@ -253,6 +255,7 @@ export default function FraudModule() {
               </Notice>
             )}
 
+            <ScreenBoundary resetKey={location.pathname + location.search}>
             {screen === "workflow" && <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />}
             {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
             {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
@@ -274,6 +277,7 @@ export default function FraudModule() {
             {screen === "history" && (
               <HistoryPage {...shared} onNavigate={navigate} subject={historyAsked} />
             )}
+            </ScreenBoundary>
           </>
         )}
       </div>

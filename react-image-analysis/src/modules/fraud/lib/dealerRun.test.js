@@ -15,6 +15,9 @@ describe("dealer run", () => {
   it("reads the dealer number off the URL", () => {
     expect(dealerIdFromPath("/dealer-run/233100001")).toBe("233100001");
     expect(dealerIdFromPath("/dealer-run")).toBe("");
+    // A broken escape is no subject, not a thrown error.
+    expect(dealerIdFromPath("/dealer-run/%E0")).toBe("");
+    expect(runSubjectFromPath("/dealer-run/user/%E0")).toEqual({ kind: "user", id: "" });
     expect(dealerIdFromPath("/fraud/dealer-run/233100001/")).toBe("233100001");
     // An employee's run: `/dealer-run/user/<emp_id>`.
     expect(runSubjectFromPath("/dealer-run/user/4666")).toEqual({ kind: "user", id: "4666" });
