@@ -32,8 +32,6 @@ from app.core.gemini_client import GeminiAPIError, GeminiHTTPClient
 from app.core.image_fields import (
     LIST_SEPARATOR,
     MODEL_FIELDS,
-    PROMPT,
-    RESPONSE_SCHEMA,
     build_prompt,
     build_schema,
     coerce,
@@ -52,6 +50,18 @@ __all__ = [
     "build_schema",
     "get_vision_client",
 ]
+
+
+
+def __getattr__(name: str):
+    # Re-exported from image_fields on first use: building them reads the stage
+    # table, and importing this module must not open a database connection.
+    if name in ("PROMPT", "RESPONSE_SCHEMA"):
+        from app.core import image_fields
+
+        return getattr(image_fields, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # The metadata document is capped per vector, and the legacy `summary` is a
 # label, not prose. The questionnaire's own bounds live in app/core/image_fields.py.

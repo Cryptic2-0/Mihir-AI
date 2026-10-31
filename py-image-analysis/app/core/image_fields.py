@@ -271,7 +271,9 @@ FIELDS: List[Dict[str, Any]] = [
     # corroborates it.
     enum("construction_stage",
          list(CONSTRUCTION_STAGES),
-         note=stage_note()),
+         # The seed note only: `_live_fields` swaps in the live one on every read,
+         # so importing this module never has to reach the database for it.
+         note=DEFAULT_STAGE_NOTE),
     count("storeys_visible", null=True,
           note="storeys you can actually count; null if not countable"),
 
@@ -697,8 +699,14 @@ def build_prompt() -> str:
     return PROMPT_HEADER + render_field_list() + PROMPT_FOOTER
 
 
-PROMPT = build_prompt()
-RESPONSE_SCHEMA = build_schema()
+# Both go through the stage ladder, which reads the database, so they are built
+# on first use. Importing this module must not open a connection.
+def __getattr__(name: str):
+    if name == "PROMPT":
+        return build_prompt()
+    if name == "RESPONSE_SCHEMA":
+        return build_schema()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- redaction ---------------------------------------------------------------
