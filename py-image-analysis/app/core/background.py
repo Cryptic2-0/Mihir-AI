@@ -223,7 +223,12 @@ async def stop() -> None:
     from app.core.feeder import get_feeder
 
     await get_feeder().stop()
-    await queue_worker.stop_workers()
+    # The workers and the app's own checks drain side by side, so a deploy waits
+    # one DRAIN_S for the jobs in hand rather than one after the other.
+    from app.api.v1.endpoints.intake import stop_running_checks
+
+    await asyncio.gather(queue_worker.stop_workers(queue_worker.DRAIN_S),
+                         stop_running_checks(queue_worker.DRAIN_S))
     while _tasks:
         task = _tasks.pop()
         task.cancel()

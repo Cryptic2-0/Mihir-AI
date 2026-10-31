@@ -469,6 +469,22 @@ class JobStore:
                 return False
             raise
 
+    def release(self, job_id: int, reason: str = "handed back at shutdown") -> bool:
+        """A `running` job back to `waiting`, ready at once and no attempt counted.
+
+        For a run that was stopped rather than one that failed: a deploy stopping
+        the process is no fault of the job's. Its cost so far is kept. False when
+        the job was not running.
+        """
+        return bool(
+            self.db.execute(
+                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', started_at = NULL, "
+                "not_before = NULL, last_error = %s "
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
+                (_text(reason, MAX_ERROR_LENGTH), int(job_id)),
+            )
+        )
+
     def release_stale(self, older_than_s: int = 900) -> int:
         """Running jobs older than that go back to `waiting`, one attempt counted."""
         now = self._now()

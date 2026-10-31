@@ -34,6 +34,7 @@ from app.core.steps import RateLimited, StepFailure
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "DRAIN_S",
     "INR_PER_USD",
     "QueueWorker",
     "RUNNERS",
@@ -53,6 +54,10 @@ PAUSED_SLEEP_S = 30.0
 STALE_CHECK_EVERY_S = 60.0
 # The longest wait after a tick that raised (doubling from the idle sleep).
 MAX_BACKOFF_S = 60.0
+# How long `stop` lets the job in hand finish before it hands the job back.
+# Under ECS's default 30 s stopTimeout, which no task definition here overrides,
+# so the hand-back happens before the container is killed.
+DRAIN_S = 20.0
 
 RUNNERS: Dict[str, Callable[..., Any]] = {
     "intake": run_intake,
@@ -112,6 +117,10 @@ class QueueWorker:
         self._current: Optional[Dict[str, Any]] = None
         self._backoff_s = 0.0
         self._sleep = asyncio.sleep
+        # Set by `stop`: the loop takes no further job. `_napping` is true only
+        # while the loop sleeps between ticks, when nothing is in hand.
+        self._stopping = False
+        self._napping = False
 
     @property
     def store(self):
@@ -209,6 +218,12 @@ class QueueWorker:
                 return "done"
         try:
             result = await self._run(job)
+        except asyncio.CancelledError:
+            # Stopped mid-run (a deploy, or shutdown cancelling the app's own
+            # check): hand the job back now rather than leave it `running` until
+            # the stale sweep, which waits 15 minutes and counts an attempt.
+            await self._hand_back(job_id)
+            raise
         except RateLimited as exc:
             self._last_error = str(exc) or "rate limited"
             logger.warning("%s job %s rate limited, waiting %ss", self.step, job_id, exc.wait_s)
@@ -221,8 +236,6 @@ class QueueWorker:
             logger.warning("%s job %s failed: %s", self.step, job_id, self._last_error)
             return await self._fail(
                 job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:  # noqa: BLE001 -- any error fails the job, never the worker
             self._last_error = str(exc) or type(exc).__name__
             logger.exception("%s job %s raised", self.step, job_id)
@@ -267,10 +280,26 @@ class QueueWorker:
         state = await asyncio.to_thread(lambda: self.store.fail(job_id, error, **kwargs))
         return "failed" if state == STATE_FAILED else "retry"
 
+    async def _hand_back(self, job_id: int) -> None:
+        """Release a job whose run was cancelled. Never raises: the caller is
+        re-raising the cancellation, and that must go through whatever happens here.
+
+        Shielded, so the write still lands if the cancelled task is cancelled again.
+        """
+        try:
+            released = await asyncio.shield(asyncio.to_thread(self.store.release, job_id))
+        except Exception:  # noqa: BLE001 -- the stale sweep still reclaims it
+            logger.exception("%s job %s could not be handed back; the stale sweep will "
+                             "reclaim it", self.step, job_id)
+            return
+        if released:
+            logger.warning("%s job %s stopped mid-run and handed back; it runs again "
+                           "with no attempt counted", self.step, job_id)
+
     # --- the loop -----------------------------------------------------------
 
     async def _loop(self) -> None:
-        while True:
+        while not self._stopping:
             try:
                 result = await self.tick()
             except asyncio.CancelledError:
@@ -281,24 +310,52 @@ class QueueWorker:
                 # A store that is down fails every tick: wait twice as long each
                 # time, up to a minute, rather than log a traceback every 2 s.
                 self._backoff_s = min(MAX_BACKOFF_S, max(self._idle_s, self._backoff_s * 2))
-                await self._sleep(self._backoff_s)
+                await self._nap(self._backoff_s)
                 continue
             self._backoff_s = 0.0
             if result in ("off", "capped", "standby"):
-                await self._sleep(self.paused_sleep_s)
+                await self._nap(self.paused_sleep_s)
             elif result == "idle":
-                await self._sleep(self._idle_s)
+                await self._nap(self._idle_s)
+
+    async def _nap(self, seconds: float) -> None:
+        """The sleep between ticks, which `stop` cuts short: nothing is in hand."""
+        if self._stopping:
+            return
+        self._napping = True
+        try:
+            await self._sleep(seconds)
+        finally:
+            self._napping = False
 
     def start(self) -> None:
         if self._task is None or self._task.done():
+            self._stopping = False
             self._task = asyncio.get_running_loop().create_task(
                 self._loop(), name=f"queue-{self.step}")
 
-    async def stop(self) -> None:
+    async def stop(self, drain_s: float = DRAIN_S) -> None:
+        """Stop taking jobs, let the one in hand finish for up to `drain_s`, then
+        cancel it, which hands it back (`_work`).
+
+        A sleeping worker is cancelled at once: waiting out a 30 s paused sleep
+        would only delay the shutdown. A tick that is between sleeps is waited
+        for even when it holds no job yet, because cancelling a claim in flight
+        could leave the claimed job `running` with no one to hand it back.
+        """
         task, self._task = self._task, None
         if task is None:
             return
-        task.cancel()
+        self._stopping = True
+        if not task.done():
+            if self._napping:
+                task.cancel()
+            else:
+                _, pending = await asyncio.wait({task}, timeout=max(0.0, drain_s))
+                if pending:
+                    logger.warning("%s worker still busy after %ss; handing its job back",
+                                   self.step, drain_s)
+                    task.cancel()
         try:
             await task
         except (asyncio.CancelledError, Exception):  # noqa: BLE001
@@ -371,10 +428,10 @@ def start_workers(settings) -> None:
             keep_switches_warm(), name="queue-switches")
 
 
-async def stop_workers() -> None:
+async def stop_workers(drain_s: float = DRAIN_S) -> None:
+    """Stop the three workers together, so the whole stop takes one drain, not three."""
     global _warmer
-    for worker in list(_workers.values()):
-        await worker.stop()
+    await asyncio.gather(*(worker.stop(drain_s) for worker in list(_workers.values())))
     _workers.clear()
     task, _warmer = _warmer, None
     if task is not None:

@@ -115,6 +115,32 @@ def test_stale_running_job_returns_and_counts_an_attempt(store, clock):
     assert store.claim("verdict")["job_id"] == a["job_id"]
 
 
+def test_release_hands_a_running_job_back_without_an_attempt(store):
+    job = store.add("intake", subject="s1"); store.claim("intake")
+    assert store.release(job["job_id"]) is True
+    got = store.get(job["job_id"])
+    assert got["state"] == "waiting" and got["attempts"] == 0 and got["started_at"] is None
+    assert got["not_before"] is None and "shutdown" in got["last_error"]
+    assert store.claim("intake")["job_id"] == job["job_id"]
+
+
+def test_release_leaves_a_job_that_is_not_running(store):
+    job = store.add("intake", subject="s2")
+    assert store.release(job["job_id"]) is False
+
+
+def test_release_keeps_the_attempts_and_cost_already_counted(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    store.fail(a["job_id"], "timeout", cost_usd=0.5)
+    clock.advance(RETRY_WAITS_S[0])
+    store.claim("verdict")
+    assert store.release(a["job_id"], reason="handed back at shutdown") is True
+    got = store.get(a["job_id"])
+    assert got["state"] == "waiting" and got["attempts"] == 1
+    assert got["cost_usd"] == pytest.approx(0.5)
+
+
 def test_a_stale_job_on_its_last_attempt_is_failed(store, clock):
     a = store.add("verdict", subject="dh:1")
     for _ in range(MAX_ATTEMPTS):

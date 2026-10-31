@@ -559,3 +559,195 @@ def test_run_now_does_not_run_a_job_a_worker_already_took(store):
 
     assert go(run_now("intake", wanted["job_id"], run=run, store=store,
                       switches=Switches(), settings=Settings())) == "taken"
+
+
+async def _until(condition, timeout_s=5.0):
+    """Poll on the event loop until `condition()` holds, or fail the test."""
+    for _ in range(int(timeout_s / 0.01)):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+def test_stop_lets_the_job_in_hand_finish(store):
+    """A deploy stopped the worker mid-job: the job was left `running` for 15 min
+    and the re-run paid Gemini again. A job that ends inside the drain is kept."""
+    a = store.add("intake", subject="dh:1")
+
+    async def main():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await release.wait()
+            return StepResult(None, "x")
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        asyncio.get_running_loop().call_later(0.1, release.set)
+        await worker.stop(drain_s=2)
+        return worker
+
+    worker = go(main())
+    assert store.get(a["job_id"])["state"] == "done"
+    assert worker.status()["running"] is False
+
+
+def test_stop_past_the_drain_hands_the_job_back_without_an_attempt(store):
+    a = store.add("intake", subject="dh:1")
+
+    async def main():
+        started = asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await asyncio.Event().wait()  # never ends
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        await worker.stop(drain_s=0.1)
+
+    go(main())
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 0
+    assert "shutdown" in job["last_error"]
+
+
+def test_stop_does_not_wait_out_a_paused_sleep(store):
+    """Nothing is in hand while a switched-off worker sleeps its 30 s, so stop
+    has nothing to drain and returns at once."""
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult(None, "x")
+
+    async def main():
+        worker = make("intake", run, store, Switches(on=False))
+        worker.start()
+        await _until(lambda: worker.status()["ticks"] >= 1)
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await worker.stop(drain_s=20)
+        return loop.time() - began
+
+    assert go(main()) < 2.0
+    assert calls == []
+
+
+def test_a_stopped_worker_claims_nothing_more(store):
+    """The drain is for the job in hand: the worker does not take the next one."""
+    store.add("intake", subject="dh:1")
+    b = store.add("intake", subject="dh:2")
+
+    async def main():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await release.wait()
+            return StepResult(None, "x")
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        stopping = asyncio.ensure_future(worker.stop(drain_s=2))
+        await asyncio.sleep(0.05)
+        release.set()
+        await stopping
+
+    go(main())
+    assert store.get(b["job_id"])["state"] == "waiting"
+
+
+def test_a_cancelled_run_now_hands_its_job_back(store):
+    """The app's out-of-turn check runs `run_now` in a task of its own; at
+    shutdown that task is cancelled and must not strand the job either."""
+    from app.core.queue_worker import run_now
+
+    wanted = store.add("intake", subject="dh:1")
+
+    async def main():
+        started = asyncio.Event()
+
+        async def forever(job):
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(run_now("intake", wanted["job_id"], run=forever, store=store,
+                                           switches=Switches(), settings=Settings()))
+        await asyncio.wait_for(started.wait(), 5)
+        assert store.get(wanted["job_id"])["state"] == "running"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    go(main())
+    job = store.get(wanted["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 0
+
+
+def test_a_hand_back_that_fails_is_logged_and_the_cancellation_still_goes_through(
+        store, monkeypatch, caplog):
+    import logging
+
+    wanted = store.add("intake", subject="dh:1")
+
+    def broken(job_id, reason="handed back at shutdown"):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "release", broken)
+
+    async def main():
+        started = asyncio.Event()
+
+        async def forever(job):
+            started.set()
+            await asyncio.Event().wait()
+
+        worker = make("intake", forever, store)
+        task = asyncio.create_task(worker.run_one(wanted["job_id"]))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.ERROR, logger="app.core.queue_worker"):
+        go(main())
+    assert any("store down" in r.getMessage() or (r.exc_info and "store down" in str(r.exc_info[1]))
+               for r in caplog.records)
+    assert store.get(wanted["job_id"])["state"] == "running"  # left for the stale sweep
+
+
+def test_shutdown_lets_the_apps_checks_finish_then_hands_the_rest_back(store):
+    """The app's checks are tasks of the intake endpoint, not of a worker, so
+    `stop_workers` never sees them: shutdown drains them on their own."""
+    from app.api.v1.endpoints import intake
+    from app.core.queue_worker import run_now
+
+    quick = store.add("intake", subject="dh:1")
+    stuck = store.add("intake", subject="dh:2")
+
+    async def run(job):
+        if job["subject"] == "dh:2":
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.05)
+        return StepResult(None, "x")
+
+    async def main():
+        for job in (quick, stuck):
+            task = asyncio.create_task(run_now("intake", job["job_id"], run=run, store=store,
+                                               switches=Switches(), settings=Settings()))
+            intake._running_checks.add(task)
+            task.add_done_callback(intake._log_failed_check)
+        await _until(lambda: store.get(stuck["job_id"])["state"] == "running")
+        await intake.stop_running_checks(0.5)
+
+    go(main())
+    assert store.get(quick["job_id"])["state"] == "done"
+    left = store.get(stuck["job_id"])
+    assert left["state"] == "waiting" and left["attempts"] == 0
+    assert not intake._running_checks

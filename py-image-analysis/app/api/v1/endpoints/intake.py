@@ -630,6 +630,22 @@ def _log_failed_check(task: "asyncio.Task") -> None:
         logger.warning("The app's visit check could not run: %s", task.exception())
 
 
+async def stop_running_checks(timeout_s: float) -> None:
+    """At shutdown: let the app's checks still running finish for up to `timeout_s`,
+    then cancel the rest. A cancelled check hands its job back itself (the queue
+    worker's `_work`), so it waits its turn again with no attempt counted."""
+    tasks = set(_running_checks)
+    if not tasks:
+        return
+    _, pending = await asyncio.wait(tasks, timeout=max(0.0, timeout_s))
+    if not pending:
+        return
+    logger.warning("Cancelling %d visit check(s) still running at shutdown", len(pending))
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
 @router.post("/visit/{dh_id}", response_model=VisitPhotoCheck, tags=[TAG])
 async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     """The Retail CRM app saying a visit's photograph is saved: check it now and answer.
