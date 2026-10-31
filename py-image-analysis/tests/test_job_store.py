@@ -540,3 +540,10 @@ def test_claim_job_takes_that_waiting_job_and_only_once(store):
     assert store.claim_job(second["job_id"]) is None
     assert store.latest_for("intake", "dh:1")["state"] == "waiting"
     assert store.claim("intake")["job_id"] == first["job_id"]
+
+
+def test_release_adds_the_cost_a_stopped_run_had_spent(store):
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    assert store.release(a["job_id"], cost_usd=0.002) is True
+    assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.002)

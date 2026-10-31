@@ -696,7 +696,7 @@ def test_a_hand_back_that_fails_is_logged_and_the_cancellation_still_goes_throug
 
     wanted = store.add("intake", subject="dh:1")
 
-    def broken(job_id, reason="handed back at shutdown"):
+    def broken(job_id, reason="handed back at shutdown", **kwargs):
         raise RuntimeError("store down")
 
     monkeypatch.setattr(store, "release", broken)
@@ -751,3 +751,51 @@ def test_shutdown_lets_the_apps_checks_finish_then_hands_the_rest_back(store):
     left = store.get(stuck["job_id"])
     assert left["state"] == "waiting" and left["attempts"] == 0
     assert not intake._running_checks
+
+
+def test_a_cancelled_run_keeps_the_spend_it_carries_on_the_job(store):
+    """A run cancelled after it paid, before the judgement was kept, must still
+    count that money, or the daily cap under-reads."""
+    a = store.add("intake", subject="dh:1")
+
+    async def main():
+        started = asyncio.Event()
+
+        async def run(job):
+            started.set()
+            try:
+                await asyncio.Event().wait()  # never ends
+            except asyncio.CancelledError as exc:
+                exc.cost_usd = 0.004
+                raise
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        await worker.stop(drain_s=0.1)
+
+    go(main())
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 0
+    assert job["cost_usd"] == pytest.approx(0.004)
+
+
+def test_a_worker_stopped_during_its_pre_claim_calls_claims_nothing(store):
+    a = store.add("intake", subject="dh:1")
+
+    class StoppingSwitches(Switches):
+        worker = None
+
+        def enabled(self, step):
+            self.worker._stopping = True  # stop lands while the switch is read
+            return True
+
+    async def run(job):
+        raise AssertionError("must not run")
+
+    switches = StoppingSwitches()
+    worker = make("intake", run, store, switches)
+    switches.worker = worker
+    assert go(worker.tick()) == "off"
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["started_at"] is None

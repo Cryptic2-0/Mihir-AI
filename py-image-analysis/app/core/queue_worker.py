@@ -191,6 +191,10 @@ class QueueWorker:
         if time.monotonic() - self._last_stale_check >= STALE_CHECK_EVERY_S:
             self._last_stale_check = time.monotonic()
             await asyncio.to_thread(self.store.release_stale, self._stale_after_s)
+        if self._stopping:
+            # Stop landed during the calls above: a job claimed now would be paid
+            # for in the drain, handed back, and paid for again.
+            return "off"
         job = await asyncio.to_thread(self.store.claim, step)
         if job is None:
             return "idle"
@@ -223,11 +227,11 @@ class QueueWorker:
                 return "done"
         try:
             result = await self._run(job)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             # Stopped mid-run (a deploy, or shutdown cancelling the app's own
             # check): hand the job back now rather than leave it `running` until
             # the stale sweep, which waits 15 minutes and counts an attempt.
-            await self._hand_back(job_id)
+            await self._hand_back(job_id, getattr(exc, "cost_usd", 0.0))
             raise
         except RateLimited as exc:
             self._last_error = str(exc) or "rate limited"
@@ -286,14 +290,15 @@ class QueueWorker:
         state = await asyncio.to_thread(lambda: self.store.fail(job_id, error, **kwargs))
         return "failed" if state == STATE_FAILED else "retry"
 
-    async def _hand_back(self, job_id: int) -> None:
+    async def _hand_back(self, job_id: int, cost_usd: float = 0.0) -> None:
         """Release a job whose run was cancelled. Never raises: the caller is
         re-raising the cancellation, and that must go through whatever happens here.
 
         Shielded, so the write still lands if the cancelled task is cancelled again.
+        `cost_usd` is what the run had spent before it was cancelled.
         """
         try:
-            released = await asyncio.shield(asyncio.to_thread(self.store.release, job_id))
+            released = await asyncio.shield(asyncio.to_thread(lambda: self.store.release(job_id, cost_usd=cost_usd)))
         except Exception:  # noqa: BLE001 -- the stale sweep still reclaims it
             logger.exception("%s job %s could not be handed back; the stale sweep will "
                              "reclaim it", self.step, job_id)
