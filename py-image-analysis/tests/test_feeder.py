@@ -58,6 +58,9 @@ def stores(record_tables):
         feed=FeedStore(db=record_tables), jobs=JobStore(db=record_tables), decoys=decoys)
 
 
+HOLDS = SimpleNamespace(holds=lambda: True)
+
+
 def settings(batch=10, kind=10, lookback=500):
     return SimpleNamespace(auto_watcher_batch=batch, auto_watcher_poll_interval_s=5.0,
                            auto_watcher_account_type_id=0, account_type_id=kind,
@@ -69,7 +72,7 @@ def feeder(stores, crm=None, batch=10, lookback=500):
     if crm is not None:
         sources["crm"] = lambda: crm
     return Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(batch, lookback=lookback),
-                  sources=sources)
+                  sources=sources, lease=HOLDS)
 
 
 def file(stores, dh_id, **extra):
@@ -194,7 +197,7 @@ def test_a_stopped_feeder_never_reads_its_source(stores):
             return []
 
     f = Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
-               sources={"crm": lambda: Watched()})
+               sources={"crm": lambda: Watched()}, lease=HOLDS)
     sleeps = []
 
     async def fake_sleep(seconds):
@@ -390,3 +393,43 @@ def test_a_visit_the_app_already_had_checked_is_not_queued_again(stores):
     assert run(f.poll_once("crm")) == 1
     assert pending(stores) == [101, 102]
     assert stores.feed.position("crm") == 102
+
+
+def test_advance_never_moves_the_position_back(stores):
+    stores.feed.advance("crm", 110)
+    stores.feed.advance("crm", 105)
+    assert stores.feed.position("crm") == 110
+
+
+def test_a_standby_process_does_not_feed(stores):
+    """During a deploy overlap the process without the lease reads nothing and
+    leaves the place where it is."""
+    reads = []
+
+    class Watched:
+        def latest_dh_id(self):
+            reads.append("latest")
+            return 5
+
+        def new_since(self, dh_id, limit=500):
+            reads.append("new_since")
+            return [visit(9)]
+
+    stores.feed.set_switch(True)
+    stores.feed.advance("crm", 5)
+    f = Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
+               sources={"crm": lambda: Watched()}, lease=SimpleNamespace(holds=lambda: False))
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        raise asyncio.CancelledError
+
+    f._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        run(f._poll_source("crm"))
+    assert reads == [] and sleeps == [5.0]
+    assert pending(stores) == [] and stores.feed.position("crm") == 5
+    assert f.status()["crm"]["standby"] is True
+    assert Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
+                  sources={"crm": lambda: Watched()}, lease=HOLDS).status()["crm"]["standby"] is False

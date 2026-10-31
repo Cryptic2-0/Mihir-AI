@@ -227,9 +227,12 @@ class FeedStore:
             f"UPDATE {FEED_TABLE} SET lookback_floor = position WHERE position IS NOT NULL")
 
     def advance(self, source: str, dh_id: int) -> None:
+        """Move the place forward. Never back: a slower feeder, as in a deploy
+        overlap, must not undo a faster one's progress."""
         self.db.execute(
             f"INSERT INTO {FEED_TABLE} (source, position, updated_at) VALUES (%s, %s, %s) "
-            "ON CONFLICT (source) DO UPDATE SET position = EXCLUDED.position, "
+            "ON CONFLICT (source) DO UPDATE SET "
+            f"position = GREATEST({FEED_TABLE}.position, EXCLUDED.position), "
             "updated_at = EXCLUDED.updated_at",
             (source, int(dh_id), _now()),
         )
@@ -244,8 +247,10 @@ def _default_sources() -> Dict[str, Callable[[], Any]]:
 
 class Feeder:
     def __init__(self, *, store: Optional[FeedStore] = None, jobs=None, settings=None,
-                 sources: Optional[Dict[str, Callable[[], Any]]] = None):
+                 sources: Optional[Dict[str, Callable[[], Any]]] = None, lease=None):
         self._store = store
+        self._lease = lease
+        self._standby = False
         self._jobs = jobs
         self._settings = settings
         self._sources = sources
@@ -281,6 +286,19 @@ class Feeder:
         if self._sources is None:
             self._sources = _default_sources()
         return self._sources
+
+    @property
+    def lease(self):
+        """The queue lease the workers use, so one process holds both."""
+        if self._lease is None:
+            from app.core.queue_lease import get_queue_lease
+
+            self._lease = get_queue_lease()
+        return self._lease
+
+    def _lease_holds(self) -> bool:
+        self._standby = not self.lease.holds()
+        return not self._standby
 
     def _account_kind(self) -> int:
         return account_kind(self.settings)
@@ -422,8 +440,10 @@ class Feeder:
         while True:
             full = False
             try:
+                # Not the lease holder (a deploy overlap): no read, no move.
                 # Off: our own one-row read, and nothing at all of the source.
-                if await asyncio.to_thread(self._switched_on):
+                if (await asyncio.to_thread(self._lease_holds)
+                        and await asyncio.to_thread(self._switched_on)):
                     await self.poll_once(source)
                     full = self._last_batch.get(source, 0) >= max(
                         1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
@@ -454,7 +474,7 @@ class Feeder:
                 pass
 
     def status(self) -> Dict[str, Any]:
-        return {name: dict(self._entry(name)) for name in self.sources}
+        return {name: {**self._entry(name), "standby": self._standby} for name in self.sources}
 
 
 _feeder: Optional[Feeder] = None
