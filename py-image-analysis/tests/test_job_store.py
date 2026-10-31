@@ -116,10 +116,11 @@ def test_stale_running_job_returns_and_counts_an_attempt(store, clock):
 
 
 def test_release_hands_a_running_job_back_without_an_attempt(store):
-    job = store.add("intake", subject="s1"); store.claim("intake")
+    job = store.add("intake", subject="s1"); claimed = store.claim("intake")
     assert store.release(job["job_id"]) is True
     got = store.get(job["job_id"])
-    assert got["state"] == "waiting" and got["attempts"] == 0 and got["started_at"] is None
+    assert got["state"] == "waiting" and got["attempts"] == 0
+    assert got["started_at"] == claimed["started_at"]
     assert got["not_before"] is None and "shutdown" in got["last_error"]
     assert store.claim("intake")["job_id"] == job["job_id"]
 
@@ -139,6 +140,18 @@ def test_release_keeps_the_attempts_and_cost_already_counted(store, clock):
     got = store.get(a["job_id"])
     assert got["state"] == "waiting" and got["attempts"] == 1
     assert got["cost_usd"] == pytest.approx(0.5)
+
+
+def test_a_handed_back_jobs_cost_still_counts_toward_the_days_spend(store, clock):
+    """Clearing `started_at` dropped the job's spend out of the cap's total until
+    it was claimed again, so a capped queue could overspend."""
+    boundary = clock()
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    store.fail(a["job_id"], "rate limited", count_attempt=False, wait_s=0, cost_usd=0.01)
+    store.claim("verdict")
+    assert store.release(a["job_id"]) is True
+    assert store.spent_since("verdict", boundary) == pytest.approx(0.01)
 
 
 def test_a_stale_job_on_its_last_attempt_is_failed(store, clock):

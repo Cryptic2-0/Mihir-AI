@@ -473,12 +473,15 @@ class JobStore:
         """A `running` job back to `waiting`, ready at once and no attempt counted.
 
         For a run that was stopped rather than one that failed: a deploy stopping
-        the process is no fault of the job's. Its cost so far is kept. False when
-        the job was not running.
+        the process is no fault of the job's. Its cost so far is kept, and so is
+        `started_at`, as `fail` and `release_stale` keep it: `spent_since` reads
+        the day's spend by start, so clearing it would let a capped queue
+        overspend until the job is claimed again. False when the job was not
+        running.
         """
         return bool(
             self.db.execute(
-                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', started_at = NULL, "
+                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', "
                 "not_before = NULL, last_error = %s "
                 f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
                 (_text(reason, MAX_ERROR_LENGTH), int(job_id)),
