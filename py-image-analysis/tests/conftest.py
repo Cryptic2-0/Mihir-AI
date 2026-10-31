@@ -263,16 +263,26 @@ def record_db():
         try:
             if settings.record_db_schema:
                 # The schema has to exist before a connection can search it, so
-                # this one is opened without it. That is a connection with no
-                # test schema, which the db guard refuses, so the guard is stood
-                # down for this one statement and put back at once.
-                bootstrap = RecordDatabase(settings.model_copy(update={"record_db_schema": ""}))
-                os.environ.pop("UZI_TEST_SUITE", None)
+                # this one is opened without it. It is a bare driver connection
+                # and not a RecordDatabase, because the db guard refuses any
+                # database object with no test schema and must stay unconditional.
+                import psycopg
+
                 try:
-                    bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {settings.record_db_schema}")
-                finally:
-                    os.environ["UZI_TEST_SUITE"] = "1"
-                    bootstrap.close()
+                    with psycopg.connect(
+                        host=settings.record_db_host,
+                        port=int(settings.record_db_port),
+                        user=settings.record_db_user,
+                        password=settings.record_db_password,
+                        dbname=settings.record_db_name,
+                        connect_timeout=int(settings.record_db_connect_timeout),
+                        autocommit=True,
+                        **({"sslmode": settings.record_db_sslmode.strip()}
+                           if (settings.record_db_sslmode or "").strip() else {}),
+                    ) as bootstrap:
+                        bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {settings.record_db_schema}")
+                except psycopg.Error as exc:
+                    raise RecordDatabaseError(str(exc)) from exc
             database = RecordDatabase(settings)
             # `RecordDatabase.__init__` opens no socket -- it validates the
             # settings and builds an empty pool. So the unreachable-server case

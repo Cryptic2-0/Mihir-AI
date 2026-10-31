@@ -66,7 +66,12 @@ def test_stage_db_connect_sets_the_search_path(monkeypatch):
 
 def test_the_suites_stage_db_is_the_test_schema():
     s = get_settings()
-    assert s.stage_db_schema.endswith("_test") or s.stage_db_name.endswith("_test")
+    if s.record_db_schema:
+        assert s.stage_db_schema == s.record_db_schema
+        assert s.stage_db_schema.endswith("_test")
+    else:
+        assert s.stage_db_name == s.record_db_name
+        assert s.stage_db_name.endswith("_test")
 
 
 def test_stage_db_follows_a_test_database_name():
