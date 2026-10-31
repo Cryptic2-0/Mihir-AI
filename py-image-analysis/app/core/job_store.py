@@ -488,6 +488,27 @@ class JobStore:
             )
         )
 
+    def remember(self, job_id: int, key: str, value: Any, *, cost_usd: float = 0.0) -> bool:
+        """Keep something a `running` job paid for on its own meta, and count its cost.
+
+        One statement, so the answer and its price land together or not at all: a
+        retry that finds the answer reuses it and must not find the money missing,
+        and a retry that finds no answer pays again and must not find it counted.
+        The cost goes on the row now rather than on `finish` or `fail`, so a run
+        stopped before either still has its spend seen by the daily cap. The key
+        replaces any value already there. False when the job was not running.
+        """
+        return bool(
+            self.db.execute(
+                f"UPDATE {TABLE} SET "
+                "meta = (meta::jsonb || jsonb_build_object(%s::text, %s::jsonb))::text, "
+                "cost_usd = cost_usd + %s "
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
+                (_text(key), json.dumps(value, separators=(",", ":"), default=str),
+                 max(0.0, _as_float(cost_usd)), int(job_id)),
+            )
+        )
+
     def release_stale(self, older_than_s: int = 900) -> int:
         """Running jobs older than that go back to `waiting`, one attempt counted."""
         now = self._now()

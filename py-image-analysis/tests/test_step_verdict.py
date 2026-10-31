@@ -47,6 +47,26 @@ def _one_earlier_photo(link, image_id, **kwargs):
     )
 
 
+class _NoJobRow:
+    """The job store for a job that exists only as a dict here: nothing is running
+    under its id, so nothing is kept and the run counts its cost as it always has."""
+
+    def __init__(self):
+        self.kept = []
+
+    def remember(self, job_id, key, value, *, cost_usd=0.0):
+        self.kept.append((job_id, key, value, cost_usd))
+        return False
+
+
+@pytest.fixture(autouse=True)
+def job_rows(monkeypatch):
+    """No test here writes to the job table unless it hands the step its own store."""
+    rows = _NoJobRow()
+    monkeypatch.setattr(step_verdict, "get_job_store", lambda: rows)
+    return rows
+
+
 @pytest.fixture
 def writes(monkeypatch):
     """Every write the step could make, recorded instead of made."""
@@ -284,6 +304,160 @@ async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
     row = reviews.get("img-upload", _job()["subject"])
     assert row["decision"] is approved and row["reasons"] == ["challenge"]
     assert pipeline.get("img-upload")["state"] == state
+
+
+# --- a paid judgement is kept on the job, and a retry reuses it --------------------
+
+
+class _On:
+    def enabled(self, step):
+        return True
+
+    def cap_inr(self, step):
+        return None
+
+
+def _queued(store):
+    """The verdict job on the test schema, claimed as a worker claims it."""
+    job = store.add("verdict", subject="dh:900000001", image_id="img-upload",
+                    dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
+                    meta={"visit_date": "2026-10-01", **_AT})
+    claimed = store.claim("verdict")
+    assert claimed["job_id"] == job["job_id"]
+    return claimed
+
+
+async def _clean(image_id, **kwargs):
+    return FraudCheck(image_id=image_id, answered=True, cost_usd=0.003,
+                      message="nothing came back flagged")
+
+
+async def test_a_paid_judgement_is_kept_on_the_job_before_routing(
+        writes, monkeypatch, record_tables):
+    from app.core.job_store import JobStore
+
+    class Down:
+        def put(self, record):
+            raise RuntimeError("submission_verdicts is down")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", _clean)
+    monkeypatch.setattr(step_verdict, "SubmissionVerdictStore", Down)
+    store = JobStore(db=record_tables)
+    job = _queued(store)
+
+    with pytest.raises(StepFailure, match="could not be saved") as raised:
+        await step_verdict.run_verdict(job, store=store)
+
+    row = store.get(job["job_id"])
+    assert row["meta"]["fraud_check"]["cost_usd"] == 0.003
+    assert row["meta"]["fraud_check"]["image_id"] == "img-upload"
+    # Counted once, when it was spent: the failure carries none of it again.
+    assert row["cost_usd"] == pytest.approx(0.003)
+    assert raised.value.cost_usd == 0.0
+    # The worker hands this dict's meta to the next step's job: left untouched.
+    assert "fraud_check" not in job["meta"]
+
+
+async def test_a_retry_reuses_the_kept_judgement(writes, monkeypatch, job_rows):
+    from dataclasses import asdict
+
+    calls = []
+
+    async def check(image_id, **kwargs):
+        calls.append(image_id)
+        raise AssertionError("a judgement already paid for must not be bought again")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    kept = asdict(FraudCheck(image_id="img-upload", source_url=UPLOAD, answered=True,
+                             fraud="fraud", cost_usd=0.003, message="it came back fraud"))
+    # A key from another build of the check is ignored, never fatal.
+    kept["from_a_newer_build"] = True
+
+    result = await step_verdict.run_verdict(_job(fraud_check=kept))
+
+    assert calls == []
+    assert (result.next_step, result.pipeline_state) == (None, "in_review")
+    assert result.cost_usd == 0.0 and "it came back fraud" in result.note
+    assert len(writes["reviews"]) == 1
+    assert [v["state"] for v in writes["verdicts"]] == ["in_review"]
+    assert writes["verdicts"][0]["fraud"] == "fraud"
+    assert job_rows.kept == []  # nothing new to keep
+
+
+async def test_a_failed_judge_stores_nothing(writes, monkeypatch, record_tables):
+    from app.core.job_store import JobStore
+
+    async def failed(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, asked=True, judge_failed=True, cost_usd=0.001,
+                          message="Gemini API returned 500")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", failed)
+    store = JobStore(db=record_tables)
+    job = _queued(store)
+
+    with pytest.raises(StepFailure, match="500") as raised:
+        await step_verdict.run_verdict(job, store=store)
+
+    row = store.get(job["job_id"])
+    assert "fraud_check" not in row["meta"]
+    # Nothing kept, so the failure still carries what it spent, as it always has.
+    assert row["cost_usd"] == 0.0 and raised.value.cost_usd == 0.001
+
+
+async def test_a_cancelled_run_after_the_judge_reuses_it(writes, monkeypatch, record_tables):
+    """A deploy stopping the worker after the judge answered: the job is handed back,
+    claimed again, and routed on the judgement it already paid for."""
+    import asyncio
+
+    from app.core.job_store import JobStore
+    from app.core.queue_worker import QueueWorker
+
+    calls = []
+
+    async def check(image_id, **kwargs):
+        calls.append(image_id)
+        return await _clean(image_id, **kwargs)
+
+    loop = asyncio.get_running_loop()
+    running = {}
+    lookups = []
+
+    def decided(*args, **kwargs):
+        lookups.append(args[0])
+        if len(lookups) == 1:
+            # The first run is stopped at the first await after the judge.
+            loop.call_soon_threadsafe(running["task"].cancel)
+        return None
+
+    store = JobStore(db=record_tables)
+    monkeypatch.setattr(step_verdict, "get_job_store", lambda: store)
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    monkeypatch.setattr(step_verdict, "_decided_review", decided)
+    monkeypatch.setattr(step_verdict, "_mark", lambda *a, **k: None)
+    job = store.add("verdict", subject="dh:900000001", image_id="img-upload",
+                    dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
+                    meta={"visit_date": "2026-10-01", **_AT})
+    worker = QueueWorker("verdict", step_verdict.run_verdict, store=store, switches=_On(),
+                         boundary=lambda: "2000-01-01 00:00:00")
+
+    running["task"] = asyncio.ensure_future(worker.tick())
+    with pytest.raises(asyncio.CancelledError):
+        await running["task"]
+    handed_back = store.get(job["job_id"])
+    assert handed_back["state"] == "waiting" and handed_back["attempts"] == 0
+    assert handed_back["meta"]["fraud_check"]["cost_usd"] == 0.003
+
+    assert await worker.tick() == "done"
+
+    assert calls == ["img-upload"]  # one judge call in total
+    assert len(lookups) == 2
+    done = store.get(job["job_id"])
+    assert (done["state"], done["attempts"], done["outcome"]) == ("done", 0, "cleared")
+    assert done["cost_usd"] == pytest.approx(0.003)
+    # The stage job starts from the visit's meta, not the verdict's kept answer.
+    stage = store.pending_for("stage", "dh:900000001")
+    assert stage is not None and "fraud_check" not in stage["meta"]
+    assert stage["meta"]["visit_date"] == "2026-10-01"
 
 
 # --- no comparison row kept is not a finished check -------------------------------

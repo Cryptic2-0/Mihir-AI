@@ -154,6 +154,29 @@ def test_a_handed_back_jobs_cost_still_counts_toward_the_days_spend(store, clock
     assert store.spent_since("verdict", boundary) == pytest.approx(0.01)
 
 
+def test_remember_keeps_a_paid_answer_on_a_running_job_and_counts_its_cost(store):
+    job = store.add("verdict", subject="dh:1", meta={"visit_date": "2026-10-01"})
+    store.claim("verdict")
+    kept = {"image_id": "i", "fraud": "fraud", "cost_usd": 0.003}
+    assert store.remember(job["job_id"], "fraud_check", kept, cost_usd=0.003) is True
+    got = store.get(job["job_id"])
+    assert got["meta"] == {"visit_date": "2026-10-01", "fraud_check": kept}
+    assert got["cost_usd"] == pytest.approx(0.003)
+    # The same key again replaces the value; the money adds up.
+    assert store.remember(job["job_id"], "fraud_check", {"image_id": "i"}, cost_usd=0.001)
+    got = store.get(job["job_id"])
+    assert got["meta"]["fraud_check"] == {"image_id": "i"}
+    assert got["meta"]["visit_date"] == "2026-10-01"
+    assert got["cost_usd"] == pytest.approx(0.004)
+
+
+def test_remember_leaves_a_job_that_is_not_running(store):
+    job = store.add("verdict", subject="dh:1", meta={"visit_date": "2026-10-01"})
+    assert store.remember(job["job_id"], "fraud_check", {"image_id": "i"}, cost_usd=0.003) is False
+    got = store.get(job["job_id"])
+    assert got["meta"] == {"visit_date": "2026-10-01"} and got["cost_usd"] == 0.0
+
+
 def test_a_stale_job_on_its_last_attempt_is_failed(store, clock):
     a = store.add("verdict", subject="dh:1")
     for _ in range(MAX_ATTEMPTS):

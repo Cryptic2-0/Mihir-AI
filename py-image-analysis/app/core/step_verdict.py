@@ -29,21 +29,30 @@ fix looked up by link, so the circle can still be drawn.
 
 Re-running is safe: the review is keyed on the filing and opens once, the verdict
 row is replaced, and the comparison rows are replaced, not duplicated.
+
+**A judgement is paid for once.** As soon as the check has an answer it is kept on
+the job's own meta (`fraud_check`) and its cost on the job's row, before any of the
+writes that route it. A retry -- a write that failed, a run stopped by a deploy, a
+failed job re-queued from the console -- finds it there and routes on it without
+asking the judge again. A check that could not be made keeps nothing.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import asdict, fields
 from typing import Any, Dict, Optional
 
 from app.config import get_settings
 from app.core.ingest_worker import (
+    FraudCheck,
     _decided_review,
     _fix_for,
     _open_review,
     _reviews_kept,
     check_fraud,
 )
+from app.core.job_store import get_job_store
 from app.core.pipeline_record import (
     STATE_CLEARED,
     STATE_CLOSED,
@@ -64,6 +73,11 @@ RELEASED_BY_CHALLENGE = "challenge"
 
 # The note on a photo the cost ceiling kept from being judged.
 CEILING_NOTE = "the per-upload cost ceiling refused the judge"
+
+# Where the paid judgement is kept on the verdict job's meta.
+KEPT_CHECK = "fraud_check"
+
+_CHECK_FIELDS = frozenset(one.name for one in fields(FraudCheck))
 
 
 def _text(value: Any) -> str:
@@ -98,8 +112,48 @@ def _failure(error: StepFailure, cost_usd: float) -> StepFailure:
     return error
 
 
-async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
-    """Judge one described photo and route it. See the module docstring."""
+def _kept_check(value: Any) -> Optional[FraudCheck]:
+    """The judgement an earlier run of this job kept, or None.
+
+    Only the fields this build knows are read, so a check kept by an older or a
+    newer build cannot stop the run. One that cannot be rebuilt is judged again.
+    """
+    if not isinstance(value, dict):
+        return None
+    try:
+        return FraudCheck(**{key: one for key, one in value.items() if key in _CHECK_FIELDS})
+    except TypeError:
+        return None
+
+
+async def _keep(job: Dict[str, Any], found: FraudCheck, store) -> float:
+    """Keep the paid judgement on the job's row. Returns what is still to be counted.
+
+    0 once it is kept, because `remember` put the money on the row with it. When
+    it cannot be kept the run goes on as before, carrying its own cost: a retry
+    then pays the judge again, which is no worse than it was.
+    """
+    job_id = job.get("job_id")
+    if job_id is None:
+        return found.cost_usd
+    try:
+        store = store or get_job_store()
+        kept = await asyncio.to_thread(
+            lambda: store.remember(int(job_id), KEPT_CHECK, asdict(found),
+                                   cost_usd=found.cost_usd))
+    except Exception as exc:  # noqa: BLE001 -- keeping it saves money, routing it is the job
+        logger.warning("Could not keep verdict job %s's judgement; a retry will pay for "
+                       "it again: %s", job_id, exc)
+        return found.cost_usd
+    return 0.0 if kept else found.cost_usd
+
+
+async def run_verdict(job: Dict[str, Any], *, settings=None, store=None) -> StepResult:
+    """Judge one described photo and route it. See the module docstring.
+
+    `store` is the job store the judgement is kept in, `get_job_store()` unless
+    a test hands it one.
+    """
     settings = settings or get_settings()
     meta = job.get("meta") or {}
     image_id = _text(job.get("image_id"))
@@ -107,39 +161,28 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         raise StepFailure("the verdict job names no photo")
 
     link = _text(job.get("source_url"))
-    latitude, longitude = _coordinate(meta.get("latitude")), _coordinate(meta.get("longitude"))
-    if latitude is None or longitude is None:
-        # No position on the job: the visit row's own fix, read off a thread (a
-        # cached scan of the CRM). No row, no circle, and the check says so.
-        latitude, longitude = await _fix_for(link)
-
-    found = await check_fraud(
-        image_id,
-        source_url=link,
-        dealer_id=_text(job.get("dealer_id")),
-        post_user=_text(job.get("post_user")),
-        visit_date=_text(meta.get("visit_date")),
-        dh_id=job.get("dh_id") or meta.get("dh_id"),
-        latitude=latitude,
-        longitude=longitude,
-        embed_allowance=_allowance(job, settings),
-        note=f"verdict step, job {job.get('job_id')}",
-        settings=settings,
-    )
-
-    if found.read_errors:
-        raise _failure(StepFailure(found.message), found.cost_usd)
-    if found.judge_failed:
-        if found.rate_limited_s:
-            raise _failure(RateLimited(found.message, wait_s=found.rate_limited_s),
-                           found.cost_usd)
-        raise _failure(StepFailure(found.message), found.cost_usd)
-    if found.candidates and not found.saved and link and record_db_enabled(settings):
-        # No comparison row means the stage gate never passes the photo, so the
-        # check is not finished: retried, not cleared with nothing kept.
-        raise _failure(StepFailure(
-            f"{found.candidates} candidate(s) were compared but no comparison row could "
-            f"be saved. {found.message}".strip()), found.cost_usd)
+    found = _kept_check(meta.get(KEPT_CHECK))
+    if found is not None:
+        # An earlier run of this job got its answer and then failed or was
+        # stopped. Its cost is already on the row, so nothing more is counted.
+        spent = 0.0
+    else:
+        found = await _check(job, meta, link, settings)
+        if found.read_errors:
+            raise _failure(StepFailure(found.message), found.cost_usd)
+        if found.judge_failed:
+            if found.rate_limited_s:
+                raise _failure(RateLimited(found.message, wait_s=found.rate_limited_s),
+                               found.cost_usd)
+            raise _failure(StepFailure(found.message), found.cost_usd)
+        if found.candidates and not found.saved and link and record_db_enabled(settings):
+            # No comparison row means the stage gate never passes the photo, so the
+            # check is not finished: retried, not cleared with nothing kept.
+            raise _failure(StepFailure(
+                f"{found.candidates} candidate(s) were compared but no comparison row "
+                f"could be saved. {found.message}".strip()), found.cost_usd)
+        # Kept before anything is routed: every write below can fail and be retried.
+        spent = await _keep(job, found, store)
 
     decided = await asyncio.to_thread(_decided_review, image_id, settings,
                                       subject=_text(job.get("subject")))
@@ -149,19 +192,19 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         # approval has already queued the stage job.
         approved = bool(decided.get("decision"))
         ruled = "approved" if approved else "upheld"
-        await _save_verdict(job, found, STATE_CLEARED if approved else STATE_CLOSED)
+        await _save_verdict(job, found, STATE_CLEARED if approved else STATE_CLOSED, spent)
         return StepResult("stage" if approved else None, STATE_CLEARED if approved else STATE_CLOSED,
-                          image_id=image_id, cost_usd=found.cost_usd,
+                          image_id=image_id, cost_usd=spent,
                           note=f"Head office had already {ruled} this photo, so the ruling "
                                f"stands. {found.message}".strip())
 
     challenged = _text(meta.get("released_by")).lower() == RELEASED_BY_CHALLENGE
     refused = bool(found.ceiling_refused) and not found.flagged
     if not (found.flagged or challenged or refused):
-        await _save_verdict(job, found, STATE_CLEARED)
+        await _save_verdict(job, found, STATE_CLEARED, spent)
         await asyncio.to_thread(_mark, image_id, STATE_CLEARED, job, challenged, settings)
         return StepResult("stage", STATE_CLEARED, image_id=image_id,
-                          cost_usd=found.cost_usd, note=found.message)
+                          cost_usd=spent, note=found.message)
 
     # A challenge is a person overruling the door, so it is reviewed by somebody
     # else even when the verdict is clean. Both grounds go on one row.
@@ -187,14 +230,36 @@ async def run_verdict(job: Dict[str, Any], *, settings=None) -> StepResult:
         else:
             raise _failure(StepFailure(
                 "The head office review could not be saved; retrying the verdict transition."
-            ), found.cost_usd)
-    await _save_verdict(job, found, STATE_IN_REVIEW)
+            ), spent)
+    await _save_verdict(job, found, STATE_IN_REVIEW, spent)
     await asyncio.to_thread(_mark, image_id, STATE_IN_REVIEW, job, challenged, settings)
     return StepResult(None, STATE_IN_REVIEW, image_id=image_id,
-                      cost_usd=found.cost_usd, note=note)
+                      cost_usd=spent, note=note)
 
 
-async def _save_verdict(job, found, state):
+async def _check(job: Dict[str, Any], meta: Dict[str, Any], link: str, settings) -> FraudCheck:
+    """The one paid check, at the visit's position."""
+    latitude, longitude = _coordinate(meta.get("latitude")), _coordinate(meta.get("longitude"))
+    if latitude is None or longitude is None:
+        # No position on the job: the visit row's own fix, read off a thread (a
+        # cached scan of the CRM). No row, no circle, and the check says so.
+        latitude, longitude = await _fix_for(link)
+    return await check_fraud(
+        _text(job.get("image_id")),
+        source_url=link,
+        dealer_id=_text(job.get("dealer_id")),
+        post_user=_text(job.get("post_user")),
+        visit_date=_text(meta.get("visit_date")),
+        dh_id=job.get("dh_id") or meta.get("dh_id"),
+        latitude=latitude,
+        longitude=longitude,
+        embed_allowance=_allowance(job, settings),
+        note=f"verdict step, job {job.get('job_id')}",
+        settings=settings,
+    )
+
+
+async def _save_verdict(job, found, state, spent):
     """A successful check is durable even when there was no comparison pair."""
     meta = job.get("meta") or {}
     try:
@@ -207,7 +272,7 @@ async def _save_verdict(job, found, state):
         })
     except Exception as exc:
         raise _failure(StepFailure(f"The submission verdict could not be saved: {exc}"),
-                       found.cost_usd) from exc
+                       spent) from exc
 
 
 def _mark(image_id: str, state: str, job: Dict[str, Any], challenged: bool, settings) -> None:

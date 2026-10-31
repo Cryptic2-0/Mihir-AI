@@ -28,7 +28,7 @@ from app.core.job_store import STATE_FAILED, get_job_store
 from app.core.queue_switches import get_queue_switches
 from app.core.step_intake import run_intake
 from app.core.step_stage import run_stage
-from app.core.step_verdict import run_verdict
+from app.core.step_verdict import KEPT_CHECK, run_verdict
 from app.core.steps import RateLimited, StepFailure
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,11 @@ RUNNERS: Dict[str, Callable[..., Any]] = {
 
 
 NEXT_STEP: Dict[str, Optional[str]] = {"intake": "verdict", "verdict": "stage", "stage": None}
+
+# What a step keeps on its own job for its own retry (`JobStore.remember`). The
+# next step's job starts without it: a retry that reused the verdict's judgement
+# claimed a meta holding it, and the stage job has no use for it.
+KEPT_FOR_RETRY = (KEPT_CHECK,)
 
 # The outcome of a job finished without running because an earlier run of it had
 # already queued the next step's job.
@@ -256,7 +261,8 @@ class QueueWorker:
                         source_url=job["source_url"],
                         dealer_id=job["dealer_id"],
                         post_user=job["post_user"],
-                        meta=job["meta"],
+                        meta={key: value for key, value in (job["meta"] or {}).items()
+                              if key not in KEPT_FOR_RETRY},
                     )
                 )
             except Exception as exc:  # noqa: BLE001
