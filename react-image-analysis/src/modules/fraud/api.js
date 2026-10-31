@@ -1112,7 +1112,7 @@ export function saveStageDraft(base, fields) {
   return send(v1(base, "/rules/stages/drafts"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(fields),
+    body: JSON.stringify({ ...fields, author: fields.author ?? signedInReviewer() }),
   });
 }
 
@@ -1128,7 +1128,7 @@ export function deleteStageDraft(base, draftId) {
  *
  *  `fromDraft` is the draft it came from, deleted once the version exists so a
  *  published candidate does not linger in the workspace as a copy. */
-export function publishStageRules(base, body, author, summary, fromDraft) {
+export function publishStageRules(base, body, author = signedInReviewer(), summary, fromDraft) {
   return send(v1(base, "/rules/stages"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1159,7 +1159,7 @@ function json(method, body) {
 }
 
 /** Add a stage with its definition. `position` 0 is first; omit for last. */
-export function addStage(base, { name, definition, position, kind = "ladder", author = "admin" }) {
+export function addStage(base, { name, definition, position, kind = "ladder", author = signedInReviewer() }) {
   return send(
     v1(base, "/rules/stages/ladder"),
     json("POST", { name, definition, position: position ?? null, kind, author }),
@@ -1167,7 +1167,7 @@ export function addStage(base, { name, definition, position, kind = "ladder", au
 }
 
 /** Rename a live stage. Findings under the old name keep pointing at it. */
-export function renameStage(base, stageId, name, author = "admin") {
+export function renameStage(base, stageId, name, author = signedInReviewer()) {
   return send(
     v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}`),
     json("PATCH", { name, author }),
@@ -1175,7 +1175,7 @@ export function renameStage(base, stageId, name, author = "admin") {
 }
 
 /** Rewrite what one stage means. The sentence lives on the stage's own row. */
-export function defineStage(base, stageId, definition, author = "admin") {
+export function defineStage(base, stageId, definition, author = signedInReviewer()) {
   return send(
     v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}/definition`),
     json("PUT", { definition, author }),
@@ -1183,7 +1183,7 @@ export function defineStage(base, stageId, definition, author = "admin") {
 }
 
 /** Take a stage off the ladder. Nothing is erased; its findings stay. */
-export function deleteStage(base, stageId, author = "admin") {
+export function deleteStage(base, stageId, author = signedInReviewer()) {
   return send(
     v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}${query({ author })}`),
     { method: "DELETE" },
@@ -1191,7 +1191,7 @@ export function deleteStage(base, stageId, author = "admin") {
 }
 
 /** Move a rung to another position, 0 first. */
-export function moveStage(base, stageId, position, author = "admin") {
+export function moveStage(base, stageId, position, author = signedInReviewer()) {
   return send(
     v1(base, `/rules/stages/ladder/${encodeURIComponent(stageId)}/move`),
     json("POST", { position, author }),
@@ -1402,7 +1402,7 @@ export function getVerdictRules(base, signal) {
 }
 
 /** Put a rule set live as the next version. A 400 carries `detail.problems`. */
-export function publishVerdictRules(base, ruleSet, note, author = "admin") {
+export function publishVerdictRules(base, ruleSet, note, author = signedInReviewer()) {
   return send(v1(base, "/rules/verdict"), json("POST", {
     rules: ruleSet.rules, settings: ruleSet.settings, note, author,
   }));

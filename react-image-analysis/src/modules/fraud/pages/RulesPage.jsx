@@ -987,7 +987,6 @@ function StageRulesPage({ baseUrl, live, onChanged, revision }) {
     try {
       const saved = await saveStageDraft(baseUrl, {
         body: candidate,
-        author: "admin",
         summary: summary.trim(),
         notes: rules.trim(),
         // What it was written against, so a draft offered up two publishes later
@@ -1018,7 +1017,7 @@ function StageRulesPage({ baseUrl, live, onChanged, revision }) {
     setError("");
     try {
       const answer = await publishStageRules(
-        baseUrl, body, "admin", String(note || "").trim(), fromDraft ?? null,
+        baseUrl, body, undefined, String(note || "").trim(), fromDraft ?? null,
       );
       setData(answer);
       setSaid(answer.message || "Published.");
