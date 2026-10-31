@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
+from app.core.db_guard import live_target_refusal
 from app.core.log_limit import RateLimitedWarning
 
 logger = logging.getLogger(__name__)
@@ -226,6 +227,9 @@ class RecordDatabase:
         schema = (getattr(settings, "record_db_schema", None) or "").strip()
         if schema:
             options += f" -c search_path={schema}"
+        refusal = live_target_refusal(self.database, schema)
+        if refusal:
+            raise RecordDatabaseError(refusal)
         try:
             return psycopg.connect(
                 host=settings.record_db_host,

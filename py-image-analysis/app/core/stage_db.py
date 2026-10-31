@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
+from app.core.db_guard import live_target_refusal
 from app.core.record_db import _IDLE_PROBE_S, _cleared, _RecordingCursor, written_table
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,10 @@ class StageDatabase:
             ) from exc
 
         settings = self.settings
+        schema = (getattr(settings, "stage_db_schema", None) or "").strip()
+        refusal = live_target_refusal(self.database, schema)
+        if refusal:
+            raise StageDatabaseError(refusal)
         # Only passed when set, so an install pointing at the container keeps
         # libpq's own default and this is a no-op for it. The record database
         # has the same pattern and the same comment about cloud targets.
@@ -166,6 +171,9 @@ class StageDatabase:
         sslmode = (getattr(settings, "record_db_sslmode", None) or "").strip()
         if sslmode:
             extra["sslmode"] = sslmode
+        options = f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}"
+        if schema:
+            options += f" -c search_path={schema}"
         try:
             return psycopg.connect(
                 host=settings.stage_db_host,
@@ -178,7 +186,7 @@ class StageDatabase:
                 # libpq has no read timeout, so the equivalent is asked of the
                 # server: a statement that runs longer than this is cancelled
                 # there rather than leaving the client blocked on a socket.
-                options=f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}",
+                options=options,
                 row_factory=dict_row,
                 # Every statement stands alone. The one place that needs more
                 # than that — writing all the rows of one check — takes the

@@ -740,6 +740,8 @@ class Settings(BaseSettings):
     # model cost -- so splitting them out later is this line plus a re-run, not
     # a migration, for as long as the history here is not worth keeping.
     stage_db_name: str = "uzi_image_analysis"
+    # Set under pytest to the test schema, so the stage connection can never see the live tables.
+    stage_db_schema: str = ""
     # Which CRM column is authoritative for the floor estimate. `total_floor`
     # is a foreign key into `stages_construction_tbl` and gives a decoded
     # count; `noofFloor` is a raw integer 0–11 that disagrees with

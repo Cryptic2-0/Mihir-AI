@@ -68,6 +68,10 @@ os.environ["VISIT_INDEX_ENABLED"] = "false"
 # This is the client's own escape hatch and it is NOT `setdefault`: the suite
 # reads its settings from this file and `.env`, and nowhere else.
 os.environ["CONFIG_FROM_ENV"] = "true"
+# `app/core/db_guard.py` reads this: with it set, both connection layers refuse any
+# database or schema whose name does not end in `_test`, so a test that builds a
+# database object from `.env` fails instead of writing to the live stage tables.
+os.environ["UZI_TEST_SUITE"] = "1"
 # The configured record database, under pytest, IS the test one. `.env` names the
 # live stage database, and anything that reached for `get_record_db()` -- a store
 # built with no database, a cached singleton, a background loop -- wrote there: on
@@ -75,10 +79,18 @@ os.environ["CONFIG_FROM_ENV"] = "true"
 # the live `image_reviews` under the deployed code, and a stage job followed it.
 # Set before `get_settings()` is first read, so no path can see the live tables;
 # `record_db_is_the_test_schema` below also hands the shared test pool to it.
-if os.environ.get("TEST_RECORD_DB_NAME"):
-    os.environ["RECORD_DB_NAME"] = os.environ["TEST_RECORD_DB_NAME"]
-else:
-    os.environ["RECORD_DB_SCHEMA"] = os.environ.get("TEST_RECORD_DB_SCHEMA", "uzi_test")
+# The stage database is the same server and the same live database, so it is routed
+# the same way -- the one pooled connection that was never pointed at the test target.
+def point_suite_at_test_db(environ):
+    if environ.get("TEST_RECORD_DB_NAME"):
+        environ["RECORD_DB_NAME"] = environ["TEST_RECORD_DB_NAME"]
+        environ["STAGE_DB_NAME"] = environ["TEST_RECORD_DB_NAME"]
+    else:
+        environ["RECORD_DB_SCHEMA"] = environ.get("TEST_RECORD_DB_SCHEMA", "uzi_test")
+        environ["STAGE_DB_SCHEMA"] = environ["RECORD_DB_SCHEMA"]
+
+
+point_suite_at_test_db(os.environ)
 # Every image in this suite comes out of `make_image` below: a 64x64 rectangle
 # of one flat colour. That is precisely what the local quality gate exists to
 # refuse -- no edge detail at all, and under its size floor -- so left on it
@@ -251,11 +263,15 @@ def record_db():
         try:
             if settings.record_db_schema:
                 # The schema has to exist before a connection can search it, so
-                # this one is opened without it.
+                # this one is opened without it. That is a connection with no
+                # test schema, which the db guard refuses, so the guard is stood
+                # down for this one statement and put back at once.
                 bootstrap = RecordDatabase(settings.model_copy(update={"record_db_schema": ""}))
+                os.environ.pop("UZI_TEST_SUITE", None)
                 try:
                     bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {settings.record_db_schema}")
                 finally:
+                    os.environ["UZI_TEST_SUITE"] = "1"
                     bootstrap.close()
             database = RecordDatabase(settings)
             # `RecordDatabase.__init__` opens no socket -- it validates the
@@ -357,6 +373,18 @@ def record_db_is_the_test_schema(record_db, monkeypatch):
 
     monkeypatch.setattr(module, "_record_db",
                         _SuiteRecordDb(record_db) if record_db is not None else _NoRecordDb())
+
+
+@pytest.fixture(autouse=True)
+def stage_db_is_built_fresh(monkeypatch):
+    """The `get_stage_db()` singleton is rebuilt from the suite's settings each test.
+
+    A handle cached by an earlier test, or by an import, would outlive the settings
+    the suite routes to the test schema.
+    """
+    from app.core import stage_db as module
+
+    monkeypatch.setattr(module, "_stage_db", None)
 
 
 @pytest.fixture

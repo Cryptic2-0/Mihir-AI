@@ -31,7 +31,8 @@ def stores(record_tables, monkeypatch):
     cfg = record_tables.settings
     stage_cfg = cfg.model_copy(update={"stage_db_host": cfg.record_db_host,
         "stage_db_port": cfg.record_db_port, "stage_db_user": cfg.record_db_user,
-        "stage_db_password": cfg.record_db_password, "stage_db_name": cfg.record_db_name})
+        "stage_db_password": cfg.record_db_password, "stage_db_name": cfg.record_db_name,
+        "stage_db_schema": cfg.record_db_schema})
     stage_db = StageDatabase(stage_cfg)
     original_connect = stage_db._connect
     def scoped_connect():
