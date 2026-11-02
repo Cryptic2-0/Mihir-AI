@@ -653,3 +653,71 @@ async def test_a_plain_area_search_error_is_thin_evidence_not_a_failure(
     result = await step_verdict.run_verdict(_job(**_AT), settings=settings)
     assert result.pipeline_state == "cleared"
     assert "no circle could be drawn" in result.note
+
+
+# --- a kept judgement that cannot be used is judged again, never stuck -------------
+
+
+def _counting_judge(monkeypatch):
+    calls = []
+
+    async def check(image_id, **kwargs):
+        calls.append(image_id)
+        return FraudCheck(image_id=image_id, answered=True, cost_usd=0.003,
+                          message="nothing came back flagged")
+
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    return calls
+
+
+def _kept_for(image_id="img-upload", **fields):
+    from dataclasses import asdict
+
+    return asdict(FraudCheck(image_id=image_id, source_url=UPLOAD, answered=True,
+                             cost_usd=0.003, message="kept", **fields))
+
+
+async def test_a_malformed_kept_judgement_is_judged_again(writes, monkeypatch):
+    calls = _counting_judge(monkeypatch)
+    kept = _kept_for()
+    kept["fraud"] = None  # rebuilds, but `.flagged` cannot read it
+
+    result = await step_verdict.run_verdict(_job(fraud_check=kept))
+
+    assert calls == ["img-upload"]
+    assert (result.next_step, result.pipeline_state) == ("stage", "cleared")
+
+
+async def test_a_kept_judgement_for_another_photo_is_ignored(writes, monkeypatch):
+    calls = _counting_judge(monkeypatch)
+
+    result = await step_verdict.run_verdict(
+        _job(fraud_check=_kept_for(image_id="img-someone-else", fraud="fraud")))
+
+    assert calls == ["img-upload"]
+    assert result.pipeline_state == "cleared"
+
+
+async def test_an_old_kept_judgement_is_still_reused(writes, monkeypatch):
+    calls = _counting_judge(monkeypatch)
+    kept = _kept_for(fraud="fraud")
+    kept["kept_at"] = "2020-01-01T00:00:00"  # any age, or none at all
+
+    result = await step_verdict.run_verdict(_job(fraud_check=kept))
+
+    assert calls == []
+    assert result.pipeline_state == "in_review"
+
+
+async def test_a_failed_remember_still_routes_and_carries_the_cost(writes, monkeypatch):
+    calls = _counting_judge(monkeypatch)
+
+    class Broken:
+        def remember(self, *args, **kwargs):
+            raise RuntimeError("job table is down")
+
+    result = await step_verdict.run_verdict(_job(), store=Broken())
+
+    assert calls == ["img-upload"]
+    assert result.pipeline_state == "cleared"
+    assert result.cost_usd == pytest.approx(0.003)

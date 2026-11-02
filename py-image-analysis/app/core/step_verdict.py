@@ -34,7 +34,10 @@ row is replaced, and the comparison rows are replaced, not duplicated.
 the job's own meta (`fraud_check`) and its cost on the job's row, before any of the
 writes that route it. A retry -- a write that failed, a run stopped by a deploy, a
 failed job re-queued from the console -- finds it there and routes on it without
-asking the judge again. A check that could not be made keeps nothing.
+asking the judge again, however long ago it was kept. A check that could not be made
+keeps nothing, and a kept one that cannot be used is judged again. A comparison that
+failed to save still re-judges: the kept check cannot rebuild the pair rows the stage
+gate needs.
 """
 from __future__ import annotations
 
@@ -112,18 +115,37 @@ def _failure(error: StepFailure, cost_usd: float) -> StepFailure:
     return error
 
 
-def _kept_check(value: Any) -> Optional[FraudCheck]:
-    """The judgement an earlier run of this job kept, or None.
+def _kept_check(job: Dict[str, Any]) -> Optional[FraudCheck]:
+    """The judgement an earlier run of this job kept, or None to judge again.
 
     Only the fields this build knows are read, so a check kept by an older or a
-    newer build cannot stop the run. One that cannot be rebuilt is judged again.
+    newer build cannot stop the run. A kept judgement stays reusable for as long as
+    it can be used, with no age limit; one that cannot be used -- not a dict, not
+    rebuildable, unreadable (`fraud` not a string) or for another photo -- is
+    judged again, so a bad value never fails every retry.
     """
+    value = (job.get("meta") or {}).get(KEPT_CHECK)
+    if value is None:
+        return None
+    job_id = job.get("job_id")
+
+    def refuse(reason: str) -> None:
+        logger.warning("Verdict job %s: the kept judgement cannot be used (%s); "
+                       "judging again", job_id, reason)
+
     if not isinstance(value, dict):
+        refuse("not a dict")
         return None
     try:
-        return FraudCheck(**{key: one for key, one in value.items() if key in _CHECK_FIELDS})
-    except TypeError:
+        kept = FraudCheck(**{key: one for key, one in value.items() if key in _CHECK_FIELDS})
+        kept.flagged  # noqa: B018 -- raises when `fraud` is not a string
+    except Exception as exc:  # noqa: BLE001 -- anything unusable is judged again
+        refuse(f"{type(exc).__name__}: {exc}")
         return None
+    if _text(kept.image_id) != _text(job.get("image_id")):
+        refuse(f"it is for photo {kept.image_id!r}, not {job.get('image_id')!r}")
+        return None
+    return kept
 
 
 async def _keep(job: Dict[str, Any], found: FraudCheck, store) -> float:
@@ -161,7 +183,7 @@ async def run_verdict(job: Dict[str, Any], *, settings=None, store=None) -> Step
         raise StepFailure("the verdict job names no photo")
 
     link = _text(job.get("source_url"))
-    found = _kept_check(meta.get(KEPT_CHECK))
+    found = _kept_check(job)
     if found is not None:
         # An earlier run of this job got its answer and then failed or was
         # stopped. Its cost is already on the row, so nothing more is counted.
