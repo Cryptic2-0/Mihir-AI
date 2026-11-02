@@ -23,7 +23,7 @@ so a daily cap sees it.
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -622,8 +622,8 @@ class JobStore:
                 return job
         return None
 
-    def dh_ids_for_user(self, step: str, post_user: str, since: str, limit: int) -> List[int]:
-        """The visits this user has queued for a step since `since`, newest first.
+    def dh_ids_for_user(self, step: str, post_user: str, since: str, limit: int) -> List[Tuple[int, str]]:
+        """`(dh_id, last queued_at)` of the visits this user queued for a step since `since`, newest first.
 
         One id per visit: a visit refiled with a new photo has several jobs, and the
         challenge-release jobs carry the visit's `dh_id` too. Jobs without a `dh_id`
@@ -633,11 +633,11 @@ class JobStore:
         if not user:
             return []
         rows = self.db.select(
-            f"SELECT dh_id FROM {TABLE} WHERE step = %s AND post_user = %s AND dh_id IS NOT NULL "
-            "AND queued_at >= %s GROUP BY dh_id ORDER BY MAX(job_id) DESC LIMIT %s",
+            f"SELECT dh_id, MAX(queued_at) AS at FROM {TABLE} WHERE step = %s AND post_user = %s "
+            "AND dh_id IS NOT NULL AND queued_at >= %s GROUP BY dh_id ORDER BY MAX(queued_at) DESC LIMIT %s",
             (step, user, since, int(limit)),
         )
-        return [int(row["dh_id"]) for row in rows]
+        return [(int(row["dh_id"]), _as_timestamp(row["at"]) or "") for row in rows]
 
     def latest_links(self, step: str, subjects: List[str]) -> Dict[str, str]:
         """Each subject's newest job of this step, in any state, as its link.

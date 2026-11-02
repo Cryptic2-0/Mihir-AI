@@ -23,7 +23,8 @@ def _item(dh_id: int, answer: Dict[str, Any], job: Optional[Dict[str, Any]], wit
           worded: Dict[str, str]) -> Dict[str, Any]:
     row = answer["row"]
     intake_id = row["intake_id"] if row else None
-    link = (row or {}).get("source_url") or (job or {}).get("source_url") or ""
+    # The job's link first: a check reused from another visit carries that visit's.
+    link = (job or {}).get("source_url") or (row or {}).get("source_url") or ""
     if intake_id and intake_id in with_photo:
         photo_url: Optional[str] = f"/api/v1/intake/{intake_id}/photo"
     else:
@@ -52,15 +53,22 @@ def list_for_user(post_user: str, since: str, limit: int, jobs, intakes,
     user = str(post_user or "").strip()
     if not user:
         return []
-    ids = list(jobs.dh_ids_for_user(STEP, user, since, limit))
-    seen = set(ids)
-    for row in intakes.all(limit=limit, since=since, post_user=user):
-        if row.get("dh_id") and row["dh_id"] not in seen:
-            seen.add(row["dh_id"])
-            ids.append(row["dh_id"])
+    # When each visit last moved, from either record, so the page is newest first
+    # and `limit` cuts the oldest rather than whichever source was read second.
+    # Checks are read three times over: repeat checks of one visit and checks with
+    # no visit use up rows without adding a visit.
+    when: Dict[int, str] = dict(jobs.dh_ids_for_user(STEP, user, since, limit))
+    for row in intakes.all(limit=limit * 3, since=since, post_user=user):
+        if row.get("dh_id"):
+            when[row["dh_id"]] = max(when.get(row["dh_id"], ""), str(row.get("checked_at") or ""))
 
-    answers = [(dh_id, visit_status(dh_id, jobs, intakes)) for dh_id in ids[:limit]]
-    answers = [(dh_id, answer) for dh_id, answer in answers if answer["state"] != NOT_SEEN]
+    answers = []
+    for dh_id in sorted(when, key=when.get, reverse=True):
+        answer = visit_status(dh_id, jobs, intakes)
+        if answer["state"] != NOT_SEEN:
+            answers.append((dh_id, answer))
+        if len(answers) >= limit:
+            break
     intake_ids = [a["row"]["intake_id"] for _, a in answers if a["row"]]
     with_photo = (photos or get_intake_photo_store()).have(intake_ids)
     worded = {rule.name: rule.message for rule in REUPLOAD_RULES}

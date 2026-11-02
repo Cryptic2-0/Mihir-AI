@@ -96,3 +96,44 @@ def _jpeg() -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (64, 64), (120, 90, 60)).save(out, "JPEG")
     return out.getvalue()
+
+
+def _stamp(days_ago=0):
+    from datetime import datetime, timedelta
+
+    return (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_refiled_visit_is_not_answered_from_the_old_photos_check(jobs, intake_records, record_tables):
+    check(intake_records, record_tables, intake_id="f" * 64, image_id="img-A", dh_id=11,
+          checked_at=_stamp(1))
+    record_tables.execute("UPDATE image_intake SET source_url = %s WHERE intake_id = %s",
+                          ("https://crm/a.jpg", "f" * 64))
+    job = queue(jobs, 11, source_url="https://crm/b.jpg")
+    jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', image_id = 'img-B', "
+                    "outcome = 'queued_fraud' WHERE job_id = %s", (job["job_id"],))
+    (item,) = mine(jobs, intake_records)
+    assert item["state"] == "accepted" and item["intake_id"] is None
+    assert item["photo_url"] == "https://crm/b.jpg" and item["reasons"] == []
+
+
+def test_list_is_newest_first_and_limit_keeps_the_newest(jobs, intake_records, record_tables):
+    for dh_id in (101, 102):
+        job = queue(jobs, dh_id)
+        jobs.db.execute("UPDATE pipeline_jobs SET queued_at = %s WHERE job_id = %s",
+                        (_stamp(5), job["job_id"]))
+    check(intake_records, record_tables, intake_id="9" * 64, image_id="img-n", dh_id=103,
+          checked_at=_stamp(0))
+    assert [i["dh_id"] for i in mine(jobs, intake_records, limit=2)] == [103, 102]
+
+
+def test_reused_check_does_not_hand_over_another_visits_link(jobs, intake_records, record_tables):
+    check(intake_records, record_tables, intake_id="8" * 64, image_id="img-X", dh_id=20,
+          checked_at=_stamp(1))
+    record_tables.execute("UPDATE image_intake SET source_url = %s WHERE intake_id = %s",
+                          ("decoy://900000012", "8" * 64))
+    job = queue(jobs, 21, source_url="https://crm/21.jpg")
+    jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', image_id = 'img-X', "
+                    "outcome = 'held' WHERE job_id = %s", (job["job_id"],))
+    (item,) = [i for i in mine(jobs, intake_records) if i["dh_id"] == 21]
+    assert item["photo_url"] == "https://crm/21.jpg"

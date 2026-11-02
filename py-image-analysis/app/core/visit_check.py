@@ -90,6 +90,12 @@ def visit_status(dh_id: int, jobs, intakes, current_link: Optional[str] = None) 
         row = _newest(intakes.all(limit=1, dh_id=dh_id))
         if row is not None and job is None and another_photo(row.get("source_url")):
             return _answer(NOT_SEEN)
+        if row is not None and job is not None:
+            # A refiled visit keeps its dh_id: the newest check of the visit may be of
+            # the photograph the job replaced, and must not speak for the new one.
+            row_link, job_link = str(row.get("source_url") or "").strip(), str(job.get("source_url") or "").strip()
+            if row_link and job_link and row_link != job_link:
+                row = None
     if row is not None:
         verdict = str(row.get("verdict") or "").lower()
         if verdict == "accept":
