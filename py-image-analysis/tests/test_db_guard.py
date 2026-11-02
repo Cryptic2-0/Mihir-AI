@@ -64,6 +64,13 @@ def test_stage_db_connect_sets_the_search_path(monkeypatch):
     assert "-c search_path=uzi_test" in calls[0]["options"]
 
 
+def test_record_db_connect_turns_jit_off(monkeypatch):
+    monkeypatch.setenv("UZI_TEST_SUITE", "1")
+    calls = _no_connect(monkeypatch)
+    RecordDatabase(_live_settings(record_db_schema="uzi_test"))._connect()
+    assert "-c jit=off" in calls[0]["options"]
+
+
 def test_the_suites_stage_db_is_the_test_schema():
     s = get_settings()
     if s.record_db_schema:
