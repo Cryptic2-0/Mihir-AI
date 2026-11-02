@@ -304,7 +304,7 @@
               "script": {
                 "exec": [
                   "if (!pm.collectionVariables.get('post_user')) {",
-                  "    console.warn('My recent checks: no post_user. Set it to an employee id. Skipped.');",
+                  "    console.warn('My photos: no post_user. Set it to an employee id. Skipped.');",
                   "    pm.execution.skipRequest();",
                   "}",
                   "const from = new Date(Date.now() - 7 * 24 * 3600 * 1000);",
@@ -321,10 +321,19 @@
                   "pm.test('HTTP 200', function () {",
                   "    pm.response.to.have.status(200);",
                   "});",
-                  "const wanted = pm.collectionVariables.get('post_user');",
-                  "pm.test('only this employee\\'s checks', function () {",
-                  "    pm.response.json().checks.forEach(c => pm.expect(c.post_user).to.eql(wanted));",
-                  "});"
+                  "const items = pm.response.json().items;",
+                  "const fields = ['dh_id','state','ahead','submitted_at','photo_url','reasons','intake_id','challenged'];",
+                  "pm.test('items carry exactly the slim fields', function () {",
+                  "    items.forEach(i => pm.expect(Object.keys(i).sort()).to.eql(fields.slice().sort()));",
+                  "});",
+                  "pm.test('state is one the app handles', function () {",
+                  "    items.forEach(i => pm.expect(['checking','accepted','refused','failed']).to.include(i.state));",
+                  "});",
+                  "pm.test('reasons only on a refusal', function () {",
+                  "    items.forEach(i => { if (i.state !== 'refused') pm.expect(i.reasons).to.eql([]); });",
+                  "});",
+                  "const first = items.find(i => i.intake_id);",
+                  "if (first) { pm.collectionVariables.set('intake_id', first.intake_id); }"
                 ],
                 "type": "text/javascript"
               }
