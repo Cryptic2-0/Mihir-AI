@@ -36,6 +36,13 @@ ON DUPLICATE KEY UPDATE updated_at = NOW();
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.geminiApiKey', @group_id, '', '', 'Google Gemini API Key (embeddings + vision probe)', 1, NOW(), NOW());
 
+-- ─── Reupload policy (not secret, so the real values are seeded) ────────────
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.reuploadMaxAttempts', @group_id, '3', '3', 'Reuploads allowed per visit after a refusal', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.reuploadWindowMinutes', @group_id, '60', '60', 'Minutes allowed for reuploads, from the visit''s first refusal', 1, NOW(), NOW());
+
 -- ─── Record database: PostgreSQL, owned by this service ─────────────────────
 -- The URL log, the match log, the scene log, the verdicts and the local vector
 -- mirror. Schema is created out of band by scripts/postgres_init.sql.

@@ -1461,6 +1461,12 @@ class Settings(BaseSettings):
     # 1,597 checks: 7 s median, 9 s at the 90th percentile, 70 s at worst (a
     # rate limit). The app's own timeout must be longer than this.
     visit_check_wait_s: float = 25.0
+    # How many times a refused photograph may be taken again on the same visit, and
+    # for how long after the visit's FIRST refusal. Advisory: the CRM filing is not
+    # ours, so `GET /intake/mine` and `/intake/visit/{dh_id}/previous` only report
+    # `allowed` and the app hides the retake. Also read from config-manager.
+    reupload_max_attempts: int = 3
+    reupload_window_minutes: int = 60
     # Every photograph the watcher touches is embedded and judged one at a time,
     # never in lanes -- this service runs one image at a time everywhere, and the
     # watcher is not the exception.

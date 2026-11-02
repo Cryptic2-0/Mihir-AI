@@ -639,6 +639,22 @@ class JobStore:
         )
         return [(int(row["dh_id"]), _as_timestamp(row["at"]) or "") for row in rows]
 
+    def photo_links_for_dh(self, step: str, dh_id: int) -> List[str]:
+        """The distinct photo links this visit has been queued with, oldest first.
+
+        Challenge-released jobs are left out: they are a released photograph's run,
+        not a photograph the field executive took again.
+        """
+        rows = self.db.select(
+            f"SELECT * FROM {TABLE} WHERE step = %s AND dh_id = %s ORDER BY job_id", (step, int(dh_id)))
+        links: List[str] = []
+        for row in rows:
+            job = normalise(row)
+            link = job["source_url"].strip()
+            if link and link not in links and (job.get("meta") or {}).get("released_by") != "challenge":
+                links.append(link)
+        return links
+
     def latest_links(self, step: str, subjects: List[str]) -> Dict[str, str]:
         """Each subject's newest job of this step, in any state, as its link.
 
