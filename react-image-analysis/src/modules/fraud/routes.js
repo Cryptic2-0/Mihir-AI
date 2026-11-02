@@ -29,12 +29,6 @@ function reportUrl(path, params, hash = "") {
 
 const HISTORY_KINDS = new Set(["user", "dealer"]);
 
-/**
- * The person or IHB History is showing, read off its path (`/history/user/4666`),
- * so Back, a reload and a shared link all land on them. The label rides in the
- * navigation state when the link that got here had one; otherwise it is blank
- * and the page names them from what it loads.
- */
 /** decodeURIComponent that gives null, not a throw, for a broken escape like `%E0`. */
 export function safeDecode(raw) {
   try {
@@ -44,6 +38,12 @@ export function safeDecode(raw) {
   }
 }
 
+/**
+ * The person or IHB History is showing, read off its path (`/history/user/4666`),
+ * so Back, a reload and a shared link all land on them. The label rides in the
+ * navigation state when the link that got here had one; otherwise it is blank
+ * and the page names them from what it loads.
+ */
 export function historySubject(pathname, state = null) {
   const match = String(pathname || "").match(/(?:^|\/)history\/(user|dealer)\/([^/]+)\/?$/);
   if (!match) return null;

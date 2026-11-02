@@ -58,7 +58,7 @@ const SCREEN_COPY = {
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
 };
 
-function workflowSubject(location) {
+export function workflowSubject(location) {
   if (location.state?.subject) return location.state.subject;
   const match = location.pathname.match(/^\/workflow\/([^/]+)$/);
   if (match) {
@@ -256,27 +256,27 @@ export default function FraudModule() {
             )}
 
             <ScreenBoundary resetKey={location.pathname + location.search}>
-            {screen === "workflow" && <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />}
-            {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
-            {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
-            {screen === "stage" && (
-              <StageDetectionPage {...shared} onNavigate={navigate} />
-            )}
-            {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
-            {screen === "challenged" && <IntakeLogPage {...shared} onNavigate={navigate} challengedOnly />}
-            {screen === "decoy" && (
-              <DecoyPage
-                {...shared}
-                returnTo={location.state?.returnTo || null}
-                onReturn={goBackTo}
-                onNavigate={navigate}
-              />
-            )}
-            {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
-            {screen === "rules" && <RulesPage {...shared} />}
-            {screen === "history" && (
-              <HistoryPage {...shared} onNavigate={navigate} subject={historyAsked} />
-            )}
+              {screen === "workflow" && <WorkflowPage {...shared} onNavigate={navigate} subject={subject} />}
+              {screen === "pipeline" && <PipelinePage {...shared} onNavigate={navigate} />}
+              {screen === "verdict" && <VerdictPage {...shared} onNavigate={navigate} />}
+              {screen === "stage" && (
+                <StageDetectionPage {...shared} onNavigate={navigate} />
+              )}
+              {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
+              {screen === "challenged" && <IntakeLogPage {...shared} onNavigate={navigate} challengedOnly />}
+              {screen === "decoy" && (
+                <DecoyPage
+                  {...shared}
+                  returnTo={location.state?.returnTo || null}
+                  onReturn={goBackTo}
+                  onNavigate={navigate}
+                />
+              )}
+              {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
+              {screen === "rules" && <RulesPage {...shared} />}
+              {screen === "history" && (
+                <HistoryPage {...shared} onNavigate={navigate} subject={historyAsked} />
+              )}
             </ScreenBoundary>
           </>
         )}

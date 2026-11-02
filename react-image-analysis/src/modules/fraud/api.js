@@ -1108,7 +1108,7 @@ export function draftStageRules(base, rules, against) {
  * An invalid body is stored and its `problems` come back with it — half-written
  * is the normal state of a draft. Only an empty one is refused.
  */
-export function saveStageDraft(base, fields) {
+export function saveStageDraft(base, fields = {}) {
   return send(v1(base, "/rules/stages/drafts"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1128,11 +1128,11 @@ export function deleteStageDraft(base, draftId) {
  *
  *  `fromDraft` is the draft it came from, deleted once the version exists so a
  *  published candidate does not linger in the workspace as a copy. */
-export function publishStageRules(base, body, author = signedInReviewer(), summary, fromDraft) {
+export function publishStageRules(base, body, author, summary, fromDraft) {
   return send(v1(base, "/rules/stages"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ body, author, summary, from_draft: fromDraft ?? null }),
+    body: JSON.stringify({ body, author: author ?? signedInReviewer(), summary, from_draft: fromDraft ?? null }),
   });
 }
 

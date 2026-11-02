@@ -1,9 +1,21 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import ScreenBoundary from "./ScreenBoundary.jsx";
+
+const fallbackRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./ui.jsx", async (importOriginal) => {
+  const real = await importOriginal();
+  return {
+    ...real,
+    PageState: (props) => {
+      fallbackRenders.count += 1;
+      return real.PageState(props);
+    },
+  };
+});
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 afterEach(cleanup);
@@ -26,6 +38,43 @@ describe("ScreenBoundary", () => {
     const { rerender } = render(<ScreenBoundary resetKey="/a"><Boom /></ScreenBoundary>);
     rerender(<ScreenBoundary resetKey="/b"><p>fine</p></ScreenBoundary>);
     expect(screen.getByText("fine")).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("the first render after navigating away is the new screen, never the fallback", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = [];
+    fallbackRenders.count = 0;
+    const Tracked = ({ name }) => { log.push(name); return <p>{name}</p>; };
+    const { rerender } = render(<ScreenBoundary resetKey="/a"><Boom /></ScreenBoundary>);
+    const before = fallbackRenders.count;
+    rerender(<ScreenBoundary resetKey="/b"><Tracked name="new" /></ScreenBoundary>);
+    expect(log).toEqual(["new"]);
+    // The fallback is not drawn again on the way to the new screen.
+    expect(fallbackRenders.count).toBe(before);
+    spy.mockRestore();
+  });
+
+  it("the same key keeps the fallback", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { rerender } = render(<ScreenBoundary resetKey="/a"><Boom /></ScreenBoundary>);
+    rerender(<ScreenBoundary resetKey="/a"><p>fine</p></ScreenBoundary>);
+    expect(screen.getByText("This screen hit an error")).toBeTruthy();
+    expect(screen.queryByText("fine")).toBeNull();
+    spy.mockRestore();
+  });
+
+  it("Retry re-renders the same screen", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let broken = true;
+    const Flaky = () => {
+      if (broken) throw new Error("once");
+      return <p>recovered</p>;
+    };
+    render(<ScreenBoundary resetKey="/a"><Flaky /></ScreenBoundary>);
+    broken = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("recovered")).toBeTruthy();
     spy.mockRestore();
   });
 });

@@ -10,6 +10,7 @@ import ConsoleTopHeader from './ConsoleTopHeader';
 import { useScrollMemory } from './useScrollMemory';
 import OrgHierarchyModal from '@/modules/org/components/OrgHierarchyModal';
 import WatcherLight from '@/modules/fraud/components/WatcherLight.jsx';
+import ScreenBoundary from '@/modules/fraud/components/ScreenBoundary.jsx';
 import {
   HiBars3,
   HiOutlineArrowRightOnRectangle,
@@ -287,7 +288,9 @@ function ConsoleLayoutInner() {
             <ConsoleTopHeader onShowOrgModal={() => setShowOrgModal(true)} />
           </div>
           <main ref={mainRef} className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
-            <Outlet />
+            <ScreenBoundary resetKey={location.pathname}>
+              <Outlet />
+            </ScreenBoundary>
           </main>
         </div>
 

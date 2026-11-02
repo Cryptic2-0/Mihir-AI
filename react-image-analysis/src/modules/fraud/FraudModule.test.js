@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { canonicalLocation, historySubject, pipelineDestination, routeFor, safeDecode, screenFromLocation } from "./routes.js";
+
+vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 
 describe("fraud module routes", () => {
   it.each([
@@ -115,4 +117,12 @@ describe("safeDecode", () => {
     expect(safeDecode("a%20b")).toBe("a b");
     expect(safeDecode("%E0")).toBeNull();
   });
+});
+
+describe("workflowSubject", () => {
+  it("a broken escape in /workflow/%E0 names no subject and does not throw", async () => {
+    const { workflowSubject } = await import("./FraudModule.jsx");
+    expect(workflowSubject({ pathname: "/workflow/%E0", search: "", state: null })).toBeNull();
+    expect(workflowSubject({ pathname: "/workflow/a%20b", search: "", state: null })).toEqual({ image_id: "a b", label: "a b" });
+  }, 30000);
 });

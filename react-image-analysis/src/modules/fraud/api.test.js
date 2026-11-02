@@ -52,6 +52,18 @@ describe("rule edits record who made them", () => {
     expect(JSON.parse(lastInit.body).author).toBe("");
   });
 
+  it("a null author falls back to the signed-in name; a blank one stays blank", async () => {
+    await publishStageRules("http://api", "body", null, "s");
+    expect(JSON.parse(lastInit.body).author).toBe("Soumya Sarkar");
+    await publishStageRules("http://api", "body", "", "s");
+    expect(JSON.parse(lastInit.body).author).toBe("");
+  });
+
+  it("saveStageDraft without fields does not throw", async () => {
+    await saveStageDraft("http://api");
+    expect(JSON.parse(lastInit.body).author).toBe("Soumya Sarkar");
+  });
+
   it("an explicit author still wins", async () => {
     await saveStageDraft("http://api", { body: "x", author: "Someone" });
     expect(JSON.parse(lastInit.body).author).toBe("Someone");
