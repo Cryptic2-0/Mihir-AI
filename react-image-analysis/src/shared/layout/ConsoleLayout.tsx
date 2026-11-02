@@ -11,6 +11,7 @@ import { useScrollMemory } from './useScrollMemory';
 import OrgHierarchyModal from '@/modules/org/components/OrgHierarchyModal';
 import WatcherLight from '@/modules/fraud/components/WatcherLight.jsx';
 import ScreenBoundary from '@/modules/fraud/components/ScreenBoundary.jsx';
+import { NAV, screenAt } from '@/modules/fraud/routes.js';
 import {
   HiBars3,
   HiOutlineArrowRightOnRectangle,
@@ -24,7 +25,7 @@ import {
 // The Buildyn panel's shell (v1.0.0): a 56px icon rail that is always on screen, and the
 // full menu sliding out beside it on hover. This build serves one section of that panel,
 // so the rail carries the fraud section alone.
-type NavItem = { label: string; to: string; exact?: boolean; match?: () => boolean };
+type NavItem = { label: string; to: string; screens: string[] };
 type NavSection = { key: string; label: string; icon: ReactNode; items: NavItem[] };
 
 // The DB mark leaves this app for the Buildyn CRM panel's own dashboard. A plain
@@ -60,12 +61,11 @@ function ConsoleLayoutInner() {
       ? { background: theme.accentLight, color: theme.primary, fontWeight: 600 }
       : { color: '#4b5563' };
 
-  const isItemActive = (item: NavItem) =>
-    item.match
-      ? item.match()
-      : item.exact
-        ? location.pathname === item.to
-        : location.pathname.startsWith(item.to);
+  // An entry is lit while one of its screens is on show, read by the same route
+  // table that picks the screen, so the two cannot disagree. Its own match rules
+  // once left History unlit on one person and Detection unlit on Challenged.
+  const shown = screenAt(location.pathname)?.screen;
+  const isItemActive = (item: NavItem) => shown !== undefined && item.screens.includes(shown);
   const isSectionActive = (section: NavSection) => section.items.some(isItemActive);
 
   const sections: NavSection[] = [
@@ -73,18 +73,7 @@ function ConsoleLayoutInner() {
       key: 'fraud',
       label: 'Fraud detection',
       icon: <HiOutlineShieldCheck className="w-4 h-4" />,
-      items: [
-        { label: 'Stage rules', to: '/rules', exact: true },
-        { label: 'Pipeline', to: '/report/pipeline', exact: true },
-        // Flagged pairs and Turned away are one tab inside the module, so they
-        // are one entry here: the screen's own toggle moves between the two, and
-        // a nav that offered both would disagree with it.
-        { label: 'Detection', to: '/report/verdict', match: () => location.pathname.startsWith('/report/verdict') || location.pathname.startsWith('/report/intake') || location.pathname.startsWith('/report/detection') },
-        { label: 'Stage detection', to: '/report/stage', exact: true },
-        { label: 'Decoy upload', to: '/decoy', exact: true },
-        { label: 'Dealer run', to: '/dealer-run', match: () => location.pathname.startsWith('/dealer-run') },
-        { label: 'History', to: '/history', exact: true },
-      ],
+      items: NAV.filter((item) => item.group === 'fraud'),
     },
   ];
 

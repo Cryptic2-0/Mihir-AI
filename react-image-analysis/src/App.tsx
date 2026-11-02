@@ -35,16 +35,13 @@ export function ConsoleRoutes() {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route element={<RequireAuth />}>
         <Route element={<ConsoleShell />}>
-          <Route index element={<Navigate to="/rules" replace />} />
           <Route path="account" element={<Account />} />
-          <Route path="fraud/*" element={<ModuleRoute />} />
-          <Route path="report/*" element={<ModuleRoute />} />
-          <Route path="rules" element={<ModuleRoute />} />
-          <Route path="workflow/*" element={<ModuleRoute />} />
-          <Route path="history/*" element={<ModuleRoute />} />
-          <Route path="decoy" element={<ModuleRoute />} />
-          <Route path="dealer-run/*" element={<ModuleRoute />} />
-          <Route path="*" element={<Navigate to="/rules" replace />} />
+          {/* Every other path is the fraud module's. Its route table
+              (modules/fraud/routes.js) is the only list of what the console
+              serves: a second list of prefixes here once dropped
+              /history/user/… on the catch-all. The module redirects old
+              bookmarks, and sends a path no screen serves to /rules. */}
+          <Route path="*" element={<ModuleRoute />} />
         </Route>
       </Route>
     </Routes>

@@ -2,18 +2,30 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter, Outlet, useLocation, useNavigate } from "react-router-dom";
 
+import { ConsoleRoutes } from "@/App.tsx";
 import { getIntakeChecks, getPipeline, getQueueJobs, getVerdicts } from "../api.js";
-import { canonicalLocation, pipelineDestination, screenFromLocation } from "../routes.js";
-import PipelinePage from "./PipelinePage.jsx";
-import IntakeLogPage from "./IntakeLogPage.jsx";
-import VerdictPage from "./VerdictPage.jsx";
+import { pipelineDestination } from "../routes.js";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
+// The health checks never answer: the module shows its screen and nothing else.
 vi.mock("../api.js", async (importOriginal) => ({
-  ...await importOriginal(), getPipeline: vi.fn(), getQueueJobs: vi.fn(), getIntakeChecks: vi.fn(), getVerdicts: vi.fn(),
+  ...await importOriginal(), DEFAULT_BASE: "/api",
+  getPipeline: vi.fn(), getQueueJobs: vi.fn(), getIntakeChecks: vi.fn(), getVerdicts: vi.fn(),
+  getStats: () => new Promise(() => {}), getHealth: () => new Promise(() => {}),
 }));
+vi.mock("@/context/AuthContext", () => ({
+  AuthProvider: ({ children }) => children,
+  useAuth: () => ({ user: { name: "soumya" } }),
+}));
+vi.mock("@/context/AbilityContext", () => ({
+  AbilityProvider: ({ children }) => children,
+  useAbility: () => ({ can: () => true, ready: true }),
+}));
+// The real routes and module pick the screen; the shell around them is only the
+// address bar and the browser's Back button.
+vi.mock("@/shared/layout/ConsoleLayout", () => ({ default: Shell }));
 vi.mock("../components/QueuesPanel.jsx", async (importOriginal) => ({
   ...await importOriginal(),
   useQueues: () => ({ data: { queues: { intake: {
@@ -21,26 +33,23 @@ vi.mock("../components/QueuesPanel.jsx", async (importOriginal) => ({
   } } } }),
 }));
 vi.mock("../components/Subject.jsx", () => ({
-  DealerName: () => null, ProjectName: () => null, UserName: () => null,
+  SubjectProvider: ({ children }) => children, DealerName: () => null, ProjectName: () => null, UserName: () => null,
 }));
 
 const STATES = ["rejected_local", "described", "held", "released", "queued_fraud", "in_review", "cleared", "closed", "staged"];
 const counts = { ...Object.fromEntries(STATES.map((state) => [state, state === "described" ? 6 : 0])), total: 6, corpus: 111672 };
 
-function Harness() {
+function Shell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const target = canonicalLocation(location);
-  if (target) return <Navigate to={target} replace />;
-  const page = screenFromLocation(location.pathname);
   return <>
     <output aria-label="Current URL">{location.pathname}{location.search}{location.hash}</output>
     <button onClick={() => navigate(-1)}>Browser back</button>
-    {page === "intake" ? <IntakeLogPage baseUrl="/api" live /> : page === "verdict" ? <VerdictPage baseUrl="/api" live /> : <PipelinePage baseUrl="/api" live />}
+    <Outlet />
   </>;
 }
 function open(url = "/report/pipeline") {
-  return render(<MemoryRouter initialEntries={[url]}><Harness /></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={[url]}><ConsoleRoutes /></MemoryRouter>);
 }
 beforeEach(() => {
   vi.resetAllMocks();
@@ -137,7 +146,7 @@ describe("pipeline links reuse existing screens", () => {
   });
 
   it("asks only for challenged photos on the Challenged view", async () => {
-    render(<MemoryRouter initialEntries={["/report/challenged"]}><IntakeLogPage baseUrl="/api" live challengedOnly /></MemoryRouter>);
+    open("/report/challenged");
     await waitFor(() => expect(getIntakeChecks).toHaveBeenCalled());
     expect(getIntakeChecks.mock.calls.at(-1)[1]).toMatchObject({ challenged: true });
   });

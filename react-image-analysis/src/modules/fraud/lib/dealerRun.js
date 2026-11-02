@@ -1,22 +1,22 @@
 // The Dealer run screen's words, kept out of the component so they can be tested.
 // See app/core/dealer_run.py for what the numbers mean.
 
-import { safeDecode } from "../routes.js";
-
-/** The dealer number in `/dealer-run/<id>`, or "" on the bare screen. */
-export function dealerIdFromPath(pathname) {
-  const match = String(pathname || "").match(/dealer-run\/([^/]+)\/?$/);
-  return match ? safeDecode(match[1]) ?? "" : "";
-}
+import { screenAt } from "../routes.js";
 
 /**
  * Whose run the URL names: an IHB (`/dealer-run/<id>`) or a field employee
  * (`/dealer-run/user/<emp_id>`), `{kind, id}`; the bare screen is `{dealer, ""}`.
+ * Read by the route table's Dealer run row, like every other screen's subject.
  */
 export function runSubjectFromPath(pathname) {
-  const user = String(pathname || "").match(/dealer-run\/user\/([^/]+)\/?$/);
-  if (user) return { kind: "user", id: safeDecode(user[1]) ?? "" };
-  return { kind: "dealer", id: dealerIdFromPath(pathname) };
+  const found = screenAt(pathname);
+  return found?.screen === "dealer" ? found.params : { kind: "dealer", id: "" };
+}
+
+/** The dealer number in `/dealer-run/<id>`, or "" on the bare screen and on an employee's run. */
+export function dealerIdFromPath(pathname) {
+  const { kind, id } = runSubjectFromPath(pathname);
+  return kind === "dealer" ? id : "";
 }
 
 /** Whether any of the dealer's visits is still waiting or running. */

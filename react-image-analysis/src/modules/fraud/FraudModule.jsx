@@ -19,7 +19,11 @@ import { EvidenceImageProvider } from "./components/EvidenceImage.jsx";
 import ScreenBoundary from "./components/ScreenBoundary.jsx";
 import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
-import { canonicalLocation, historySubject, routeFor, safeDecode, screenFromLocation } from "./routes.js";
+import { canonicalLocation, historySubject, routeFor, screenFromLocation, workflowSubject } from "./routes.js";
+
+// Read off the route table now, with every other screen's subject; still
+// importable from here, where it lived.
+export { workflowSubject };
 
 /**
  * Detection's two halves, in the order they happen to a photograph, and the one
@@ -57,18 +61,6 @@ const SCREEN_COPY = {
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
 };
-
-export function workflowSubject(location) {
-  if (location.state?.subject) return location.state.subject;
-  const match = location.pathname.match(/^\/workflow\/([^/]+)$/);
-  if (match) {
-    const imageId = safeDecode(match[1]);
-    // A broken escape names no image.
-    if (imageId !== null) return { image_id: imageId, label: imageId };
-  }
-  const sourceUrl = new URLSearchParams(location.search).get("source_url");
-  return sourceUrl ? { source_url: sourceUrl, label: sourceUrl } : null;
-}
 
 function StatusPill({ live, offline, label }) {
   const tone = offline

@@ -25,6 +25,24 @@ const Boom = () => {
   throw new Error("module shell crashed");
 };
 
+/** The nav's links as [label, href], and the labels of the ones lit, at `url`. */
+function navAt(url) {
+  render(
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route element={<ConsoleLayout />}>
+          <Route path="*" element={null} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+  const links = [...document.querySelectorAll("nav a")];
+  return {
+    links: links.map((link) => [link.textContent, link.getAttribute("href")]),
+    lit: links.filter((link) => link.style.fontWeight === "600").map((link) => link.textContent),
+  };
+}
+
 describe("ConsoleLayout", () => {
   it("a crash in the shell's outlet shows the fallback, not a blank page", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -41,5 +59,47 @@ describe("ConsoleLayout", () => {
     // The rail is still there.
     expect(screen.getByText("Sign out")).toBeTruthy();
     spy.mockRestore();
+  });
+
+  it("lists the same nav entries, in the same order, linking to the same screens", () => {
+    expect(navAt("/rules").links).toEqual([
+      ["Stage rules", "/rules"],
+      ["Pipeline", "/report/pipeline"],
+      ["Detection", "/report/verdict"],
+      ["Stage detection", "/report/stage"],
+      ["Decoy upload", "/decoy"],
+      ["Dealer run", "/dealer-run"],
+      ["History", "/history"],
+    ]);
+  });
+
+  it.each([
+    ["/rules", ["Stage rules"]],
+    ["/report/pipeline", ["Pipeline"]],
+    ["/report/verdict", ["Detection"]],
+    ["/report/detection", ["Detection"]],
+    ["/report/intake", ["Detection"]],
+    ["/report/stage", ["Stage detection"]],
+    ["/decoy", ["Decoy upload"]],
+    ["/dealer-run", ["Dealer run"]],
+    ["/dealer-run/user/4666", ["Dealer run"]],
+    ["/history", ["History"]],
+    // No nav entry of its own.
+    ["/workflow/image-123", []],
+    ["/account", []],
+  ])("on %s lights %j", (url, lit) => {
+    expect(navAt(url).lit).toEqual(lit);
+  });
+
+  it("lights History on one person's or IHB's history, not only on the search", () => {
+    // History was an exact match on /history, so "Full history" lit nothing.
+    expect(navAt("/history/user/4384").lit).toEqual(["History"]);
+    cleanup();
+    expect(navAt("/history/dealer/233118216").lit).toEqual(["History"]);
+  });
+
+  it("lights Detection on Challenged, the third of its views", () => {
+    // Detection matched Flagged pairs and Turned away but not Challenged.
+    expect(navAt("/report/challenged").lit).toEqual(["Detection"]);
   });
 });
