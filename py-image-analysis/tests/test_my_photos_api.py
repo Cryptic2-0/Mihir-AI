@@ -13,7 +13,7 @@ from tests.test_intake_challenge import (  # noqa: F401 -- fixtures, used by nam
 )
 
 ITEM_FIELDS = {"dh_id", "state", "ahead", "submitted_at", "photo_url", "reasons",
-               "intake_id", "challenged"}
+               "intake_id", "challenged", "reupload"}
 
 
 @pytest.fixture

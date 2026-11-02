@@ -123,6 +123,7 @@ from app.core.job_store import (
     visit_subject,
 )
 from app.core.my_photos import list_for_user
+from app.core.reupload import reupload_state
 from app.core.visit_check import visit_status
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
@@ -150,6 +151,8 @@ from app.models.schemas import (
     IntakeRule,
     IntakeRulesResponse,
     MyPhotosResponse,
+    PreviousAttempt,
+    ReuploadInfo,
     VisitPhotoCheck,
     VisitPhotoSaved,
 )
@@ -752,6 +755,54 @@ async def my_photos(
         return items
 
     return MyPhotosResponse(items=await run_in_threadpool(build))
+
+
+def _previous_attempt(dh_id: int, settings) -> Optional[PreviousAttempt]:
+    """The visit as the CRM has it plus its last refused attempt, or None for no such visit."""
+    from app.core.visit_db import get_visit_db
+
+    rows = get_visit_db().filed_between(dh_id - 1, dh_id, 1)
+    if not rows:
+        return None
+    visit = rows[0]
+    jobs, intakes = get_job_store(), get_intake_record_store()
+    state = visit_status(dh_id, jobs, intakes)["state"]
+    refusal = (intakes.all(limit=1, dh_id=dh_id, verdict="reupload") or [None])[0]
+    photo_url = None
+    reasons: List[IntakeReason] = []
+    if refusal:
+        kept = get_intake_photo_store().have([refusal["intake_id"]])
+        photo_url = (f"/api/v1/intake/{refusal['intake_id']}/photo" if refusal["intake_id"] in kept
+                     else refusal.get("source_url") or None)
+        worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
+        reasons = [IntakeReason(rule=name, message=worded.get(name, ""))
+                   for name in (refusal.get("reasons") or [])]
+    reupload = reupload_state(dh_id, state, jobs, intakes, settings)
+    return PreviousAttempt(
+        dh_id=dh_id, attempt=reupload["used"] + 1,
+        dealer_id=visit.dealer_id, dealer_name=names_for([{"dealer_id": visit.dealer_id}]).get(visit.dealer_id or ""),
+        visit_date=visit.visit_date, location=visit.location, latitude=visit.latitude,
+        longitude=visit.longitude, remarks=visit.remarks, photo_url=photo_url, reasons=reasons,
+        reupload=ReuploadInfo(**reupload))
+
+
+@router.get("/visit/{dh_id}/previous", response_model=PreviousAttempt, tags=[TAG])
+async def previous_attempt(dh_id: int):
+    """The visit's details and its last refused photo, to pre-fill the reupload screen.
+
+    From the CRM row (dealer, date, location, coordinates, remarks) and our own
+    records (the last refused photo and why it was refused). The rest of the visit
+    form lives in the app and the Node backend, which the app re-reads itself.
+    `reupload` is the same block `GET /intake/mine` carries. Free, writes nothing.
+
+    404 when the CRM has no visit with a photo at that `dh_id`; 503 with no record database.
+    """
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    found = await run_in_threadpool(_previous_attempt, dh_id, get_settings())
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"The CRM has no visit {dh_id} with a photo.")
+    return found
 
 
 @router.get("/{intake_id}/photo", tags=[TAG], responses={

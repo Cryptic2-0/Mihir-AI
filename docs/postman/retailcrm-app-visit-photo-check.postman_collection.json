@@ -322,7 +322,7 @@
                   "    pm.response.to.have.status(200);",
                   "});",
                   "const items = pm.response.json().items;",
-                  "const fields = ['dh_id','state','ahead','submitted_at','photo_url','reasons','intake_id','challenged'];",
+                  "const fields = ['dh_id','state','ahead','submitted_at','photo_url','reasons','intake_id','challenged','reupload'];",
                   "pm.test('items carry exactly the slim fields', function () {",
                   "    items.forEach(i => pm.expect(Object.keys(i).sort()).to.eql(fields.slice().sort()));",
                   "});",
@@ -333,7 +333,10 @@
                   "    items.forEach(i => { if (i.state !== 'refused') pm.expect(i.reasons).to.eql([]); });",
                   "});",
                   "const first = items.find(i => i.intake_id);",
-                  "if (first) { pm.collectionVariables.set('intake_id', first.intake_id); }"
+                  "if (first) { pm.collectionVariables.set('intake_id', first.intake_id); }",
+                  "pm.test('reupload block is complete', function () {",
+                  "    items.forEach(i => pm.expect(Object.keys(i.reupload).sort()).to.eql(['allowed','deadline','is_reupload','max','remaining','used']));",
+                  "});"
                 ],
                 "type": "text/javascript"
               }
@@ -372,6 +375,60 @@
               ]
             },
             "description": "The field executive's photographs of the last 7 days, newest first, **including photos still being checked**. Each item: `dh_id`, `state` (`checking` with `ahead`, `accepted`, `refused`, `failed`), `submitted_at`, `photo_url`, `reasons` (refused only), `intake_id` and `challenged` (for the Challenge button). Nothing else. Free, and writes nothing. 400 for a blank `post_user`."
+          },
+          "response": []
+        },
+        {
+          "name": "Previous attempt (reupload screen)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('dh_id')) {",
+                  "    console.warn('Previous attempt: no dh_id. Set it to a visit id. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('the visit and the reupload block are there', function () {",
+                  "    pm.expect(body.dh_id).to.eql(Number(pm.collectionVariables.get('dh_id')));",
+                  "    pm.expect(body.attempt).to.be.at.least(1);",
+                  "    pm.expect(Object.keys(body.reupload).sort()).to.eql(['allowed','deadline','is_reupload','max','remaining','used']);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/visit/{{dh_id}}/previous",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "visit",
+                "{{dh_id}}",
+                "previous"
+              ]
+            },
+            "description": "The visit's details and its last refused photo, to pre-fill the reupload screen: dealer, date, location, coordinates, remarks, `photo_url`, `reasons` and the same `reupload` block as My photos (3 reuploads within 1 hour of the first refusal). The rest of the visit form is the app's own data. 404: the CRM has no visit with a photo at that `dh_id`. Free, and writes nothing."
           },
           "response": []
         }

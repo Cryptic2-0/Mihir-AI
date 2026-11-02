@@ -4012,6 +4012,18 @@ class VisitPhotoCheck(BaseModel):
     )
 
 
+class ReuploadInfo(BaseModel):
+    """Where a visit stands on retaking a refused photo. Advisory: we cannot stop a refile."""
+
+    is_reupload: bool = Field(description="This photo is not the visit's first")
+    used: int = Field(description="Reuploads already made")
+    max: int = Field(description="Reuploads allowed per visit")
+    remaining: int
+    deadline: Optional[str] = Field(
+        default=None, description="First refusal plus the window, `YYYY-MM-DD HH:MM:SS`; null if never refused")
+    allowed: bool = Field(description="Refused, attempts left and before the deadline: offer the retake")
+
+
 class MyPhoto(BaseModel):
     """One submitted photograph in `GET /api/v1/intake/mine`: only what the app's list shows."""
 
@@ -4026,6 +4038,24 @@ class MyPhoto(BaseModel):
     reasons: List[IntakeReason] = Field(default_factory=list, description="Only when refused")
     intake_id: Optional[str] = Field(default=None, description="What a challenge is addressed to; null until checked")
     challenged: Optional[bool] = Field(default=None, description="Whether the refusal has been objected to")
+    reupload: Optional[ReuploadInfo] = None
+
+
+class PreviousAttempt(BaseModel):
+    """The visit and its last attempt, for pre-filling the reupload screen."""
+
+    dh_id: int
+    attempt: int = Field(description="Photos filed on this visit so far")
+    dealer_id: Optional[str] = None
+    dealer_name: Optional[str] = None
+    visit_date: Optional[str] = None
+    location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    remarks: Optional[str] = None
+    photo_url: Optional[str] = Field(default=None, description="The last refused photo; null before any refusal")
+    reasons: List[IntakeReason] = Field(default_factory=list)
+    reupload: ReuploadInfo
 
 
 class MyPhotosResponse(BaseModel):

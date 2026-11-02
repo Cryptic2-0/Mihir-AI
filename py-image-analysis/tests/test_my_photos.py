@@ -39,6 +39,8 @@ def test_refused_check_carries_reasons_and_our_photo_url(jobs, intake_records, r
     assert item["state"] == "refused" and item["intake_id"] == key
     assert [r["rule"] for r in item["reasons"]] == ["blurred"] and item["reasons"][0]["message"]
     assert item["photo_url"] == f"/api/v1/intake/{key}/photo"
+    # image_intake_photos is not emptied between tests; do not leave a thumbnail behind.
+    record_tables.execute("DELETE FROM image_intake_photos WHERE intake_id = %s", (key,))
 
 
 def test_accepted_check_has_no_reasons(jobs, intake_records, record_tables):
@@ -137,3 +139,11 @@ def test_reused_check_does_not_hand_over_another_visits_link(jobs, intake_record
                     "outcome = 'held' WHERE job_id = %s", (job["job_id"],))
     (item,) = [i for i in mine(jobs, intake_records) if i["dh_id"] == 21]
     assert item["photo_url"] == "https://crm/21.jpg"
+
+
+def test_every_item_has_the_reupload_block(jobs, intake_records, record_tables):
+    check(intake_records, record_tables, intake_id="7" * 64, image_id="img-r", dh_id=30,
+          checked_at=_stamp(0))
+    (item,) = mine(jobs, intake_records)
+    assert set(item["reupload"]) == {"is_reupload", "used", "max", "remaining", "deadline", "allowed"}
+    assert item["state"] == "refused" and item["reupload"]["allowed"] is True

@@ -12,8 +12,10 @@ every screen and a refiled visit is one item, not two.
 """
 from typing import Any, Dict, List, Optional
 
+from app.config import get_settings
 from app.core.intake_model import REUPLOAD_RULES
 from app.core.intake_photo import get_intake_photo_store
+from app.core.reupload import reupload_state
 from app.core.visit_check import NOT_SEEN, REFUSED, STEP, visit_status
 
 __all__ = ["list_for_user"]
@@ -44,7 +46,7 @@ def _item(dh_id: int, answer: Dict[str, Any], job: Optional[Dict[str, Any]], wit
 
 
 def list_for_user(post_user: str, since: str, limit: int, jobs, intakes,
-                  photos=None) -> List[Dict[str, Any]]:
+                  photos=None, settings=None) -> List[Dict[str, Any]]:
     """The user's photographs since `since`, newest first, one item per visit.
 
     `challenged` is left for the route to fill from the challenge store, which
@@ -63,7 +65,8 @@ def list_for_user(post_user: str, since: str, limit: int, jobs, intakes,
             when[row["dh_id"]] = max(when.get(row["dh_id"], ""), str(row.get("checked_at") or ""))
 
     answers = []
-    for dh_id in sorted(when, key=when.get, reverse=True):
+    # `dh_id` breaks a tie: the CRM numbers visits in the order they were filed.
+    for dh_id in sorted(when, key=lambda one: (when[one], one), reverse=True):
         answer = visit_status(dh_id, jobs, intakes)
         if answer["state"] != NOT_SEEN:
             answers.append((dh_id, answer))
@@ -72,5 +75,9 @@ def list_for_user(post_user: str, since: str, limit: int, jobs, intakes,
     intake_ids = [a["row"]["intake_id"] for _, a in answers if a["row"]]
     with_photo = (photos or get_intake_photo_store()).have(intake_ids)
     worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
-    return [_item(dh_id, answer, jobs.latest_for_dh(STEP, dh_id), with_photo, worded)
-            for dh_id, answer in answers]
+    settings = settings or get_settings()
+    items = [_item(dh_id, answer, jobs.latest_for_dh(STEP, dh_id), with_photo, worded)
+             for dh_id, answer in answers]
+    for item in items:
+        item["reupload"] = reupload_state(item["dh_id"], item["state"], jobs, intakes, settings)
+    return items

@@ -71,6 +71,7 @@ No auth header, like the other intake calls. It is free and writes nothing, so c
 | `reasons` | list | Only on `refused`; empty otherwise. Each has a stable `rule` and a `message` written for the field executive. Show `message`; if you need to branch, branch on `rule`, never on the wording. |
 | `intake_id` | string or null | What a challenge is addressed to. **Null until the check exists**, so null while `checking`. |
 | `challenged` | bool or null | Whether the field executive has already objected to this refusal. Null when there is no `intake_id`. |
+| `reupload` | object | Retake status for this visit. See section 5b. |
 
 ## 3. What to show for each state
 
@@ -111,6 +112,57 @@ reason=<required, not blank>&challenger=<optional, free text>
 - After a successful challenge, show the item as challenged (`challenged: true` on the next list refresh).
 - `DELETE /api/v1/intake/{intake_id}/challenge` withdraws it. 404 on that call means "nothing to withdraw" and can be treated as done.
 
+## 5b. Reuploads: how many, how long, and what to pre-fill
+
+A refused photo can be taken again on the same visit. The app files it the way it already does (the Node routes are not changed); this API only **reports** the rules, it cannot stop a refile. So the app must hide the retake button when `allowed` is false.
+
+Policy: **3 reuploads, within 1 hour of the visit's first refusal.** The hour does not restart on a retake, and a challenge neither uses an attempt nor stops the clock. Both numbers are server settings and may change; always read them from the response, never hard-code them.
+
+Every `/mine` item carries:
+
+```json
+"reupload": {
+  "is_reupload": true,
+  "used": 1,
+  "max": 3,
+  "remaining": 2,
+  "deadline": "2026-11-02 11:15:30",
+  "allowed": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `is_reupload` | The current photo is not the visit's first. Use it to label an item "Reupload". |
+| `used`, `max`, `remaining` | Reuploads made, allowed, left. |
+| `deadline` | First refusal plus 1 hour, server local time. Null if the visit was never refused. Show a countdown from it, comparing against the server's time (`submitted_at` values), not the phone's clock. |
+| `allowed` | True only when the photo is `refused`, `remaining` > 0 and it is before `deadline`. Show the retake button only when true. |
+
+When the executive taps retake, open the reupload screen and pre-fill it from:
+
+```
+GET {base_url}/api/v1/intake/visit/{dh_id}/previous
+```
+
+```json
+{
+  "dh_id": 4242, "attempt": 1,
+  "dealer_id": "D-1", "dealer_name": "Test Dealer",
+  "visit_date": "2026-11-02", "location": "Plot 4, Salt Lake",
+  "latitude": 22.58, "longitude": 88.41,
+  "remarks": "No Of Running Sites(N): 3",
+  "photo_url": "https://<crm-bucket>/old.jpg",
+  "reasons": [ { "rule": "blurred", "message": "..." } ],
+  "reupload": { "is_reupload": false, "used": 0, "max": 3, "remaining": 3, "deadline": "...", "allowed": true }
+}
+```
+
+- This is what **we** hold from the CRM visit row and our records. The rest of the visit form (stock, competitor and so on) lives in the app and the Node backend, so the app pre-fills those from its own data.
+- `photo_url` and `reasons` are the last refused photo and why; both are empty before any refusal. Show the reasons on the reupload screen so the executive knows what to fix.
+- `attempt` is how many photos have been filed on the visit so far.
+- 404: the CRM has no visit with a photo at that `dh_id`. 503: no record database.
+- Free, and writes nothing.
+
 ## 6. Errors
 
 | Code | When | What to do |
@@ -125,6 +177,7 @@ A refused photo is **not** an error: it is a normal item with `state: refused`.
 
 ## 7. Known limits (so they are not reported as bugs)
 
+- The reupload limits are advisory: a refile that ignores `allowed` still reaches the CRM. Treat `allowed` as the app's rule to enforce.
 - Matching on `post_user` is exact and case-sensitive. Send the same `empId` string every time.
 - The window is by server local time. An item can sit at the edge of the 7 days.
 - A refusal challenged today but originally refused more than 7 days ago can reappear near the top of the list.
