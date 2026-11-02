@@ -81,6 +81,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from starlette.concurrency import run_in_threadpool
 
+from app.api.errors import checked_dates
 from app.api.v1.links import viewable_url
 from app.config import get_settings
 from app.core.budget import Budget
@@ -96,7 +97,7 @@ from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.uploads import UploadValidationError, validate_image
 from app.core.url_record import TABLE as URL_TABLE
 from app.core.vector_store_pg import TABLE as VECTOR_TABLE
-from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
+from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     CorpusReport,
     DbIngestResponse,
@@ -1864,16 +1865,6 @@ def _visit_db_or_503():
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
-def _checked_dates(date_from: Optional[str], date_to: Optional[str]) -> None:
-    """Reject a malformed date here, so it is a 400 and not an empty window."""
-    for value, field in ((date_from, "date_from"), (date_to, "date_to")):
-        if value:
-            try:
-                window_date(value, field)
-            except VisitDatabaseError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from None
-
-
 @router.get("/db/links", response_model=VisitLinksResponse, tags=["Main API 1 - Ingest"])
 async def db_links(
     date_from: Optional[str] = Query(None, description="Earliest visit date, YYYY-MM-DD, inclusive"),
@@ -1900,7 +1891,7 @@ async def db_links(
     typed -- so naming them in the query returns no visit data, only a number.
     """
     settings = get_settings()
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     db = _visit_db_or_503()
     with_scene = settings.scene_analysis_enabled if scene is None else scene
 
@@ -1963,7 +1954,7 @@ async def db_ingest(
     it is what the Ingest screen's dry-run checkbox sends.
     """
     settings = get_settings()
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     base_metadata = _parse_json_object(metadata, "metadata")
     with_scene = settings.scene_analysis_enabled if scene is None else scene
 
@@ -2391,7 +2382,7 @@ async def db_check(
     measured, not estimated.
     """
     settings = get_settings()
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     bar = settings.match_primary_threshold if threshold is None else threshold
     with_scene = settings.match_compare_scene if compare_scene is None else compare_scene
     filter_dict = _parse_json_object(filter_metadata, "filter_metadata") or None

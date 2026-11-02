@@ -74,7 +74,7 @@ from app.core.pipeline_record import (
     TERMINAL_STATES,
     get_pipeline_store,
 )
-from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
+from app.core.record_db import get_record_db, record_db_enabled
 from app.core.tamper_record import get_tamper_record_store
 from app.models.schemas import PipelineItem, PipelineResponse, TamperSummary
 
@@ -369,15 +369,12 @@ async def list_pipeline(
         )
 
     store = get_pipeline_store()
-    try:
-        rows = await run_in_threadpool(
-            store.all, limit, offset, state, dealer_id, stuck_for_s
-        )
-        # The funnel's nine buckets, whatever the filter. Cached, and cleared
-        # by every write to the pipeline tables.
-        counted = await run_in_threadpool(cache.cached, "pipeline:counts", None, store.counts)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(
+        store.all, limit, offset, state, dealer_id, stuck_for_s
+    )
+    # The funnel's nine buckets, whatever the filter. Cached, and cleared
+    # by every write to the pipeline tables.
+    counted = await run_in_threadpool(cache.cached, "pipeline:counts", None, store.counts)
 
     names = await run_in_threadpool(_dealer_names, rows)
     tampers = await run_in_threadpool(_tampers, rows)
@@ -419,10 +416,7 @@ async def get_pipeline_row(image_id: str):
             status_code=404,
             detail="No record database is configured, so no pipeline state is kept.",
         )
-    try:
-        row = await run_in_threadpool(get_pipeline_store().get, image_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = await run_in_threadpool(get_pipeline_store().get, image_id)
     if row is None:
         raise HTTPException(
             status_code=404,

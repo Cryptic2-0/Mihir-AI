@@ -871,113 +871,110 @@ async def list_verdicts(
                    f"Every row draws two photographs, so ask for fewer.",
         )
 
-    try:
-        store = get_comparison_record_store()
-        # Resolved once: a name becomes a set of numbers on the CRM's database,
-        # and every count below has to be narrowed by the same set or the
-        # counters would describe a different list from the one on screen.
-        number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    store = get_comparison_record_store()
+    # Resolved once: a name becomes a set of numbers on the CRM's database,
+    # and every count below has to be narrowed by the same set or the
+    # counters would describe a different list from the one on screen.
+    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
 
-        # The pickers and whole-table counters, which no filter moves: the
-        # states on offer, the dealer box's first suggestions, and the verdict
-        # and fraud mixes. Cached, and cleared by every write to the table.
-        pickers = await run_in_threadpool(
-            cache.cached, "compare:pickers", None, lambda: _pickers(store)
-        )
-        state_mix = pickers["state_mix"]
-        recent_dealers = pickers["recent_dealers"]
+    # The pickers and whole-table counters, which no filter moves: the
+    # states on offer, the dealer box's first suggestions, and the verdict
+    # and fraud mixes. Cached, and cleared by every write to the table.
+    pickers = await run_in_threadpool(
+        cache.cached, "compare:pickers", None, lambda: _pickers(store)
+    )
+    state_mix = pickers["state_mix"]
+    recent_dealers = pickers["recent_dealers"]
 
-        # A state narrows the same way a name does -- to a set of numbers -- so
-        # the two INTERSECT rather than one overriding the other. Asking for a
-        # dealer AND a state they are not in is correctly empty; without the
-        # intersection it would silently answer one of the two questions.
-        if state:
-            in_states = await run_in_threadpool(
-                cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
-                lambda: dealers_in_states(store.dealer_ids(), state),
-            )
-            if ids is not None:
-                keep = set(ids) & set(in_states)
-                ids = sorted(keep)
-            elif number:
-                ids = sorted(one for one in in_states if one.startswith(number))
-                number = None
-            else:
-                ids = in_states
+    # A state narrows the same way a name does -- to a set of numbers -- so
+    # the two INTERSECT rather than one overriding the other. Asking for a
+    # dealer AND a state they are not in is correctly empty; without the
+    # intersection it would silently answer one of the two questions.
+    if state:
+        in_states = await run_in_threadpool(
+            cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
+            lambda: dealers_in_states(store.dealer_ids(), state),
+        )
+        if ids is not None:
+            keep = set(ids) & set(in_states)
+            ids = sorted(keep)
+        elif number:
+            ids = sorted(one for one in in_states if one.startswith(number))
+            number = None
+        else:
+            ids = in_states
 
-        rows = await run_in_threadpool(
-            store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
-            awaiting, needs_person, pipeline_state, decided, rule,
-        )
-        total = await run_in_threadpool(
-            cache.cached,
-            f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
-            None,
-            lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                                pipeline_state, decided, rule),
-        )
-        # The fraud types on offer: each verdict rule that has fired, and on how
-        # many photographs. Its own cache entry, so a pickers block cached before
-        # it existed is never read back without it.
-        rule_mix = await run_in_threadpool(
-            cache.cached, "compare:rule_mix", None, lambda: _rule_mix(store)
-        )
-        mix = pickers["mix"]
-        fraud_mix = pickers["fraud_mix"]
-        # The counters narrowed by the dealer and by nothing else. Both halves
-        # of the dealer answer, not just the number: `resolve` sets `ids` and
-        # not `number` for a name, and the state block above clears `number` as
-        # it intersects. They answer "how much work is there", and a count that
-        # moved with the other filters would only ever tell a reviewer what they
-        # already selected. `checked_total` is the denominator for
-        # `flagged_total` -- `mix` counts the whole table, so a share of it
-        # would exceed 100% as soon as a dealer was searched.
-        #
-        # `awaiting_total` is counted separately from `flagged_total`: a
-        # challenged photograph can raise no reason of its own, so adding it in
-        # would report work under a heading that does not describe it.
-        # `needs_person_total` is the two together, counted the way the "Needs a
-        # look" list is filtered -- the number printed under that name.
-        counters = await run_in_threadpool(
-            # `tallies`: a block cached before `decided_total` existed is never
-            # read back.
-            cache.cached, f"compare:tallies:{cache.key([number, ids])}", None,
-            lambda: {
-                "flag_mix": store.flag_mix(number, ids),
-                "flagged_total": store.count(None, number, ids, None, True),
-                "awaiting_total": store.count(None, number, ids, None, None, None, True),
-                "needs_person_total": store.count(None, number, ids, None, None, None, None, True),
-                "decided_total": store.count(None, number, ids, decided=True),
-                "checked_total": store.count(None, number, ids, None, None),
-            },
-        )
-        flag_mix = counters["flag_mix"]
-        flagged_total = counters["flagged_total"]
-        awaiting_total = counters["awaiting_total"]
-        needs_person_total = counters["needs_person_total"]
-        decided_total = counters["decided_total"]
-        checked_total = counters["checked_total"]
-        # One query for the whole page's approvals rather than one per row --
-        # see `ApprovalRecordStore.for_ids`.
-        approvals = await run_in_threadpool(
-            get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]
-        )
-        names = await run_in_threadpool(names_for, rows)
-        # Where the account is registered, which is not where the photograph was
-        # taken. One primary-key lookup for the whole page, like the names.
-        places = await run_in_threadpool(places_for, rows)
-        # Which CRM site each upload is of. One indexed read for the page,
-        # keyed by the LEFT link -- the upload being reviewed. The right half
-        # is a reference, very often another visit at another account, and
-        # its site is not this row's subject.
-        projects = await run_in_threadpool(_projects_for, rows)
-        orientations = await run_in_threadpool(_orientations, rows)
-        # What the head office queue says about each row's photograph. One read
-        # for the page, beside the approvals -- see `_reviews`.
-        reviews = await run_in_threadpool(_reviews, rows)
-        fired = await run_in_threadpool(_fired_rules, rows, store)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(
+        store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
+        awaiting, needs_person, pipeline_state, decided, rule,
+    )
+    total = await run_in_threadpool(
+        cache.cached,
+        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
+        None,
+        lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
+                            pipeline_state, decided, rule),
+    )
+    # The fraud types on offer: each verdict rule that has fired, and on how
+    # many photographs. Its own cache entry, so a pickers block cached before
+    # it existed is never read back without it.
+    rule_mix = await run_in_threadpool(
+        cache.cached, "compare:rule_mix", None, lambda: _rule_mix(store)
+    )
+    mix = pickers["mix"]
+    fraud_mix = pickers["fraud_mix"]
+    # The counters narrowed by the dealer and by nothing else. Both halves
+    # of the dealer answer, not just the number: `resolve` sets `ids` and
+    # not `number` for a name, and the state block above clears `number` as
+    # it intersects. They answer "how much work is there", and a count that
+    # moved with the other filters would only ever tell a reviewer what they
+    # already selected. `checked_total` is the denominator for
+    # `flagged_total` -- `mix` counts the whole table, so a share of it
+    # would exceed 100% as soon as a dealer was searched.
+    #
+    # `awaiting_total` is counted separately from `flagged_total`: a
+    # challenged photograph can raise no reason of its own, so adding it in
+    # would report work under a heading that does not describe it.
+    # `needs_person_total` is the two together, counted the way the "Needs a
+    # look" list is filtered -- the number printed under that name.
+    counters = await run_in_threadpool(
+        # `tallies`: a block cached before `decided_total` existed is never
+        # read back.
+        cache.cached, f"compare:tallies:{cache.key([number, ids])}", None,
+        lambda: {
+            "flag_mix": store.flag_mix(number, ids),
+            "flagged_total": store.count(None, number, ids, None, True),
+            "awaiting_total": store.count(None, number, ids, None, None, None, True),
+            "needs_person_total": store.count(None, number, ids, None, None, None, None, True),
+            "decided_total": store.count(None, number, ids, decided=True),
+            "checked_total": store.count(None, number, ids, None, None),
+        },
+    )
+    flag_mix = counters["flag_mix"]
+    flagged_total = counters["flagged_total"]
+    awaiting_total = counters["awaiting_total"]
+    needs_person_total = counters["needs_person_total"]
+    decided_total = counters["decided_total"]
+    checked_total = counters["checked_total"]
+    # One query for the whole page's approvals rather than one per row --
+    # see `ApprovalRecordStore.for_ids`.
+    approvals = await run_in_threadpool(
+        get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]
+    )
+    names = await run_in_threadpool(names_for, rows)
+    # Where the account is registered, which is not where the photograph was
+    # taken. One primary-key lookup for the whole page, like the names.
+    places = await run_in_threadpool(places_for, rows)
+    # Which CRM site each upload is of. One indexed read for the page,
+    # keyed by the LEFT link -- the upload being reviewed. The right half
+    # is a reference, very often another visit at another account, and
+    # its site is not this row's subject.
+    projects = await run_in_threadpool(_projects_for, rows)
+    orientations = await run_in_threadpool(_orientations, rows)
+    # What the head office queue says about each row's photograph. One read
+    # for the page, beside the approvals -- see `_reviews`.
+    reviews = await run_in_threadpool(_reviews, rows)
+    fired = await run_in_threadpool(_fired_rules, rows, store)
 
     return ComparisonVerdictsResponse(
         verdicts=[
@@ -1062,11 +1059,8 @@ async def get_verdict(comparison_id: str):
             status_code=404,
             detail="No record database is configured, so no verdict was kept.",
         )
-    try:
-        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
-        approval = await run_in_threadpool(get_approval_record_store().get, comparison_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
+    approval = await run_in_threadpool(get_approval_record_store().get, comparison_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
     return _from_row(row, approval=approval)
@@ -1101,12 +1095,9 @@ async def delete_verdict(comparison_id: str, background: BackgroundTasks):
         row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
     except RecordDatabaseError:
         row = None
-    try:
-        removed = await run_in_threadpool(
-            get_comparison_record_store().delete, comparison_id
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    removed = await run_in_threadpool(
+        get_comparison_record_store().delete, comparison_id
+    )
     if not removed:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
     # Best-effort: the verdict is what mattered, and losing this second delete
@@ -1202,23 +1193,17 @@ async def approve_verdict(
             status_code=404,
             detail="No record database is configured, so there is nothing to approve.",
         )
-    try:
-        row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
-    try:
-        approval = await run_in_threadpool(
-            get_approval_record_store().put,
-            {
-                "comparison_id": comparison_id,
-                "approved": approved,
-                "reviewer": reviewer,
-            },
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    approval = await run_in_threadpool(
+        get_approval_record_store().put,
+        {
+            "comparison_id": comparison_id,
+            "approved": approved,
+            "reviewer": reviewer,
+        },
+    )
     _queue_stage_refresh(background, row.get("left_image_id"))
     return _from_row(row, approval=approval)
 
@@ -1253,10 +1238,7 @@ async def clear_approval(comparison_id: str, background: BackgroundTasks):
         row = await run_in_threadpool(get_comparison_record_store().get, comparison_id)
     except RecordDatabaseError:
         row = None
-    try:
-        removed = await run_in_threadpool(get_approval_record_store().delete, comparison_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    removed = await run_in_threadpool(get_approval_record_store().delete, comparison_id)
     if not removed:
         raise HTTPException(status_code=404, detail="No approval recorded for that id.")
     _queue_stage_refresh(background, (row or {}).get("left_image_id"))

@@ -136,6 +136,7 @@ from app.core.dealer_search import (
 )
 from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.uploads import UploadValidationError, read_upload, validate_image
+from app.core.visit_db import VisitDatabaseError
 from app.models.schemas import (
     IntakeAnswerModel,
     IntakeChallenge,
@@ -422,88 +423,85 @@ async def list_checks(
             message="INTAKE_LOG_ENABLED is off, so no intake check is kept.",
         )
 
-    try:
-        store = get_intake_record_store()
-        number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    store = get_intake_record_store()
+    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
 
-        # The states on offer and the dealer box's first suggestions, which no
-        # filter moves. Cached, and cleared by every write to the intake tables.
-        pickers = await run_in_threadpool(
-            cache.cached, "intake:pickers", None, lambda: _pickers(store)
-        )
-        state_mix = pickers["state_mix"]
-        recent_dealers = pickers["recent_dealers"]
+    # The states on offer and the dealer box's first suggestions, which no
+    # filter moves. Cached, and cleared by every write to the intake tables.
+    pickers = await run_in_threadpool(
+        cache.cached, "intake:pickers", None, lambda: _pickers(store)
+    )
+    state_mix = pickers["state_mix"]
+    recent_dealers = pickers["recent_dealers"]
 
-        # A state narrows to a set of numbers exactly as a name does, so the two
-        # INTERSECT. Asking for a dealer AND a state they are not in is correctly
-        # empty; without this it would silently answer only one of the two.
-        if state:
-            in_states = await run_in_threadpool(
-                cache.cached, f"intake:in_states:{cache.key(sorted(state))}", None,
-                lambda: dealers_in_states(store.dealer_ids(), state),
-            )
-            if ids is not None:
-                ids = sorted(set(ids) & set(in_states))
-            elif number:
-                ids = sorted(one for one in in_states if one.startswith(number))
-                number = None
-            else:
-                ids = in_states
+    # A state narrows to a set of numbers exactly as a name does, so the two
+    # INTERSECT. Asking for a dealer AND a state they are not in is correctly
+    # empty; without this it would silently answer only one of the two.
+    if state:
+        in_states = await run_in_threadpool(
+            cache.cached, f"intake:in_states:{cache.key(sorted(state))}", None,
+            lambda: dealers_in_states(store.dealer_ids(), state),
+        )
+        if ids is not None:
+            ids = sorted(set(ids) & set(in_states))
+        elif number:
+            ids = sorted(one for one in in_states if one.startswith(number))
+            number = None
+        else:
+            ids = in_states
 
-        rows = await run_in_threadpool(
-            lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
-                              image_id, pipeline_state, dh_id=dh_id, post_user=post_user,
-                              challenged=challenged)
-        )
-        total = await run_in_threadpool(
-            cache.cached,
-            f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user, challenged])}",
-            None,
-            lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id,
-                                   pipeline_state, dh_id=dh_id, post_user=post_user,
-                                   challenged=challenged),
-        )
-        mixes = await run_in_threadpool(
-            cache.cached, f"intake:mixes:{cache.key([since])}", None,
-            lambda: {"verdicts": store.verdict_mix(since), "reasons": store.reason_mix(since)},
-        )
-        verdicts = mixes["verdicts"]
-        reasons = mixes["reasons"]
-        # One query for the page, not one per row: the screen has to know which
-        # rows will answer with a picture before it draws a frame for them.
-        with_photo = await run_in_threadpool(
-            get_intake_photo_store().have, [row["intake_id"] for row in rows]
-        )
-        names = await run_in_threadpool(names_for, rows)
-        places = await run_in_threadpool(places_for, rows)
-        # Who logged the visit. Filled on the row for the ingest paths that had
-        # a visit in hand, and recovered from the CRM by link for the rest --
-        # see `users_for`, which explains what that costs and why it is one call.
-        users = await run_in_threadpool(users_for, rows)
-        # One query for the page's objections rather than one per row -- the same
-        # shape `ApprovalRecordStore.for_ids` serves the Verdict screen with.
-        challenges = await run_in_threadpool(
-            get_intake_challenge_store().for_ids, [row["intake_id"] for row in rows]
-        )
-        # And one for the page's queue rows, the same way. Keyed on `image_id`
-        # and not on `intake_id`, because the queue holds one row per PHOTOGRAPH
-        # ever -- so two checks of the same bytes join to the same row and
-        # correctly report the same state, there being one piece of work
-        # outstanding between them.
-        #
-        # `_queue_states` swallows its own failures rather than letting them
-        # reach the `except` below, and that is the point of it being a helper:
-        # the queue is a column on this screen and the verdict is its subject.
-        # The queue table is new, so a deployment whose login cannot create it
-        # would otherwise turn a working Turned away screen into a 502 over a
-        # decoration. An empty result reads as a page with nothing queued, which
-        # is the honest degradation.
-        queued = await run_in_threadpool(
-            _queue_states, [row.get("image_id") or "" for row in rows]
-        )
-        aheads = await run_in_threadpool(_verdict_aheads, rows, challenges)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(
+        lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
+                          image_id, pipeline_state, dh_id=dh_id, post_user=post_user,
+                          challenged=challenged)
+    )
+    total = await run_in_threadpool(
+        cache.cached,
+        f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user, challenged])}",
+        None,
+        lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id,
+                               pipeline_state, dh_id=dh_id, post_user=post_user,
+                               challenged=challenged),
+    )
+    mixes = await run_in_threadpool(
+        cache.cached, f"intake:mixes:{cache.key([since])}", None,
+        lambda: {"verdicts": store.verdict_mix(since), "reasons": store.reason_mix(since)},
+    )
+    verdicts = mixes["verdicts"]
+    reasons = mixes["reasons"]
+    # One query for the page, not one per row: the screen has to know which
+    # rows will answer with a picture before it draws a frame for them.
+    with_photo = await run_in_threadpool(
+        get_intake_photo_store().have, [row["intake_id"] for row in rows]
+    )
+    names = await run_in_threadpool(names_for, rows)
+    places = await run_in_threadpool(places_for, rows)
+    # Who logged the visit. Filled on the row for the ingest paths that had
+    # a visit in hand, and recovered from the CRM by link for the rest --
+    # see `users_for`, which explains what that costs and why it is one call.
+    users = await run_in_threadpool(users_for, rows)
+    # One query for the page's objections rather than one per row -- the same
+    # shape `ApprovalRecordStore.for_ids` serves the Verdict screen with.
+    challenges = await run_in_threadpool(
+        get_intake_challenge_store().for_ids, [row["intake_id"] for row in rows]
+    )
+    # And one for the page's queue rows, the same way. Keyed on `image_id`
+    # and not on `intake_id`, because the queue holds one row per PHOTOGRAPH
+    # ever -- so two checks of the same bytes join to the same row and
+    # correctly report the same state, there being one piece of work
+    # outstanding between them.
+    #
+    # `_queue_states` swallows its own failures rather than letting them
+    # reach the `except` below, and that is the point of it being a helper:
+    # the queue is a column on this screen and the verdict is its subject.
+    # The queue table is new, so a deployment whose login cannot create it
+    # would otherwise turn a working Turned away screen into a 502 over a
+    # decoration. An empty result reads as a page with nothing queued, which
+    # is the honest degradation.
+    queued = await run_in_threadpool(
+        _queue_states, [row.get("image_id") or "" for row in rows]
+    )
+    aheads = await run_in_threadpool(_verdict_aheads, rows, challenges)
 
     return IntakeChecksResponse(
         checks=[
@@ -551,19 +549,16 @@ def _visit_link(dh_id: int) -> Optional[str]:
 
 async def _answer_visit(dh_id: int, current_link: Optional[str]) -> VisitPhotoCheck:
     """The visit's answer as the app reads it, from the records alone."""
-    try:
-        answer = await run_in_threadpool(
-            visit_status, dh_id, get_job_store(), get_intake_record_store(), current_link
+    answer = await run_in_threadpool(
+        visit_status, dh_id, get_job_store(), get_intake_record_store(), current_link
+    )
+    row = answer["row"]
+    check = None
+    if row is not None:
+        challenges = await run_in_threadpool(
+            get_intake_challenge_store().for_ids, [row["intake_id"]]
         )
-        row = answer["row"]
-        check = None
-        if row is not None:
-            challenges = await run_in_threadpool(
-                get_intake_challenge_store().for_ids, [row["intake_id"]]
-            )
-            check = IntakeCheck(**row, **_challenge_fields(challenges.get(row["intake_id"])))
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+        check = IntakeCheck(**row, **_challenge_fields(challenges.get(row["intake_id"])))
     worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
     reasons = [
         IntakeReason(rule=name, message=worded.get(name, ""))
@@ -674,7 +669,10 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     settings = get_settings()
     try:
         visit, refusal = await run_in_threadpool(_saved_visit, dh_id, settings)
-    except Exception as exc:  # noqa: BLE001 -- any CRM failure is the same answer to the app
+    except (RecordDatabaseError, VisitDatabaseError):
+        # The shared handler says which database it was, without the driver's text.
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any other CRM failure is the same answer to the app
         raise HTTPException(status_code=502, detail=f"The CRM could not be read: {exc}") from None
     if refusal is not None:
         raise HTTPException(status_code=refusal[0], detail=refusal[1])
@@ -683,17 +681,14 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     from app.core.queue_worker import run_now
 
     jobs = get_job_store()
-    try:
-        state = (await run_in_threadpool(
-            visit_status, dh_id, jobs, get_intake_record_store(), visit.source_url))["state"]
-        job = None
-        if state in ("not_seen", "failed"):
-            job = await run_in_threadpool(queue_visit, jobs, "crm", visit)
-        elif state == "checking":
-            job = await run_in_threadpool(
-                jobs.pending_for, "intake", visit_subject(dh_id, visit.source_url))
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    state = (await run_in_threadpool(
+        visit_status, dh_id, jobs, get_intake_record_store(), visit.source_url))["state"]
+    job = None
+    if state in ("not_seen", "failed"):
+        job = await run_in_threadpool(queue_visit, jobs, "crm", visit)
+    elif state == "checking":
+        job = await run_in_threadpool(
+            jobs.pending_for, "intake", visit_subject(dh_id, visit.source_url))
 
     loop = asyncio.get_running_loop()
     wait_s = max(0.0, float(getattr(settings, "visit_check_wait_s", 25.0)))
@@ -747,12 +742,9 @@ async def check_photo(
     settings = get_settings()
     if not record_db_enabled(settings):
         raise HTTPException(status_code=404, detail="No photograph is kept for this check.")
-    try:
-        found = await run_in_threadpool(
-            lambda: get_intake_photo_store().get(intake_id, original=original)
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    found = await run_in_threadpool(
+        lambda: get_intake_photo_store().get(intake_id, original=original)
+    )
     if not found or not found.get("content"):
         raise HTTPException(status_code=404, detail="No photograph is kept for this check.")
 
@@ -1454,10 +1446,7 @@ async def challenge_check(
             status_code=400,
             detail="An objection needs a reason -- it is what makes the row worth keeping.",
         )
-    try:
-        raw = await run_in_threadpool(get_intake_record_store().get, intake_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    raw = await run_in_threadpool(get_intake_record_store().get, intake_id)
     if raw is None:
         raise HTTPException(status_code=404, detail="No intake check with that id.")
     # `get` hands back the stored row; `all` hands back a normalised one and this
@@ -1465,21 +1454,18 @@ async def challenge_check(
     # a datetime and the two list columns are the empty string they are stored as.
     row = normalise(raw)
 
-    try:
-        challenge = await run_in_threadpool(
-            get_intake_challenge_store().put,
-            {
-                "intake_id": intake_id,
-                "challenged": True,
-                "challenger": challenger,
-                "reason": reason,
-            },
-        )
-        with_photo = await run_in_threadpool(
-            get_intake_photo_store().have, [intake_id]
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    challenge = await run_in_threadpool(
+        get_intake_challenge_store().put,
+        {
+            "intake_id": intake_id,
+            "challenged": True,
+            "challenger": challenger,
+            "reason": reason,
+        },
+    )
+    with_photo = await run_in_threadpool(
+        get_intake_photo_store().have, [intake_id]
+    )
 
     # --- and now the release ------------------------------------------------
     #
@@ -1555,18 +1541,15 @@ async def withdraw_challenge(intake_id: str):
             status_code=404,
             detail="No record database is configured, so there is nothing to withdraw.",
         )
-    try:
-        # Read before the delete: the objection is keyed on the check and the
-        # queue on the PHOTOGRAPH, so the `image_id` off the intake row is the
-        # only join between the two. `image_intake` is append-only and nothing
-        # ever removes a row from it, so a missing one here means an id that was
-        # never a check rather than a check that has gone.
-        raw = await run_in_threadpool(get_intake_record_store().get, intake_id)
-        removed = await run_in_threadpool(
-            get_intake_challenge_store().delete, intake_id
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    # Read before the delete: the objection is keyed on the check and the
+    # queue on the PHOTOGRAPH, so the `image_id` off the intake row is the
+    # only join between the two. `image_intake` is append-only and nothing
+    # ever removes a row from it, so a missing one here means an id that was
+    # never a check rather than a check that has gone.
+    raw = await run_in_threadpool(get_intake_record_store().get, intake_id)
+    removed = await run_in_threadpool(
+        get_intake_challenge_store().delete, intake_id
+    )
     if not removed:
         raise HTTPException(status_code=404, detail="No objection recorded for that id.")
 
@@ -1679,13 +1662,10 @@ async def list_challenges(
     """
     if not record_db_enabled():
         return IntakeChallengesResponse(challenges=[], total=0, saving=False)
-    try:
-        rows = await run_in_threadpool(
-            get_intake_challenge_store().open_challenges, limit
-        )
-        total = await run_in_threadpool(get_intake_challenge_store().count, True)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(
+        get_intake_challenge_store().open_challenges, limit
+    )
+    total = await run_in_threadpool(get_intake_challenge_store().count, True)
     return IntakeChallengesResponse(
         challenges=[IntakeChallenge(**row) for row in rows],
         total=total,

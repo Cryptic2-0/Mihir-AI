@@ -500,10 +500,7 @@ async def file_upload(
             record["visit_date"] = date.today().isoformat()
 
     store = get_decoy_store()
-    try:
-        row = await run_in_threadpool(store.file, record)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = await run_in_threadpool(store.file, record)
 
     pending, watermark = await run_in_threadpool(_pending, store)
 
@@ -581,10 +578,7 @@ async def upload_photo(dh_id: int):
     """
     settings = get_settings()
     _require_enabled(settings)
-    try:
-        data, mime = await run_in_threadpool(get_decoy_store().photo, dh_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    data, mime = await run_in_threadpool(get_decoy_store().photo, dh_id)
     if not data:
         raise HTTPException(
             status_code=404,
@@ -624,13 +618,10 @@ async def list_uploads(
         )
 
     store = get_decoy_store()
-    try:
-        rows = await run_in_threadpool(store.all, limit, offset)
-        total = await run_in_threadpool(store.count)
-        uploads = await run_in_threadpool(_with_runs, rows)
-        pending, _ = await run_in_threadpool(_pending, store)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(store.all, limit, offset)
+    total = await run_in_threadpool(store.count)
+    uploads = await run_in_threadpool(_with_runs, rows)
+    pending, _ = await run_in_threadpool(_pending, store)
 
     return DecoyUploadsResponse(
         uploads=uploads,
@@ -653,10 +644,7 @@ async def remove_upload(dh_id: int):
     """
     settings = get_settings()
     _require_enabled(settings)
-    try:
-        removed = await run_in_threadpool(get_decoy_store().remove, dh_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    removed = await run_in_threadpool(get_decoy_store().remove, dh_id)
     if not removed:
         raise HTTPException(status_code=404, detail=f"No decoy upload {dh_id}")
     return await list_uploads(limit=50, offset=0)
@@ -673,10 +661,7 @@ async def clear_uploads():
     """
     settings = get_settings()
     _require_enabled(settings)
-    try:
-        await run_in_threadpool(get_decoy_store().clear)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    await run_in_threadpool(get_decoy_store().clear)
     return await list_uploads(limit=50, offset=0)
 
 
@@ -694,8 +679,6 @@ def _presets_call(fn, *args):
         return fn(*args)
     except (DecoyPresetsFull, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except (RecordDatabaseError, VisitDatabaseError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 @router.get("/ihbs", response_model=DecoyIhbsResponse, tags=[TAG])
@@ -828,8 +811,6 @@ def _crm_call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except DecoyCrmError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except (RecordDatabaseError, VisitDatabaseError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 def _require_crm(settings) -> None:

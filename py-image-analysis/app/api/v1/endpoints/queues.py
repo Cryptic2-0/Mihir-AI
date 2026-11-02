@@ -36,6 +36,7 @@ from app.core.job_store import STATES, STEPS, get_job_store
 from app.core.queue_switches import get_queue_switches
 from app.core.record_db import RecordDatabaseError
 from app.core.queue_worker import INR_PER_USD, midnight_ist_local, worker_status
+from app.core.visit_db import VisitDatabaseError
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +79,7 @@ def queues_snapshot() -> Dict[str, Any]:
 @router.get("", status_code=status.HTTP_200_OK, tags=[TAG])
 async def list_queues():
     """Switch, cap, spend so far today (IST), depth and the job in hand, per step."""
-    try:
-        return await run_in_threadpool(queues_snapshot)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(queues_snapshot)
 
 
 def _feeder_answer(feeder) -> Dict[str, Any]:
@@ -112,8 +110,17 @@ async def start_feeder(
 
     try:
         return await run_in_threadpool(start)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except RecordDatabaseError:
+        # Ours: the shared handler answers it. The CRM's newest visit is the read
+        # that needs its own sentence, because it says the switch was left off.
+        raise
+    except VisitDatabaseError as exc:
+        logger.error("Could not read the newest visit to start the feeder: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Could not read the newest visit, so nothing was started: "
+                   "the CRM visit database could not answer.",
+        ) from None
     except Exception as exc:  # noqa: BLE001 -- the CRM's newest visit could not be read
         raise HTTPException(
             status_code=502, detail=f"Could not read the newest visit, so nothing was started: {exc}"
@@ -134,10 +141,7 @@ async def stop_feeder(
         feeder.store.set_switch(False, by or "")
         return _feeder_answer(feeder)
 
-    try:
-        return await run_in_threadpool(stop)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(stop)
 
 
 @router.get("/{step}/jobs", status_code=status.HTTP_200_OK, tags=[TAG])
@@ -155,10 +159,7 @@ async def list_jobs(
         raise HTTPException(
             status_code=422, detail=f"Unknown state: {state}. Filters are active, {', '.join(STATES)}."
         )
-    try:
-        jobs = await run_in_threadpool(get_job_store().jobs, step, wanted, limit, offset)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    jobs = await run_in_threadpool(get_job_store().jobs, step, wanted, limit, offset)
     return {"step": step, "state": wanted, "limit": limit, "offset": offset, "jobs": jobs}
 
 
@@ -170,11 +171,8 @@ async def requeue_job(job_id: int):
     again; 502 when the database fails.
     """
     store = get_job_store()
-    try:
-        requeued = await run_in_threadpool(store.requeue, job_id)
-        job = await run_in_threadpool(store.get, job_id) if requeued else None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    requeued = await run_in_threadpool(store.requeue, job_id)
+    job = await run_in_threadpool(store.get, job_id) if requeued else None
     if not requeued:
         raise HTTPException(
             status_code=404, detail="There is no failed job with that id, so nothing was requeued."
@@ -203,12 +201,9 @@ async def clear_queue(
     if step not in CLEARABLE:
         raise HTTPException(
             status_code=404, detail=f"Only the {' and '.join(CLEARABLE)} queues can be cleared.")
-    try:
-        if step == "intake":
-            await run_in_threadpool(get_feeder().store.pin_floors)
-        cleared = await run_in_threadpool(get_job_store().empty_step, step)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if step == "intake":
+        await run_in_threadpool(get_feeder().store.pin_floors)
+    cleared = await run_in_threadpool(get_job_store().empty_step, step)
     logger.info("Cleared %d waiting %s job(s)%s", cleared, step, f", pressed by {by}" if by else "")
     return {"step": step, "cleared": cleared}
 
@@ -217,10 +212,7 @@ async def clear_queue(
 async def employee_run_overview(emp_id: str):
     """Every visit one field employee filed since the date floor, whichever IHB it
     was for: run, waiting, left to run, cost. The Dealer run screen's employee side."""
-    try:
-        return await run_in_threadpool(lambda: dealer_run.overview(emp_id, kind="user"))
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(lambda: dealer_run.overview(emp_id, kind="user"))
 
 
 @router.post("/users/{emp_id}", status_code=status.HTTP_200_OK, tags=[TAG])
@@ -230,20 +222,14 @@ async def employee_run_queue(
 ):
     """Queue one employee's visits through intake, verdict and stage, oldest first.
     The same rules as a dealer's run."""
-    try:
-        return await run_in_threadpool(
-            lambda: dealer_run.queue(emp_id, kind="user", include_checked=include_checked))
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(
+        lambda: dealer_run.queue(emp_id, kind="user", include_checked=include_checked))
 
 
 @router.get("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
 async def dealer_run_overview(dealer_id: str):
     """Every visit of one dealer since the date floor: run, waiting, left to run, cost."""
-    try:
-        return await run_in_threadpool(dealer_run.overview, dealer_id)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(dealer_run.overview, dealer_id)
 
 
 @router.post("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
@@ -256,8 +242,5 @@ async def dealer_run_queue(
     Only the visits never run, unless `include_checked`. The queues' switches and
     daily caps apply as to any other job.
     """
-    try:
-        return await run_in_threadpool(
-            lambda: dealer_run.queue(dealer_id, include_checked=include_checked))
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(
+        lambda: dealer_run.queue(dealer_id, include_checked=include_checked))

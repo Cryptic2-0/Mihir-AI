@@ -58,7 +58,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core import stage_ladder
 from app.core.gemini_client import GeminiAPIError
 from app.core.image_fields import DEFAULT_STAGE_NOTE, stage_note
-from app.core.record_db import RecordDatabaseError, record_db_enabled
+from app.core.record_db import record_db_enabled
 from app.core.stage_draft import get_stage_draft_store
 from app.core.stage_prompt import get_stage_prompt_store, validate
 from app.models.schemas import (
@@ -158,10 +158,7 @@ async def read_stage_rules(
             message="No record database is configured, so no version can be kept and the "
                     "wording in the code is what every photograph is read under.",
         )
-    try:
-        return await run_in_threadpool(_state, get_stage_prompt_store(), limit)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(_state, get_stage_prompt_store(), limit)
 
 
 @router.post("/stages/draft", response_model=StageRulesDraftResponse, tags=[TAG])
@@ -256,8 +253,6 @@ async def save_stage_draft(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
     return StageRuleDraft(**saved)
 
 
@@ -266,13 +261,10 @@ async def delete_stage_draft(draft_id: int):
     """Throw a candidate away. Published versions are untouched -- those are kept."""
     if not record_db_enabled():
         raise HTTPException(status_code=404, detail="No record database is configured.")
-    try:
-        gone = await run_in_threadpool(get_stage_draft_store().delete, draft_id)
-        if not gone:
-            raise HTTPException(status_code=404, detail=f"No draft {draft_id}.")
-        answer = await run_in_threadpool(_state, get_stage_prompt_store())
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    gone = await run_in_threadpool(get_stage_draft_store().delete, draft_id)
+    if not gone:
+        raise HTTPException(status_code=404, detail=f"No draft {draft_id}.")
+    answer = await run_in_threadpool(_state, get_stage_prompt_store())
     answer.message = f"Draft {draft_id} deleted."
     return answer
 
@@ -307,27 +299,24 @@ async def publish_stage_rules(
     problems = validate(body)
     if problems:
         raise HTTPException(status_code=400, detail=" ".join(problems))
-    try:
-        store = get_stage_prompt_store()
-        published = await run_in_threadpool(
-            store.publish, body, str(author or ""), str(summary or "")
-        )
-        # Each sentence onto the stage it defines. The version keeps the whole body
-        # for the history; the rows are what the next photograph is read under.
-        await run_in_threadpool(stage_ladder.apply_body, body, str(author or ""))
-        _refresh_vision_client()
-        if from_draft:
-            # After the version exists, never before: a delete that ran first
-            # would lose the candidate if the publish then failed. A failure here
-            # leaves a draft identical to a published version, which is untidy
-            # and costs nothing.
-            try:
-                await run_in_threadpool(get_stage_draft_store().delete, int(from_draft))
-            except Exception as exc:  # noqa: BLE001 -- the publish already succeeded
-                logger.warning("Published, but draft %s was not removed: %s", from_draft, exc)
-        answer = await run_in_threadpool(_state, store)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    store = get_stage_prompt_store()
+    published = await run_in_threadpool(
+        store.publish, body, str(author or ""), str(summary or "")
+    )
+    # Each sentence onto the stage it defines. The version keeps the whole body
+    # for the history; the rows are what the next photograph is read under.
+    await run_in_threadpool(stage_ladder.apply_body, body, str(author or ""))
+    _refresh_vision_client()
+    if from_draft:
+        # After the version exists, never before: a delete that ran first
+        # would lose the candidate if the publish then failed. A failure here
+        # leaves a draft identical to a published version, which is untidy
+        # and costs nothing.
+        try:
+            await run_in_threadpool(get_stage_draft_store().delete, int(from_draft))
+        except Exception as exc:  # noqa: BLE001 -- the publish already succeeded
+            logger.warning("Published, but draft %s was not removed: %s", from_draft, exc)
+    answer = await run_in_threadpool(_state, store)
     answer.message = (
         f"Published as v{published['version']}. Every photograph read from now on uses it; "
         f"the readings already stored were read under whatever was live at the time."
@@ -342,19 +331,16 @@ async def activate_stage_rules(version: int):
         raise HTTPException(
             status_code=404, detail="No record database is configured."
         )
-    try:
-        store = get_stage_prompt_store()
-        found = await run_in_threadpool(store.activate, version)
-        if found is None:
-            raise HTTPException(status_code=404, detail=f"No version {version}.")
-        # The stage rows go back with the wording. A rollback that restored the
-        # definitions and left the live stages where they were would leave the two
-        # describing different ladders.
-        await run_in_threadpool(stage_ladder.restore_version, version)
-        _refresh_vision_client()
-        answer = await run_in_threadpool(_state, store)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    store = get_stage_prompt_store()
+    found = await run_in_threadpool(store.activate, version)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"No version {version}.")
+    # The stage rows go back with the wording. A rollback that restored the
+    # definitions and left the live stages where they were would leave the two
+    # describing different ladders.
+    await run_in_threadpool(stage_ladder.restore_version, version)
+    _refresh_vision_client()
+    answer = await run_in_threadpool(_state, store)
     answer.message = f"v{version} is live again."
     return answer
 
@@ -385,13 +371,8 @@ async def _edit(action, success: str) -> StageRulesResponse:
         )
     except stage_ladder.LadderEditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
     _refresh_vision_client()
-    try:
-        answer = await run_in_threadpool(_state, get_stage_prompt_store())
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    answer = await run_in_threadpool(_state, get_stage_prompt_store())
     version = (result.get("version") or {}).get("version")
     answer.warnings = list(result.get("warnings") or [])
     answer.message = f"{success} Published as v{version}; the next photograph reads under it."

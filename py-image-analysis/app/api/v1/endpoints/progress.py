@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.api.errors import checked_dates
 from app.config import get_settings
 from app.core.site_progress import (
     CONFIDENCE_WEIGHT,
@@ -40,7 +41,7 @@ from app.core.stage_model import (
     off_ladder_answers,
     stage_count,
 )
-from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
+from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     DealerProfileModel,
     DealerProgressResponse,
@@ -60,16 +61,6 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _checked_dates(date_from: Optional[str], date_to: Optional[str]) -> None:
-    """Reject a malformed date here, so it is a 400 and not an empty window."""
-    for value, field in ((date_from, "date_from"), (date_to, "date_to")):
-        if value:
-            try:
-                window_date(value, field)
-            except VisitDatabaseError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 def _visit_db_or_503():
@@ -386,7 +377,7 @@ async def dealer_progress(
     `reading` is the seven-rung answer this route has always given, kept
     unchanged beside them. See app/core/scope_model.py.
     """
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     visit_db = _visit_db_or_503()
 
     try:
@@ -401,11 +392,6 @@ async def dealer_progress(
         )
     except SiteProgressError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except VisitDatabaseError as exc:
-        # The account's visits could not be read. 502 rather than 503: the
-        # configuration is fine and the query failed, which is a different thing
-        # for a caller to retry.
-        raise HTTPException(status_code=502, detail=str(exc)) from None
 
     forecasts = await _forecasts_for(report) if forecast else {}
     return _progress_response(report, timeline, forecasts)
@@ -439,7 +425,7 @@ async def dealers_progress(
     `message` and no sites, because a list where one row silently vanished is
     worse than one where it says why.
     """
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     visit_db = _visit_db_or_503()
 
     wanted: List[str] = []
@@ -509,6 +495,6 @@ async def summary(
     997 have no stage at all, so a mix quoted against the full count would halve
     every share.
     """
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     found = await run_in_threadpool(stage_summary, date_from, date_to)
     return StageSummaryResponse(**found)

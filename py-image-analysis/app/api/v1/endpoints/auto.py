@@ -28,7 +28,7 @@ from app.core.auto_watch_record import get_auto_run_store
 from app.core.feeder import account_kind
 from app.core.judgement import judge_enabled
 from app.core.queue_worker import INR_PER_USD, worker_status
-from app.core.record_db import RecordDatabaseError, record_db_enabled
+from app.core.record_db import record_db_enabled
 from app.core.visit_db import get_visit_db
 from app.models.schemas import (
     WatcherRun,
@@ -331,17 +331,14 @@ async def watcher_runs(
             watcher=await run_in_threadpool(safe_queue_status),
         )
 
-    try:
-        store = get_auto_run_store()
-        rows = await run_in_threadpool(
-            store.all, limit, offset, status_filter, fraud, dealer_id, since
-        )
-        total = await run_in_threadpool(
-            store.count, status_filter, fraud, dealer_id, since
-        )
-        fraud_mix = await run_in_threadpool(store.fraud_mix, since)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    store = get_auto_run_store()
+    rows = await run_in_threadpool(
+        store.all, limit, offset, status_filter, fraud, dealer_id, since
+    )
+    total = await run_in_threadpool(
+        store.count, status_filter, fraud, dealer_id, since
+    )
+    fraud_mix = await run_in_threadpool(store.fraud_mix, since)
 
     return WatcherRunsResponse(
         runs=[WatcherRun(**row) for row in rows],

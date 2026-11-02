@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.api.errors import install as install_db_errors
 from app.api.v1.router import api_router
 from app.config import get_settings
 from app.core import query_count
@@ -257,6 +258,9 @@ def create_app() -> FastAPI:
         """Vector database problems are upstream failures, not client errors."""
         logger.error("Vector store failure on %s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    # The three databases answer 502 from one place, with a clean `detail`.
+    install_db_errors(app)
 
     @app.get("/health", tags=["Health"])
     async def health_check(deep: bool = False):

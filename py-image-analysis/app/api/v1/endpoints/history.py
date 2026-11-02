@@ -24,6 +24,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.api.errors import checked_dates
 from app.config import get_settings
 from app.core.comparison_record import get_comparison_record_store
 from app.core.fraud_employees import build_report
@@ -124,10 +125,7 @@ async def fraud_employees() -> FraudEmployeesResponse:
     first. Approvals, open rows, withdrawn objections, test reviewers and decoys
     are left out. 502 when the record database cannot be read.
     """
-    try:
-        report = await _in_threadpool(_fraud_report)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    report = await _in_threadpool(_fraud_report)
     return FraudEmployeesResponse(**report)
 
 
@@ -159,18 +157,15 @@ async def find_field_users(
     The count beside each name is visits at or after `DB_MIN_DATE`, so the list
     opens with the people who have actually been out rather than alphabetically.
     """
-    try:
-        if scope == "crm":
-            found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
-        else:
-            rows = await _in_threadpool(get_crm_directory().search_users, str(q), int(limit))
-            found = [
-                FieldUser(emp_id=int(row["emp_id"]) if str(row["emp_id"]).isdigit() else 0,
-                          name=row.get("name"))
-                for row in rows
-            ]
-    except (VisitDatabaseError, RecordDatabaseError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if scope == "crm":
+        found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
+    else:
+        rows = await _in_threadpool(get_crm_directory().search_users, str(q), int(limit))
+        found = [
+            FieldUser(emp_id=int(row["emp_id"]) if str(row["emp_id"]).isdigit() else 0,
+                      name=row.get("name"))
+            for row in rows
+        ]
     return FieldUsersResponse(
         query=str(q),
         users=[_user_model(one) for one in found],
@@ -222,27 +217,25 @@ async def field_user_history(
     ),
 ):
     """One field employee: who they are, what we examined, and their visits."""
+    checked_dates(date_from, date_to)
     db = get_visit_db()
     narrow = await _in_threadpool(
         _filters, q, photo, examined, outcome, counterpart, post_user=str(emp_id)
     )
-    try:
-        who = await _in_threadpool(db.field_user, emp_id)
-        if who is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No field employee {emp_id}, and no visit filed under that id.",
-            )
-        total = await _in_threadpool(
-            _count, db,
-            {"emp_id": emp_id, "date_from": date_from, "date_to": date_to, **narrow},
+    who = await _in_threadpool(db.field_user, emp_id)
+    if who is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No field employee {emp_id}, and no visit filed under that id.",
         )
-        visits = await _in_threadpool(
-            db.visits_for_user, emp_id, limit, offset, date_from, date_to, **narrow
-        )
-        rows = await _in_threadpool(_decorate, db, visits, who.label)
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    total = await _in_threadpool(
+        _count, db,
+        {"emp_id": emp_id, "date_from": date_from, "date_to": date_to, **narrow},
+    )
+    visits = await _in_threadpool(
+        db.visits_for_user, emp_id, limit, offset, date_from, date_to, **narrow
+    )
+    rows = await _in_threadpool(_decorate, db, visits, who.label)
 
     coverage = await _in_threadpool(
         coverage_for, post_user=str(emp_id), visits=who.visits
@@ -311,23 +304,20 @@ async def resolve_names(
     # `app.core.crm_directory`. An id it does not know yet is absent here and
     # queued, and a later page load names it.
     db = get_crm_directory()
-    try:
-        found_users = (
-            await _in_threadpool(db.user_names, want_users) if want_users else {}
-        )
-        found_dealers = (
-            await _in_threadpool(db.dealer_names, want_dealers) if want_dealers else {}
-        )
-        found_projects = (
-            await _in_threadpool(db.project_names, want_projects) if want_projects else {}
-        )
-        found_dealer_projects = (
-            await _in_threadpool(db.projects_of_dealers, want_dealer_projects)
-            if want_dealer_projects
-            else {}
-        )
-    except (VisitDatabaseError, RecordDatabaseError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    found_users = (
+        await _in_threadpool(db.user_names, want_users) if want_users else {}
+    )
+    found_dealers = (
+        await _in_threadpool(db.dealer_names, want_dealers) if want_dealers else {}
+    )
+    found_projects = (
+        await _in_threadpool(db.project_names, want_projects) if want_projects else {}
+    )
+    found_dealer_projects = (
+        await _in_threadpool(db.projects_of_dealers, want_dealer_projects)
+        if want_dealer_projects
+        else {}
+    )
     return {
         "users": found_users,
         "dealers": found_dealers,
@@ -347,14 +337,11 @@ async def find_dealers_for_history(
     Returned in the same envelope as the field employees on purpose: one search
     box on the screen, two subjects, one shape to render.
     """
-    try:
-        if scope == "crm":
-            found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
-        else:
-            rows = await _in_threadpool(get_crm_directory().search_dealers, str(q), int(limit))
-            found = [_Dealer(str(row["dealer_id"]), row.get("dealer_name")) for row in rows]
-    except (VisitDatabaseError, RecordDatabaseError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if scope == "crm":
+        found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
+    else:
+        rows = await _in_threadpool(get_crm_directory().search_dealers, str(q), int(limit))
+        found = [_Dealer(str(row["dealer_id"]), row.get("dealer_name")) for row in rows]
     return FieldUsersResponse(
         query=str(q),
         users=[
@@ -419,22 +406,20 @@ async def dealer_history(
     ),
 ):
     """One dealer: the visits filed against them, and what we examined."""
+    checked_dates(date_from, date_to)
     db = get_visit_db()
     narrow = await _in_threadpool(
         _filters, q, photo, examined, outcome, counterpart, dealer_id=dealer_id
     )
-    try:
-        names = await _in_threadpool(get_crm_directory().dealer_names, [dealer_id])
-        total = await _in_threadpool(
-            _count, db,
-            {"dealer_id": dealer_id, "date_from": date_from, "date_to": date_to, **narrow},
-        )
-        visits = await _in_threadpool(
-            db.visits_for_dealer, dealer_id, limit, offset, date_from, date_to, **narrow
-        )
-        rows = await _in_threadpool(_decorate, db, visits, None)
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    names = await _in_threadpool(get_crm_directory().dealer_names, [dealer_id])
+    total = await _in_threadpool(
+        _count, db,
+        {"dealer_id": dealer_id, "date_from": date_from, "date_to": date_to, **narrow},
+    )
+    visits = await _in_threadpool(
+        db.visits_for_dealer, dealer_id, limit, offset, date_from, date_to, **narrow
+    )
+    rows = await _in_threadpool(_decorate, db, visits, None)
     # Only when the dealer is genuinely unknown -- a filter that matched nothing
     # is an empty list, not a missing dealer, and 404 on it would throw somebody
     # off the screen for typing a village name with no visits in it.
@@ -507,6 +492,7 @@ async def field_user_breakdown(
     screen -- fifty rows out of 3,364 would draw a rail of whoever happened to be
     filed against most recently.
     """
+    checked_dates(date_from, date_to)
     return await _breakdown(
         "user", emp_id=emp_id, listed=limit, order=sort, counterpart=counterpart,
         date_from=date_from, date_to=date_to,
@@ -539,6 +525,7 @@ async def dealer_breakdown(
     filed by one person, or by nine, is the first thing worth knowing about an
     account somebody has opened a history on.
     """
+    checked_dates(date_from, date_to)
     return await _breakdown(
         "dealer", dealer_id=dealer_id, listed=limit, order=sort, counterpart=counterpart,
         date_from=date_from, date_to=date_to,
@@ -583,17 +570,14 @@ async def _breakdown(
 
     db = get_visit_db()
     subject = {"emp_id": emp_id} if emp_id is not None else {"dealer_id": dealer_id}
-    try:
-        ranked = await _in_threadpool(
-            db.visits_by_counterpart,
-            date_from=date_from, date_to=date_to, limit=RANKED, **subject,
-        )
-        monthly = await _in_threadpool(
-            db.visits_by_month, counterpart=counterpart or None,
-            date_from=date_from, date_to=date_to, **subject,
-        )
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    ranked = await _in_threadpool(
+        db.visits_by_counterpart,
+        date_from=date_from, date_to=date_to, limit=RANKED, **subject,
+    )
+    monthly = await _in_threadpool(
+        db.visits_by_month, counterpart=counterpart or None,
+        date_from=date_from, date_to=date_to, **subject,
+    )
 
     # What we did with this subject's photographs, placed on the dealer and the
     # month the CRM says each one belongs to. **Before the rail is cut**, because

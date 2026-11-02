@@ -21,9 +21,10 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.api.errors import checked_dates
 from app.core.brand_catalog import BRANDS, CATEGORIES, GENERIC, source_mix
 from app.core.brand_rollup import dealer_brands, observed_rollup
-from app.core.visit_db import VisitDatabaseError, get_visit_db, window_date
+from app.core.visit_db import VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     BrandCatalogueResponse,
     BrandCatalogueRow,
@@ -35,15 +36,6 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _checked_dates(date_from: Optional[str], date_to: Optional[str]) -> None:
-    for value, field in ((date_from, "date_from"), (date_to, "date_to")):
-        if value:
-            try:
-                window_date(value, field)
-            except VisitDatabaseError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get(
@@ -124,7 +116,7 @@ async def rollup(
     when nothing legible was transcribed -- a logo on a shutter is exactly that.
     Neither count is an error. They are how often the reading is uncertain.
     """
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     found = await run_in_threadpool(observed_rollup, date_from, date_to, scene)
     data = found.to_dict()
     return BrandRollupResponse(
@@ -161,7 +153,7 @@ async def dealer(
     Handset and consumer brands never appear in any of the three: a `motorola`
     watermark is not a brand this account carries or fails to carry.
     """
-    _checked_dates(date_from, date_to)
+    checked_dates(date_from, date_to)
     try:
         visit_db = get_visit_db()
     except VisitDatabaseError as exc:
@@ -177,8 +169,6 @@ async def dealer(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
 
     data = found.to_dict()
     return DealerBrandsResponse(

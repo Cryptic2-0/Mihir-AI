@@ -177,7 +177,8 @@ def test_a_requeue_the_database_refuses_is_a_502_not_a_404(client, jobs, monkeyp
     monkeypatch.setattr(jobs, "requeue", down)
     response = client.post("/api/v1/queues/jobs/1/requeue")
     assert response.status_code == 502
-    assert "connection refused" in response.json()["detail"]
+    # The driver's words stay in the log; the client is told which database it was.
+    assert response.json()["detail"] == "The record database could not answer."
 
 
 def test_the_auto_status_watermark_is_the_crm_feeders_place(client, jobs, monkeypatch):

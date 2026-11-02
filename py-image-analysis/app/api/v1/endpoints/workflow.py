@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
-from app.core.record_db import RecordDatabaseError, record_db_enabled
+from app.core.record_db import record_db_enabled
 from app.core.workflow_build import build_for, image_id_for_link, rebuild, subject_for_link
 from app.core.workflow_record import get_workflow_store
 
@@ -57,13 +57,10 @@ async def list_workflows(
     """A page of assembled workflows, newest first."""
     _needs_record_db()
     store = get_workflow_store()
-    try:
-        rows = await run_in_threadpool(
-            store.all, limit, offset, dealer_id, reached
-        )
-        total = await run_in_threadpool(store.count, dealer_id, reached)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(
+        store.all, limit, offset, dealer_id, reached
+    )
+    total = await run_in_threadpool(store.count, dealer_id, reached)
     return {"workflows": rows, "total": total, "limit": limit, "offset": offset}
 
 
@@ -89,10 +86,7 @@ async def one_workflow_by_link(
     if not link:
         raise HTTPException(status_code=400, detail="Give the link to look up.")
 
-    try:
-        found = await run_in_threadpool(image_id_for_link, link)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    found = await run_in_threadpool(image_id_for_link, link)
     if not found:
         raise HTTPException(
             status_code=404,
@@ -129,24 +123,19 @@ async def one_workflow(
     if not key:
         raise HTTPException(status_code=400, detail="Give the image id to assemble.")
 
-    try:
-        row = None if refresh else await run_in_threadpool(store.get, key)
-        if row is not None and subject is not None and row.get("subject", "") != subject:
-            row = None
-        if row is None:
-            built = await run_in_threadpool(build_for, key, subject=subject)
-            if built is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Nothing is on file for {key}. It has not been compared, checked "
-                           f"or read, so there is no workflow to show -- which is different "
-                           f"from a workflow that found nothing.",
-                )
-            row = await run_in_threadpool(store.put, built)
-    except HTTPException:
-        raise
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = None if refresh else await run_in_threadpool(store.get, key)
+    if row is not None and subject is not None and row.get("subject", "") != subject:
+        row = None
+    if row is None:
+        built = await run_in_threadpool(build_for, key, subject=subject)
+        if built is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Nothing is on file for {key}. It has not been compared, checked "
+                       f"or read, so there is no workflow to show -- which is different "
+                       f"from a workflow that found nothing.",
+            )
+        row = await run_in_threadpool(store.put, built)
     return row
 
 
@@ -159,7 +148,4 @@ async def rebuild_workflows(
 ) -> Dict[str, Any]:
     """Re-derive rows from the tables behind them. Safe to repeat: it upserts."""
     _needs_record_db()
-    try:
-        return await run_in_threadpool(rebuild, image_id, limit=limit, store=True)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(rebuild, image_id, limit=limit, store=True)

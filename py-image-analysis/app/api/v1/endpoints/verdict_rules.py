@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core import verdict_rules
 from app.core.judgement import in_force
-from app.core.record_db import RecordDatabaseError, record_db_enabled
+from app.core.record_db import record_db_enabled
 from app.core.verdict_record import get_verdict_record_store
 from app.core.verdict_rule_store import active_rule_set, get_verdict_rule_store
 from app.models.schemas import (
@@ -105,10 +105,7 @@ async def read_verdict_rules(
             message=f"{_NO_DATABASE} The starting rules decide every verdict.",
             **_vocabulary(),
         )
-    try:
-        return await run_in_threadpool(_state, limit)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return await run_in_threadpool(_state, limit)
 
 
 @router.post("", response_model=VerdictRulesResponse, tags=[TAG])
@@ -130,8 +127,6 @@ async def publish_verdict_rules(
         answer = await run_in_threadpool(_state)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"problems": [str(exc)]}) from None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
     answer.message = (
         f"Published as v{published['version']}. Every verdict from now on is decided under "
         f"it; the verdicts already given stand as they were."
@@ -152,10 +147,7 @@ async def try_verdict_rules(
             message="No record database is configured, so there are no past verdicts to try "
                     "it on."
         )
-    try:
-        rows = await run_in_threadpool(get_verdict_record_store().recent, limit)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    rows = await run_in_threadpool(get_verdict_record_store().recent, limit)
     found = verdict_rules.replay(in_force(rule_set), rows)
     message = (
         f"{found['changed']} of {found['checked']} past verdict(s) would change."
@@ -174,21 +166,18 @@ async def activate_verdict_rules(version: int):
     """Make an earlier version live again. The rollback, and it costs nothing."""
     if not record_db_enabled():
         raise HTTPException(status_code=404, detail=_NO_DATABASE)
-    try:
-        store = get_verdict_rule_store()
-        found = await run_in_threadpool(store.get, version)
-        if found is None:
-            raise HTTPException(status_code=404, detail=f"No version {version}.")
-        # Checked again: the rules a version may hold can have narrowed since it
-        # was published, and a set that no longer validates must not go live.
-        problems = (["its body is not a rule set"] if found["rule_set"] is None
-                    else verdict_rules.validate(found["rule_set"]))
-        if problems:
-            raise HTTPException(status_code=400, detail={"problems": problems})
-        await run_in_threadpool(store.activate, version)
-        answer = await run_in_threadpool(_state)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    store = get_verdict_rule_store()
+    found = await run_in_threadpool(store.get, version)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"No version {version}.")
+    # Checked again: the rules a version may hold can have narrowed since it
+    # was published, and a set that no longer validates must not go live.
+    problems = (["its body is not a rule set"] if found["rule_set"] is None
+                else verdict_rules.validate(found["rule_set"]))
+    if problems:
+        raise HTTPException(status_code=400, detail={"problems": problems})
+    await run_in_threadpool(store.activate, version)
+    answer = await run_in_threadpool(_state)
     answer.message = f"v{version} is live again."
     return answer
 
@@ -200,10 +189,7 @@ async def verdict_log(
     """The newest verdicts, each with the facts it was reached on and the rules that fired."""
     if not record_db_enabled():
         return VerdictLogResponse(saving=False)
-    try:
-        store = get_verdict_record_store()
-        items = await run_in_threadpool(store.recent, limit)
-        counts = await run_in_threadpool(store.counts)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    store = get_verdict_record_store()
+    items = await run_in_threadpool(store.recent, limit)
+    counts = await run_in_threadpool(store.counts)
     return VerdictLogResponse(items=items, counts=counts)

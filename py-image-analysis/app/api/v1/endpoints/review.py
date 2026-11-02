@@ -91,7 +91,7 @@ from app.core.pipeline_record import (
     get_pipeline_store,
 )
 from app.core.verdict_record import get_verdict_record_store
-from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
+from app.core.record_db import get_record_db, record_db_enabled
 from app.core.review_record import MAX_NOTE_LENGTH, REASONS, get_review_store
 from app.core.tamper_record import get_tamper_record_store
 from app.models.schemas import ReviewDecision, ReviewItem, ReviewQueueResponse, TamperSummary
@@ -634,17 +634,14 @@ async def list_reviews(
         return ReviewQueueResponse(limit=limit, offset=offset, reason=reason, saving=False)
 
     store = get_review_store()
-    try:
-        if decided:
-            rows = await run_in_threadpool(store.all, limit, offset, reason, True)
-        else:
-            # `pending` and `all(decided=False)` return the same rows in the same
-            # order; `pending` is the name that says what it is for.
-            rows = await run_in_threadpool(store.pending, limit, offset, reason)
-        counted = await run_in_threadpool(store.counts)
-        oldest = await run_in_threadpool(store.oldest)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    if decided:
+        rows = await run_in_threadpool(store.all, limit, offset, reason, True)
+    else:
+        # `pending` and `all(decided=False)` return the same rows in the same
+        # order; `pending` is the name that says what it is for.
+        rows = await run_in_threadpool(store.pending, limit, offset, reason)
+    counted = await run_in_threadpool(store.counts)
+    oldest = await run_in_threadpool(store.oldest)
 
     dossier = await run_in_threadpool(_dossier, rows)
     flat = _flat_counts(counted)
@@ -685,10 +682,7 @@ async def get_review(image_id: str, subject: str = ""):
             status_code=404,
             detail="No record database is configured, so no reviews are kept.",
         )
-    try:
-        row = await run_in_threadpool(get_review_store().get, image_id, subject=subject)
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    row = await run_in_threadpool(get_review_store().get, image_id, subject=subject)
     if row is None:
         raise HTTPException(status_code=404,
                             detail="No review has been opened for that image.")
@@ -766,8 +760,6 @@ async def decide_review(image_id: str, decision: ReviewDecision):
         # caught. Surfaced as a 400 rather than allowed to become a 500, because
         # every one of them is something wrong with the request.
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
     if decided is None:
         raise HTTPException(
             status_code=404,
@@ -847,12 +839,9 @@ async def reopen_review(
             status_code=404,
             detail="No record database is configured, so there is nothing to reopen.",
         )
-    try:
-        reopened = await run_in_threadpool(
-            _reopen, image_id, str(reason or "").strip(), subject
-        )
-    except RecordDatabaseError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    reopened = await run_in_threadpool(
+        _reopen, image_id, str(reason or "").strip(), subject
+    )
     if reopened is None:
         raise HTTPException(
             status_code=404,
