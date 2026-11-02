@@ -622,6 +622,23 @@ class JobStore:
                 return job
         return None
 
+    def dh_ids_for_user(self, step: str, post_user: str, since: str, limit: int) -> List[int]:
+        """The visits this user has queued for a step since `since`, newest first.
+
+        One id per visit: a visit refiled with a new photo has several jobs, and the
+        challenge-release jobs carry the visit's `dh_id` too. Jobs without a `dh_id`
+        (a `url:` subject) have no visit to answer for and are left out.
+        """
+        user = _text(post_user)
+        if not user:
+            return []
+        rows = self.db.select(
+            f"SELECT dh_id FROM {TABLE} WHERE step = %s AND post_user = %s AND dh_id IS NOT NULL "
+            "AND queued_at >= %s GROUP BY dh_id ORDER BY MAX(job_id) DESC LIMIT %s",
+            (step, user, since, int(limit)),
+        )
+        return [int(row["dh_id"]) for row in rows]
+
     def latest_links(self, step: str, subjects: List[str]) -> Dict[str, str]:
         """Each subject's newest job of this step, in any state, as its link.
 
