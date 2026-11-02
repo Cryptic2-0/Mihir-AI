@@ -4012,6 +4012,26 @@ class VisitPhotoCheck(BaseModel):
     )
 
 
+class MyPhoto(BaseModel):
+    """One submitted photograph in `GET /api/v1/intake/mine`: only what the app's list shows."""
+
+    dh_id: int
+    state: str = Field(description="`checking`, `accepted`, `refused` or `failed`")
+    ahead: Optional[int] = Field(default=None, description="Photos queued before this one, while `checking`")
+    submitted_at: Optional[str] = Field(default=None, description="When it was queued, else when it was checked")
+    photo_url: Optional[str] = Field(
+        default=None,
+        description="Our `/api/v1/intake/{intake_id}/photo` when a copy is kept, else the CRM link",
+    )
+    reasons: List[IntakeReason] = Field(default_factory=list, description="Only when refused")
+    intake_id: Optional[str] = Field(default=None, description="What a challenge is addressed to; null until checked")
+    challenged: Optional[bool] = Field(default=None, description="Whether the refusal has been objected to")
+
+
+class MyPhotosResponse(BaseModel):
+    items: List[MyPhoto] = Field(default_factory=list)
+
+
 class IntakeResponse(BaseModel):
     """Whether this photograph may enter the pipeline, and why not if not."""
 

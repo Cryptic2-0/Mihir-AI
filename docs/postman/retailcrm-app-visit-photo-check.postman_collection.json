@@ -295,6 +295,76 @@
             "description": "The field executive's site picture checks of the last 7 days, newest first: what the app's **Photo checks** screen lists. `post_user` is the employee id (`empId`); the pre-request script sets `since`. Each row carries `dh_id`, `verdict`, `reasons` (rule names), `source_url` (the photo in the CRM), `dealer_name` and the challenge fields. Free, and writes nothing.\n\nSkipped when `post_user` is empty."
           },
           "response": []
+        },
+        {
+          "name": "My photos (slim list, includes in-process)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (!pm.collectionVariables.get('post_user')) {",
+                  "    console.warn('My recent checks: no post_user. Set it to an employee id. Skipped.');",
+                  "    pm.execution.skipRequest();",
+                  "}",
+                  "const from = new Date(Date.now() - 7 * 24 * 3600 * 1000);",
+                  "const two = n => String(n).padStart(2, '0');",
+                  "pm.collectionVariables.set('since', from.getFullYear() + '-' + two(from.getMonth() + 1) + '-' + two(from.getDate()) + ' 00:00:00');"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const wanted = pm.collectionVariables.get('post_user');",
+                  "pm.test('only this employee\\'s checks', function () {",
+                  "    pm.response.json().checks.forEach(c => pm.expect(c.post_user).to.eql(wanted));",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/intake/mine?post_user={{post_user}}&since={{since}}&limit=50",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "intake",
+                "mine"
+              ],
+              "query": [
+                {
+                  "key": "post_user",
+                  "value": "{{post_user}}",
+                  "description": "The employee id (`empId`)."
+                },
+                {
+                  "key": "since",
+                  "value": "{{since}}",
+                  "description": "Set by the pre-request script: 7 days ago."
+                },
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "Newest first."
+                }
+              ]
+            },
+            "description": "The field executive's photographs of the last 7 days, newest first, **including photos still being checked**. Each item: `dh_id`, `state` (`checking` with `ahead`, `accepted`, `refused`, `failed`), `submitted_at`, `photo_url`, `reasons` (refused only), `intake_id` and `challenged` (for the Challenge button). Nothing else. Free, and writes nothing. 400 for a blank `post_user`."
+          },
+          "response": []
         }
       ]
     },

@@ -98,6 +98,7 @@ counting the retries. All of that belongs to whatever owns the upload.
 """
 import asyncio
 import logging
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
@@ -121,6 +122,7 @@ from app.core.job_store import (
     get_job_store,
     visit_subject,
 )
+from app.core.my_photos import list_for_user
 from app.core.visit_check import visit_status
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
@@ -147,6 +149,7 @@ from app.models.schemas import (
     IntakeResponse,
     IntakeRule,
     IntakeRulesResponse,
+    MyPhotosResponse,
     VisitPhotoCheck,
     VisitPhotoSaved,
 )
@@ -707,6 +710,48 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
         await asyncio.sleep(VISIT_CHECK_POLL_S)
         answer = await _answer_visit(dh_id, visit.source_url)
     return answer
+
+
+MY_PHOTOS_DAYS = 7
+
+
+@router.get("/mine", response_model=MyPhotosResponse, tags=[TAG])
+async def my_photos(
+    post_user: str = Query(..., description="The field executive's employee id (`empId`)"),
+    since: Optional[str] = Query(default=None, description="Queued or checked at or after this; default 7 days ago"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """A field executive's submitted photographs, newest first, for the app's Photo checks list.
+
+    **Includes photographs still being checked**, which `GET /intake` cannot show: a
+    check is written to `image_intake` only when it finishes, so the visits come from
+    the user's intake jobs as well as their checks (`app/core/my_photos.py`).
+
+    `state` is `checking` (with `ahead`), `accepted`, `refused` or `failed`, read the
+    way `GET /intake/visit/{dh_id}` reads it. `reasons` is filled only on a refusal;
+    `intake_id` is what a challenge is addressed to and is null until the check
+    exists. `photo_url` is our `/intake/{intake_id}/photo` when a copy is kept and
+    the CRM link otherwise. Free, and writes nothing.
+
+    400 for a blank `post_user`; 503 with no record database.
+    """
+    if not post_user.strip():
+        raise HTTPException(status_code=400, detail="post_user is required.")
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    cutoff = since or (datetime.now() - timedelta(days=MY_PHOTOS_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def build():
+        items = list_for_user(post_user, cutoff, limit, get_job_store(), get_intake_record_store(),
+                              photos=get_intake_photo_store())
+        challenges = get_intake_challenge_store().for_ids(
+            [item["intake_id"] for item in items if item["intake_id"]])
+        for item in items:
+            if item["intake_id"]:
+                item["challenged"] = bool((challenges.get(item["intake_id"]) or {}).get("challenged"))
+        return items
+
+    return MyPhotosResponse(items=await run_in_threadpool(build))
 
 
 @router.get("/{intake_id}/photo", tags=[TAG], responses={
