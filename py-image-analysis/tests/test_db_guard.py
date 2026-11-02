@@ -2,7 +2,7 @@
 import pytest
 
 from app.config import get_settings
-from app.core.db_guard import live_target_refusal
+from app.core.db_guard import crm_refusal, live_target_refusal
 from app.core.record_db import RecordDatabase, RecordDatabaseError
 from app.core.stage_db import StageDatabase, StageDatabaseError
 
@@ -82,3 +82,49 @@ def test_stage_db_follows_a_test_database_name():
     environ = {"TEST_RECORD_DB_SCHEMA": "y_test"}
     point_suite_at_test_db(environ)
     assert environ["RECORD_DB_SCHEMA"] == environ["STAGE_DB_SCHEMA"] == "y_test"
+
+
+def test_visit_db_connect_is_refused_under_the_suite(monkeypatch):
+    import pymysql
+
+    from app.core.visit_db import VisitDatabase, VisitDatabaseError
+
+    monkeypatch.setenv("UZI_TEST_SUITE", "1")
+    calls = []
+    monkeypatch.setattr(pymysql, "connect", lambda *a, **kw: calls.append(kw))
+    settings = get_settings().model_copy(update={
+        "db_host": "db.invalid", "db_port": 3306, "db_user": "u", "db_password": "p"})
+    with pytest.raises(VisitDatabaseError):
+        VisitDatabase(settings)._connect()
+    assert calls == []
+
+
+def test_crm_refusal_is_silent_outside_the_suite(monkeypatch):
+    monkeypatch.delenv("UZI_TEST_SUITE", raising=False)
+    assert crm_refusal() is None
+
+
+def test_crm_refusal_always_refuses_under_the_suite(monkeypatch):
+    monkeypatch.setenv("UZI_TEST_SUITE", "1")
+    assert crm_refusal()
+
+
+_SEEN_STAGE = []
+
+
+def test_stage_pool_is_closed_between_tests_part_one():
+    from app.core.stage_db import get_stage_db
+
+    try:
+        db = get_stage_db()
+    except Exception:
+        pytest.skip("no stage database configured")
+    fake = type("Conn", (), {"closed": False, "close": lambda self: setattr(self, "closed", True)})()
+    db._pool.put_nowait((fake, 0.0))
+    _SEEN_STAGE.append(fake)
+
+
+def test_stage_pool_is_closed_between_tests_part_two():
+    if not _SEEN_STAGE:
+        pytest.skip("part one built no stage database")
+    assert _SEEN_STAGE[0].closed

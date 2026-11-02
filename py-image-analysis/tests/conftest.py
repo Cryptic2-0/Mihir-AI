@@ -267,6 +267,7 @@ def record_db():
                 # and not a RecordDatabase, because the db guard refuses any
                 # database object with no test schema and must stay unconditional.
                 import psycopg
+                import psycopg.sql
 
                 try:
                     with psycopg.connect(
@@ -280,7 +281,9 @@ def record_db():
                         **({"sslmode": settings.record_db_sslmode.strip()}
                            if (settings.record_db_sslmode or "").strip() else {}),
                     ) as bootstrap:
-                        bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {settings.record_db_schema}")
+                        bootstrap.execute(
+                            psycopg.sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(
+                                psycopg.sql.Identifier(settings.record_db_schema)))
                 except psycopg.Error as exc:
                     raise RecordDatabaseError(str(exc)) from exc
             database = RecordDatabase(settings)
@@ -394,7 +397,9 @@ def stage_db_is_built_fresh(monkeypatch):
     """
     from app.core import stage_db as module
 
-    monkeypatch.setattr(module, "_stage_db", None)
+    module.reset_stage_db()
+    yield
+    module.reset_stage_db()
 
 
 @pytest.fixture

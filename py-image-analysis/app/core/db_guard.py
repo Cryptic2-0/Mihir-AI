@@ -11,6 +11,21 @@ from typing import Optional
 TEST_SUFFIX = "_test"
 
 
+def crm_refusal() -> Optional[str]:
+    """A refusal message for any CRM MySQL connect under the suite, else None.
+
+    The CRM has no test database and the app writes decoy visits into it, so
+    under pytest every real connect is refused. Tests that need a visit database
+    replace `_connect` on the instance or use a fake.
+    """
+    if os.environ.get("UZI_TEST_SUITE") != "1":
+        return None
+    return (
+        "refusing to connect to the CRM MySQL under pytest: there is no test CRM, "
+        "so every real connect is a live target"
+    )
+
+
 def live_target_refusal(database: str, schema: str) -> Optional[str]:
     """A refusal message when the suite would connect to a live target, else None."""
     if os.environ.get("UZI_TEST_SUITE") != "1":

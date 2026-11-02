@@ -55,6 +55,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import get_settings
 from app.core import query_count
+from app.core.db_guard import crm_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -729,6 +730,9 @@ class VisitDatabase:
     def _connect(self):
         """A fresh connection. Imported here so the driver is only a dependency
         of the code paths that actually talk to the database."""
+        refusal = crm_refusal()
+        if refusal:
+            raise VisitDatabaseError(refusal)
         try:
             import pymysql
         except ImportError as exc:  # pragma: no cover - environment problem
