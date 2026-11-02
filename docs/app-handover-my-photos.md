@@ -1,7 +1,7 @@
 # Photo checks list: `GET /api/v1/intake/mine`
 
 Handover for the Retail CRM app (Flutter, `ssmlretailcrm`).
-Backend: py-image-analysis, branch `dev`, commit `4a0c7aa`. Available on stage once the backend is deployed.
+Backend: py-image-analysis, branch `dev`, commit `ecb7300`. Available on stage once the backend is deployed.
 Postman: `docs/postman/retailcrm-app-visit-photo-check.postman_collection.json`, request **My photos (slim list, includes in-process)**.
 
 ## 1. What this is for
@@ -116,7 +116,7 @@ reason=<required, not blank>&challenger=<optional, free text>
 
 A refused photo can be taken again on the same visit. The app files it the way it already does (the Node routes are not changed); this API only **reports** the rules, it cannot stop a refile. So the app must hide the retake button when `allowed` is false.
 
-Policy: **3 reuploads, within 1 hour of the visit's first refusal.** The hour does not restart on a retake, and a challenge neither uses an attempt nor stops the clock. Both numbers are server settings and may change; always read them from the response, never hard-code them.
+Policy: **3 reuploads, within 1 hour of the visit's first refusal.** The hour does not restart on a retake, and a challenge neither uses an attempt nor stops the clock. Both numbers are server settings and may change; always read them from the response, never hard-code them. A reupload is counted per photograph, not per link: filing the same photo twice (for example an app retry after a failed follow-up) is not a second reupload.
 
 Every `/mine` item carries:
 
@@ -159,7 +159,7 @@ GET {base_url}/api/v1/intake/visit/{dh_id}/previous
 
 - This is what **we** hold from the CRM visit row and our records. The rest of the visit form (stock, competitor and so on) lives in the app and the Node backend, so the app pre-fills those from its own data.
 - `photo_url` and `reasons` are the last refused photo and why; both are empty before any refusal. Show the reasons on the reupload screen so the executive knows what to fix.
-- `attempt` is how many photos have been filed on the visit so far.
+- `attempt` is how many photos have been filed on the visit so far. `/previous` also counts a photo the CRM already holds but our checker has not picked up yet, so right after a refile it can be one step ahead of `/mine`; in that moment `allowed` is false.
 - 404: the CRM has no visit with a photo at that `dh_id`. 503: no record database.
 - Free, and writes nothing.
 
