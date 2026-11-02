@@ -3,6 +3,7 @@ from datetime import datetime
 
 import pytest
 
+from app.config import get_settings
 from app.core import background
 from app.core.background import IST, seconds_until
 
@@ -69,10 +70,9 @@ async def test_a_held_loop_is_logged_at_most_once_a_minute(caplog):
 
 @pytest.mark.asyncio
 async def test_switched_off_starts_nothing():
-    class Off:
-        background_tasks_enabled = False
+    off = get_settings().model_copy(update={"background_tasks_enabled": False})
 
-    background.start(Off())
+    background.start(off)
     assert background.running() == 0
     await background.stop()
 

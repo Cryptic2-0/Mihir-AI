@@ -152,19 +152,17 @@ class GeminiStagePromptClient(GeminiHTTPClient):
 
             settings = get_settings()
         super().__init__(
-            getattr(settings, "stage_prompt_model", None)
-            or getattr(settings, "judge_model", None)
+            settings.stage_prompt_model
+            or settings.judge_model
             or settings.gemini_vision_model
         )
         # Zero, like every other ask in this service. A person reviewing a draft
         # has to be able to regenerate it and get the same thing back, or they
         # cannot tell an improvement from a dice roll.
         self.temperature = 0.0
-        # The fallback matches `Settings.stage_prompt_max_output_tokens` on
-        # purpose: two different defaults for one number is how a test passes
-        # against a stub and the service behaves differently.
+        # A zero is read as the field's default, 25000.
         self.max_output_tokens = int(
-            getattr(settings, "stage_prompt_max_output_tokens", 25000) or 25000
+            settings.stage_prompt_max_output_tokens or 25000
         )
 
     async def draft(self, rules: str, current: str, stages: List[str]) -> Draft:

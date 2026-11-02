@@ -58,7 +58,7 @@ def forecast_enabled(settings=None) -> bool:
         from app.config import get_settings
 
         settings = get_settings()
-    return bool(getattr(settings, "forecast_enabled", False))
+    return bool(settings.forecast_enabled)
 
 
 # --- the brief ------------------------------------------------------------------
@@ -419,8 +419,8 @@ class GeminiForecastClient(GeminiHTTPClient):
 
             settings = get_settings()
         super().__init__(
-            getattr(settings, "forecast_model", None)
-            or getattr(settings, "judge_model", None)
+            settings.forecast_model
+            or settings.judge_model
             or settings.gemini_vision_model
         )
         self.prompt = PROMPT
@@ -428,8 +428,8 @@ class GeminiForecastClient(GeminiHTTPClient):
         from app.core.image_fields import schema_for
 
         self.schema = schema_for(FIELDS)
-        self.temperature = float(getattr(settings, "forecast_temperature", 0.0))
-        self.max_output_tokens = int(getattr(settings, "forecast_max_output_tokens", 700))
+        self.temperature = float(settings.forecast_temperature)
+        self.max_output_tokens = int(settings.forecast_max_output_tokens)
 
     async def forecast(self, brief: SiteBrief) -> Forecast:
         """Ask once. Retry only the two failures a retry can fix.

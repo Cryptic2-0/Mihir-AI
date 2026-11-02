@@ -85,13 +85,8 @@ class Usage:
             self.vision_output_tokens + self.vision_thought_tokens
         ) * settings.price_vision_output_per_m
         embed = self.image_embed_tokens * settings.price_embed_per_m
-        # Falls back to the vision rates for a settings object that predates the
-        # tamper check, which is the right answer when it runs on the same model.
-        tamper = self.tamper_input_tokens * getattr(
-            settings, "price_tamper_input_per_m", settings.price_vision_input_per_m
-        ) + self.tamper_output_tokens * getattr(
-            settings, "price_tamper_output_per_m", settings.price_vision_output_per_m
-        )
+        tamper = (self.tamper_input_tokens * settings.price_tamper_input_per_m
+                  + self.tamper_output_tokens * settings.price_tamper_output_per_m)
         return (vision_in + vision_out + embed + tamper) / 1_000_000.0
 
     def to_dict(self, settings=None) -> Dict[str, Any]:

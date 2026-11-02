@@ -129,24 +129,6 @@ _QUALITY_NUMBERS = (
 # those three is a verdict.
 _REUSABLE_STATUS = "ok"
 
-# Defaults for the three settings this module reads, used only when the running
-# `Settings` object does not carry them. They are read through `getattr` on
-# purpose: `app/config.py` belongs to the same change as this file but not to the
-# same author, and a module that imported a field which had not landed yet would
-# fail at request time rather than fall back. Where the field exists it wins;
-# these are what the behaviour is in its absence, stated rather than implied.
-#
-#   reuse on            -- the whole point of the module, and an upload waiting
-#                          on a call that has already been made is the cost
-#   never expire        -- an expiry nobody asked for silently re-buys the corpus
-#   releases honoured   -- `released_for` only READS a release somebody recorded,
-#                          and suppressing a recorded release because a switch is
-#                          missing would leave a challenged photograph outside
-#                          the door with a row saying it had been let in
-_DEFAULT_REUSE_CHECKS = True
-_DEFAULT_REUSE_MAX_AGE_DAYS = 0.0
-_DEFAULT_CHALLENGE_RELEASES = True
-
 
 def _text(value: Any) -> str:
     """A stored `TEXT NOT NULL DEFAULT ''` column as the string it holds, or ''.
@@ -494,17 +476,13 @@ async def check_intake_once(
     settings = settings or get_settings()
     resolved_id = image_id or content_id(image_bytes)
 
-    reuse = bool(getattr(settings, "intake_reuse_checks", _DEFAULT_REUSE_CHECKS))
-    if not reuse or not settings.intake_enabled:
+    if not settings.intake_reuse_checks or not settings.intake_enabled:
         return await check_intake(image_bytes, mime_type, settings), False
 
     row = await run_in_threadpool(last_check, resolved_id, store=store)
     if row is not None and _text(row.get("status")) == _REUSABLE_STATUS:
-        max_age = _number(
-            getattr(settings, "intake_reuse_max_age_days", _DEFAULT_REUSE_MAX_AGE_DAYS)
-        )
-        if max_age is None:
-            max_age = _DEFAULT_REUSE_MAX_AGE_DAYS
+        # Zero, the field's own default, means never expire.
+        max_age = _number(settings.intake_reuse_max_age_days) or 0.0
         if not _too_old(row, max_age):
             reused = stored_result(row, settings)
             # A row whose `verdict` is blank reached no decision even though its
@@ -561,8 +539,7 @@ def released_for(image_id: str, settings=None) -> Optional[Dict[str, Any]]:
     """
     if not image_id:
         return None
-    if not bool(getattr(settings or get_settings(), "intake_challenge_releases",
-                        _DEFAULT_CHALLENGE_RELEASES)):
+    if not (settings or get_settings()).intake_challenge_releases:
         return None
     try:
         db = get_intake_challenge_store().db

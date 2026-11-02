@@ -40,8 +40,8 @@ def reupload_state(dh_id: int, state: str, jobs, intakes, settings,
     before it validates the rest, so an app retry stores the same bytes under a new
     link. Links are collapsed first, then counted by `image_id` where it is known.
     """
-    limit = max(0, int(getattr(settings, "reupload_max_attempts", 3)))
-    window = timedelta(minutes=max(0, int(getattr(settings, "reupload_window_minutes", 60))))
+    limit = max(0, int(settings.reupload_max_attempts))
+    window = timedelta(minutes=max(0, int(settings.reupload_window_minutes)))
     rows = intakes.all(limit=200, dh_id=dh_id)
 
     photos: Dict[str, str] = dict(jobs.photos_for_dh(STEP, dh_id))

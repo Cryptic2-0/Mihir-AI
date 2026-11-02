@@ -305,17 +305,17 @@ class TamperFinding:
         settings = settings or _settings()
         raised: List[str] = []
         if self.asked and self.answered:
-            bar = str(getattr(settings, "tamper_flag_level", "clear") or "clear").strip().lower()
+            bar = str(settings.tamper_flag_level or "clear").strip().lower()
             # An unrecognised bar is read as the strictest one rather than the laxest.
             floor = LEVELS.index(bar) if bar in LEVELS[1:] else LEVELS.index("clear")
             raised = [
                 check["key"] for check in CHECKS
-                if bool(getattr(settings, check["setting"], True))
+                if bool(getattr(settings, check["setting"]))
                 and LEVELS.index(self.levels.get(check["key"], "no")) >= floor
             ]
         # Read off the file, so a model that was not asked, or could not answer,
         # does not take it away.
-        if self.shape and bool(getattr(settings, _SHAPE_SETTING, True)):
+        if self.shape and bool(getattr(settings, _SHAPE_SETTING)):
             raised.append(SHAPE_FLAG)
         return raised
 

@@ -141,7 +141,7 @@ class DecoyCrmStore:
         """The account, employee and date, as the CRM will hold them -- or why not."""
         account = _digits(dealer_id, "IHB")
         employee = _digits(post_user, "employee")
-        day = _day(visit_date, str(getattr(self.settings, "db_min_date", "") or ""))
+        day = _day(visit_date, str(self.settings.db_min_date or ""))
         crm = self.crm
         if account not in crm.dealers_of_kind([account], crm.account_kind):
             raise DecoyCrmError(f"{account} is not an IHB account in the CRM. The feeder takes "

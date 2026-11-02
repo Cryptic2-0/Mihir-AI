@@ -71,7 +71,7 @@ def estimate_column(given: Optional[str] = None) -> str:
     try:
         from app.config import get_settings
 
-        name = str(getattr(get_settings(), "floor_estimate_column", "") or "").strip().lower()
+        name = str(get_settings().floor_estimate_column or "").strip().lower()
         if name in _COLUMNS:
             return name
     except Exception:

@@ -1,6 +1,5 @@
 """The tamper check's log: what one row holds and how it is read back."""
-from types import SimpleNamespace
-
+from app.config import get_settings
 from app.core.tamper_check import CHECK_KEYS, TamperFinding
 from app.core.tamper_record import (
     TABLE,
@@ -19,11 +18,12 @@ def _settings(**changes):
         "tamper_flag_screenshot": True,
         "tamper_flag_stamp_edited": True,
         "tamper_flag_ai_made": True,
+        "tamper_flag_ai_shape": True,
         "price_tamper_input_per_m": 0.25,
         "price_tamper_output_per_m": 1.50,
     }
     values.update(changes)
-    return SimpleNamespace(**values)
+    return get_settings().model_copy(update=values)
 
 
 def _finding(**levels):

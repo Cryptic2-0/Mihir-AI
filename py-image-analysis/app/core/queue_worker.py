@@ -112,8 +112,8 @@ class QueueWorker:
         self._lease = lease
         self._boundary = boundary
         self._settings = settings
-        self._idle_s = float(getattr(settings, "queue_idle_sleep_s", 2.0))
-        self._stale_after_s = int(getattr(settings, "queue_stale_after_s", 900))
+        self._idle_s = float(settings.queue_idle_sleep_s)
+        self._stale_after_s = int(settings.queue_stale_after_s)
         self.paused_sleep_s = PAUSED_SLEEP_S
         self._task: Optional[asyncio.Task] = None
         self._last_stale_check = float("-inf")

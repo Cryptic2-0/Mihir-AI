@@ -92,7 +92,7 @@ def takeoff_enabled(settings=None) -> bool:
         from app.config import get_settings
 
         settings = get_settings()
-    return bool(getattr(settings, "takeoff_enabled", False)) and bool(settings.gemini_api_key)
+    return bool(settings.takeoff_enabled) and bool(settings.gemini_api_key)
 
 
 def _temperature_ladder(setting: str) -> List[float]:

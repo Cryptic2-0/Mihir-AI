@@ -347,7 +347,7 @@ def completion_model() -> CompletionModel:
         from app.config import get_settings
 
         _model = CompletionModel(
-            getattr(get_settings(), "stage_completion_pct", ""), rungs, stored
+            get_settings().stage_completion_pct, rungs, stored
         )
     return _model
 

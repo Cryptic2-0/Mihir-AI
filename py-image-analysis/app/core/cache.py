@@ -66,7 +66,7 @@ def _client():
     """The Redis client for `REDIS_URL`, or None when no cache is configured."""
     global _redis, _redis_url
     settings = get_settings()
-    url = target(getattr(settings, "redis_url", "") or "", getattr(settings, "redis_db", 4))
+    url = target(settings.redis_url or "", settings.redis_db)
     if not url:
         return None
     if _redis is None or _redis_url != url:
@@ -95,7 +95,7 @@ def _failed(exc: Exception) -> None:
 
 def ttl() -> int:
     """The default expiry, `CACHE_TTL_S`."""
-    return int(getattr(get_settings(), "cache_ttl_s", 60) or 60)
+    return int(get_settings().cache_ttl_s or 60)
 
 
 def key(parts: Any) -> str:

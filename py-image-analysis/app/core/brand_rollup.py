@@ -221,7 +221,7 @@ def observed_rollup(
         db = get_record_db()
     cap = int(
         max_groups if max_groups is not None
-        else getattr(get_settings(), "brand_rollup_max_groups", 20000)
+        else get_settings().brand_rollup_max_groups
     )
 
     rollup = BrandRollup(date_from=date_from, date_to=date_to, scene=scene)

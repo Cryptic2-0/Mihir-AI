@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.config import get_settings
 from app.core.feeder import Feeder, FeedStore
 from app.core.job_store import JobStore
 from tests.test_feeder import FakeCrm, visit
@@ -198,8 +199,11 @@ def feeder(record_tables, jobs, monkeypatch):
     """The feeder the routes press, on a fake CRM filed up to visit 101."""
     crm = FakeCrm([visit(100), visit(101)])
     one = Feeder(store=FeedStore(db=record_tables), jobs=jobs, sources={"crm": lambda: crm},
-                 settings=SimpleNamespace(auto_watcher_batch=10, auto_watcher_poll_interval_s=5.0,
-                                          auto_watcher_account_type_id=0, account_type_id=10))
+                 settings=get_settings().model_copy(update={
+                     "auto_watcher_batch": 10, "auto_watcher_poll_interval_s": 5.0,
+                     "auto_watcher_account_type_id": 0, "account_type_id": 10,
+                     # No look-back: FakeCrm has no `filed_between` to answer one.
+                     "auto_watcher_lookback": 0}))
     one.crm = crm
     monkeypatch.setattr("app.api.v1.endpoints.queues.get_feeder", lambda: one)
     return one

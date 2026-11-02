@@ -213,7 +213,7 @@ def test_the_failed_verdict_job_records_that_cost(writes, monkeypatch, record_ta
                     dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
                     meta={"visit_date": "2026-10-01", **_AT})
     worker = QueueWorker("verdict", step_verdict.run_verdict, store=store, switches=On(),
-                         boundary=lambda: "2000-01-01 00:00:00")
+                         settings=get_settings(), boundary=lambda: "2000-01-01 00:00:00")
 
     assert asyncio.run(worker.tick()) == "retry"
     assert store.get(job["job_id"])["cost_usd"] == pytest.approx(spent[0])
@@ -438,7 +438,7 @@ async def test_a_cancelled_run_after_the_judge_reuses_it(writes, monkeypatch, re
                     dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
                     meta={"visit_date": "2026-10-01", **_AT})
     worker = QueueWorker("verdict", step_verdict.run_verdict, store=store, switches=_On(),
-                         boundary=lambda: "2000-01-01 00:00:00")
+                         settings=get_settings(), boundary=lambda: "2000-01-01 00:00:00")
 
     running["task"] = asyncio.ensure_future(worker.tick())
     with pytest.raises(asyncio.CancelledError):

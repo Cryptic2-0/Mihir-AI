@@ -547,19 +547,19 @@ class VisitDatabase:
         # install without this grant loses the names on one screen and reads
         # every other route perfectly well.
         self.employee_table = _identifier(
-            getattr(self.settings, "db_employee_table", "") or "employee_tbl",
+            self.settings.db_employee_table,
             "DB_EMPLOYEE_TABLE",
         )
         self.employee_id_column = _identifier(
-            getattr(self.settings, "db_employee_id_column", "") or "emp_id",
+            self.settings.db_employee_id_column,
             "DB_EMPLOYEE_ID_COLUMN",
         )
         self.employee_name_column = _identifier(
-            getattr(self.settings, "db_employee_name_column", "") or "emp_name",
+            self.settings.db_employee_name_column,
             "DB_EMPLOYEE_NAME_COLUMN",
         )
         self.employee_code_column = _identifier(
-            getattr(self.settings, "db_employee_code_column", "") or "emp_code",
+            self.settings.db_employee_code_column,
             "DB_EMPLOYEE_CODE_COLUMN",
         )
         # The three tables behind the floor estimate. See `floor_estimates_for`.
@@ -567,28 +567,26 @@ class VisitDatabase:
         # every other route here perfectly well, and a missing floor estimate
         # costs a reading its "of N" and nothing else.
         self.project_table = _identifier(
-            getattr(self.settings, "db_project_table", "") or "recomend_project_tbl",
+            self.settings.db_project_table,
             "DB_PROJECT_TABLE",
         )
         self.project_account_table = _identifier(
-            getattr(self.settings, "db_project_account_table", "")
-            or "rec_project_account_tbl",
+            self.settings.db_project_account_table,
             "DB_PROJECT_ACCOUNT_TABLE",
         )
         self.construction_stage_table = _identifier(
-            getattr(self.settings, "db_construction_stage_table", "")
-            or "stages_construction_tbl",
+            self.settings.db_construction_stage_table,
             "DB_CONSTRUCTION_STAGE_TABLE",
         )
         # Parsed at construction rather than per query, so a malformed
         # DB_MIN_DATE is a startup failure and not a window that quietly
         # matches everything.
-        floor = str(getattr(self.settings, "db_min_date", "") or "").strip()
+        floor = str(self.settings.db_min_date or "").strip()
         self.min_date: Optional[date] = window_date(floor, "DB_MIN_DATE") if floor else None
         # The only kind of account this service reads. 0 reads every kind. See
         # `_kind` below, and `ACCOUNT_TYPE_ID` in app/config.py for why it is
         # enforced at each door rather than once at the top.
-        self.account_kind: int = int(getattr(self.settings, "account_type_id", 0) or 0)
+        self.account_kind: int = int(self.settings.account_type_id or 0)
         # The CRM's stage vocabulary, read once. Ten static rows that two of its
         # own columns point at -- see `construction_stages`.
         self._stages: Optional[Dict[int, Dict[str, Any]]] = None
@@ -598,7 +596,7 @@ class VisitDatabase:
         # The pool. LIFO, as in `record_db`: the connection used most recently
         # is the one least likely to have been closed underneath us. Each entry
         # is (connection, opened_at, last_used_at) on `_clock`.
-        size = max(1, int(getattr(self.settings, "visit_db_pool_size", 4) or 1))
+        size = max(1, int(self.settings.visit_db_pool_size or 1))
         self._pool: "queue.LifoQueue" = queue.LifoQueue(maxsize=size)
         self._pool_size = size
         # One permit per connection a caller may hold, given back by `_release`
@@ -2871,11 +2869,11 @@ class VisitDatabase:
             except queue.Empty:
                 return self._connect(), now
 
-            max_age = float(getattr(self.settings, "visit_db_pool_max_age_s", 600.0))
+            max_age = float(self.settings.visit_db_pool_max_age_s)
             if max_age > 0 and now - opened >= max_age:
                 self._close_quietly(connection)
                 return self._connect(), now
-            idle_ping = float(getattr(self.settings, "visit_db_pool_idle_ping_s", 30.0))
+            idle_ping = float(self.settings.visit_db_pool_idle_ping_s)
             if now - used >= idle_ping:
                 try:
                     connection.ping(reconnect=False)

@@ -3,6 +3,7 @@ import asyncio
 
 import pytest
 
+from app.config import get_settings
 from app.core import step_intake
 from app.core.image_fetch import ImageFetchError
 from app.core.steps import RateLimited, StepFailure
@@ -125,7 +126,8 @@ def test_a_failed_intake_job_records_what_the_failed_run_spent(live_photo, recor
     service = _Ingest(EmbedResult(image_id="img-1", status="error", message="embed failed",
                                   usage=UsageReport(cost_usd=0.0021)))
     worker = QueueWorker("intake", lambda one: step_intake.run_intake(one, service=service),
-                         store=store, switches=On(), boundary=lambda: "2000-01-01 00:00:00")
+                         store=store, switches=On(), settings=get_settings(),
+                         boundary=lambda: "2000-01-01 00:00:00")
 
     assert asyncio.run(worker.tick()) == "retry"
     assert store.get(job["job_id"])["cost_usd"] == pytest.approx(0.0021)

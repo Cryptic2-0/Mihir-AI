@@ -225,7 +225,7 @@ class Rule:
         self.setting = setting
 
     def enabled(self, settings) -> bool:
-        return True if self.setting is None else bool(getattr(settings, self.setting, True))
+        return True if self.setting is None else bool(getattr(settings, self.setting))
 
     def fires(self, answer: Dict[str, Any], settings) -> bool:
         return self.enabled(settings) and bool(self.test(answer, settings))

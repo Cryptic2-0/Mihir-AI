@@ -348,7 +348,7 @@ def rate_book() -> RateBook:
     if _book is None:
         from app.config import get_settings
 
-        _book = RateBook(getattr(get_settings(), "takeoff_rates", ""))
+        _book = RateBook(get_settings().takeoff_rates)
     return _book
 
 

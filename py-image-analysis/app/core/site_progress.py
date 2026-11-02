@@ -1300,15 +1300,15 @@ def read_dealer(
 
     radius = float(
         cluster_radius_m if cluster_radius_m is not None
-        else getattr(settings, "site_cluster_radius_m", 150.0)
+        else settings.site_cluster_radius_m
     )
     half_life = (
         half_life_days if half_life_days is not None
-        else getattr(settings, "site_recency_half_life_days", 30.0)
+        else settings.site_recency_half_life_days
     )
     cap = int(
         max_visits if max_visits is not None
-        else getattr(settings, "site_cluster_max_visits", 2000)
+        else settings.site_cluster_max_visits
     )
 
     if visit_db is None:

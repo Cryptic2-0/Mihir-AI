@@ -373,7 +373,7 @@ class EmbeddingService:
         # otherwise be able to embed under one order and gate under the other,
         # which is the single arrangement that pays for the probe and then throws
         # the answers away.
-        probe_first = bool(getattr(self.settings, "ingest_probe_before_gate", False))
+        probe_first = bool(self.settings.ingest_probe_before_gate)
         link = str((metadata or {}).get("source_url") or "").strip()
         # Resolved at most once per ingest and then shared by the cursor and the
         # intake row. `_visit_identity` can cost one unindexed scan of 3.3M rows
@@ -567,7 +567,7 @@ class EmbeddingService:
             # turned copy would leave the two halves of one record looking at two
             # different pictures. See app/core/upright.py.
             model_bytes, model_mime, upright_turn = image_bytes, mime_type, None
-            if held is None and bool(getattr(self.settings, "upright_enabled", False)):
+            if held is None and bool(self.settings.upright_enabled):
                 model_bytes, model_mime, upright_turn, spent = await self._upright(
                     image_bytes, mime_type, resolved_id
                 )
@@ -978,14 +978,14 @@ class EmbeddingService:
         # neither of those is a picture: `image_intake_photos` is still the only
         # place a refusal's actual image survives a re-signed link, and it is
         # still what the Turned away screen renders.
-        if key and getattr(self.settings, "intake_photo_enabled", False):
+        if key and self.settings.intake_photo_enabled:
             try:
                 from app.core.intake_photo import get_intake_photo_store
 
                 get_intake_photo_store().put(
                     key, image_bytes, image_id=image_id, mime_type=mime_type,
-                    longest_edge=int(getattr(self.settings, "intake_photo_px", 320) or 320),
-                    keep_original=bool(getattr(self.settings, "intake_keep_original", False)),
+                    longest_edge=int(self.settings.intake_photo_px or 320),
+                    keep_original=bool(self.settings.intake_keep_original),
                 )
             except Exception as exc:  # noqa: BLE001 -- a picture must not fail an ingest
                 logger.warning("Could not store the intake photograph: %s", exc)
@@ -1484,7 +1484,7 @@ class EmbeddingService:
         every vector-only install run. Without the second check every ingest in
         those would log one warning about a database nobody configured.
         """
-        if not getattr(self.settings, "pipeline_state_enabled", False):
+        if not self.settings.pipeline_state_enabled:
             return False
         try:
             from app.core.record_db import record_db_enabled
@@ -1516,7 +1516,7 @@ class EmbeddingService:
         photograph the check will fetch later -- see `candidates._check_frames`
         -- so nothing here may fail an ingest.
         """
-        if not getattr(self.settings, "near_copy_enabled", False):
+        if not self.settings.near_copy_enabled:
             return
         try:
             from app.core.record_db import record_db_enabled
@@ -1527,7 +1527,7 @@ class EmbeddingService:
             from app.core.print_record import get_print_record_store
 
             found = await run_in_threadpool(
-                fingerprint, image_bytes, int(getattr(self.settings, "near_copy_thumb_px", 640))
+                fingerprint, image_bytes, int(self.settings.near_copy_thumb_px)
             )
             if found is not None:
                 await run_in_threadpool(lambda: get_print_record_store().put(image_id, source_url, found))
@@ -1718,7 +1718,7 @@ class EmbeddingService:
         -- the corpus is embedded upright, and a query that is not would miss it.
         As filed when the check is off or cannot answer.
         """
-        if not bool(getattr(self.settings, "upright_enabled", False)):
+        if not bool(self.settings.upright_enabled):
             return image_bytes, mime_type
         turned_bytes, turned_mime, _, _ = await self._upright(
             image_bytes, mime_type, content_id(image_bytes)
@@ -1782,7 +1782,7 @@ class EmbeddingService:
         photograph reached somewhere it has not looked.
         """
         nothing = Usage(estimated=False)
-        if not bool(getattr(self.settings, "tamper_check_enabled", False)):
+        if not bool(self.settings.tamper_check_enabled):
             return None, nothing
         try:
             from dataclasses import replace
@@ -1798,7 +1798,7 @@ class EmbeddingService:
 
             if not record_db_enabled(self.settings):
                 return None, nothing
-            ask = bool(getattr(self.settings, "tamper_ask_model", False))
+            ask = bool(self.settings.tamper_ask_model)
             store = await run_in_threadpool(get_tamper_record_store)
             if not new:
                 earlier = await run_in_threadpool(store.latest, image_id)

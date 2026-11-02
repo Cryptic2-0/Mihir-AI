@@ -306,7 +306,7 @@ def gather(
         print_store = _store("print", gaps)
     near = near and print_store is not None
     # One budget for the whole verdict, the upload's own print included.
-    fetch_budget = [max(0, int(getattr(settings, "near_copy_fetch_max", 0) or 0))]
+    fetch_budget = [max(0, int(settings.near_copy_fetch_max or 0))]
 
     upload = Candidate(
         index=0,
@@ -440,7 +440,7 @@ def gather(
     # service-wide rule; passing it explicitly is how the watcher states its own
     # override, and `0` is how a caller says "every kind" on purpose.
     if account_type_id is None:
-        account_type_id = int(getattr(settings, "account_type_id", 0) or 0)
+        account_type_id = int(settings.account_type_id or 0)
     candidates = _of_kind(candidates, account_type_id, visit_db, gaps)
     timings["account_kind"] = _ms(clock)
     for position, candidate in enumerate(candidates, start=1):
@@ -1182,7 +1182,7 @@ def frame_check(
     print_store = print_store if print_store is not None else _store("print", gaps)
     if print_store is None:
         return candidates
-    budget = [max(0, int(getattr(settings, "near_copy_fetch_max", 0) or 0))]
+    budget = [max(0, int(settings.near_copy_fetch_max or 0))]
     upload_print = _upload_print(print_store, upload, settings, budget, gaps)
     if upload_print is None:
         return candidates
@@ -1190,7 +1190,7 @@ def frame_check(
 
 
 def _near_copy_on(settings, gaps: List[str]) -> bool:
-    if not bool(getattr(settings, "near_copy_enabled", False)):
+    if not bool(settings.near_copy_enabled):
         return False
     from app.core.near_copy import available
 
@@ -1229,7 +1229,7 @@ def _fetch_print(print_store, image_id: str, link: str, settings):
     except Exception as exc:  # noqa: BLE001 -- a photograph that will not download is unchecked
         logger.info("Could not fetch %s to print it: %s", link, exc)
         return None
-    found = fingerprint(data, max_px=int(getattr(settings, "near_copy_thumb_px", 640)))
+    found = fingerprint(data, max_px=int(settings.near_copy_thumb_px))
     if found is None:
         return None
     try:
@@ -1265,13 +1265,13 @@ def _by_print(print_store, upload_print, upload: Candidate, settings, gaps: List
     """Photographs whose hash is near the upload's in any turn or flip. Proposals only."""
     from app.core.near_copy import dihedral_hashes
 
-    limit = int(getattr(settings, "near_copy_hash_limit", 0) or 0)
+    limit = int(settings.near_copy_hash_limit or 0)
     if upload_print is None or limit <= 0:
         return []
     try:
         hits = print_store.near(
             dihedral_hashes(upload_print.thumb),
-            max_bits=int(getattr(settings, "near_copy_hash_bits", 10)),
+            max_bits=int(settings.near_copy_hash_bits),
             exclude=upload.image_id,
             limit=limit,
         )
@@ -1318,10 +1318,10 @@ def _check_frames(
     results = match_many(
         upload_print,
         {one.image_id: prints[one.image_id] for one in wanted if one.image_id in prints},
-        min_points=int(getattr(settings, "near_copy_min_points", 20)),
-        min_agreement=float(getattr(settings, "near_copy_min_agreement", 0.70)),
-        max_perspective=float(getattr(settings, "near_copy_max_perspective", 0.15)),
-        view_agreement=float(getattr(settings, "near_copy_view_agreement", 0.40)),
+        min_points=int(settings.near_copy_min_points),
+        min_agreement=float(settings.near_copy_min_agreement),
+        max_perspective=float(settings.near_copy_max_perspective),
+        view_agreement=float(settings.near_copy_view_agreement),
     )
     for one in wanted:
         found = results.get(one.image_id)

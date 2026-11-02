@@ -142,8 +142,8 @@ class VisitIndex:
         """The settings an index is only valid for: change either and the rows
         it holds are the wrong rows."""
         return {
-            "account_type_id": int(getattr(self.settings, "account_type_id", 0) or 0),
-            "min_date": str(getattr(self.settings, "db_min_date", "") or "").strip(),
+            "account_type_id": int(self.settings.account_type_id or 0),
+            "min_date": str(self.settings.db_min_date or "").strip(),
         }
 
     @property
@@ -308,7 +308,7 @@ class VisitIndex:
     # --- filling it -------------------------------------------------------------
 
     def _chunk(self) -> int:
-        return max(1, int(getattr(self.settings, "visit_index_chunk", 20000) or 20000))
+        return max(1, int(self.settings.visit_index_chunk or 20000))
 
     def _copy(self, after: int, upto: int, progress: Optional[Callable[[int, int, int], None]] = None) -> int:
         """Bring `after < dh_id <= upto` in line with the CRM. Returns rows held."""
@@ -353,7 +353,7 @@ class VisitIndex:
             state = self.state()
             if not self._covers(state):
                 return None
-            tail = max(0, int(getattr(self.settings, "visit_index_tail", 2000) or 0))
+            tail = max(0, int(self.settings.visit_index_tail or 0))
             newest = self.crm.newest_dh_id()
             upto = max(state["high"], int(newest) if newest is not None else state["high"])
             start = max(state["low"], state["high"] - tail)
@@ -370,7 +370,7 @@ class VisitIndex:
     def sync_if_stale(self, max_age_s: Optional[float] = None) -> None:
         """Sync when the last one in this process was longer ago than `max_age_s`."""
         age = float(max_age_s if max_age_s is not None
-                    else getattr(self.settings, "visit_index_sync_every_s", 30.0))
+                    else self.settings.visit_index_sync_every_s)
         if time.monotonic() - self._synced_at >= age:
             try:
                 self.sync()
@@ -394,7 +394,7 @@ class VisitIndex:
     def _client(self):
         if self._redis is not None:
             return self._redis
-        if not bool(getattr(self.settings, "visit_index_redis", True)):
+        if not bool(self.settings.visit_index_redis):
             return None
         from app.core import cache
 
@@ -538,7 +538,7 @@ def get_visit_index() -> Optional[VisitIndex]:
     """The index, or None when it is switched off or there is nowhere to keep it."""
     global _index
     settings = get_settings()
-    if not bool(getattr(settings, "visit_index_enabled", True)):
+    if not bool(settings.visit_index_enabled):
         return None
     from app.core.record_db import record_db_enabled
 

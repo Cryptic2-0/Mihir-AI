@@ -1015,6 +1015,18 @@ class Settings(BaseSettings):
     db_account_type_id_column: str = "account_type_id"
     db_account_type_title_column: str = "account_title"
     db_account_type_short_column: str = "short_name"
+    # Who `post_user` is: the employee table, joined LEFT so a visit by an id with
+    # no employee row still shows, as the bare id. These were read off the
+    # settings object with the same defaults before they were fields, so an
+    # environment variable of the name could never reach them; now it can.
+    db_employee_table: str = "employee_tbl"
+    db_employee_id_column: str = "emp_id"
+    db_employee_name_column: str = "emp_name"
+    db_employee_code_column: str = "emp_code"
+    # The three tables behind the floor estimate (`floor_estimates_for`).
+    db_project_table: str = "recomend_project_tbl"
+    db_project_account_table: str = "rec_project_account_tbl"
+    db_construction_stage_table: str = "stages_construction_tbl"
 
     # --- The area search ------------------------------------------------------
     # `POST /api/v1/area/search`: a dealer number, a radius, and the closest N

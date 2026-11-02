@@ -117,10 +117,10 @@ def visits_of_kind(db, rows: List[Any], account_type_id: int) -> Tuple[Set[int],
 
 def account_kind(settings) -> int:
     """The account type the CRM visits are read for (IHB OWNER)."""
-    override = int(getattr(settings, "auto_watcher_account_type_id", 0) or 0)
+    override = int(settings.auto_watcher_account_type_id or 0)
     if override > 0:
         return override
-    return int(getattr(settings, "account_type_id", 0) or 0)
+    return int(settings.account_type_id or 0)
 
 
 def queue_visit(jobs, source: str, v) -> Dict[str, Any]:
@@ -348,7 +348,7 @@ class Feeder:
             floor = int(position)
             self.store.set_floor(source, floor)
         added = self._late_photos(source, db, int(position), floor)
-        batch = max(1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
+        batch = max(1, int(self.settings.auto_watcher_batch or 10))
         rows = db.new_since(position, batch)
         self._last_batch[source] = len(rows)
         if not rows:
@@ -369,7 +369,7 @@ class Feeder:
         Only ones whose photograph never had an intake job: the subject is the
         visit, so the newest job's link says which of its photographs was queued.
         """
-        lookback = max(0, int(getattr(self.settings, "auto_watcher_lookback", 0) or 0))
+        lookback = max(0, int(self.settings.auto_watcher_lookback or 0))
         low = max(floor, position - lookback)
         if lookback == 0 or low >= position:
             return 0
@@ -447,7 +447,7 @@ class Feeder:
                         and await asyncio.to_thread(self._switched_on)):
                     await self.poll_once(source)
                     full = self._last_batch.get(source, 0) >= max(
-                        1, int(getattr(self.settings, "auto_watcher_batch", 10) or 10))
+                        1, int(self.settings.auto_watcher_batch or 10))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 -- a loop that dies is worse than one that logs
@@ -455,7 +455,7 @@ class Feeder:
                 full = False
             if not full:
                 await self._sleep(float(
-                    getattr(self.settings, "auto_watcher_poll_interval_s", 5.0) or 5.0))
+                    self.settings.auto_watcher_poll_interval_s or 5.0))
 
     def start(self) -> None:
         if any(not t.done() for t in self._tasks):

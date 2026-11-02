@@ -160,7 +160,7 @@ class StageDatabase:
             ) from exc
 
         settings = self.settings
-        schema = (getattr(settings, "stage_db_schema", None) or "").strip()
+        schema = (settings.stage_db_schema or "").strip()
         refusal = live_target_refusal(self.database, schema)
         if refusal:
             raise StageDatabaseError(refusal)
@@ -168,7 +168,7 @@ class StageDatabase:
         # libpq's own default and this is a no-op for it. The record database
         # has the same pattern and the same comment about cloud targets.
         extra = {}
-        sslmode = (getattr(settings, "record_db_sslmode", None) or "").strip()
+        sslmode = (settings.record_db_sslmode or "").strip()
         if sslmode:
             extra["sslmode"] = sslmode
         options = f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}"

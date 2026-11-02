@@ -220,7 +220,7 @@ class RecordDatabase:
         # `record_db_sslmode` in app/config.py on why a cloud target must not be
         # left to that default.
         extra = {}
-        sslmode = (getattr(settings, "record_db_sslmode", None) or "").strip()
+        sslmode = (settings.record_db_sslmode or "").strip()
         if sslmode:
             extra["sslmode"] = sslmode
         options = f"-c statement_timeout={int(settings.record_db_read_timeout) * 1000}"
@@ -229,7 +229,7 @@ class RecordDatabase:
         # list spent ~610 ms of 715 compiling and ran in 110 ms without it, with
         # the same rows (stage, 2026-11-02). Nothing here is long enough to repay it.
         options += " -c jit=off"
-        schema = (getattr(settings, "record_db_schema", None) or "").strip()
+        schema = (settings.record_db_schema or "").strip()
         if schema:
             options += f" -c search_path={schema}"
         refusal = live_target_refusal(self.database, schema)

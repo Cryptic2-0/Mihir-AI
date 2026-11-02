@@ -143,7 +143,7 @@ def judge_enabled(settings=None) -> bool:
         from app.config import get_settings
 
         settings = get_settings()
-    return bool(getattr(settings, "judge_enabled", False)) and bool(settings.gemini_api_key)
+    return bool(settings.judge_enabled) and bool(settings.gemini_api_key)
 
 
 # --- the brief -------------------------------------------------------------------
@@ -868,7 +868,7 @@ def _raise_without_construction(
         from app.config import get_settings
 
         settings = get_settings()
-    if not bool(getattr(settings, "suspect_without_construction", False)):
+    if not bool(settings.suspect_without_construction):
         return []
 
     fields = brief.upload.fields or {}
@@ -1155,11 +1155,11 @@ def in_force(rule_set: Dict[str, Any], settings=None) -> Dict[str, Any]:
 
         settings = get_settings()
     off = []
-    if not bool(getattr(settings, "suspect_without_construction", True)):
+    if not bool(settings.suspect_without_construction):
         off.append("no_building_work")
     try:
-        bars = (float(getattr(settings, "dealer_mismatch_similarity", 0.75)),
-                float(getattr(settings, "dealer_mismatch_scene_agreement", 0.70)))
+        bars = (float(settings.dealer_mismatch_similarity),
+                float(settings.dealer_mismatch_scene_agreement))
     except (TypeError, ValueError):
         bars = (0.75, 0.70)
     if min(bars) <= 0:
@@ -1446,17 +1446,17 @@ class GeminiJudgeClient(GeminiHTTPClient):
             from app.config import get_settings
 
             settings = get_settings()
-        super().__init__(getattr(settings, "judge_model", None) or settings.gemini_vision_model)
+        super().__init__(settings.judge_model or settings.gemini_vision_model)
         self.prompt = PROMPT
         # Built fresh, for the reason GeminiVisionClient gives: `_drop_array_bounds`
         # edits it in place and the module-level copy is read elsewhere.
         from app.core.image_fields import schema_for
 
         self.schema = schema_for(ASKED_FIELDS)
-        self.temperature = float(getattr(settings, "judge_temperature", 0.0))
-        self.max_output_tokens = int(getattr(settings, "judge_max_output_tokens", 400))
-        self.thinking = _thinking_config(str(getattr(settings, "judge_thinking", "0")))
-        self.retry_temperatures = _ladder(str(getattr(settings, "judge_retry_temperatures", "")))
+        self.temperature = float(settings.judge_temperature)
+        self.max_output_tokens = int(settings.judge_max_output_tokens)
+        self.thinking = _thinking_config(str(settings.judge_thinking))
+        self.retry_temperatures = _ladder(str(settings.judge_retry_temperatures))
 
     async def judge(self, brief: Brief) -> Judgement:
         """Ask, retrying hotter only if the answer truncated.
@@ -1816,17 +1816,17 @@ def worst_case_cost(settings=None, candidates: int = 1) -> float:
         from app.config import get_settings
 
         settings = get_settings()
-    rungs = 1 + len(_ladder(str(getattr(settings, "judge_retry_temperatures", ""))))
+    rungs = 1 + len(_ladder(str(settings.judge_retry_temperatures)))
     sides = 1 + max(0, int(candidates))
     per_call_input = _TOKENS_PROMPT + sides * (
         _TOKENS_PER_QUESTIONNAIRE + _TOKENS_PER_MATCH_BLOCK
     )
-    shown = min(max(0, int(getattr(settings, "judge_images", 0) or 0)), max(0, int(candidates)))
+    shown = min(max(0, int(settings.judge_images or 0)), max(0, int(candidates)))
     if shown:
         per_call_input += _TOKENS_PER_IMAGE * (1 + shown)
     return Usage(
         vision_input_tokens=per_call_input * rungs,
-        vision_output_tokens=int(getattr(settings, "judge_max_output_tokens", 400)) * rungs,
+        vision_output_tokens=int(settings.judge_max_output_tokens) * rungs,
         estimated=True,
     ).cost_usd(settings)
 
@@ -1974,13 +1974,13 @@ async def _attach_photos(brief: Brief, settings) -> None:
     answers nothing, so an upload that cannot be fetched sends none and says so
     among the gaps. A candidate that cannot be fetched is left out and named.
     """
-    count = max(0, int(getattr(settings, "judge_images", 0) or 0))
+    count = max(0, int(settings.judge_images or 0))
     if not count or not brief.candidates:
         return
     from app.core import image_fetch
     from app.core.same_building import _shrink
 
-    px = max(64, int(getattr(settings, "judge_image_px", 512) or 512))
+    px = max(64, int(settings.judge_image_px or 512))
     chosen = _shown(brief, count)
 
     async def one(url: str) -> Optional[bytes]:
@@ -2045,7 +2045,7 @@ async def _decide(brief: Brief, *, max_cost: Optional[float], settings, client) 
             settings,
         )
 
-    ceiling = float(max_cost if max_cost is not None else getattr(settings, "judge_max_cost", 0.0))
+    ceiling = float(max_cost if max_cost is not None else settings.judge_max_cost)
     worst = worst_case_cost(settings, candidates=len(brief.candidates))
     if ceiling > 0 and worst > ceiling:
         return _unasked(

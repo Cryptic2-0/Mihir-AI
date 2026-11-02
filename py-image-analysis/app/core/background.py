@@ -161,7 +161,7 @@ def _warn_if_opencv_missing(settings) -> None:
     here keeps it from reading as a per-photo failure.
     """
     global _warned_opencv
-    if _warned_opencv or not bool(getattr(settings, "near_copy_enabled", False)):
+    if _warned_opencv or not bool(settings.near_copy_enabled):
         return
     _warned_opencv = True
     try:
@@ -177,7 +177,7 @@ def _warn_if_opencv_missing(settings) -> None:
 def start(settings) -> None:
     """Start every loop this deployment has the inputs for. Idempotent."""
     _warn_if_opencv_missing(settings)
-    if _tasks or not bool(getattr(settings, "background_tasks_enabled", True)):
+    if _tasks or not bool(settings.background_tasks_enabled):
         return
     from app.core import crm_directory
 
@@ -185,10 +185,10 @@ def start(settings) -> None:
     if crm_directory.enabled():
         loops.append(_every("crm-fill", float(settings.crm_fill_every_s), _fill))
         loops.append(_daily("crm-refresh", int(settings.crm_refresh_hour_ist), _refresh))
-        if bool(getattr(settings, "visit_index_enabled", True)):
+        if bool(settings.visit_index_enabled):
             loops.append(_every("visit-index", float(settings.visit_index_sync_every_s),
                                 _visit_index, first_after=5.0))
-    if getattr(settings, "stage_db_host", None) and float(settings.stage_catchup_every_s) > 0:
+    if settings.stage_db_host and float(settings.stage_catchup_every_s) > 0:
         # First pass a minute after start, so a restart does not pay for the
         # reconcile while the first screens are opening.
         loops.append(_every("stage-catchup", float(settings.stage_catchup_every_s),
@@ -213,7 +213,7 @@ def start(settings) -> None:
 def _purge_done(settings) -> int:
     from app.core.job_store import get_job_store
 
-    return get_job_store().purge_done(int(getattr(settings, "queue_purge_days", 30)))
+    return get_job_store().purge_done(int(settings.queue_purge_days))
 
 
 async def stop() -> None:

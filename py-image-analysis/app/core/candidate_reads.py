@@ -97,7 +97,7 @@ async def read_unread(
 
         settings = get_settings()
     spent = Usage(estimated=False)
-    limit = max(0, int(getattr(settings, "candidate_read_on_demand", 0) or 0))
+    limit = max(0, int(settings.candidate_read_on_demand or 0))
     wanted = [one for one in found.candidates if not one.read and one.source_url and one.image_id]
     if not limit or not wanted:
         return spent
