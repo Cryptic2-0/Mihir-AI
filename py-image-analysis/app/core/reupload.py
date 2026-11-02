@@ -29,24 +29,39 @@ def _when(value: Any) -> Optional[datetime]:
 
 
 def reupload_state(dh_id: int, state: str, jobs, intakes, settings,
-                   now: Optional[datetime] = None) -> Dict[str, Any]:
+                   now: Optional[datetime] = None, current_link: Optional[str] = None) -> Dict[str, Any]:
     """`is_reupload`, `used`, `max`, `remaining`, `deadline` and `allowed` for a visit.
 
-    `state` is the visit's current state from `visit_status`.
+    `state` is the visit's current state from `visit_status`. `current_link` is the
+    photo the CRM holds for the visit now, which counts as an attempt before the
+    feeder has queued it.
+
+    An attempt is a photograph, not a link: the Node follow-up route saves the photo
+    before it validates the rest, so an app retry stores the same bytes under a new
+    link. Links are collapsed first, then counted by `image_id` where it is known.
     """
     limit = max(0, int(getattr(settings, "reupload_max_attempts", 3)))
     window = timedelta(minutes=max(0, int(getattr(settings, "reupload_window_minutes", 60))))
     rows = intakes.all(limit=200, dh_id=dh_id)
 
-    links = list(jobs.photo_links_for_dh(STEP, dh_id))
+    photos: Dict[str, str] = dict(jobs.photos_for_dh(STEP, dh_id))
     for row in rows:
         link = str(row.get("source_url") or "").strip()
-        if link and link not in links:
-            links.append(link)
-    used = max(0, len(links) - 1)
+        if link:
+            photos[link] = photos.get(link) or str(row.get("image_id") or "")
+    link = str(current_link or "").strip()
+    if link:
+        photos.setdefault(link, "")
+    used = max(0, len({image_id or link for link, image_id in photos.items()}) - 1)
 
     refusals = [t for t in (_when(row.get("checked_at")) for row in rows
                             if str(row.get("verdict") or "").lower() == "reupload") if t]
+    if not refusals and state == REFUSED:
+        # A reused verdict or a failed log write leaves no check row of its own for
+        # this visit; the refusing job says when it happened.
+        job = jobs.latest_for_dh(STEP, dh_id) or {}
+        started = _when(job.get("finished_at") or job.get("queued_at"))
+        refusals = [started] if started else []
     deadline = (min(refusals) + window) if refusals else None
     remaining = max(0, limit - used)
     allowed = (state == REFUSED and remaining > 0 and deadline is not None

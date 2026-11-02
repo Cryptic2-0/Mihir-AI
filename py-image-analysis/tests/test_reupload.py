@@ -87,3 +87,26 @@ def test_first_refusal_not_the_latest_sets_the_deadline(jobs, intake_records, re
     refused(intake_records, record_tables, 2, "https://crm/b.jpg", at=T + timedelta(minutes=30))
     got = state(jobs, intake_records, now=T + timedelta(minutes=40))
     assert got["deadline"] == (T + timedelta(minutes=60)).strftime(FMT)
+
+
+def test_refusal_without_a_check_row_starts_the_clock_from_its_job(jobs, intake_records):
+    job = queue(jobs, 1, source_url="https://crm/a.jpg")
+    jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', outcome = 'held', finished_at = %s "
+                    "WHERE job_id = %s", (T.strftime(FMT), job["job_id"]))
+    got = state(jobs, intake_records)
+    assert got["deadline"] == (T + timedelta(minutes=60)).strftime(FMT) and got["allowed"] is True
+
+
+def test_same_bytes_under_a_new_link_is_not_a_reupload(jobs, intake_records, record_tables):
+    for link in ("a", "b"):
+        job = queue(jobs, 1, source_url=f"https://crm/{link}.jpg")
+        jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', image_id = 'img-same' "
+                        "WHERE job_id = %s", (job["job_id"],))
+    assert state(jobs, intake_records, current="accepted")["used"] == 0
+
+
+def test_the_crms_current_link_counts_before_it_is_queued(jobs, intake_records, record_tables):
+    refused(intake_records, record_tables, 1, "https://crm/a.jpg")
+    got = reupload_state(1, "not_seen", jobs, intake_records, SETTINGS,
+                         now=T + timedelta(minutes=10), current_link="https://crm/b.jpg")
+    assert got["used"] == 1 and got["is_reupload"] is True

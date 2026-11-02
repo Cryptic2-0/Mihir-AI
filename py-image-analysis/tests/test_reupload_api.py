@@ -21,8 +21,8 @@ def crm(monkeypatch, visits):
     monkeypatch.setattr(module, "names_for", lambda rows: {"D-1": "Test Dealer"})
 
 
-def visit(dh_id=7):
-    return VisitDetail(source_url="https://crm/new.jpg", visit_date="2026-11-02", dealer_id="D-1",
+def visit(dh_id=7, link="https://crm/old.jpg"):
+    return VisitDetail(source_url=link, visit_date="2026-11-02", dealer_id="D-1",
                        post_user="ravi.k", location="Plot 4, Salt Lake", latitude=22.58,
                        longitude=88.41, dh_id=dh_id, remarks="No Of Running Sites(N): 3")
 
@@ -69,7 +69,31 @@ def test_previous_carries_the_same_reupload_block_as_mine(mine_client, monkeypat
     tables.execute("UPDATE image_intake SET source_url = %s WHERE intake_id = %s",
                    ("https://crm/first.jpg", key))
     jobs.add("intake", subject="dh:8", dh_id=8, post_user="ravi.k", source_url="https://crm/second.jpg")
-    crm(monkeypatch, [visit(8)])
+    crm(monkeypatch, [visit(8, "https://crm/second.jpg")])
     mine = client.get("/api/v1/intake/mine", params={"post_user": "ravi.k"}).json()["items"][0]
     previous = client.get("/api/v1/intake/visit/8/previous").json()
     assert previous["reupload"] == mine["reupload"] and previous["reupload"]["used"] == 1
+
+
+def test_previous_for_a_reused_refusal_reads_the_other_visits_check(mine_client, monkeypatch):
+    client, jobs, intakes, tables = mine_client
+    key = check(intakes, tables, intake_id="3" * 64, image_id="img-X", dh_id=400, checked_at=now_stamp())
+    tables.execute("UPDATE image_intake SET reasons = %s, source_url = %s WHERE intake_id = %s",
+                   ("selfie", "https://crm/x.jpg", key))
+    job = jobs.add("intake", subject="dh:500", dh_id=500, post_user="ravi.k", source_url="https://crm/y.jpg")
+    jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', image_id = 'img-X', outcome = 'held', "
+                    "finished_at = %s WHERE job_id = %s", (now_stamp(), job["job_id"]))
+    crm(monkeypatch, [visit(500, "https://crm/y.jpg")])
+    body = client.get("/api/v1/intake/visit/500/previous").json()
+    assert [r["rule"] for r in body["reasons"]] == ["selfie"] and body["photo_url"]
+    assert body["reupload"]["allowed"] is True
+
+
+def test_previous_counts_a_refile_the_feeder_has_not_queued(mine_client, monkeypatch):
+    client, jobs, intakes, tables = mine_client
+    key = check(intakes, tables, intake_id="2" * 64, image_id="img-3", dh_id=9, checked_at=now_stamp())
+    tables.execute("UPDATE image_intake SET source_url = %s WHERE intake_id = %s", ("https://crm/old.jpg", key))
+    crm(monkeypatch, [visit(9, "https://crm/refiled.jpg")])
+    body = client.get("/api/v1/intake/visit/9/previous").json()
+    assert body["reupload"]["used"] == 1 and body["reupload"]["is_reupload"] is True
+    assert body["reupload"]["allowed"] is False

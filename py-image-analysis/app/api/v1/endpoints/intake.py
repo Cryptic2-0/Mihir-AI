@@ -766,8 +766,11 @@ def _previous_attempt(dh_id: int, settings) -> Optional[PreviousAttempt]:
         return None
     visit = rows[0]
     jobs, intakes = get_job_store(), get_intake_record_store()
-    state = visit_status(dh_id, jobs, intakes)["state"]
-    refusal = (intakes.all(limit=1, dh_id=dh_id, verdict="reupload") or [None])[0]
+    answer = visit_status(dh_id, jobs, intakes, visit.source_url)
+    state = answer["state"]
+    # The check `visit_status` read first: for a reused verdict it is another visit's.
+    found = answer["row"] if state == "refused" and answer["row"] else None
+    refusal = found or (intakes.all(limit=1, dh_id=dh_id, verdict="reupload") or [None])[0]
     photo_url = None
     reasons: List[IntakeReason] = []
     if refusal:
@@ -777,7 +780,7 @@ def _previous_attempt(dh_id: int, settings) -> Optional[PreviousAttempt]:
         worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
         reasons = [IntakeReason(rule=name, message=worded.get(name, ""))
                    for name in (refusal.get("reasons") or [])]
-    reupload = reupload_state(dh_id, state, jobs, intakes, settings)
+    reupload = reupload_state(dh_id, state, jobs, intakes, settings, current_link=visit.source_url)
     return PreviousAttempt(
         dh_id=dh_id, attempt=reupload["used"] + 1,
         dealer_id=visit.dealer_id, dealer_name=names_for([{"dealer_id": visit.dealer_id}]).get(visit.dealer_id or ""),
