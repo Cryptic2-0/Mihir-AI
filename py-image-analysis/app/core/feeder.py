@@ -250,7 +250,8 @@ class Feeder:
                  sources: Optional[Dict[str, Callable[[], Any]]] = None, lease=None):
         self._store = store
         self._lease = lease
-        self._standby = False
+        # None until the lease is first asked: not asked is not the same as held.
+        self._standby: Optional[bool] = None
         self._jobs = jobs
         self._settings = settings
         self._sources = sources

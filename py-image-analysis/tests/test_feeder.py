@@ -431,5 +431,16 @@ def test_a_standby_process_does_not_feed(stores):
     assert reads == [] and sleeps == [5.0]
     assert pending(stores) == [] and stores.feed.position("crm") == 5
     assert f.status()["crm"]["standby"] is True
-    assert Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
-                  sources={"crm": lambda: Watched()}, lease=HOLDS).status()["crm"]["standby"] is False
+    holder = Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
+                    sources={"crm": lambda: Watched()}, lease=HOLDS)
+    holder._lease_holds()
+    assert holder.status()["crm"]["standby"] is False
+
+
+def test_standby_is_unknown_before_the_lease_is_asked(stores):
+    """Not yet asked is not the same as holding the lease."""
+    f = Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(),
+               sources={"crm": lambda: object()}, lease=HOLDS)
+    assert f.status()["crm"]["standby"] is None
+    assert f._lease_holds() is True
+    assert f.status()["crm"]["standby"] is False

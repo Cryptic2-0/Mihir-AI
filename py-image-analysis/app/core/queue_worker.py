@@ -55,8 +55,10 @@ STALE_CHECK_EVERY_S = 60.0
 # The longest wait after a tick that raised (doubling from the idle sleep).
 MAX_BACKOFF_S = 60.0
 # How long `stop` lets the job in hand finish before it hands the job back.
-# Under ECS's default 30 s stopTimeout, which no task definition here overrides,
-# so the hand-back happens before the container is killed.
+# Uvicorn gives open requests 5 s first (`--timeout-graceful-shutdown 5` in the
+# Dockerfile) and only then runs the lifespan shutdown, so 5 + 20 stays under
+# ECS's default 30 s stopTimeout, which no task definition here overrides, and
+# the hand-back happens before the container is killed.
 DRAIN_S = 20.0
 
 RUNNERS: Dict[str, Callable[..., Any]] = {
@@ -231,7 +233,8 @@ class QueueWorker:
             # Stopped mid-run (a deploy, or shutdown cancelling the app's own
             # check): hand the job back now rather than leave it `running` until
             # the stale sweep, which waits 15 minutes and counts an attempt.
-            await self._hand_back(job_id, getattr(exc, "cost_usd", 0.0))
+            await self._hand_back(job_id, getattr(exc, "cost_usd", 0.0),
+                                  started_at=job.get("started_at"))
             raise
         except RateLimited as exc:
             self._last_error = str(exc) or "rate limited"
@@ -290,15 +293,19 @@ class QueueWorker:
         state = await asyncio.to_thread(lambda: self.store.fail(job_id, error, **kwargs))
         return "failed" if state == STATE_FAILED else "retry"
 
-    async def _hand_back(self, job_id: int, cost_usd: float = 0.0) -> None:
+    async def _hand_back(self, job_id: int, cost_usd: float = 0.0, *,
+                         started_at: Optional[str] = None) -> None:
         """Release a job whose run was cancelled. Never raises: the caller is
         re-raising the cancellation, and that must go through whatever happens here.
 
         Shielded, so the write still lands if the cancelled task is cancelled again.
-        `cost_usd` is what the run had spent before it was cancelled.
+        `cost_usd` is what the run had spent before it was cancelled. `started_at`
+        is this run's claim: a job the stale sweep released and another process
+        claimed again is that process's now, and is left running.
         """
         try:
-            released = await asyncio.shield(asyncio.to_thread(lambda: self.store.release(job_id, cost_usd=cost_usd)))
+            released = await asyncio.shield(asyncio.to_thread(
+                lambda: self.store.release(job_id, cost_usd=cost_usd, started_at=started_at)))
         except Exception:  # noqa: BLE001 -- the stale sweep still reclaims it
             logger.exception("%s job %s could not be handed back; the stale sweep will "
                              "reclaim it", self.step, job_id)
@@ -353,24 +360,31 @@ class QueueWorker:
         would only delay the shutdown. A tick that is between sleeps is waited
         for even when it holds no job yet, because cancelling a claim in flight
         could leave the claimed job `running` with no one to hand it back.
+
+        The task stays on the worker until it has ended, so `status` reads
+        running for the whole drain.
         """
-        task, self._task = self._task, None
+        task = self._task
         if task is None:
             return
         self._stopping = True
-        if not task.done():
-            if self._napping:
-                task.cancel()
-            else:
-                _, pending = await asyncio.wait({task}, timeout=max(0.0, drain_s))
-                if pending:
-                    logger.warning("%s worker still busy after %ss; handing its job back",
-                                   self.step, drain_s)
-                    task.cancel()
         try:
-            await task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
+            if not task.done():
+                if self._napping:
+                    task.cancel()
+                else:
+                    _, pending = await asyncio.wait({task}, timeout=max(0.0, drain_s))
+                    if pending:
+                        logger.warning("%s worker still busy after %ss; handing its job back",
+                                       self.step, drain_s)
+                        task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        finally:
+            if self._task is task:
+                self._task = None
 
     def status(self) -> Dict[str, Any]:
         return {

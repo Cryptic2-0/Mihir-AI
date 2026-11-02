@@ -75,3 +75,35 @@ async def test_switched_off_starts_nothing():
     background.start(Off())
     assert background.running() == 0
     await background.stop()
+
+
+async def test_background_stop_drains_the_app_checks(monkeypatch):
+    """The workers and the app's own checks both get the drain at shutdown."""
+    from app.api.v1.endpoints import intake
+    from app.core import queue_worker
+
+    awaited = []
+
+    async def workers(drain_s):
+        awaited.append(("workers", drain_s))
+
+    async def checks(drain_s):
+        awaited.append(("checks", drain_s))
+
+    monkeypatch.setattr(queue_worker, "stop_workers", workers)
+    monkeypatch.setattr(intake, "stop_running_checks", checks)
+    await background.stop()
+    assert sorted(awaited) == [("checks", queue_worker.DRAIN_S),
+                               ("workers", queue_worker.DRAIN_S)]
+
+
+def test_dockerfile_bounds_uvicorns_shutdown():
+    """Uvicorn waits for open requests before the lifespan shutdown starts, so
+    unbounded it could eat ECS's 30 s stopTimeout before the 20 s drain began."""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    cmd = [line for line in text.splitlines() if line.startswith("CMD")]
+    assert len(cmd) == 1
+    assert re.search(r"--timeout-graceful-shutdown 5\b", cmd[0])

@@ -470,7 +470,7 @@ class JobStore:
             raise
 
     def release(self, job_id: int, reason: str = "handed back at shutdown",
-                *, cost_usd: float = 0.0) -> bool:
+                *, cost_usd: float = 0.0, started_at: Optional[str] = None) -> bool:
         """A `running` job back to `waiting`, ready at once and no attempt counted.
 
         For a run that was stopped rather than one that failed: a deploy stopping
@@ -478,18 +478,23 @@ class JobStore:
         `started_at`, as `fail` and `release_stale` keep it: `spent_since` reads
         the day's spend by start, so clearing it would let a capped queue
         overspend until the job is claimed again. `cost_usd` adds what the stopped
-        run had spent and not yet kept, for the same reason. False when the job
-        was not running.
+        run had spent and not yet kept, for the same reason.
+
+        `started_at` fences the release to the claim that took the job: a job the
+        stale sweep released and another process claimed again has a fresh
+        `started_at`, so the old run's hand-back leaves the new run alone. Without
+        it any running job is released. False when nothing was released.
         """
-        return bool(
-            self.db.execute(
-                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', "
-                "not_before = NULL, last_error = %s, cost_usd = cost_usd + %s "
-                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
-                (_text(reason, MAX_ERROR_LENGTH), max(0.0, _as_float(cost_usd)),
-                 int(job_id)),
-            )
-        )
+        sql = (f"UPDATE {TABLE} SET state = '{STATE_WAITING}', "
+               "not_before = NULL, last_error = %s, cost_usd = cost_usd + %s "
+               f"WHERE job_id = %s AND state = '{STATE_RUNNING}'")
+        params: List[Any] = [_text(reason, MAX_ERROR_LENGTH), max(0.0, _as_float(cost_usd)),
+                             int(job_id)]
+        claimed_at = _as_timestamp(started_at)
+        if claimed_at is not None:
+            sql += " AND started_at = %s::timestamp"
+            params.append(claimed_at)
+        return bool(self.db.execute(sql, tuple(params)))
 
     def remember(self, job_id: int, key: str, value: Any, *, cost_usd: float = 0.0) -> bool:
         """Keep something a `running` job paid for on its own meta, and count its cost.

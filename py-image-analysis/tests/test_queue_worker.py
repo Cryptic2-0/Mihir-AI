@@ -799,3 +799,55 @@ def test_a_worker_stopped_during_its_pre_claim_calls_claims_nothing(store):
     assert go(worker.tick()) == "off"
     job = store.get(a["job_id"])
     assert job["state"] == "waiting" and job["started_at"] is None
+
+
+def test_status_says_running_while_draining(store):
+    """The worker is still at work while `stop` waits for its job in hand."""
+    store.add("intake", subject="dh:1")
+
+    async def main():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await release.wait()
+            return StepResult(None, "x")
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        stopping = asyncio.ensure_future(worker.stop(drain_s=2))
+        await asyncio.sleep(0.05)
+        during = worker.status()["running"]
+        release.set()
+        await stopping
+        return during, worker.status()["running"]
+
+    assert go(main()) == (True, False)
+
+
+def test_a_hand_back_leaves_a_job_another_process_reclaimed(store, clock):
+    """Swept as stale and claimed by another process while this one still ran
+    it: this process's cancel must not flip that live run back to waiting."""
+    a = store.add("intake", subject="dh:1")
+
+    async def main():
+        started = asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await asyncio.Event().wait()  # never ends
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        clock.advance(901)
+        assert await asyncio.to_thread(store.release_stale, 900) == 1
+        again = await asyncio.to_thread(store.claim, "intake")
+        await worker.stop(drain_s=0.1)
+        return again
+
+    again = go(main())
+    job = store.get(a["job_id"])
+    assert again["job_id"] == a["job_id"]
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]

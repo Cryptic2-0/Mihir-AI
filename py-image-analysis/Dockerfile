@@ -67,5 +67,7 @@ EXPOSE 8000
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 # sh -c so APP_PORT is expanded, `exec` so uvicorn replaces the shell and still
-# receives SIGTERM directly from tini.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${APP_PORT}"]
+# receives SIGTERM directly from tini. Open requests get 5 s before the
+# lifespan shutdown starts its 20 s queue drain (DRAIN_S in
+# app/core/queue_worker.py), so the whole stop fits ECS's 30 s stopTimeout.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${APP_PORT} --timeout-graceful-shutdown 5"]

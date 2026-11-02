@@ -547,3 +547,20 @@ def test_release_adds_the_cost_a_stopped_run_had_spent(store):
     store.claim("verdict")
     assert store.release(a["job_id"], cost_usd=0.002) is True
     assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.002)
+
+
+def test_release_leaves_a_job_reclaimed_by_another_run(store, clock):
+    """A process whose job was swept as stale and claimed again elsewhere must
+    not, when it is cancelled at last, hand the new holder's live run back."""
+    a = store.add("verdict", subject="dh:1")
+    old = store.claim("verdict")["started_at"]
+    clock.advance(901)
+    assert store.release_stale(900) == 1
+    again = store.claim("verdict")
+    assert again["job_id"] == a["job_id"] and again["started_at"] != old
+    assert store.release(a["job_id"], started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+    # the new holder's own hand-back still goes through
+    assert store.release(a["job_id"], started_at=again["started_at"]) is True
+    assert store.get(a["job_id"])["state"] == "waiting"
