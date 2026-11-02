@@ -24,9 +24,7 @@ from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
 from app.core.comparison_record import TABLE as COMPARISON_TABLE
 from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
 from app.core.ingest_queue import CREATE_TABLE_SQL as QUEUE_DDL
-from app.core.ingest_queue import QUEUE_COLUMNS
 from app.core.ingest_queue import TABLE as QUEUE_TABLE
-from app.core.ingest_queue import _INSERT_SQL as QUEUE_INSERT
 from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
 from app.core.decoy_crm import CREATE_TABLE_SQL as DECOY_CRM_DDL
 from app.core.decoy_crm import TABLE as DECOY_CRM_TABLE
@@ -348,41 +346,6 @@ def test_the_intake_insert_binds_one_placeholder_per_column():
     assert INTAKE_INSERT.count("%s") == len(INTAKE_COLUMNS)
     assert "ON CONFLICT (intake_id) DO NOTHING" in INTAKE_INSERT
     assert "EXCLUDED." not in INTAKE_INSERT
-
-
-def test_the_queue_insert_binds_one_placeholder_per_column():
-    """Its own test, because the queue's conflict clause is a state machine.
-
-    Every other log here upserts with a flat `column = EXCLUDED.column`, so the
-    generic test above counts those and is done. `image_ingest_queue` cannot:
-    its `PRIMARY KEY (image_id)` means one row per photograph for ever, so the
-    upsert is the only door back into the line and its `SET` has to decline as
-    often as it writes. What is asserted is therefore the arity -- a column added
-    to `QUEUE_COLUMNS` without a placeholder is the same silent off-by-one this
-    file exists to catch -- and then the three decisions the statement makes
-    inside the database rather than in Python, each of which is a photograph
-    lost or paid for twice if it is wrong:
-
-      * every column but the key is refreshed, so a column added to the table and
-        forgotten in the `SET` would be written once on the insert and then never
-        again by any resubmission;
-      * `image_id` is never assigned, because a row keyed on a different hash is
-        a different photograph and not an update to this one;
-      * the `WHERE` admits only `waiting` and `error`. That single clause is what
-        stops a resubmission resetting a row a worker is mid-embed on, and what
-        stops a photograph already in the corpus being re-bought at $0.002828.
-        Read-then-decide-then-write in Python loses exactly that race and loses
-        it in the expensive direction, so the guard has to be in the statement.
-    """
-    assert QUEUE_INSERT.count("%s") == len(QUEUE_COLUMNS)
-    assert f"ON CONFLICT ({QUEUE_COLUMNS[0]}) DO UPDATE SET" in QUEUE_INSERT
-    for column in QUEUE_COLUMNS[1:]:
-        assert f"{column} = " in QUEUE_INSERT, f"a resubmission never refreshes {column}"
-    assert f"{QUEUE_COLUMNS[0]} = EXCLUDED." not in QUEUE_INSERT
-    assert f"WHERE {QUEUE_TABLE}.state IN ('waiting', 'error')" in QUEUE_INSERT
-    # The row is read back out of the same statement, so the caller is told what
-    # the database decided rather than what it asked for.
-    assert QUEUE_INSERT.rstrip().endswith("RETURNING *")
 
 
 def test_the_intake_table_carries_every_field_the_questionnaire_asks():

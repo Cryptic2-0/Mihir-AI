@@ -165,20 +165,6 @@ async def lifespan(app: FastAPI):
     yield
     await background.stop()
 
-    # The auto watcher, if a request started one. Stopped before the clients it
-    # depends on are closed, and stopped rather than cancelled: an upload halfway
-    # through has already paid for its embeddings, and killing it between those
-    # and its judgements would spend money and record nothing.
-    from app.core.auto_watch import get_watcher
-
-    watcher = get_watcher()
-    if watcher.running:
-        logger.info("Stopping the auto watcher before shutdown")
-        try:
-            await watcher.stop()
-        except Exception:
-            logger.exception("The auto watcher did not stop cleanly")
-
     await get_gemini_client().close()
     if settings.scene_analysis_enabled:
         from app.core.vision_client import get_vision_client

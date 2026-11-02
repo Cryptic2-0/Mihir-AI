@@ -7,9 +7,9 @@
 
 The three switch keys are `py-image-analysis.v1.queueIntakeEnabled`,
 `queueVerdictEnabled` and `queueStageEnabled`. Starting and stopping used to run
-the inline watcher; it no longer starts from here, so it cannot run beside the
-feeder. `GET /queues` is the full queue status, with the job lists and the requeue
-of a failed job beside it (the old `/auto/queue` routes are gone).
+the inline watcher; that watcher is deleted, and the step queues do its work.
+`GET /queues` is the full queue status, with the job lists and the requeue of a
+failed job beside it (the old `/auto/queue` routes are gone).
 
 `GET /auto/runs` is history and is unchanged: every verdict the old watcher
 reached is a row of `image_comparisons` and comes back through `GET /compare`.
@@ -24,8 +24,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.endpoints.queues import queues_snapshot
 from app.config import get_settings
-from app.core.auto_watch import get_watcher
 from app.core.auto_watch_record import get_auto_run_store
+from app.core.feeder import account_kind
 from app.core.judgement import judge_enabled
 from app.core.queue_worker import INR_PER_USD, worker_status
 from app.core.record_db import RecordDatabaseError, record_db_enabled
@@ -41,42 +41,31 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def current_status(message: str = "") -> WatcherStatus:
-    """The live state plus the settings it is running under.
+def current_status() -> WatcherStatus:
+    """The deployment's settings in the status shape, with everything else idle.
 
-    The two together, because a screen showing "running" without the ceilings is
-    showing half of what a person needs to decide whether to leave it running.
+    The ceilings stay on the status because the console still shows them beside
+    the queue state. `_queue_watcher_status` lays the queue fields over this; the
+    fields only the deleted watcher could fill keep the schema's idle defaults,
+    which is exactly what a never-started watcher used to report.
     """
     settings = get_settings()
-    watcher = get_watcher()
-    snapshot = watcher.state.snapshot()
-    radius = getattr(watcher, "_radius", float(settings.auto_watcher_radius_m))
-    # The buckets come off the running watcher's own copy, which is the
-    # deployment's until a start laid this session's over it. Stopped, they are
-    # the deployment's again -- what the next start would use if it sent none,
-    # rather than what the last session happened to be started with.
-    running_with = (watcher.settings or settings) if watcher.running else settings
     return WatcherStatus(
-        **snapshot,
-        radius_m=float(radius),
-        candidate_same_dealer=int(running_with.candidate_same_dealer),
-        candidate_nearest_date=int(running_with.candidate_nearest_date),
-        candidate_nearest_place=int(running_with.candidate_nearest_place),
-        candidate_nearest_match=int(running_with.candidate_nearest_match),
-        candidate_max=int(running_with.candidate_max),
+        radius_m=float(settings.auto_watcher_radius_m),
+        candidate_same_dealer=int(settings.candidate_same_dealer),
+        candidate_nearest_date=int(settings.candidate_nearest_date),
+        candidate_nearest_place=int(settings.candidate_nearest_place),
+        candidate_nearest_match=int(settings.candidate_nearest_match),
+        candidate_max=int(settings.candidate_max),
         poll_interval_s=float(settings.auto_watcher_poll_interval_s),
         max_neighbours=int(settings.auto_watcher_max_neighbours),
         max_embeds=int(settings.auto_watcher_max_embeds),
         max_cost_per_upload=float(settings.auto_watcher_max_cost_per_upload),
-        max_session_usd=float(
-            watcher.max_session_usd if watcher.running and watcher.max_session_usd is not None
-            else settings.auto_watcher_max_session_usd
-        ),
-        account_type_id=watcher._account_kind(),
+        max_session_usd=float(settings.auto_watcher_max_session_usd),
+        account_type_id=account_kind(settings),
         account_type_title=_kind_title(settings),
         judging=bool(settings.auto_watcher_judge) and judge_enabled(settings),
         saving=record_db_enabled(settings),
-        message=message or _describe(snapshot, settings),
     )
 
 
@@ -132,11 +121,11 @@ def _kind_title(settings) -> Optional[str]:
     So the read goes to a thread and this answers from what is already known.
     The first status after a boot carries no title and the next one, two or
     three seconds later, does. Stamped BEFORE the thread starts and whether or
-    not it succeeds, for the reason `AutoWatcher.refresh_source` is: one
-    attempt per KIND_TITLES_RETRY_S, whatever the attempt returned.
+    not it succeeds, so a failure is remembered as a success is: one attempt per
+    KIND_TITLES_RETRY_S, whatever the attempt returned.
     """
     global _KIND_TITLES_ASKED_AT
-    wanted = get_watcher()._account_kind()
+    wanted = account_kind(settings)
     if wanted <= 0:
         return None
     if _KIND_TITLES is None:
@@ -148,73 +137,6 @@ def _kind_title(settings) -> Optional[str]:
             ).start()
         return None
     return _KIND_TITLES.get(wanted)
-
-
-def _describe(snapshot: dict, settings) -> str:
-    """One sentence about the state, in the words a reviewer would use.
-
-    The running case says whether the source is quiet, and that is the whole
-    reason this function is not two lines. A watcher that has found nothing
-    because nothing has been filed and a watcher that has found nothing because
-    it is broken produce the identical counters, and only the first is fine --
-    so the sentence names the last time the CRM filed anything rather than
-    leaving a reviewer to infer it from an unmoving zero.
-    """
-    if not snapshot["running"]:
-        if snapshot["error"]:
-            return f"Not watching. {snapshot['error']}"
-        if snapshot["started_at"]:
-            return (
-                f"Stopped. It went through {snapshot['processed']} upload(s) this session and "
-                f"spent ${snapshot['spent_usd']:.4f}."
-            )
-        return (
-            "Not watching. Pressing start begins polling for new uploads and processing each one "
-            "as it arrives; nothing is spent until one turns up."
-        )
-
-    decoy = snapshot.get("source") == "decoy"
-    every = (
-        f"the decoy table every {float(settings.auto_watcher_poll_interval_s):.0f}s"
-        if decoy
-        else f"every {float(settings.auto_watcher_poll_interval_s):.0f}s"
-    )
-    if snapshot.get("behind"):
-        return (
-            f"Working through a backlog: {count_behind(snapshot['behind'])} still to go. "
-            f"{snapshot['processed']} done, {snapshot['flagged']} flagged, "
-            f"${snapshot['spent_usd']:.4f} spent."
-        )
-    if snapshot["detected"]:
-        return (
-            f"Watching {every}. {snapshot['detected']} upload(s) picked up, "
-            f"{snapshot['flagged']} flagged, ${snapshot['spent_usd']:.4f} spent."
-        )
-    # Nothing found yet, and this is where the two indistinguishable states get
-    # told apart.
-    if snapshot.get("source_newest_at"):
-        if decoy:
-            return (
-                f"Watching {every}, and everything filed there has already been gone through. "
-                f"The last decoy was filed {snapshot['source_newest_at']} — file another and it "
-                f"is picked up on the next poll."
-            )
-        return (
-            f"Watching {every}, and nothing has been filed yet. The last visit photograph the "
-            f"CRM received was {snapshot['source_newest_at']} — until it receives another "
-            f"there is nothing for this to do."
-        )
-    return f"Watching {every}. Nothing has come in yet."
-
-
-def count_behind(behind: int) -> str:
-    """A backlog as a number of uploads, or as "more than" past the batch.
-
-    `behind` is a difference between two `dh_id`s and not a row count -- the
-    rows between them include calls and account-created rows carrying no
-    photograph -- so it is an upper bound and is worded as one.
-    """
-    return f"up to {int(behind):,} upload(s)"
 
 
 SWITCH_KEYS = (

@@ -153,3 +153,77 @@ def test_each_edit_makes_new_bytes_of_a_readable_photograph(kind):
         assert picture.size[0] < 640
     else:
         assert picture.size == (640, 480)
+
+
+# --- one case through the steps the queues run ------------------------------------
+
+
+def _decoy(dh_id=900000007):
+    from app.core.visit_db import VisitDetail
+
+    return VisitDetail(source_url=f"decoy://{dh_id}", dh_id=dh_id, dealer_id="D7",
+                       post_user="U7", visit_date="2026-10-01", latitude=22.5,
+                       longitude=88.3, location="Kolkata")
+
+
+def test_a_case_is_the_intake_job_the_feeder_would_queue():
+    job = bench.job_for(_decoy())
+    assert (job["subject"], job["dh_id"], job["source_url"]) == (
+        "dh:900000007", 900000007, "decoy://900000007")
+    assert (job["dealer_id"], job["post_user"], job["image_id"]) == ("D7", "U7", "")
+    assert job["meta"] == {"visit_date": "2026-10-01", "latitude": 22.5, "longitude": 88.3,
+                           "location": "Kolkata", "source": "decoy"}
+
+
+async def test_a_case_runs_through_intake_then_the_verdict():
+    from app.core.steps import StepResult
+
+    asked = []
+
+    async def intake(job):
+        asked.append(("intake", job["image_id"]))
+        return StepResult("verdict", "queued_fraud", image_id="img-7", cost_usd=0.002)
+
+    async def verdict(job):
+        asked.append(("verdict", job["image_id"]))
+        return StepResult(None, "in_review", image_id="img-7", cost_usd=0.003,
+                          note="it came back fraud")
+
+    outcome = await bench.run_case(_decoy(), intake=intake, verdict=verdict)
+
+    assert asked == [("intake", ""), ("verdict", "img-7")]
+    assert outcome == {"status": "done", "state": "in_review", "message": "it came back fraud",
+                       "cost_usd": pytest.approx(0.005)}
+
+
+async def test_a_case_the_door_refused_is_held_and_not_judged():
+    from app.core.steps import StepResult
+
+    async def intake(job):
+        return StepResult(None, "held", image_id="", cost_usd=0.001, note="a selfie")
+
+    async def verdict(job):
+        raise AssertionError("a refused photo is never judged")
+
+    outcome = await bench.run_case(_decoy(), intake=intake, verdict=verdict)
+
+    assert outcome == {"status": "held", "state": "held", "message": "a selfie",
+                       "cost_usd": 0.001}
+
+
+async def test_a_case_that_fails_keeps_what_it_spent():
+    from app.core.steps import StepFailure, StepResult
+
+    async def intake(job):
+        return StepResult("verdict", "queued_fraud", image_id="img-7", cost_usd=0.002)
+
+    async def verdict(job):
+        error = StepFailure("the judge did not answer")
+        error.cost_usd = 0.001
+        raise error
+
+    outcome = await bench.run_case(_decoy(), intake=intake, verdict=verdict)
+
+    assert outcome["status"] == "failed"
+    assert "the judge did not answer" in outcome["message"]
+    assert outcome["cost_usd"] == pytest.approx(0.003)

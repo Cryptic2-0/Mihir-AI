@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from app.core import ingest_queue, job_store, pipeline_record, url_record, verdict_record
-from app.core.ingest_queue import IngestQueueStore
 from app.core.job_store import JobStore
 from app.core.pipeline_record import PipelineStore
 from app.core.verdict_record import VERDICT_COLUMNS, VerdictRecordStore
@@ -30,16 +29,16 @@ def db(record_tables):
 
 
 def _queue(db, image_id, queued_at, *, dh_id=None, url="", state="waiting"):
+    # A historical row, written as the old drainer's enqueue wrote one: nothing
+    # live writes this table any more, so the test inserts it directly.
     meta = {"dealer_id": "D1"}
     if dh_id is not None:
         meta["dh_id"] = dh_id
-    row = IngestQueueStore(db).enqueue(
-        {"image_id": image_id, "source_url": url, "queued_at": queued_at, "meta": meta,
-         "released_by": "watcher"}
+    db.execute(
+        "INSERT INTO image_ingest_queue (image_id, source_url, queued_at, released_by, state, meta) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (image_id, url, queued_at, "watcher", state, json.dumps(meta)),
     )
-    if state != "waiting":
-        db.execute("UPDATE image_ingest_queue SET state = %s WHERE image_id = %s", (state, image_id))
-    return row
 
 
 def _verdict(db, image_id, verdict, judged_at="2026-10-01 10:00:00"):

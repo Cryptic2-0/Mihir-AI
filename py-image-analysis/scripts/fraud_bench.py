@@ -7,9 +7,10 @@ takes. Three steps, each resumable, all spend held under one cap:
               three oldest photographs of each into the corpus -- the history a
               new upload is judged against. The fourth visit is kept back.
   2. `run`    builds the cases (below), files each one as a decoy upload on the
-              account it pretends to be from, and runs the REAL auto watcher over
-              them: the door, the circle, the embed, the candidates, the judge,
-              the rules and the verdict log -- the live path, unchanged.
+              account it pretends to be from, and runs each through the REAL
+              intake and verdict steps the queues run: the door, the embed, the
+              circle, the candidates, the judge, the rules and the verdict log --
+              the live path, unchanged.
   3. `report` reads each case's verdict back and scores it against the rule it
               must fire.
 
@@ -25,10 +26,11 @@ The edits are the ones a person can make on a phone: recolour, crop, mirror, a
 painted patch, a quarter turn. AI-made pictures are not here: that check is
 parked (2026-10-14).
 
-**`run` needs the step queues off.** The bench keeps the old inline watcher, because
-it needs each verdict there and then; the feeder meanwhile turns every decoy into an
-intake job. So `run` refuses to start unless all three queue switches read off, and
-when it ends it deletes the waiting queue jobs of the decoys it filed.
+**`run` needs the step queues off.** The bench calls the steps itself, one case at
+a time, because it needs each verdict there and then; the feeder meanwhile turns
+every decoy into an intake job. So `run` refuses to start unless all three queue
+switches read off, and when it ends it deletes the waiting queue jobs of the decoys
+it filed.
 
 **Seeds skip the door, cases do not.** The seeds are the history, and a history
 with holes where the door refused a photograph would not be the CRM's. The cases
@@ -37,7 +39,7 @@ are the uploads under test, so they meet everything a real upload meets.
 **Everything is real except the poll.** Decoys only stand in for the CRM's own
 `dealerhistory` row; the visit rows, the circle and the accounts behind every
 candidate are read from the CRM as usual. Decoy ids start at 900,000,000, so a
-bench run never touches a real upload's run row.
+bench case never shares a visit with a real upload.
 
 State and results live under TAMPER_EVAL_DIR/fraud_bench (default: the system
 temp folder), never in the repo.
@@ -381,9 +383,9 @@ def queues_on(switches=None) -> List[str]:
 def refuse_unless_queues_off(switches=None) -> None:
     """Stop the run, with a non-zero exit, unless all three queue switches read off.
 
-    The bench runs the old inline watcher so it has its verdicts there and then.
-    The feeder also turns each decoy filed here into an intake job, so with the
-    queues on every case would be processed twice, once outside every cap.
+    The bench runs the intake and verdict steps itself so it has its verdicts there
+    and then. The feeder also turns each decoy filed here into an intake job, so
+    with the queues on every case would be processed twice, once outside every cap.
     """
     on = queues_on(switches)
     if on:
@@ -410,6 +412,61 @@ def drop_queued(cases: List[Dict[str, Any]], jobs=None) -> int:
     return (jobs or get_job_store()).drop_waiting(subjects)
 
 
+def job_for(visit) -> Dict[str, Any]:
+    """The intake job the feeder would queue for one filed decoy, held in memory.
+
+    The same fields as `feeder.queue_visit`, so the steps see exactly what the
+    queues would hand them. No `job_id`: nothing is written to `pipeline_jobs`,
+    and the verdict step then carries its own cost instead of keeping it on a row.
+    """
+    from app.core.job_store import visit_subject
+
+    return {
+        "job_id": None,
+        "subject": visit_subject(visit.dh_id, visit.source_url),
+        "image_id": "",
+        "dh_id": visit.dh_id,
+        "source_url": visit.source_url,
+        "dealer_id": visit.dealer_id or "",
+        "post_user": visit.post_user or "",
+        "meta": {"visit_date": visit.visit_date, "latitude": visit.latitude,
+                 "longitude": visit.longitude, "location": visit.location,
+                 "source": "decoy"},
+    }
+
+
+async def run_case(visit, *, intake=None, verdict=None) -> Dict[str, Any]:
+    """One filed decoy through the intake step and then the verdict step.
+
+    The two steps the queues run, called in turn as the queue worker would hand
+    one to the next. Returns how far it got (`done`, `held` at the door, or
+    `failed`), the pipeline state, the step's note and what it cost. A failure is
+    caught with its cost, so one broken case does not end the run; `--rerun` is
+    how it is tried again.
+    """
+    if intake is None:
+        from app.core.step_intake import run_intake as intake
+    if verdict is None:
+        from app.core.step_verdict import run_verdict as verdict
+
+    job = job_for(visit)
+    spent = 0.0
+    try:
+        result = await intake(job)
+        spent += float(result.cost_usd or 0.0)
+        if result.next_step != "verdict":
+            return {"status": "held", "state": result.pipeline_state,
+                    "message": result.note, "cost_usd": spent}
+        result = await verdict({**job, "image_id": result.image_id})
+        spent += float(result.cost_usd or 0.0)
+        return {"status": "done", "state": result.pipeline_state,
+                "message": result.note, "cost_usd": spent}
+    except Exception as exc:  # noqa: BLE001 -- recorded on the case, with its cost
+        spent += float(getattr(exc, "cost_usd", 0.0) or 0.0)
+        return {"status": "failed", "state": "",
+                "message": f"{type(exc).__name__}: {exc}"[:300], "cost_usd": spent}
+
+
 async def run(args) -> None:
     refuse_unless_queues_off()
     try:
@@ -423,7 +480,6 @@ async def run(args) -> None:
 
 
 async def _run(args) -> None:
-    from app.core.auto_watch import get_watcher
     from app.core.decoy_db import get_decoy_store
     from app.core.image_fetch import fetch_image
     from app.core.image_id import content_id
@@ -437,13 +493,14 @@ async def _run(args) -> None:
         save(state)
 
     # A case to run again -- one that ran while the database was failing -- is
-    # filed afresh as a new decoy, so the watcher's range holds only the reruns.
+    # filed afresh as a new decoy, so it runs as a new visit and not over the old one.
     for key in [one for one in (args.rerun or "").split(",") if one]:
         case = next((one for one in state["cases"] if one["key"] == key), None)
         if case is None:
             raise SystemExit(f"no case called {key}")
         case.setdefault("earlier", []).append({"dh_id": case.get("dh_id"), "result": case.get("result")})
-        for field in ("dh_id", "source_url", "ran", "image_id_guess", "result", "verdict"):
+        for field in ("dh_id", "source_url", "ran", "image_id_guess", "result", "verdict",
+                      "run_status", "run_message"):
             case.pop(field, None)
     save(state)
 
@@ -460,7 +517,7 @@ async def _run(args) -> None:
                 data = edit_photo(data, case["edit"], seed=len(case["key"]))
             record.update(photo=data, photo_mime="image/jpeg", filled_from="typed")
             # The corpus id is the file's hash. Kept so the report can find the
-            # verdict even when the watcher bought nothing for an identical file.
+            # verdict even when intake bought nothing for an identical file.
             case["image_id_guess"] = content_id(data)
         filed = store.file(record)
         case["dh_id"] = filed["dh_id"]
@@ -475,38 +532,38 @@ async def _run(args) -> None:
         return
     low = min(case["dh_id"] for case in pending)
     high = max(case["dh_id"] for case in pending)
-    watcher = get_watcher()
+    # The decoy rows as visits, the shape the feeder reads them in.
+    visits = {visit.dh_id: visit
+              for visit in store.filed_between(low - 1, high, limit=high - low + 1)}
     started, last, before = time.time(), 0.0, spent(state)
-    base = float(state["spent"].get("run", 0.0))
-    # The watcher's own session ceiling as a second stop, at what is left.
-    await watcher.start(source="decoy", start_at=low - 1,
-                        max_session_usd=max(0.01, cap - before))
+    counted = {"done": 0, "held": 0, "failed": 0}
     try:
-        while True:
-            await asyncio.sleep(5)
-            watch = watcher.state
-            state["spent"]["run"] = round(base + float(watch.spent_usd or 0.0), 8)
-            if time.time() - last >= 60:
-                last = time.time()
-                _say(f"[{(time.time() - started) / 60:5.1f} min] processed {watch.processed} "
-                     f"flagged {watch.flagged} failed {watch.failed} at {watch.watermark} "
-                     f"spent ${spent(state):.4f} (Rs {spent(state) * INR_PER_USD:.1f})")
-            if not watcher.running:
-                _say(f"watcher stopped: {watch.error or 'no error given'}")
-                break
-            if (watch.watermark or 0) >= high:
-                break
-            # One case's worst case held back: the watcher cannot be stopped mid-case.
+        # One case at a time, in the order they were filed, as the queues would.
+        for case in sorted(pending, key=lambda one: one["dh_id"]):
+            # One case's worst case held back: a case cannot be stopped halfway.
             if spent(state) + 0.01 > cap:
                 _say(f"stopping at the cap: ${spent(state):.4f}")
                 break
+            visit = visits.get(case["dh_id"])
+            if visit is None:
+                outcome = {"status": "failed", "state": "", "cost_usd": 0.0,
+                           "message": "the decoy row could not be read back"}
+            else:
+                outcome = await run_case(visit)
+            state["spent"]["run"] = round(
+                float(state["spent"].get("run", 0.0)) + outcome["cost_usd"], 8)
+            case["ran"] = True
+            case["run_status"] = outcome["status"]
+            case["run_message"] = (outcome["message"] or "")[:300]
+            counted[outcome["status"]] = counted.get(outcome["status"], 0) + 1
+            save(state)
+            if time.time() - last >= 60:
+                last = time.time()
+                _say(f"[{(time.time() - started) / 60:5.1f} min] "
+                     + " ".join(f"{word} {count}" for word, count in counted.items())
+                     + f" at {case['dh_id']} spent ${spent(state):.4f} "
+                       f"(Rs {spent(state) * INR_PER_USD:.1f})")
     finally:
-        final = await watcher.stop()
-        state["spent"]["run"] = round(base + float(final.get("spent_usd") or 0.0), 8)
-        mark = int(final.get("watermark") or 0)
-        for case in state["cases"]:
-            if case.get("dh_id") and case["dh_id"] <= mark:
-                case["ran"] = True
         save(state)
         _say(f"done in {(time.time() - started) / 60:.1f} min; this run ${spent(state) - before:.4f}, "
              f"total ${spent(state):.4f} (Rs {spent(state) * INR_PER_USD:.1f})")
@@ -531,21 +588,16 @@ def report(args) -> None:
     ):
         by_link.setdefault(row["source_url"], normalise(row))
     ids = {link: verdict["image_id"] for link, verdict in by_link.items()}
-    runs = {row["dh_id"]: row for row in get_record_db().select(
-        "SELECT dh_id, status, message, cost_usd FROM auto_watcher_runs WHERE dh_id = ANY(%s)",
-        ([case["dh_id"] for case in cases],))}
     for case in cases:
         image_id = ids.get(case["source_url"]) or case.get("image_id_guess")
         verdict = by_link.get(case["source_url"])
-        run_row = runs.get(case["dh_id"]) or {}
         case["image_id"] = image_id
         case["verdict"] = None if verdict is None else {
             key: verdict.get(key) for key in ("verdict", "top_rule", "decided_by", "rules", "cost_usd")}
-        case["run_status"] = run_row.get("status")
-        case["run_message"] = (run_row.get("message") or "")[:300]
         case["result"] = score(case, verdict)
-        if not verdict and run_row.get("status"):
-            case["result"]["why"] += f" (watcher: {run_row.get('status')})"
+        # What `run` recorded about the case, so a missing verdict says why.
+        if not verdict and case.get("run_status"):
+            case["result"]["why"] += f" (run: {case['run_status']})"
     save(state)
 
     _say(f"{'case':22} {'expect':26} {'verdict':12} {'pass':5} why")
@@ -582,8 +634,9 @@ def main() -> None:
     sub.add_parser("report")
     args = parser.parse_args()
     # Before the settings are first read: each case embeds only itself, as the
-    # refill does, so a cold corpus does not buy ten neighbours per case.
-    os.environ.setdefault("AUTO_WATCHER_MAX_EMBEDS", "1")
+    # refill does, so a cold corpus does not buy ten neighbours per case. Intake
+    # buys the case's own photo, so the verdict step's circle is allowed none.
+    os.environ.setdefault("AUTO_WATCHER_MAX_EMBEDS", "0")
     if args.step == "seed":
         asyncio.run(seed(args))
     elif args.step == "run":

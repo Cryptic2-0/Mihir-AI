@@ -7,11 +7,11 @@ proved live, in tests_live/test_verdict_live.py.
 import pytest
 
 from app.config import get_settings
-from app.core import ingest_worker, step_verdict
+from app.core import fraud_check, step_verdict
 from app.core.candidates import Candidate, CandidateSet
 from app.core.comparison import Comparison
 from app.core.gemini_client import GeminiAPIError
-from app.core.ingest_worker import FraudCheck
+from app.core.fraud_check import FraudCheck
 from app.core.pipeline_record import TABLE as PIPELINE_TABLE
 from app.core.pipeline_record import PipelineStore
 from app.core.review_record import TABLE as REVIEW_TABLE
@@ -101,9 +101,9 @@ def writes(monkeypatch):
         return {}
 
     monkeypatch.setattr(step_verdict, "get_pipeline_store", lambda: Pipeline())
-    monkeypatch.setattr(ingest_worker, "get_review_store", lambda: Reviews())
-    monkeypatch.setattr(ingest_worker, "compare_pair", compare)
-    monkeypatch.setattr(ingest_worker, "save_comparison", save)
+    monkeypatch.setattr(fraud_check, "get_review_store", lambda: Reviews())
+    monkeypatch.setattr(fraud_check, "compare_pair", compare)
+    monkeypatch.setattr(fraud_check, "save_comparison", save)
     # The judge's own lookups read the configured database; nothing here needs them.
     monkeypatch.setattr("app.core.judgement._door_selfie", lambda *a, **k: False)
     monkeypatch.setattr("app.core.judgement._ai_shape", lambda *a, **k: False)
@@ -116,7 +116,7 @@ def _judge_failing_with(monkeypatch, status):
             raise GeminiAPIError(f"Gemini API returned {status}", status_code=status)
 
     monkeypatch.setattr("app.core.judgement.get_judge_client", lambda: Judge())
-    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    monkeypatch.setattr(fraud_check, "gather", _one_earlier_photo)
     return get_settings().model_copy(update={"judge_enabled": True, "gemini_api_key": "test-key"})
 
 
@@ -130,8 +130,8 @@ async def test_a_read_error_is_retried(writes, monkeypatch):
         writes["judged"] += 1
         raise AssertionError("a check that could not read its candidates must not be judged")
 
-    monkeypatch.setattr(ingest_worker, "gather", gather)
-    monkeypatch.setattr(ingest_worker, "judge_upload", judge)
+    monkeypatch.setattr(fraud_check, "gather", gather)
+    monkeypatch.setattr(fraud_check, "judge_upload", judge)
 
     with pytest.raises(StepFailure, match="match search failed") as raised:
         await step_verdict.run_verdict(_job())
@@ -169,7 +169,7 @@ def _circle_that_spends(monkeypatch, usd):
         usd.append(budget.spent)
         return None
 
-    monkeypatch.setattr(ingest_worker, "_circle", circle)
+    monkeypatch.setattr(fraud_check, "_circle", circle)
 
 
 async def test_an_unexpected_error_after_paid_embeds_carries_their_cost(writes, monkeypatch):
@@ -179,7 +179,7 @@ async def test_an_unexpected_error_after_paid_embeds_carries_their_cost(writes, 
     def gather(*args, **kwargs):
         raise RuntimeError("a bug in the candidate scan")
 
-    monkeypatch.setattr(ingest_worker, "gather", gather)
+    monkeypatch.setattr(fraud_check, "gather", gather)
 
     with pytest.raises(RuntimeError) as raised:
         await step_verdict.run_verdict(_job(**_AT))
@@ -207,7 +207,7 @@ def test_the_failed_verdict_job_records_that_cost(writes, monkeypatch, record_ta
     def gather(*args, **kwargs):
         raise RuntimeError("a bug in the candidate scan")
 
-    monkeypatch.setattr(ingest_worker, "gather", gather)
+    monkeypatch.setattr(fraud_check, "gather", gather)
     store = JobStore(db=record_tables)
     job = store.add("verdict", subject="dh:900000001", image_id="img-upload",
                     dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
@@ -247,7 +247,7 @@ def head_office(record_tables, monkeypatch):
     pipeline.db  # noqa: B018
     for table in (REVIEW_TABLE, PIPELINE_TABLE):
         record_tables.execute(f"DELETE FROM {table}")
-    monkeypatch.setattr(ingest_worker, "get_review_store", lambda: reviews)
+    monkeypatch.setattr(fraud_check, "get_review_store", lambda: reviews)
     monkeypatch.setattr(step_verdict, "get_pipeline_store", lambda: pipeline)
     yield record_tables
     for table in (REVIEW_TABLE, PIPELINE_TABLE):
@@ -284,7 +284,7 @@ async def test_a_review_decided_before_the_verdict_ran_is_left_decided(
     """Head office can rule on a challenge before its verdict job runs. The verdict
     must not reopen that review nor put the photo back at `in_review`, where it
     would stick: an approval has already queued the stage job."""
-    reviews = ingest_worker.get_review_store()
+    reviews = fraud_check.get_review_store()
     pipeline = step_verdict.get_pipeline_store()
     reviews.open({"image_id": "img-upload", "subject": _job()["subject"], "reason": ["challenge"],
                   "comparison_id": "", "intake_id": ""})
@@ -469,8 +469,8 @@ async def test_candidates_with_no_comparison_row_saved_are_retried(writes, monke
     def save(result, reviewer=None, note=None):
         raise RuntimeError("image_comparisons is down")
 
-    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
-    monkeypatch.setattr(ingest_worker, "save_comparison", save)
+    monkeypatch.setattr(fraud_check, "gather", _one_earlier_photo)
+    monkeypatch.setattr(fraud_check, "save_comparison", save)
     settings = get_settings().model_copy(update={"judge_enabled": False})
 
     with pytest.raises(StepFailure, match="no comparison row could be saved"):
@@ -482,7 +482,7 @@ async def test_no_candidates_is_thin_evidence_not_a_failure(writes, monkeypatch)
     def gather(link, image_id, **kwargs):
         return CandidateSet(upload=Candidate(index=0, source_url=link, image_id=image_id))
 
-    monkeypatch.setattr(ingest_worker, "gather", gather)
+    monkeypatch.setattr(fraud_check, "gather", gather)
     settings = get_settings().model_copy(update={"judge_enabled": False})
 
     result = await step_verdict.run_verdict(_job(), settings=settings)
@@ -574,7 +574,7 @@ def _no_paid_call(monkeypatch, writes):
         writes["judged"] += 1
         raise AssertionError("no paid call may be made")
 
-    monkeypatch.setattr(ingest_worker, "judge_upload", judge)
+    monkeypatch.setattr(fraud_check, "judge_upload", judge)
     monkeypatch.setattr("app.core.judgement.get_judge_client", client)
 
 
@@ -587,7 +587,7 @@ async def test_a_ceiling_refusal_still_catches_a_copy_from_another_account(
         found.candidates[0].same_dealer = False
         return found
 
-    monkeypatch.setattr(ingest_worker, "gather", gather)
+    monkeypatch.setattr(fraud_check, "gather", gather)
     _no_paid_call(monkeypatch, writes)
 
     result = await step_verdict.run_verdict(_job(), settings=_ceiling_settings())
@@ -602,7 +602,7 @@ async def test_a_ceiling_refusal_still_catches_a_copy_from_another_account(
 
 async def test_a_ceiling_refusal_with_no_copy_goes_to_head_office_never_cleared(
         writes, monkeypatch):
-    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    monkeypatch.setattr(fraud_check, "gather", _one_earlier_photo)
     _no_paid_call(monkeypatch, writes)
 
     result = await step_verdict.run_verdict(_job(), settings=_ceiling_settings())
@@ -621,8 +621,8 @@ def _circle_raises(monkeypatch, error):
     def plan_area(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(ingest_worker, "plan_area", plan_area)
-    monkeypatch.setattr(ingest_worker, "gather", _one_earlier_photo)
+    monkeypatch.setattr(fraud_check, "plan_area", plan_area)
+    monkeypatch.setattr(fraud_check, "gather", _one_earlier_photo)
 
 
 _AT = {"latitude": 22.5726, "longitude": 88.3639}

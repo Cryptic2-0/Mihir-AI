@@ -3,10 +3,10 @@ without an embed allowance."""
 import pytest
 
 from app.config import get_settings
-from app.core import ingest_worker
+from app.core import fraud_check
 from app.core.candidates import Candidate, CandidateSet
 from app.core.dealer_area import AreaSearchError
-from app.core.ingest_worker import check_fraud
+from app.core.fraud_check import check_fraud
 from app.core.judgement import unavailable
 
 
@@ -44,11 +44,11 @@ def wired(monkeypatch):
     async def judge_upload(found, settings=None):
         return unavailable("there is nothing to judge")
 
-    monkeypatch.setattr(ingest_worker, "plan_area", plan_area)
-    monkeypatch.setattr(ingest_worker, "rank_area", lambda report: report)
-    monkeypatch.setattr(ingest_worker, "gather", gather)
-    monkeypatch.setattr(ingest_worker, "judge_upload", judge_upload)
-    monkeypatch.setattr(ingest_worker, "record_db_enabled", lambda *_: False)
+    monkeypatch.setattr(fraud_check, "plan_area", plan_area)
+    monkeypatch.setattr(fraud_check, "rank_area", lambda report: report)
+    monkeypatch.setattr(fraud_check, "gather", gather)
+    monkeypatch.setattr(fraud_check, "judge_upload", judge_upload)
+    monkeypatch.setattr(fraud_check, "record_db_enabled", lambda *_: False)
     monkeypatch.setitem(__import__("sys").modules, "app.core.area_embed",
                         type("m", (), {"embed_missing": embed_missing}))
     return seen

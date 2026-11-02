@@ -1,8 +1,8 @@
-"""The decoy visit table, and the watcher pointed at it.
+"""The decoy visit table, which the feeder reads beside the CRM's.
 
-The watcher cannot otherwise be shown working: uploads arrive when a field user
+The pipeline cannot otherwise be shown working: uploads arrive when a field user
 logs a visit, this service holds `SELECT` on `dealerhistory` and nothing else,
-and a watcher with nothing to do produces the same screen as a broken one. The
+and a pipeline with nothing to do produces the same screen as a broken one. The
 decoy is the answer, and what is worth pinning down about it is the handful of
 places where "a table that stands in for `dealerhistory`" could quietly become
 "a demonstration that proves nothing" or "a demonstration that overwrites a real
@@ -10,23 +10,17 @@ finding":
 
   * decoy ids can never collide with a real upload's, because
     `auto_watcher_runs` is keyed on `dh_id`;
-  * pointing the watcher at the decoy changes the POLL and nothing else -- the
-    circle and the candidates still come from the real visit table;
-  * a filed row reaches the pipeline as an ordinary `VisitDetail`;
-  * a row filed with no fix is `no_circle`, not a silent skip -- which is the
-    watcher's own rule, inherited rather than re-implemented;
-  * filing does not start a session that is already running on the live table.
+  * a filed row reaches the pipeline as an ordinary `VisitDetail`, through the
+    same reads `VisitDatabase` answers;
+  * filing never starts the old inline watcher; the step queues pick it up.
 
 The `DecoyStore` SQL runs against a real PostgreSQL and skips without one. The
 route tests use an in-memory store: the `client` fixture does not repoint
 `get_record_db()` at the test database, so a route test that reached the real
 store would write decoy rows into the production record database.
 """
-import asyncio
-
 import pytest
 
-from app.core.auto_watch import reset_watcher
 from app.core.decoy_db import (
     DECOY_DH_ID_BASE,
     CREATE_TABLE_SQL,
@@ -36,11 +30,9 @@ from app.core.decoy_db import (
     to_visit,
 )
 
-# The watcher of tests/test_auto_watch.py, fakes and all. Imported rather than
-# rebuilt on purpose: what these tests claim is that a decoy behaves
-# *identically* to a real upload, and a second fixture that drifted from that one
-# would stop being able to say so.
-from tests.test_auto_watch import quiet_queues, watcher  # noqa: F401
+# The all-off queues of tests/test_auto_watch.py, so the routes' `watcher` field
+# touches neither config-manager nor the record database.
+from tests.test_auto_watch import quiet_queues  # noqa: F401
 
 LINK = "https://s3.example.com/image/visit-1.jpg"
 
@@ -177,139 +169,6 @@ def test_a_row_with_no_link_is_not_an_upload(decoy_store):
         decoy_store.file({"source_url": "  "})
 
 
-# --- the watcher, pointed at the decoy ------------------------------------------
-#
-# Built on tests/test_auto_watch.py's fixture, deliberately: what is being tested
-# is that the watcher behaves *identically*, so it has to be the same watcher
-# with the same fakes underneath it.
-
-
-class FakeSource:
-    """The four reads, over a fixed list. Both a decoy and a live stand-in."""
-
-    def __init__(self, rows):
-        self.rows = rows
-        self.polls = 0
-
-    def latest_dh_id(self):
-        return max((row.dh_id for row in self.rows), default=0)
-
-    def newest_upload(self):
-        if not self.rows:
-            return None, None
-        newest = max(self.rows, key=lambda row: row.dh_id)
-        return newest.dh_id, newest.entry_timestamp
-
-    def dh_id_back(self, uploads):
-        return 0
-
-    def new_since(self, dh_id, limit=500):
-        self.polls += 1
-        return [row for row in self.rows if row.dh_id > dh_id][:limit]
-
-
-def _visit(dh_id, url="s3://filed.jpg", lat=22.5726, lon=88.3639, dealer="D1"):
-    from app.core.visit_db import VisitDetail
-
-    return VisitDetail(
-        source_url=url, visit_date="2026-08-24", entry_timestamp="2026-08-24 10:00:00",
-        latitude=lat, longitude=lon, dealer_id=dealer, post_user="U1",
-        location="Kolkata", dh_id=dh_id,
-    )
-
-
-@pytest.fixture
-def pointed(watcher, monkeypatch):
-    """The watcher of tests/test_auto_watch.py, with both sources faked."""
-    import app.core.auto_watch as module
-    import app.core.decoy_db as decoy_module
-
-    watch, seen = watcher
-    decoy = FakeSource([_visit(DECOY_DH_ID_BASE + 1)])
-    live = FakeSource([_visit(14035172, url="s3://crm.jpg")])
-
-    monkeypatch.setattr(decoy_module, "get_decoy_store", lambda: decoy)
-    monkeypatch.setattr(module, "get_visit_db", lambda: live)
-    # `start` re-reads settings, which would otherwise replace the fixture's
-    # 0.01s poll interval with the real 5s and make every one of these wait.
-    monkeypatch.setattr(module, "get_settings", lambda: watch.settings)
-    return watch, seen, decoy, live
-
-
-async def _briefly(watch):
-    await asyncio.sleep(0.12)
-    await watch.stop()
-
-
-async def test_the_decoy_replaces_the_poll_and_nothing_else(pointed):
-    """The one claim the whole feature rests on. The upload comes off the decoy;
-    the circle, the candidates and the verdict are the real pipeline, unchanged.
-    A decoy corpus would find decoy neighbours and prove nothing."""
-    watch, seen, decoy, live = pointed
-
-    await watch.start(source="decoy", start_at=DECOY_DH_ID_BASE)
-    await _briefly(watch)
-
-    assert watch.state.source == "decoy"
-    assert [row["dh_id"] for row in seen["recorded"]] == [DECOY_DH_ID_BASE + 1]
-    assert decoy.polls >= 1
-    assert live.polls == 0, "the CRM's table is not polled while watching a decoy"
-    # And the pipeline ran in full against it: a circle was planned, candidates
-    # were compared, verdicts were saved as the watcher's own.
-    assert seen["plans"], "the real area search still ran"
-    assert seen["compared"] == [("s3://filed.jpg", "s3://a.jpg"),
-                                ("s3://filed.jpg", "s3://b.jpg")]
-    assert [reviewer for _, _, reviewer in seen["saved"]] == ["auto", "auto"]
-
-
-async def test_the_live_table_is_still_the_default(pointed):
-    """Nothing about the decoy changes what pressing start plainly does."""
-    watch, seen, decoy, live = pointed
-
-    await watch.start()
-    await _briefly(watch)
-
-    assert watch.state.source == "live"
-    assert live.polls >= 1
-    assert decoy.polls == 0
-
-
-async def test_start_at_picks_up_exactly_what_has_not_run(pointed):
-    """Counting backwards from the newest would re-run -- and re-pay for -- an
-    upload that was already accounted for. The watermark is an id."""
-    watch, seen, decoy, live = pointed
-    decoy.rows = [_visit(DECOY_DH_ID_BASE + n) for n in (1, 2, 3)]
-
-    # The first two already have run rows; start past them.
-    await watch.start(source="decoy", start_at=DECOY_DH_ID_BASE + 2)
-    await _briefly(watch)
-
-    assert [row["dh_id"] for row in seen["recorded"]] == [DECOY_DH_ID_BASE + 3]
-
-
-async def test_an_unknown_source_is_refused(watcher):
-    """A typo must not silently watch the live table and spend on it."""
-    from app.core.visit_db import VisitDatabaseError
-
-    watch, _ = watcher
-    with pytest.raises(VisitDatabaseError):
-        await watch.start(source="dcoy")
-
-
-async def test_a_decoy_with_no_fix_is_recorded_rather_than_skipped(pointed):
-    """The watcher's own rule, inherited rather than re-implemented: there is
-    genuinely no circle to draw, and it still has to leave a row."""
-    watch, seen, decoy, live = pointed
-    decoy.rows = [_visit(DECOY_DH_ID_BASE + 9, lat=None, lon=None)]
-
-    await watch.start(source="decoy", start_at=DECOY_DH_ID_BASE)
-    await _briefly(watch)
-
-    row = seen["recorded"][0]
-    assert row["status"] == "no_circle"
-    assert "without a GPS fix" in row["message"]
-
-
 # --- the routes -------------------------------------------------------------------
 
 
@@ -360,9 +219,6 @@ def decoy_routes(client, monkeypatch, quiet_queues):
     """The API, with the decoy store and the run store in memory."""
     import app.api.v1.endpoints.decoy as module
 
-    # The watcher is a process singleton, so a session left running by an
-    # earlier test would decide what these routes do.
-    reset_watcher()
     store = FakeDecoyStore()
     runs = FakeRunStore()
     monkeypatch.setattr(module, "get_decoy_store", lambda: store)
@@ -390,15 +246,8 @@ def test_filing_one_does_not_have_to_start_a_session(decoy_routes):
     assert store.count() == 1
 
 
-def test_filing_never_starts_the_old_watcher(decoy_routes, monkeypatch):
+def test_filing_never_starts_the_old_watcher(decoy_routes):
     """Default `start` is ignored: the row is filed and the queues pick it up."""
-    from app.core.auto_watch import AutoWatcher
-
-    async def boom(*args, **kwargs):
-        raise AssertionError("the old watcher must not be started or stopped")
-
-    monkeypatch.setattr(AutoWatcher, "start", boom)
-    monkeypatch.setattr(AutoWatcher, "stop", boom)
     client, store, _ = decoy_routes
 
     body = client.post(

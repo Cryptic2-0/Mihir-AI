@@ -4,11 +4,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.core import floor_stage_source, ingest_worker, step_stage, step_verdict
+from app.core import floor_stage_source, fraud_check, step_stage, step_verdict
 from app.core.approval_record import ApprovalRecordStore
 from app.core.comparison_record import ComparisonRecordStore
 from app.core.floor_stage_record import FloorReadingStore
-from app.core.ingest_worker import FraudCheck
+from app.core.fraud_check import FraudCheck
 from app.core.job_store import JobStore
 from app.core.record_db import RecordDatabaseError
 from app.core.review_record import ReviewStore
@@ -45,7 +45,7 @@ def stores(record_tables, monkeypatch):
     readings = FloorReadingStore(stage_db)
     readings.clear()
     monkeypatch.setattr("app.core.floor_stage_record.stage_db_enabled", lambda: True)
-    monkeypatch.setattr(ingest_worker, "get_review_store", lambda: reviews)
+    monkeypatch.setattr(fraud_check, "get_review_store", lambda: reviews)
     monkeypatch.setattr(step_verdict, "SubmissionVerdictStore", lambda: verdicts)
     monkeypatch.setattr(step_verdict, "_mark", lambda *a: None)
     monkeypatch.setattr("app.core.project_floors.read_floors", lambda *a, **kw: {})
@@ -314,40 +314,6 @@ async def test_review_api_selects_exact_filing_and_records_its_reviewer(stores, 
     assert result.reviewer == "ho.desk"
     assert result.dealer_id == "dh:11"
     assert stores.reviews.get(IMAGE, "dh:22")["decision"] is None
-
-
-@pytest.mark.parametrize("failure", [None, "review", "verdict"])
-async def test_legacy_queue_keeps_scope_and_retries_incomplete_persistence(stores, monkeypatch, failure):
-    import app.core.submission_verdict as submissions
-    review(stores, "")
-    stores.reviews.decide(IMAGE, approved=True, note="historical asset decision")
-    worker = ingest_worker.IngestQueueWorker()
-    finished, marked = [], []
-    queue = SimpleNamespace(finish=lambda *args: finished.append(args))
-    monkeypatch.setattr(ingest_worker, "get_ingest_queue_store", lambda: queue)
-    monkeypatch.setattr(submissions, "get_record_db", lambda: stores.db)
-    monkeypatch.setattr(worker, "_mark", lambda image, state, *args, **kw: marked.append(state))
-    async def fix(link):
-        return None, None
-    async def flagged(*args, **kwargs):
-        return FraudCheck(IMAGE, fraud="fraud", cost_usd=0.019)
-    monkeypatch.setattr(ingest_worker, "_fix_for", fix)
-    monkeypatch.setattr(ingest_worker, "check_fraud", flagged)
-    if failure == "review":
-        monkeypatch.setattr(stores.reviews, "open", Mock(side_effect=RecordDatabaseError("review write failed")))
-    elif failure == "verdict":
-        monkeypatch.setattr(submissions.SubmissionVerdictStore, "put", Mock(side_effect=RecordDatabaseError("verdict write failed")))
-    result = await worker._run_one({"image_id": IMAGE, "attempts": 1,
-        "source_url": "https://example.invalid/new.jpg", "meta": {"dh_id": 55, "dealer_id": "D55"}})
-    if failure:
-        assert result == "error" and finished[-1][1] == "error"
-        assert not marked and worker.done == 0 and worker.failed == 1
-        assert stores.verdicts.get(IMAGE, "dh:55") is None
-    else:
-        assert result == "done" and marked == ["in_review"]
-        assert stores.verdicts.get(IMAGE, "dh:55")["state"] == "in_review"
-        assert stores.reviews.get(IMAGE, "dh:55")["decision"] is None
-        assert stores.reviews.get(IMAGE)["decision"] is True
 
 
 def test_stage_gate_exact_filing_keys_do_not_expand_sibling_scopes(stores):

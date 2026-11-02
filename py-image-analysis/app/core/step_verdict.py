@@ -1,6 +1,6 @@
 """The verdict step: the one fraud check, and where the photo goes next.
 
-One job in, one `StepResult` out. The check is `ingest_worker.check_fraud` -- the
+One job in, one `StepResult` out. The check is `fraud_check.check_fraud` -- the
 circle with its own embed allowance, the candidates, the copy checks, the
 building check and the judge -- so this file only decides what its answer means
 for the queue:
@@ -47,7 +47,7 @@ from dataclasses import asdict, fields
 from typing import Any, Dict, Optional
 
 from app.config import get_settings
-from app.core.ingest_worker import (
+from app.core.fraud_check import (
     FraudCheck,
     _decided_review,
     _fix_for,
