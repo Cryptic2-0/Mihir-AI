@@ -259,6 +259,7 @@ def gather(
     vector_store=None,
     scene_store=None,
     print_store=None,
+    ruled_out_store=None,
     same_user_matches: Optional[int] = None,
 ) -> CandidateSet:
     """Everything one upload is judged against. Blocking; run it in a threadpool.
@@ -287,6 +288,10 @@ def gather(
 
     `same_user_matches` is how many of the uploading employee's own photos are
     added (the `same_user` bucket); None reads the live rule set's setting.
+
+    A photo refused at intake, or flagged and not cleared by head office, leaves
+    the set before the cap -- see `app/core/ruled_out.py`. `ruled_out_store` is
+    that lookup; None reads the record database.
     """
     if settings is None:
         from app.config import get_settings
@@ -411,6 +416,9 @@ def gather(
     filed_links = {one.source_url for one in previous_filings}
     candidates = previous_filings + [one for one in candidates if one.source_url not in filed_links]
     candidates = _dedup(candidates, upload)
+    clock = time.perf_counter()
+    candidates = _drop_ruled_out(candidates, ruled_out_store, settings, gaps)
+    timings["ruled_out"] = _ms(clock)
     cap = max(0, int(settings.candidate_max))
     if cap and len(candidates) > cap:
         logger.info(
@@ -963,6 +971,40 @@ def _dedup(candidates: Sequence[Candidate], upload: Candidate) -> List[Candidate
         if held.similarity is None:
             held.similarity = candidate.similarity
     return out
+
+
+def _drop_ruled_out(candidates: List[Candidate], store, settings, gaps: List[str]) -> List[Candidate]:
+    """Leave out what was refused at intake or flagged and not cleared.
+
+    One lookup for the whole set. When it cannot be read the set is kept whole and
+    the failure is a read error, as an unread earlier filing is.
+    """
+    ids = {one.image_id for one in candidates if one.image_id}
+    if not ids:
+        return candidates
+    if store is None:
+        from app.core.record_db import record_db_enabled
+
+        if not record_db_enabled(settings):
+            return candidates
+        from app.core.ruled_out import RuledOutStore
+
+        store = RuledOutStore()
+    try:
+        found = store.lookup(ids)
+    except Exception as exc:
+        logger.warning("Could not read which candidates were refused or flagged: %s", exc)
+        _read_error(gaps, "Could not read which candidates were refused or flagged", exc)
+        gaps.append("refused or flagged photographs could not be told apart, so none was left out")
+        return candidates
+    kept = [one for one in candidates if not found.drops(one)]
+    dropped = len(candidates) - len(kept)
+    if dropped:
+        gaps.append(
+            f"{dropped} photograph(s) were left out because they were refused at intake, "
+            f"or flagged as fraud and not cleared by head office"
+        )
+    return kept
 
 
 # --- reading back what was already bought ----------------------------------------
