@@ -1,0 +1,3596 @@
+{
+  "tables": {
+    "auto_watcher_runs": {
+      "columns": {
+        "already_indexed": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "candidates": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "compared": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "comparison_ids": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "cost_usd": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(16,8)"
+        },
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "detected_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "elapsed_ms": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(14,3)"
+        },
+        "embed_failed": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "embed_reused": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "embed_skipped": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "embed_wrong_kind": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "embedded": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "entry_timestamp": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "error": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "flagged": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "in_radius": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "judged": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,8)"
+        },
+        "location": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,8)"
+        },
+        "message": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "post_user": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "processed_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "radius_m": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(14,3)"
+        },
+        "source_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "stage": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(255)"
+        },
+        "status": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "top_similarity": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "visit_date": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "worst_fraud": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "worst_verdict": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        }
+      },
+      "constraints": {
+        "auto_watcher_runs_pkey": "PRIMARY KEY (dh_id)"
+      },
+      "indexes": {
+        "auto_watcher_runs_idx_dealer_id": "CREATE INDEX auto_watcher_runs_idx_dealer_id ON auto_watcher_runs USING btree (dealer_id)",
+        "auto_watcher_runs_idx_detected_at": "CREATE INDEX auto_watcher_runs_idx_detected_at ON auto_watcher_runs USING btree (detected_at)",
+        "auto_watcher_runs_idx_status": "CREATE INDEX auto_watcher_runs_idx_status ON auto_watcher_runs USING btree (status)",
+        "auto_watcher_runs_idx_worst_fraud": "CREATE INDEX auto_watcher_runs_idx_worst_fraud ON auto_watcher_runs USING btree (worst_fraud)",
+        "auto_watcher_runs_pkey": "CREATE UNIQUE INDEX auto_watcher_runs_pkey ON auto_watcher_runs USING btree (dh_id)"
+      },
+      "primary_key": "PRIMARY KEY (dh_id)"
+    },
+    "construction_stages": {
+      "columns": {
+        "aliases": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "completion_pct": {
+          "default": null,
+          "nullable": true,
+          "type": "real"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "created_by": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "definition": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "deleted": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        },
+        "kind": {
+          "default": "'ladder'::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "phase_by_system": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "position": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "role": {
+          "default": null,
+          "nullable": true,
+          "type": "character varying(32)"
+        },
+        "stage_id": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        },
+        "tmt_group": {
+          "default": null,
+          "nullable": true,
+          "type": "character varying(32)"
+        }
+      },
+      "constraints": {
+        "construction_stages_pkey": "PRIMARY KEY (stage_id)"
+      },
+      "indexes": {
+        "construction_stages_idx_live": "CREATE INDEX construction_stages_idx_live ON construction_stages USING btree (deleted, \"position\")",
+        "construction_stages_idx_name": "CREATE UNIQUE INDEX construction_stages_idx_name ON construction_stages USING btree (name)",
+        "construction_stages_pkey": "CREATE UNIQUE INDEX construction_stages_pkey ON construction_stages USING btree (stage_id)"
+      },
+      "primary_key": "PRIMARY KEY (stage_id)"
+    },
+    "crm_dealers": {
+      "columns": {
+        "account_title": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "account_type_id": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "area": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "city": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "d_status": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "dealer_code": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "dealer_id": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "dealer_name": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "dealer_type": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "found": {
+          "default": "true",
+          "nullable": false,
+          "type": "boolean"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "location": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "other_brand": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "pin_no": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "project_count": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "project_id": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "refreshed_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        },
+        "region": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "state_id": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "steel_req": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "crm_dealers_pkey": "PRIMARY KEY (dealer_id)"
+      },
+      "indexes": {
+        "crm_dealers_idx_state": "CREATE INDEX crm_dealers_idx_state ON crm_dealers USING btree (state_id)",
+        "crm_dealers_pkey": "CREATE UNIQUE INDEX crm_dealers_pkey ON crm_dealers USING btree (dealer_id)"
+      },
+      "primary_key": "PRIMARY KEY (dealer_id)"
+    },
+    "crm_projects": {
+      "columns": {
+        "area_sqft": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "crm_steel_kg": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "floors_estimated": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "found": {
+          "default": "true",
+          "nullable": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "project_id": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "refreshed_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        },
+        "total_floor_raw": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "crm_projects_pkey": "PRIMARY KEY (project_id)"
+      },
+      "indexes": {
+        "crm_projects_pkey": "CREATE UNIQUE INDEX crm_projects_pkey ON crm_projects USING btree (project_id)"
+      },
+      "primary_key": "PRIMARY KEY (project_id)"
+    },
+    "crm_users": {
+      "columns": {
+        "emp_id": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "found": {
+          "default": "true",
+          "nullable": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "refreshed_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        }
+      },
+      "constraints": {
+        "crm_users_pkey": "PRIMARY KEY (emp_id)"
+      },
+      "indexes": {
+        "crm_users_pkey": "CREATE UNIQUE INDEX crm_users_pkey ON crm_users USING btree (emp_id)"
+      },
+      "primary_key": "PRIMARY KEY (emp_id)"
+    },
+    "decoy_crm_uploads": {
+      "columns": {
+        "crm_dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "dealer_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "filed_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "id": {
+          "default": "nextval('decoy_crm_uploads_id_seq'::regclass)",
+          "nullable": false,
+          "type": "integer"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "location": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "photo": {
+          "default": null,
+          "nullable": false,
+          "type": "bytea"
+        },
+        "photo_mime": {
+          "default": "'image/jpeg'::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "photo_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "post_user": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "visit_date": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(10)"
+        }
+      },
+      "constraints": {
+        "decoy_crm_uploads_pkey": "PRIMARY KEY (id)"
+      },
+      "indexes": {
+        "decoy_crm_uploads_pkey": "CREATE UNIQUE INDEX decoy_crm_uploads_pkey ON decoy_crm_uploads USING btree (id)"
+      },
+      "primary_key": "PRIMARY KEY (id)"
+    },
+    "decoy_employees": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "id": {
+          "default": "nextval('decoy_employees_id_seq'::regclass)",
+          "nullable": false,
+          "type": "integer"
+        },
+        "name": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(120)"
+        },
+        "post_user": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        }
+      },
+      "constraints": {
+        "decoy_employees_pkey": "PRIMARY KEY (id)"
+      },
+      "indexes": {
+        "decoy_employees_pkey": "CREATE UNIQUE INDEX decoy_employees_pkey ON decoy_employees USING btree (id)"
+      },
+      "primary_key": "PRIMARY KEY (id)"
+    },
+    "decoy_ihbs": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "dealer_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "id": {
+          "default": "nextval('decoy_ihbs_id_seq'::regclass)",
+          "nullable": false,
+          "type": "integer"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "location": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "name": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(120)"
+        }
+      },
+      "constraints": {
+        "decoy_ihbs_pkey": "PRIMARY KEY (id)"
+      },
+      "indexes": {
+        "decoy_ihbs_pkey": "CREATE UNIQUE INDEX decoy_ihbs_pkey ON decoy_ihbs USING btree (id)"
+      },
+      "primary_key": "PRIMARY KEY (id)"
+    },
+    "decoy_uploads": {
+      "columns": {
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "entry_timestamp": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "filed_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "filled_from": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "force": {
+          "default": "false",
+          "nullable": false,
+          "type": "boolean"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,8)"
+        },
+        "location": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,8)"
+        },
+        "note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "photo": {
+          "default": null,
+          "nullable": true,
+          "type": "bytea"
+        },
+        "photo_mime": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "post_user": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "source_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "visit_date": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        }
+      },
+      "constraints": {
+        "decoy_uploads_pkey": "PRIMARY KEY (dh_id)"
+      },
+      "indexes": {
+        "decoy_uploads_idx_filed_at": "CREATE INDEX decoy_uploads_idx_filed_at ON decoy_uploads USING btree (filed_at)",
+        "decoy_uploads_pkey": "CREATE UNIQUE INDEX decoy_uploads_pkey ON decoy_uploads USING btree (dh_id)"
+      },
+      "primary_key": "PRIMARY KEY (dh_id)"
+    },
+    "floor_readings": {
+      "columns": {
+        "approved": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "approved_by": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "beyond_estimate": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "comparison_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "crm_current_stage": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "floor_estimate_alt": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "floor_estimate_raw": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "floor_stages": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "floors_estimated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "floors_observed": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "headline_basis": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "headline_floor": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "headline_stage": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "passed_gate": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "project_count": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "project_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "read_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "source_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": null,
+          "nullable": true,
+          "type": "date"
+        },
+        "whole_building_stage": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "floor_readings_pkey": "PRIMARY KEY (image_id, subject)"
+      },
+      "indexes": {
+        "floor_readings_idx_dealer_id": "CREATE INDEX floor_readings_idx_dealer_id ON floor_readings USING btree (dealer_id)",
+        "floor_readings_idx_headline_stage": "CREATE INDEX floor_readings_idx_headline_stage ON floor_readings USING btree (headline_stage)",
+        "floor_readings_idx_read_at": "CREATE INDEX floor_readings_idx_read_at ON floor_readings USING btree (read_at)",
+        "floor_readings_pkey": "CREATE UNIQUE INDEX floor_readings_pkey ON floor_readings USING btree (image_id, subject)"
+      },
+      "primary_key": "PRIMARY KEY (image_id, subject)"
+    },
+    "image_approvals": {
+      "columns": {
+        "approved": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "comparison_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "decided_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "reviewer": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        }
+      },
+      "constraints": {
+        "image_approvals_pkey": "PRIMARY KEY (comparison_id)"
+      },
+      "indexes": {
+        "image_approvals_idx_approved": "CREATE INDEX image_approvals_idx_approved ON image_approvals USING btree (approved)",
+        "image_approvals_pkey": "CREATE UNIQUE INDEX image_approvals_pkey ON image_approvals USING btree (comparison_id)"
+      },
+      "primary_key": "PRIMARY KEY (comparison_id)"
+    },
+    "image_comparisons": {
+      "columns": {
+        "activity_note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "area_agreement": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "area_note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "band": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "band_bar": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "bar": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "close_threshold": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "compared_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "comparison_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "cost_usd": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(16,8)"
+        },
+        "days_apart": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "dealer_compared": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "dealer_match": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dealer_match_note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dealer_photos": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "dealer_scene_agreement": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "dealer_similarity": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "decided_by": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        },
+        "distance_m": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,3)"
+        },
+        "elapsed_ms": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,3)"
+        },
+        "first_saved_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "fraud": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "fraud_confidence": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "fraud_kind": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "fraud_reasons": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "judge_cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "judge_elapsed_ms": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(12,3)"
+        },
+        "judge_gaps": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "judge_images_sent": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "judge_model": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "judge_neighbours": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "judge_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "judge_truncated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "judge_unavailable": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "judged": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "left_dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "left_image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "left_post_user": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "left_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "left_url_sha256": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "left_visit_date": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "message": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "method": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "note": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "pair": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "pair_reason": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "place_threshold": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "progress": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "progress_note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "reviewer": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "right_dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "right_image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "right_post_user": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "right_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "right_url_sha256": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "right_visit_date": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "safety_compliance": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "safety_observations": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "same_site": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "same_threshold": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "scene_agreement": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "scene_differences": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "similarity": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "site_activity": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "structural_observations": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "summary": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "verdict": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "workers_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        }
+      },
+      "constraints": {
+        "image_comparisons_pkey": "PRIMARY KEY (comparison_id)"
+      },
+      "indexes": {
+        "image_comparisons_idx_compared_at": "CREATE INDEX image_comparisons_idx_compared_at ON image_comparisons USING btree (compared_at)",
+        "image_comparisons_idx_dealer_id": "CREATE INDEX image_comparisons_idx_dealer_id ON image_comparisons USING btree (dealer_id)",
+        "image_comparisons_idx_fraud": "CREATE INDEX image_comparisons_idx_fraud ON image_comparisons USING btree (fraud)",
+        "image_comparisons_idx_left_dealer_id": "CREATE INDEX image_comparisons_idx_left_dealer_id ON image_comparisons USING btree (left_dealer_id)",
+        "image_comparisons_idx_left_image_id": "CREATE INDEX image_comparisons_idx_left_image_id ON image_comparisons USING btree (left_image_id)",
+        "image_comparisons_idx_left_post_user": "CREATE INDEX image_comparisons_idx_left_post_user ON image_comparisons USING btree (left_post_user)",
+        "image_comparisons_idx_left_url": "CREATE INDEX image_comparisons_idx_left_url ON image_comparisons USING btree (left_url)",
+        "image_comparisons_idx_verdict": "CREATE INDEX image_comparisons_idx_verdict ON image_comparisons USING btree (verdict)",
+        "image_comparisons_pkey": "CREATE UNIQUE INDEX image_comparisons_pkey ON image_comparisons USING btree (comparison_id)"
+      },
+      "primary_key": "PRIMARY KEY (comparison_id)"
+    },
+    "image_ingest_queue": {
+      "columns": {
+        "attempts": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        },
+        "finished_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "message": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "meta": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "mime_type": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "queued_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "released_by": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "started_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "state": {
+          "default": "'waiting'::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "want_scene": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        }
+      },
+      "constraints": {
+        "image_ingest_queue_pkey": "PRIMARY KEY (image_id)"
+      },
+      "indexes": {
+        "image_ingest_queue_idx_intake": "CREATE INDEX image_ingest_queue_idx_intake ON image_ingest_queue USING btree (intake_id)",
+        "image_ingest_queue_idx_queued_at": "CREATE INDEX image_ingest_queue_idx_queued_at ON image_ingest_queue USING btree (queued_at)",
+        "image_ingest_queue_idx_state": "CREATE INDEX image_ingest_queue_idx_state ON image_ingest_queue USING btree (state, queued_at)",
+        "image_ingest_queue_pkey": "CREATE UNIQUE INDEX image_ingest_queue_pkey ON image_ingest_queue USING btree (image_id)"
+      },
+      "primary_key": "PRIMARY KEY (image_id)"
+    },
+    "image_intake": {
+      "columns": {
+        "answer_temperature": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "building_framing": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "checked_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "confidence": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "frame_has_content": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "intake_model": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "intake_note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "legibility": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "message": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "post_user": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "primary_reason": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "quality_blur": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "quality_bright_fraction": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "quality_brightness": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "quality_dark_fraction": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "quality_pixels": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "quality_reason": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "quality_status": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "reasons": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "reupload_required": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "schema_problems": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "selfie_framing": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "shows_construction": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "stage": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "status": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "total_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "truncated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "verdict": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "vision_input_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "vision_output_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "vision_thought_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "visit_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "work_framing": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "image_intake_pkey": "PRIMARY KEY (intake_id)"
+      },
+      "indexes": {
+        "image_intake_idx_checked_at": "CREATE INDEX image_intake_idx_checked_at ON image_intake USING btree (checked_at)",
+        "image_intake_idx_dealer_id": "CREATE INDEX image_intake_idx_dealer_id ON image_intake USING btree (dealer_id)",
+        "image_intake_idx_dh_id": "CREATE INDEX image_intake_idx_dh_id ON image_intake USING btree (dh_id)",
+        "image_intake_idx_image_id": "CREATE INDEX image_intake_idx_image_id ON image_intake USING btree (image_id)",
+        "image_intake_idx_post_user": "CREATE INDEX image_intake_idx_post_user ON image_intake USING btree (post_user)",
+        "image_intake_idx_primary_reason": "CREATE INDEX image_intake_idx_primary_reason ON image_intake USING btree (primary_reason)",
+        "image_intake_idx_verdict": "CREATE INDEX image_intake_idx_verdict ON image_intake USING btree (verdict)",
+        "image_intake_pkey": "CREATE UNIQUE INDEX image_intake_pkey ON image_intake USING btree (intake_id)"
+      },
+      "primary_key": "PRIMARY KEY (intake_id)"
+    },
+    "image_intake_challenges": {
+      "columns": {
+        "challenged": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "challenger": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "decided_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "intake_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "reason": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "released": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "released_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        }
+      },
+      "constraints": {
+        "image_intake_challenges_pkey": "PRIMARY KEY (intake_id)"
+      },
+      "indexes": {
+        "image_intake_challenges_idx_challenged": "CREATE INDEX image_intake_challenges_idx_challenged ON image_intake_challenges USING btree (challenged)",
+        "image_intake_challenges_idx_released": "CREATE INDEX image_intake_challenges_idx_released ON image_intake_challenges USING btree (released)",
+        "image_intake_challenges_pkey": "CREATE UNIQUE INDEX image_intake_challenges_pkey ON image_intake_challenges USING btree (intake_id)"
+      },
+      "primary_key": "PRIMARY KEY (intake_id)"
+    },
+    "image_intake_photos": {
+      "columns": {
+        "height": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "mime_type": {
+          "default": "'image/jpeg'::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "original": {
+          "default": null,
+          "nullable": true,
+          "type": "bytea"
+        },
+        "original_bytes": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "original_mime": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "size_bytes": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "stored_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "thumbnail": {
+          "default": null,
+          "nullable": false,
+          "type": "bytea"
+        },
+        "width": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "image_intake_photos_pkey": "PRIMARY KEY (intake_id)"
+      },
+      "indexes": {
+        "image_intake_photos_idx_image_id": "CREATE INDEX image_intake_photos_idx_image_id ON image_intake_photos USING btree (image_id)",
+        "image_intake_photos_pkey": "CREATE UNIQUE INDEX image_intake_photos_pkey ON image_intake_photos USING btree (intake_id)"
+      },
+      "primary_key": "PRIMARY KEY (intake_id)"
+    },
+    "image_matches": {
+      "columns": {
+        "agreement": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(9,6)"
+        },
+        "candidate_construction_state": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "candidate_image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "candidate_ingested_at": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(32)"
+        },
+        "candidate_rank": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "candidate_scene": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "candidate_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "checked_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "combined_score": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(9,6)"
+        },
+        "cost_usd": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(16,8)"
+        },
+        "differing_fields": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(512)"
+        },
+        "image_score": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(9,6)"
+        },
+        "is_primary": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        },
+        "match_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "match_row_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "matched_fields": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(512)"
+        },
+        "message": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "metadata_json": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "primary_match_found": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        },
+        "query_construction_state": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "query_image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "query_scene": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "query_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "query_url_sha256": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "ranked_by": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        },
+        "threshold": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(9,6)"
+        },
+        "total_candidates": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "total_tokens": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "verdict": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        }
+      },
+      "constraints": {
+        "image_matches_pkey": "PRIMARY KEY (match_row_id)"
+      },
+      "indexes": {
+        "image_matches_idx_candidate": "CREATE INDEX image_matches_idx_candidate ON image_matches USING btree (candidate_image_id)",
+        "image_matches_idx_checked_at": "CREATE INDEX image_matches_idx_checked_at ON image_matches USING btree (checked_at)",
+        "image_matches_idx_match_id": "CREATE INDEX image_matches_idx_match_id ON image_matches USING btree (match_id)",
+        "image_matches_idx_query_image": "CREATE INDEX image_matches_idx_query_image ON image_matches USING btree (query_image_id)",
+        "image_matches_idx_query_url": "CREATE INDEX image_matches_idx_query_url ON image_matches USING btree (query_url_sha256)",
+        "image_matches_idx_verdict": "CREATE INDEX image_matches_idx_verdict ON image_matches USING btree (verdict)",
+        "image_matches_pkey": "CREATE UNIQUE INDEX image_matches_pkey ON image_matches USING btree (match_row_id)"
+      },
+      "primary_key": "PRIMARY KEY (match_row_id)"
+    },
+    "image_pipeline": {
+      "columns": {
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "entered_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "last_error": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "post_user": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "released": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "state": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "image_pipeline_pkey": "PRIMARY KEY (image_id)"
+      },
+      "indexes": {
+        "image_pipeline_idx_dealer": "CREATE INDEX image_pipeline_idx_dealer ON image_pipeline USING btree (dealer_id)",
+        "image_pipeline_idx_entered_at": "CREATE INDEX image_pipeline_idx_entered_at ON image_pipeline USING btree (entered_at)",
+        "image_pipeline_idx_state": "CREATE INDEX image_pipeline_idx_state ON image_pipeline USING btree (state, entered_at)",
+        "image_pipeline_pkey": "CREATE UNIQUE INDEX image_pipeline_pkey ON image_pipeline USING btree (image_id)"
+      },
+      "primary_key": "PRIMARY KEY (image_id)"
+    },
+    "image_prints": {
+      "columns": {
+        "created_at": {
+          "default": "CURRENT_TIMESTAMP",
+          "nullable": false,
+          "type": "timestamp without time zone"
+        },
+        "crop_hashes": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint[]"
+        },
+        "height": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "phash": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "source_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "thumb": {
+          "default": null,
+          "nullable": false,
+          "type": "bytea"
+        },
+        "width": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "image_prints_pkey": "PRIMARY KEY (image_id)"
+      },
+      "indexes": {
+        "image_prints_pkey": "CREATE UNIQUE INDEX image_prints_pkey ON image_prints USING btree (image_id)"
+      },
+      "primary_key": "PRIMARY KEY (image_id)"
+    },
+    "image_projects": {
+      "columns": {
+        "basis": {
+          "default": "'none'::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        },
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "distance_m": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(10,1)"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "note": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(500)"
+        },
+        "project_count": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "project_id": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "resolved_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "url_sha256": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        }
+      },
+      "constraints": {
+        "image_projects_pkey": "PRIMARY KEY (url_sha256)"
+      },
+      "indexes": {
+        "image_projects_idx_basis": "CREATE INDEX image_projects_idx_basis ON image_projects USING btree (basis)",
+        "image_projects_idx_dealer": "CREATE INDEX image_projects_idx_dealer ON image_projects USING btree (dealer_id)",
+        "image_projects_idx_image": "CREATE INDEX image_projects_idx_image ON image_projects USING btree (image_id)",
+        "image_projects_idx_project": "CREATE INDEX image_projects_idx_project ON image_projects USING btree (project_id)",
+        "image_projects_pkey": "CREATE UNIQUE INDEX image_projects_pkey ON image_projects USING btree (url_sha256)"
+      },
+      "primary_key": "PRIMARY KEY (url_sha256)"
+    },
+    "image_reviews": {
+      "columns": {
+        "comparison_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "decided_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "decision": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "note": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "opened_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "reason": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "reviewer": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "image_reviews_pkey": "PRIMARY KEY (image_id, subject)"
+      },
+      "indexes": {
+        "image_reviews_idx_comparison": "CREATE INDEX image_reviews_idx_comparison ON image_reviews USING btree (comparison_id)",
+        "image_reviews_idx_decision": "CREATE INDEX image_reviews_idx_decision ON image_reviews USING btree (decision, opened_at)",
+        "image_reviews_idx_opened_at": "CREATE INDEX image_reviews_idx_opened_at ON image_reviews USING btree (opened_at)",
+        "image_reviews_pkey": "CREATE UNIQUE INDEX image_reviews_pkey ON image_reviews USING btree (image_id, subject)"
+      },
+      "primary_key": "PRIMARY KEY (image_id, subject)"
+    },
+    "image_scenes": {
+      "columns": {
+        "activity_level": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "answer_temperature": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "brands_visible": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "bricks_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "cement_bag_band": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "cement_bags_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "competitor_brand_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "construction_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "construction_stage": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "construction_state": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "content_sha256": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "description": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "equipment": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "equipment_present": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "exposure": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "faces_visible_count": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "filename": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "floor_stages": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "footprint_band": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "formwork_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "ground_surface": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "gst_number_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "image_embed_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "image_orientation": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_quality": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_usable": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "is_selfie": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "lighting_condition": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "locale": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "materials": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "materials_present": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "mime_type": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "mirrored_text_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "own_brand_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "people_activity": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "people_count": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "phone_number_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "ppe_observed": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "primary_person_gender": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "primary_subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "rephotograph_suspected": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "sand_or_aggregate_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "scaffolding_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "scene": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "scene_text": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "scene_truncated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "secondary_subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "setting": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "shadows_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "shop_name_text": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "signboard_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "signboard_text": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "sky_condition": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "stage_prompt_version": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "steel_form": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "steel_quantity_band": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "steel_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "storeys_planned": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "storeys_visible": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "structural_system": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "subject_confidence": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "summary": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "text_language": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "text_legibility": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "text_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "time_of_day_estimate": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "timestamp_overlay_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "timestamp_overlay_text": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "total_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "upright_turn": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "vegetation_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "vision_input_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "vision_model": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "vision_output_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "vision_thought_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "watermark_present": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "watermark_text": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "weather_signs": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "work_activity": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "image_scenes_pkey": "PRIMARY KEY (image_id)"
+      },
+      "indexes": {
+        "image_scenes_idx_created_at": "CREATE INDEX image_scenes_idx_created_at ON image_scenes USING btree (created_at)",
+        "image_scenes_idx_scene": "CREATE INDEX image_scenes_idx_scene ON image_scenes USING btree (scene)",
+        "image_scenes_pkey": "CREATE UNIQUE INDEX image_scenes_pkey ON image_scenes USING btree (image_id)"
+      },
+      "primary_key": "PRIMARY KEY (image_id)"
+    },
+    "image_tamper_checks": {
+      "columns": {
+        "ai_made": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "answered": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "asked": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "check_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "checked_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "error": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "evidence": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "flags": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "model": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "output_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "prompt_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "prompt_version": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "recaptured": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "screenshot": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "shape": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "stamp_edited": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "thought_tokens": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        }
+      },
+      "constraints": {
+        "image_tamper_checks_pkey": "PRIMARY KEY (check_id)"
+      },
+      "indexes": {
+        "image_tamper_checks_idx_checked_at": "CREATE INDEX image_tamper_checks_idx_checked_at ON image_tamper_checks USING btree (checked_at)",
+        "image_tamper_checks_idx_flags": "CREATE INDEX image_tamper_checks_idx_flags ON image_tamper_checks USING btree (flags)",
+        "image_tamper_checks_idx_image_id": "CREATE INDEX image_tamper_checks_idx_image_id ON image_tamper_checks USING btree (image_id, checked_at)",
+        "image_tamper_checks_pkey": "CREATE UNIQUE INDEX image_tamper_checks_pkey ON image_tamper_checks USING btree (check_id)"
+      },
+      "primary_key": "PRIMARY KEY (check_id)"
+    },
+    "image_urls": {
+      "columns": {
+        "content_sha256": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "cost_usd": {
+          "default": "0",
+          "nullable": false,
+          "type": "numeric(16,8)"
+        },
+        "dimensions": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "ingested_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "message": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(1024)"
+        },
+        "metadata_json": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "mime_type": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "size_bytes": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "source_url": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "status": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(16)"
+        },
+        "total_tokens": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "url_sha256": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "vector_indexed": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        }
+      },
+      "constraints": {
+        "image_urls_pkey": "PRIMARY KEY (url_sha256)"
+      },
+      "indexes": {
+        "image_urls_idx_image_id": "CREATE INDEX image_urls_idx_image_id ON image_urls USING btree (image_id)",
+        "image_urls_idx_ingested_at": "CREATE INDEX image_urls_idx_ingested_at ON image_urls USING btree (ingested_at)",
+        "image_urls_idx_status": "CREATE INDEX image_urls_idx_status ON image_urls USING btree (status)",
+        "image_urls_pkey": "CREATE UNIQUE INDEX image_urls_pkey ON image_urls USING btree (url_sha256)"
+      },
+      "primary_key": "PRIMARY KEY (url_sha256)"
+    },
+    "image_vectors": {
+      "columns": {
+        "dimension": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "doc_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "embedding": {
+          "default": null,
+          "nullable": false,
+          "type": "bytea"
+        },
+        "embedding_v": {
+          "default": null,
+          "nullable": true,
+          "type": "vector(1536)"
+        },
+        "metadata_json": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "namespace": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        }
+      },
+      "constraints": {
+        "image_vectors_pkey": "PRIMARY KEY (namespace, doc_id)"
+      },
+      "indexes": {
+        "image_vectors_idx_doc_id": "CREATE INDEX image_vectors_idx_doc_id ON image_vectors USING btree (doc_id)",
+        "image_vectors_idx_embedding_v": "CREATE INDEX image_vectors_idx_embedding_v ON image_vectors USING hnsw (embedding_v vector_cosine_ops)",
+        "image_vectors_idx_updated_at": "CREATE INDEX image_vectors_idx_updated_at ON image_vectors USING btree (updated_at)",
+        "image_vectors_pkey": "CREATE UNIQUE INDEX image_vectors_pkey ON image_vectors USING btree (namespace, doc_id)"
+      },
+      "primary_key": "PRIMARY KEY (namespace, doc_id)"
+    },
+    "image_verdicts": {
+      "columns": {
+        "cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "double precision"
+        },
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "decided_by": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "facts": {
+          "default": "'{}'::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "judged_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "post_user": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "rule_version": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "rules": {
+          "default": "'[]'::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "top_rule": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "verdict": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "verdict_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "visit_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "image_verdicts_pkey": "PRIMARY KEY (verdict_id)"
+      },
+      "indexes": {
+        "image_verdicts_idx_image_id": "CREATE INDEX image_verdicts_idx_image_id ON image_verdicts USING btree (image_id, judged_at)",
+        "image_verdicts_idx_judged_at": "CREATE INDEX image_verdicts_idx_judged_at ON image_verdicts USING btree (judged_at)",
+        "image_verdicts_idx_top_rule": "CREATE INDEX image_verdicts_idx_top_rule ON image_verdicts USING btree (top_rule)",
+        "image_verdicts_pkey": "CREATE UNIQUE INDEX image_verdicts_pkey ON image_verdicts USING btree (verdict_id)"
+      },
+      "primary_key": "PRIMARY KEY (verdict_id)"
+    },
+    "image_workflow": {
+      "columns": {
+        "built_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "comparison_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "dealer_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "filed_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "filled_from": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "flagged": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "floors_estimated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "floors_observed": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "forced": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "fraud": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "headline_basis": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "headline_floor": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "headline_stage": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "intake_checked_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "intake_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "intake_reason": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "intake_verdict": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "judged": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "note": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "reached": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "similarity": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(9,6)"
+        },
+        "source_url": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(2048)"
+        },
+        "stages_present": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "verdict": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": null,
+          "nullable": true,
+          "type": "date"
+        }
+      },
+      "constraints": {
+        "image_workflow_pkey": "PRIMARY KEY (image_id)"
+      },
+      "indexes": {
+        "image_workflow_idx_built_at": "CREATE INDEX image_workflow_idx_built_at ON image_workflow USING btree (built_at)",
+        "image_workflow_idx_dealer_id": "CREATE INDEX image_workflow_idx_dealer_id ON image_workflow USING btree (dealer_id)",
+        "image_workflow_idx_reached": "CREATE INDEX image_workflow_idx_reached ON image_workflow USING btree (reached)",
+        "image_workflow_pkey": "CREATE UNIQUE INDEX image_workflow_pkey ON image_workflow USING btree (image_id)"
+      },
+      "primary_key": "PRIMARY KEY (image_id)"
+    },
+    "pipeline_feed": {
+      "columns": {
+        "lookback_floor": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "position": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "source": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        }
+      },
+      "constraints": {
+        "pipeline_feed_pkey": "PRIMARY KEY (source)"
+      },
+      "indexes": {
+        "pipeline_feed_pkey": "CREATE UNIQUE INDEX pipeline_feed_pkey ON pipeline_feed USING btree (source)"
+      },
+      "primary_key": "PRIMARY KEY (source)"
+    },
+    "pipeline_feed_switch": {
+      "columns": {
+        "changed_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "changed_by": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "enabled": {
+          "default": "false",
+          "nullable": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "pipeline_feed_switch_pkey": "PRIMARY KEY (name)"
+      },
+      "indexes": {
+        "pipeline_feed_switch_pkey": "CREATE UNIQUE INDEX pipeline_feed_switch_pkey ON pipeline_feed_switch USING btree (name)"
+      },
+      "primary_key": "PRIMARY KEY (name)"
+    },
+    "pipeline_jobs": {
+      "columns": {
+        "attempts": {
+          "default": "0",
+          "nullable": false,
+          "type": "smallint"
+        },
+        "cost_usd": {
+          "default": "0",
+          "nullable": false,
+          "type": "double precision"
+        },
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "finished_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "image_id": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "job_id": {
+          "default": "nextval('pipeline_jobs_job_id_seq'::regclass)",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "last_error": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "meta": {
+          "default": "'{}'::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "not_before": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "outcome": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "post_user": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "queued_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "started_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "state": {
+          "default": "'waiting'::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "step": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "subject": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "pipeline_jobs_pkey": "PRIMARY KEY (job_id)"
+      },
+      "indexes": {
+        "pipeline_jobs_claim": "CREATE INDEX pipeline_jobs_claim ON pipeline_jobs USING btree (step, state, job_id)",
+        "pipeline_jobs_dh_id": "CREATE INDEX pipeline_jobs_dh_id ON pipeline_jobs USING btree (dh_id)",
+        "pipeline_jobs_pending": "CREATE UNIQUE INDEX pipeline_jobs_pending ON pipeline_jobs USING btree (step, subject) WHERE (state = ANY (ARRAY['waiting'::text, 'running'::text]))",
+        "pipeline_jobs_pkey": "CREATE UNIQUE INDEX pipeline_jobs_pkey ON pipeline_jobs USING btree (job_id)",
+        "pipeline_jobs_subject": "CREATE INDEX pipeline_jobs_subject ON pipeline_jobs USING btree (step, subject)"
+      },
+      "primary_key": "PRIMARY KEY (job_id)"
+    },
+    "project_floors": {
+      "columns": {
+        "account_type_id": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "dealer_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "floors_estimated": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "message": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "noof_floor": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "pro_current_status": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "project_count": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "project_date": {
+          "default": null,
+          "nullable": true,
+          "type": "date"
+        },
+        "project_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "read_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "total_floor_raw": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        }
+      },
+      "constraints": {
+        "project_floors_pkey": "PRIMARY KEY (dealer_id)"
+      },
+      "indexes": {
+        "project_floors_pkey": "CREATE UNIQUE INDEX project_floors_pkey ON project_floors USING btree (dealer_id)"
+      },
+      "primary_key": "PRIMARY KEY (dealer_id)"
+    },
+    "queue_lease": {
+      "columns": {
+        "holder": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "renewed_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        },
+        "started_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        }
+      },
+      "constraints": {
+        "queue_lease_pkey": "PRIMARY KEY (name)"
+      },
+      "indexes": {
+        "queue_lease_pkey": "CREATE UNIQUE INDEX queue_lease_pkey ON queue_lease USING btree (name)"
+      },
+      "primary_key": "PRIMARY KEY (name)"
+    },
+    "stage_draft_definitions": {
+      "columns": {
+        "definition": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "draft_id": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        },
+        "stage_id": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "stage_draft_definitions_pkey": "PRIMARY KEY (draft_id, stage_id)"
+      },
+      "indexes": {
+        "stage_draft_definitions_idx_stage": "CREATE INDEX stage_draft_definitions_idx_stage ON stage_draft_definitions USING btree (stage_id)",
+        "stage_draft_definitions_pkey": "CREATE UNIQUE INDEX stage_draft_definitions_pkey ON stage_draft_definitions USING btree (draft_id, stage_id)"
+      },
+      "primary_key": "PRIMARY KEY (draft_id, stage_id)"
+    },
+    "stage_prompt_drafts": {
+      "columns": {
+        "author": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "based_on": {
+          "default": null,
+          "nullable": true,
+          "type": "integer"
+        },
+        "body": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "cost_usd": {
+          "default": null,
+          "nullable": true,
+          "type": "numeric(16,8)"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "draft_id": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        },
+        "model": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "notes": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "summary": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(500)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        }
+      },
+      "constraints": {
+        "stage_prompt_drafts_pkey": "PRIMARY KEY (draft_id)"
+      },
+      "indexes": {
+        "stage_prompt_drafts_idx_updated": "CREATE INDEX stage_prompt_drafts_idx_updated ON stage_prompt_drafts USING btree (updated_at)",
+        "stage_prompt_drafts_pkey": "CREATE UNIQUE INDEX stage_prompt_drafts_pkey ON stage_prompt_drafts USING btree (draft_id)"
+      },
+      "primary_key": "PRIMARY KEY (draft_id)"
+    },
+    "stage_prompt_versions": {
+      "columns": {
+        "active": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "author": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "body": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "ladder": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "summary": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(500)"
+        },
+        "version": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "stage_prompt_versions_pkey": "PRIMARY KEY (version)"
+      },
+      "indexes": {
+        "stage_prompt_versions_idx_active": "CREATE INDEX stage_prompt_versions_idx_active ON stage_prompt_versions USING btree (active)",
+        "stage_prompt_versions_pkey": "CREATE UNIQUE INDEX stage_prompt_versions_pkey ON stage_prompt_versions USING btree (version)"
+      },
+      "primary_key": "PRIMARY KEY (version)"
+    },
+    "submission_verdicts": {
+      "columns": {
+        "comparison_id": {
+          "default": "''::bpchar",
+          "nullable": false,
+          "type": "character(64)"
+        },
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": true,
+          "type": "bigint"
+        },
+        "fraud": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "image_id": {
+          "default": null,
+          "nullable": false,
+          "type": "character varying(128)"
+        },
+        "judged_at": {
+          "default": "CURRENT_TIMESTAMP",
+          "nullable": false,
+          "type": "timestamp without time zone"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "state": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "subject": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "verdict": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "submission_verdicts_pkey": "PRIMARY KEY (image_id, subject)"
+      },
+      "indexes": {
+        "submission_verdicts_idx_state": "CREATE INDEX submission_verdicts_idx_state ON submission_verdicts USING btree (state, judged_at)",
+        "submission_verdicts_pkey": "CREATE UNIQUE INDEX submission_verdicts_pkey ON submission_verdicts USING btree (image_id, subject)"
+      },
+      "primary_key": "PRIMARY KEY (image_id, subject)"
+    },
+    "verdict_rule_versions": {
+      "columns": {
+        "active": {
+          "default": null,
+          "nullable": true,
+          "type": "smallint"
+        },
+        "author": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(64)"
+        },
+        "body": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "note": {
+          "default": "''::character varying",
+          "nullable": false,
+          "type": "character varying(500)"
+        },
+        "published_at": {
+          "default": null,
+          "nullable": true,
+          "type": "timestamp without time zone"
+        },
+        "version": {
+          "default": null,
+          "nullable": false,
+          "type": "integer"
+        }
+      },
+      "constraints": {
+        "verdict_rule_versions_pkey": "PRIMARY KEY (version)"
+      },
+      "indexes": {
+        "verdict_rule_versions_idx_active": "CREATE INDEX verdict_rule_versions_idx_active ON verdict_rule_versions USING btree (active)",
+        "verdict_rule_versions_pkey": "CREATE UNIQUE INDEX verdict_rule_versions_pkey ON verdict_rule_versions USING btree (version)"
+      },
+      "primary_key": "PRIMARY KEY (version)"
+    },
+    "visit_index_state": {
+      "columns": {
+        "account_type_id": {
+          "default": "0",
+          "nullable": false,
+          "type": "integer"
+        },
+        "high_dh_id": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "low_dh_id": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "min_date": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "type": "text"
+        },
+        "row_count": {
+          "default": "0",
+          "nullable": false,
+          "type": "bigint"
+        },
+        "synced_at": {
+          "default": "now()",
+          "nullable": false,
+          "type": "timestamp with time zone"
+        }
+      },
+      "constraints": {
+        "visit_index_state_pkey": "PRIMARY KEY (name)"
+      },
+      "indexes": {
+        "visit_index_state_pkey": "CREATE UNIQUE INDEX visit_index_state_pkey ON visit_index_state USING btree (name)"
+      },
+      "primary_key": "PRIMARY KEY (name)"
+    },
+    "visit_points": {
+      "columns": {
+        "dealer_id": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "dh_id": {
+          "default": null,
+          "nullable": false,
+          "type": "bigint"
+        },
+        "entry_timestamp": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "latitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "location": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        },
+        "longitude": {
+          "default": null,
+          "nullable": false,
+          "type": "double precision"
+        },
+        "post_user": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "source_url": {
+          "default": "''::text",
+          "nullable": false,
+          "type": "text"
+        },
+        "visit_date": {
+          "default": null,
+          "nullable": true,
+          "type": "text"
+        }
+      },
+      "constraints": {
+        "visit_points_pkey": "PRIMARY KEY (dh_id)"
+      },
+      "indexes": {
+        "visit_points_idx_dealer": "CREATE INDEX visit_points_idx_dealer ON visit_points USING btree (dealer_id)",
+        "visit_points_idx_lat_lon": "CREATE INDEX visit_points_idx_lat_lon ON visit_points USING btree (latitude, longitude)",
+        "visit_points_idx_url": "CREATE INDEX visit_points_idx_url ON visit_points USING btree (source_url)",
+        "visit_points_pkey": "CREATE UNIQUE INDEX visit_points_pkey ON visit_points USING btree (dh_id)"
+      },
+      "primary_key": "PRIMARY KEY (dh_id)"
+    }
+  }
+}
