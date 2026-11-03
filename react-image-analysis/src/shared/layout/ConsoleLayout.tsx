@@ -268,8 +268,9 @@ function ConsoleLayoutInner() {
 
         {/* Main column, offset by the rail on desktop. */}
         <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden md:ml-14">
-          {/* Collapses only when a page opts in via useHideHeaderOnScroll; clipped only while
-              collapsed, so the header's own dropdowns are not cut off the rest of the time. */}
+          {/* Collapses only when a page sets topHeaderHidden (ChromeVisibilityContext); none
+              does today. Clipped only while collapsed, so the header's own dropdowns are not
+              cut off the rest of the time. */}
           <div
             className="shrink-0 transition-[max-height] duration-200 ease-in-out"
             style={{ maxHeight: topHeaderHidden ? 0 : 200, overflow: topHeaderHidden ? 'hidden' : 'visible' }}
@@ -277,7 +278,7 @@ function ConsoleLayoutInner() {
             <ConsoleTopHeader onShowOrgModal={() => setShowOrgModal(true)} />
           </div>
           <main ref={mainRef} className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
-            <ScreenBoundary resetKey={location.pathname}>
+            <ScreenBoundary resetKey={location.pathname + location.search}>
               <Outlet />
             </ScreenBoundary>
           </main>

@@ -64,6 +64,19 @@ describe("ScreenBoundary", () => {
     spy.mockRestore();
   });
 
+  it("says what its owner told it to, and the screen's own words otherwise", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <ScreenBoundary resetKey="/a" title="The console hit an error" detail="Reload the page.">
+        <Boom />
+      </ScreenBoundary>,
+    );
+    expect(screen.getByText("The console hit an error")).toBeTruthy();
+    expect(screen.getByText("Reload the page.")).toBeTruthy();
+    expect(screen.queryByText("This screen hit an error")).toBeNull();
+    spy.mockRestore();
+  });
+
   it("Retry re-renders the same screen", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     let broken = true;

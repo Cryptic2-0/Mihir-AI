@@ -21,10 +21,6 @@ import { Notice, PageState, Segmented } from "./components/ui.jsx";
 import { DEFAULT_BASE, getHealth, getStats } from "./api.js";
 import { canonicalLocation, historySubject, routeFor, screenFromLocation, workflowSubject } from "./routes.js";
 
-// Read off the route table now, with every other screen's subject; still
-// importable from here, where it lived.
-export { workflowSubject };
-
 /**
  * Detection's two halves, in the order they happen to a photograph, and the one
  * toggle this module still draws.

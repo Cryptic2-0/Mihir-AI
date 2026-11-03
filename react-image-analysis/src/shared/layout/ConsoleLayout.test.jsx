@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import ConsoleLayout from "./ConsoleLayout";
 
@@ -58,6 +58,29 @@ describe("ConsoleLayout", () => {
     expect(screen.getByText("This screen hit an error")).toBeTruthy();
     // The rail is still there.
     expect(screen.getByText("Sign out")).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("the fallback is left behind when only the query string changes", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A screen that breaks on one query and draws fine on another, at one path.
+    const Picky = () => {
+      if (new URLSearchParams(useLocation().search).get("x") === "1") throw new Error("bad query");
+      return <p>fine</p>;
+    };
+    render(
+      <MemoryRouter initialEntries={["/rules?x=1"]}>
+        <Routes>
+          <Route element={<ConsoleLayout />}>
+            <Route path="rules" element={<Picky />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("This screen hit an error")).toBeTruthy();
+    // The nav's "Stage rules" is /rules: same path, no query.
+    fireEvent.click(screen.getByRole("link", { name: "Stage rules" }));
+    expect(screen.getByText("fine")).toBeTruthy();
     spy.mockRestore();
   });
 

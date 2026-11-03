@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { AbilityProvider } from '@/context/AbilityContext';
 import ConsoleLayout from '@/shared/layout/ConsoleLayout';
@@ -7,6 +7,7 @@ import ResetPassword from '@/modules/auth/pages/ResetPassword';
 import Signup from '@/modules/auth/pages/Signup';
 import Account from '@/modules/account/pages/Account';
 import { ModuleRoute } from '@/modules/fraud/FraudModule';
+import ScreenBoundary from '@/modules/fraud/components/ScreenBoundary.jsx';
 
 // The app is served from a path, not a domain root (/image-analysis on the
 // console domain), so the router has to strip that prefix before matching —
@@ -20,10 +21,21 @@ function RequireAuth() {
 }
 
 function ConsoleShell() {
+  const { pathname, search } = useLocation();
+  // The boundaries inside only hold a screen's own crash. The menu, the header
+  // and the watcher light are drawn outside them, so a crash there used to blank
+  // the whole page. The address resets it, as it does the screen slot's: a
+  // different query string is a different screen state.
   return (
-    <AbilityProvider>
-      <ConsoleLayout />
-    </AbilityProvider>
+    <ScreenBoundary
+      resetKey={pathname + search}
+      title="The console hit an error"
+      detail="Part of the menu or header failed to draw. Try again, or reload the page."
+    >
+      <AbilityProvider>
+        <ConsoleLayout />
+      </AbilityProvider>
+    </ScreenBoundary>
   );
 }
 

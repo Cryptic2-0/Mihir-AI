@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import React from "react";
+import React, { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { ConsoleRoutes } from "./App.tsx";
 import * as routes from "@/modules/fraud/routes.js";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
+// Which piece of the shell's chrome throws, and how many times each has mounted.
+// Both are the pieces that sit outside the screen's own boundary.
+const chrome = vi.hoisted(() => ({ broken: null, mounts: { header: 0, watcher: 0 } }));
 vi.mock("@/context/AuthContext", () => ({
   AuthProvider: ({ children }) => children,
   useAuth: () => ({ user: { name: "soumya" }, signOut: () => {} }),
@@ -19,10 +22,22 @@ vi.mock("@/context/AbilityContext", () => ({
 vi.mock("@/context/ThemeContext", () => ({
   useTheme: () => ({ theme: { accentLight: "#eee", primary: "#000" } }),
 }));
-vi.mock("@/shared/layout/ConsoleTopHeader", () => ({ default: () => null }));
+vi.mock("@/shared/layout/ConsoleTopHeader", () => ({
+  default: function Header() {
+    useEffect(() => { chrome.mounts.header += 1; }, []);
+    if (chrome.broken === "header") throw new Error("header crashed");
+    return null;
+  },
+}));
 vi.mock("@/shared/layout/ThemePalette", () => ({ default: () => null }));
 vi.mock("@/modules/org/components/OrgHierarchyModal", () => ({ default: () => null }));
-vi.mock("@/modules/fraud/components/WatcherLight.jsx", () => ({ default: () => null }));
+vi.mock("@/modules/fraud/components/WatcherLight.jsx", () => ({
+  default: function Light() {
+    useEffect(() => { chrome.mounts.watcher += 1; }, []);
+    if (chrome.broken === "watcher") throw new Error("watcher is not defined");
+    return null;
+  },
+}));
 vi.mock("@/modules/fraud/components/Subject.jsx", () => ({ SubjectProvider: ({ children }) => children }));
 // The health checks never answer, so the module shows its screen and nothing else.
 vi.mock("@/modules/fraud/api.js", () => ({
@@ -255,5 +270,66 @@ describe("the route table", () => {
     for (const row of (routes.SCREENS || []).filter((each) => each.path)) {
       expect(routes.routeFor(row.screen)).toBe(row.path);
     }
+  });
+});
+
+describe("the shell's chrome", () => {
+  afterEach(() => {
+    chrome.broken = null;
+    chrome.mounts.header = 0;
+    chrome.mounts.watcher = 0;
+  });
+
+  // The screen's own boundary only covers the slot a screen draws in. The
+  // header and the watcher light sit outside it, so before the root boundary a
+  // crash in either one blanked the whole page.
+  it.each([
+    ["header", "header"],
+    ["watcher light", "watcher"],
+  ])("a crash in the %s shows the error panel, and Try again mounts the shell afresh", (_name, piece) => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    chrome.broken = piece;
+    render(
+      <MemoryRouter initialEntries={["/rules"]}>
+        <ConsoleRoutes />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("The console hit an error")).toBeTruthy();
+    expect(screen.queryByTestId("screen")).toBeNull();
+
+    chrome.broken = null;
+    chrome.mounts.header = 0;
+    chrome.mounts.watcher = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(screen.queryByText("The console hit an error")).toBeNull();
+    // Mounted again, not just drawn again: the piece that crashed has a new instance.
+    expect(chrome.mounts[piece]).toBeGreaterThan(0);
+    expect(screen.getByTestId("screen").textContent).toBe("rules");
+    spy.mockRestore();
+  });
+
+  it("leaves the panel behind when the address changes, even only in the query string", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let go;
+    function Handle() {
+      go = useNavigate();
+      return null;
+    }
+    chrome.broken = "header";
+    render(
+      <MemoryRouter initialEntries={["/report/verdict?x=1"]}>
+        <Handle />
+        <ConsoleRoutes />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("The console hit an error")).toBeTruthy();
+
+    chrome.broken = null;
+    act(() => go("/report/verdict?x=2"));
+
+    expect(screen.queryByText("The console hit an error")).toBeNull();
+    expect(screen.getByTestId("screen").textContent).toBe("verdict");
+    spy.mockRestore();
   });
 });
