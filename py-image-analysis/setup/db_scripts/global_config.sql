@@ -43,6 +43,18 @@ VALUES ('py-image-analysis.v1.reuploadMaxAttempts', @group_id, '3', '3', 'Reuplo
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.reuploadWindowMinutes', @group_id, '60', '60', 'Minutes allowed for reuploads, from the visit''s first refusal', 1, NOW(), NOW());
 
+-- ─── Queue lanes (not secret, so the real values are seeded) ────────────────
+-- Photos each step checks side by side, each lane one at a time; never two of
+-- one IHB or one field employee at once. Read at boot. Below 1 is taken as 1.
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueLanesIntake', @group_id, '2', '2', 'Intake queue lanes (photos checked side by side)', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueLanesVerdict', @group_id, '3', '3', 'Verdict queue lanes (photos judged side by side)', 1, NOW(), NOW());
+
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.queueLanesStage', @group_id, '1', '1', 'Stage queue lanes (photos staged side by side)', 1, NOW(), NOW());
+
 -- ─── Record database: PostgreSQL, owned by this service ─────────────────────
 -- The URL log, the match log, the scene log, the verdicts and the local vector
 -- mirror. Schema is created out of band by scripts/postgres_init.sql.

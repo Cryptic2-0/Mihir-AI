@@ -707,8 +707,9 @@ class Settings(BaseSettings):
     # 250 times. Idle connections are pinged and silently reconnected, so the
     # server's wait_timeout cannot hand a caller a dead socket. 10 (was 5): the
     # six queue lanes (queue_lanes_* below) each hold one while they claim or
-    # write, and the console's screens must not queue behind them. Ten stays well
-    # under the shared Postgres's limit of 100.
+    # write, and the console's screens must not queue behind them. With the stage
+    # store's own 3 (`stage_db_pool_size`) a process holds at most 13 connections
+    # on the shared Postgres, 26 while a deploy overlaps two, under its limit of 100.
     record_db_pool_size: int = 10
 
     # --- The stage-detection database ---------------------------------------
@@ -744,6 +745,11 @@ class Settings(BaseSettings):
     stage_db_name: str = "uzi_image_analysis"
     # Set under pytest to the test schema, so the stage connection can never see the live tables.
     stage_db_schema: str = ""
+    # The stage store's own pool. It used to read `record_db_pool_size`, so raising
+    # that for the queue lanes would have doubled what each process holds on the
+    # shared Postgres. Three is enough: stage readings are written by one queue
+    # lane, the hourly stage catch-up and the Stage detection screen.
+    stage_db_pool_size: int = 3
     # Which CRM column is authoritative for the floor estimate. `total_floor`
     # is a foreign key into `stages_construction_tbl` and gives a decoded
     # count; `noofFloor` is a raw integer 0–11 that disagrees with
@@ -978,6 +984,14 @@ class Settings(BaseSettings):
     queue_lanes_intake: int = 2
     queue_lanes_verdict: int = 3
     queue_lanes_stage: int = 1
+    # Threads behind `asyncio.to_thread` and `run_in_executor(None, ...)`, set as
+    # the event loop's default pool at startup (`background.use_worker_threads`).
+    # Python's own default is min(32, cpus + 4), five threads on the 1-vCPU task,
+    # and those five are shared by the six lanes (every store call and the
+    # verdict's judge and candidate work) and every screen's database read, so
+    # at a peak the screens stall and the lanes cannot all run. The threads
+    # mostly wait on Gemini and the databases, not the CPU, so 32 costs little.
+    worker_threads: int = 32
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the

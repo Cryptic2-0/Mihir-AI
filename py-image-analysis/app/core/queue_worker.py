@@ -194,7 +194,11 @@ class QueueWorker:
         return self._switches
 
     def _lane(self, number: int) -> _Lane:
-        return self._lanes[max(1, min(int(number), self.lanes)) - 1]
+        """Lane `number`, counted from 1. Refused when out of range: running as
+        the nearest lane would mix two lanes' jobs and errors."""
+        if not 1 <= int(number) <= self.lanes:
+            raise ValueError(f"The {self.step} worker has lanes 1 to {self.lanes}, not {number}")
+        return self._lanes[int(number) - 1]
 
     # --- one pass -----------------------------------------------------------
 
@@ -322,6 +326,7 @@ class QueueWorker:
         # The next job is added BEFORE finish: add is idempotent per pending
         # (step, subject), so a re-run after a lost finish is a no-op, and a failed
         # add retries this job instead of silently losing the photograph.
+        skipped_next = ""
         if result.next_step:
             try:
                 held = await asyncio.to_thread(self._still_holds, job)
@@ -340,7 +345,8 @@ class QueueWorker:
                         )
                     )
                 else:
-                    self._claim_gone(job_id, f"would have queued its {result.next_step} job")
+                    # Said once, with the finish below, which misses the row too.
+                    skipped_next = result.next_step
             except Exception as exc:  # noqa: BLE001
                 error = lane.set_error(f"could not queue the next step: {exc}")
                 logger.exception("%s job %s could not queue %s", self.step, job_id,
@@ -351,7 +357,9 @@ class QueueWorker:
                 job_id, cost_usd=result.cost_usd, image_id=result.image_id or "",
                 outcome=result.pipeline_state or "", started_at=started_at,
             ))
-        if not finished:
+        if skipped_next:
+            self._claim_gone(job_id, f"finished, so its {skipped_next} job was not queued")
+        elif not finished:
             self._claim_gone(job_id, "finished")
         # The last error described a pass that has since gone through.
         lane.set_error("")

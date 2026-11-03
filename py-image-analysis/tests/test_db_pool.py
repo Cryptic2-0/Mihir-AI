@@ -278,7 +278,7 @@ def _store(kind, monkeypatch):
         from app.core.stage_db import StageDatabase, StageDatabaseError
 
         db = StageDatabase(Settings(record_db_host="db.example.com", stage_db_host="db.example.com",
-                                    record_db_pool_size=1, record_db_connect_timeout=1))
+                                    stage_db_pool_size=1, record_db_connect_timeout=1))
         run, error = (lambda: db.select("SELECT 1")), StageDatabaseError
     else:
         from app.core.visit_db import VisitDatabase, VisitDatabaseError
@@ -319,3 +319,15 @@ def test_each_store_closes_a_connection_that_raised_and_frees_its_slot(kind, mon
     assert db._pool.idle == 0
     run()
     assert len(opened) == 2 and db._pool.idle == 1
+
+
+def test_the_stage_store_has_a_pool_size_of_its_own():
+    """It read `record_db_pool_size`, so raising the record pool for the lanes
+    doubled the connections each process holds on the shared Postgres."""
+    from app.config import Settings
+    from app.core.stage_db import StageDatabase
+
+    assert Settings.model_fields["stage_db_pool_size"].default == 3
+    db = StageDatabase(Settings(record_db_host="db.example.com", stage_db_host="db.example.com",
+                                record_db_pool_size=10, stage_db_pool_size=2))
+    assert db._pool.size == 2

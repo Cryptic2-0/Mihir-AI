@@ -26,6 +26,7 @@ suite does, since `TestClient` runs the lifespan.
 import asyncio
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, List, Optional
 
@@ -40,6 +41,22 @@ logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 _tasks: List[asyncio.Task] = []
+
+
+def use_worker_threads(settings) -> ThreadPoolExecutor:
+    """Give the running event loop a default thread pool of `worker_threads`.
+
+    Called by the lifespan before anything starts, whether or not the loops
+    below run: the screens' `to_thread` calls need it as much as the queue
+    lanes do. Python's own default is sized by the CPU count, five threads on
+    the 1-vCPU task (see `Settings.worker_threads`). Below one is taken as one.
+    The loop shuts it down when it closes, as it would its own.
+    """
+    size = max(1, int(settings.worker_threads))
+    executor = ThreadPoolExecutor(max_workers=size, thread_name_prefix="worker")
+    asyncio.get_running_loop().set_default_executor(executor)
+    logger.info("Default thread pool: %d threads", size)
+    return executor
 
 
 def seconds_until(hour: int, now: Optional[datetime] = None) -> float:

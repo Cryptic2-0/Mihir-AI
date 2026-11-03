@@ -1412,3 +1412,78 @@ def test_a_run_still_holding_its_claim_queues_the_next_step(store):
     assert go(make("intake", run, store).tick()) == "done"
     queued = store.pending_for("verdict", "dh:1")
     assert queued is not None and queued["dealer_id"] == "D1"
+
+
+# --- threads and pools for the lanes ----------------------------------------------
+
+
+def test_the_app_sizes_the_default_thread_pool_for_the_lanes():
+    """Python's own default is min(32, cpus + 4): five threads on the 1-vCPU task,
+    shared by six lanes and every screen's `to_thread`."""
+    from types import SimpleNamespace
+
+    from app.config import Settings as AppSettings
+    from app.core import background
+
+    assert AppSettings.model_fields["worker_threads"].default == 32
+
+    async def main():
+        installed = background.use_worker_threads(SimpleNamespace(worker_threads=7))
+        loop = asyncio.get_running_loop()
+        await asyncio.to_thread(lambda: None)  # still works through it
+        return installed, loop._default_executor
+
+    installed, executor = go(main())
+    assert executor is installed and installed._max_workers == 7
+    for asked in (0, -1):
+        async def tiny(asked=asked):
+            return background.use_worker_threads(SimpleNamespace(worker_threads=asked))
+        assert go(tiny())._max_workers == 1
+
+
+def test_the_lifespan_installs_the_sized_thread_pool(monkeypatch, service):
+    from fastapi.testclient import TestClient
+
+    from app.config import get_settings
+    from app.core import background
+    from app.main import create_app
+
+    seen = []
+    real = background.use_worker_threads
+
+    def recorded(settings):
+        seen.append(real(settings))
+        return seen[-1]
+
+    monkeypatch.setattr(background, "use_worker_threads", recorded)
+    with TestClient(create_app()):
+        pass
+    assert len(seen) == 1
+    assert seen[0]._max_workers == get_settings().worker_threads
+
+
+def test_a_lane_number_out_of_range_is_refused(store):
+    async def run(job):
+        return StepResult(None, "x")
+
+    worker = make("verdict", run, store, lanes=3)
+    for wrong in (0, 4, -1):
+        with pytest.raises(ValueError):
+            go(worker.tick(wrong))
+
+
+def test_a_skipped_add_says_once_that_the_claim_was_lost(store, clock, caplog):
+    import logging
+
+    a = store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+
+    async def run(job):
+        _sweep_and_reclaim(store, clock, "intake")
+        return StepResult("verdict", "kept", image_id="img")
+
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        assert go(make("intake", run, store).tick()) == "done"
+    lost = [r.getMessage() for r in caplog.records
+            if f"intake job {a['job_id']} was no longer this run's" in r.getMessage()]
+    assert len(lost) == 1, lost
+    assert store.pending_for("verdict", "dh:1") is None

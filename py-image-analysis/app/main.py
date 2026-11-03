@@ -101,6 +101,11 @@ async def lifespan(app: FastAPI):
     """Open the vector store, creating its table if needed, and seed the sample."""
     settings = get_settings()
     logger.info("Starting Image Embedding API")
+    # First, before anything is handed to a thread: the queue lanes and the
+    # screens share this pool (app/core/background.py).
+    from app.core import background
+
+    background.use_worker_threads(settings)
     logger.info("Gemini model: %s (dim %d)", settings.gemini_embedding_model, settings.embedding_dimension)
     # Said out loud on every boot, because a vector store is the one thing here
     # with no second copy: re-filling it means paying Gemini to embed the whole
@@ -160,8 +165,6 @@ async def lifespan(app: FastAPI):
 
     # The loops beside the screens: the CRM directory's fill and daily refresh,
     # and the stage-detection catch-up. See app/core/background.py.
-    from app.core import background
-
     background.start(settings)
     yield
     await background.stop()

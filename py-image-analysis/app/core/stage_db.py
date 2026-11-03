@@ -129,7 +129,8 @@ class StageDatabase:
                 "and create the schema with scripts/stage_init.sql."
             )
         self.database = self.settings.stage_db_name
-        size = max(1, int(self.settings.record_db_pool_size))
+        # Its own size, not the record pool's: see `stage_db_pool_size`.
+        size = max(1, int(self.settings.stage_db_pool_size))
         timeout = max(1, int(self.settings.record_db_connect_timeout))
         # The record pool's shape exactly: see app/core/db_pool.py.
         self._pool = ConnectionPool(

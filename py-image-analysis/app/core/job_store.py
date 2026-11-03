@@ -147,6 +147,10 @@ _CLAIM_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('claim:' || %s))"
 # in this step: two photos of one account, or by one employee, checked at once
 # would each miss the other as a candidate, which is the reuse this service is
 # here to catch. A blank `dealer_id` or `post_user` is no one in particular.
+# The hold reads `running` rows only, so it lasts as long as the row says running:
+# a job the stale sweep took back after 900 s no longer holds its IHB or employee,
+# even if the run that hung is still at work; and a row whose process died without
+# handing it back holds them until that sweep, up to 15 minutes.
 _CLAIM_SQL = (
     f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
     f"WHERE job_id = (SELECT j.job_id FROM {TABLE} j "
