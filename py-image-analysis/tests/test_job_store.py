@@ -704,3 +704,95 @@ def test_a_call_without_a_claim_is_not_fenced_and_a_stranger_adds_no_cost(store)
     assert store.finish(a["job_id"], cost_usd=0.5) is False
     assert store.remember(a["job_id"], "k", 1, cost_usd=0.5) is False
     assert store.get(a["job_id"])["cost_usd"] == 0.0
+
+
+# --- lanes: never two photos of one IHB or one employee at once ---------------
+#
+# Each photo would miss the other as a candidate (the account's own visits, the
+# `same_user` bucket), and that miss is the reuse this service exists to catch.
+
+
+def test_a_running_ihb_holds_back_its_next_photo(store):
+    first = store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.add("verdict", subject="dh:2", dealer_id="D1", post_user="U2")
+    assert store.claim("verdict")["job_id"] == first["job_id"]
+    assert store.claim("verdict") is None
+    store.finish(first["job_id"])
+    assert store.claim("verdict")["subject"] == "dh:2"
+
+
+def test_a_running_employee_holds_back_their_next_photo(store):
+    first = store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.add("verdict", subject="dh:2", dealer_id="D2", post_user="U1")
+    assert store.claim("verdict")["job_id"] == first["job_id"]
+    assert store.claim("verdict") is None
+    store.fail(first["job_id"], "x")
+    assert store.claim("verdict")["subject"] == "dh:2"
+
+
+def test_blank_ihb_and_employee_are_not_shared(store):
+    store.add("verdict", subject="dh:1")
+    store.add("verdict", subject="dh:2")
+    store.add("verdict", subject="dh:3", dealer_id="D1")
+    store.add("verdict", subject="dh:4", post_user="U1")
+    claimed = [store.claim("verdict") for _ in range(4)]
+    assert [job["subject"] for job in claimed] == ["dh:1", "dh:2", "dh:3", "dh:4"]
+
+
+def test_the_hold_is_per_step(store):
+    store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.add("verdict", subject="dh:2", dealer_id="D1", post_user="U1")
+    assert store.claim("intake") is not None
+    assert store.claim("verdict")["subject"] == "dh:2"
+
+
+def test_another_ihb_is_claimed_past_a_held_one(store):
+    store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.add("verdict", subject="dh:2", dealer_id="D1", post_user="U2")
+    store.add("verdict", subject="dh:3", dealer_id="D1", post_user="U3")
+    other = store.add("verdict", subject="dh:4", dealer_id="D2", post_user="U4")
+    store.claim("verdict")
+    # dh:2 and dh:3 are older, but their IHB is at work: the next lane takes dh:4.
+    assert store.claim("verdict")["job_id"] == other["job_id"]
+    assert store.claim("verdict") is None
+
+
+def test_concurrent_claims_never_pair_one_ihb(record_tables, clock):
+    """Three lanes claim at the same instant. Without the per-step lock each
+    sees "nothing running" for D1, skips the row the other locked, and two
+    photos of one IHB are checked side by side."""
+    import threading
+
+    from app.core.record_db import RecordDatabase
+
+    db = RecordDatabase(record_tables.settings.model_copy(update={"record_db_pool_size": 4}))
+    try:
+        store = JobStore(db=db, clock=clock)
+        for round_ in range(5):
+            store.clear()
+            for n in range(3):
+                store.add("verdict", subject=f"dh:{round_}{n}", dealer_id="D1",
+                          post_user=f"U{n}")
+            store.add("verdict", subject=f"dh:{round_}9", dealer_id="D2", post_user="U9")
+            barrier = threading.Barrier(3)
+            claimed, errors = [], []
+
+            def lane():
+                try:
+                    barrier.wait(timeout=10)
+                    claimed.append(store.claim("verdict"))
+                except Exception as exc:  # noqa: BLE001 -- reported below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=lane) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            assert errors == []
+            running = store.jobs("verdict", "running")
+            assert len(running) == 2, running
+            assert sorted(job["dealer_id"] for job in running) == ["D1", "D2"]
+            assert sum(1 for job in claimed if job is None) == 1
+    finally:
+        db.close()

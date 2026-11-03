@@ -702,12 +702,14 @@ class Settings(BaseSettings):
     record_db_sslmode: Optional[str] = None
     record_db_connect_timeout: int = 20
     record_db_read_timeout: int = 120
-    # Connections kept open and handed round. Runs are sequential, so one is
-    # usually enough -- but a fresh TCP handshake plus auth per row is most of
-    # the cost of a write, and the pool is what avoids paying it 250 times. Idle
-    # connections are pinged and silently reconnected, so the server's
-    # wait_timeout cannot hand a caller a dead socket.
-    record_db_pool_size: int = 5
+    # Connections kept open and handed round. A fresh TCP handshake plus auth per
+    # row is most of the cost of a write, and the pool is what avoids paying it
+    # 250 times. Idle connections are pinged and silently reconnected, so the
+    # server's wait_timeout cannot hand a caller a dead socket. 10 (was 5): the
+    # six queue lanes (queue_lanes_* below) each hold one while they claim or
+    # write, and the console's screens must not queue behind them. Ten stays well
+    # under the shared Postgres's limit of 100.
+    record_db_pool_size: int = 10
 
     # --- The stage-detection database ---------------------------------------
     # Where the per-floor stage readings live. A database of its own, not a
@@ -966,6 +968,16 @@ class Settings(BaseSettings):
     queue_idle_sleep_s: float = 2.0
     queue_stale_after_s: int = 900
     queue_purge_days: int = 30
+    # Lanes per step: photos one step checks side by side, each lane strictly one
+    # photo at a time, and never two of one IHB or one field employee at once
+    # (`JobStore.claim`). Measured on stage over 14 days: verdict takes 34 s a
+    # photo and ~1,650 a day arrive in about 10 hours, so one lane falls ~1.6 h
+    # behind for every peak hour; three clear a peak hour in ~0.55 h. Two intake
+    # lanes leave room for Gemini slow spells; stage takes ~0 s. Also read from
+    # config-manager. A value below 1 is taken as 1.
+    queue_lanes_intake: int = 2
+    queue_lanes_verdict: int = 3
+    queue_lanes_stage: int = 1
 
     # The earliest visit this service will look at, applied to every read that
     # *selects* rows -- the ingest window, the dealer's own visits, and the

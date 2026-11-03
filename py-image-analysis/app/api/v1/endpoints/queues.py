@@ -1,7 +1,8 @@
 """The step queues, as the console reads them.
 
     GET  /queues                          the feeder and the three queues: switch,
-                                          cap, spend today, depth, oldest, current
+                                          cap, spend today, depth, oldest, current,
+                                          and each lane with the job it holds
     POST /queues/feeder/start             the feeder reads the CRM again (?from_now=true
                                           skips what was filed while it was stopped)
     POST /queues/feeder/stop              the feeder stops reading the CRM
@@ -71,6 +72,9 @@ def queues_snapshot() -> Dict[str, Any]:
                 key: (workers.get(step) or {}).get(key)
                 for key in ("running", "last_tick", "last_tick_at", "last_error")
             },
+            # One row per lane: what it last did and the job in its hand. Empty
+            # when this process runs no worker for the step.
+            "lanes": list((workers.get(step) or {}).get("lanes") or []),
         }
     feeder = get_feeder()
     return {"feeder": feeder.status(), "feeder_switch": feeder.store.switch(), "queues": queues}

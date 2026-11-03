@@ -1,19 +1,28 @@
-"""One worker per pipeline step, each an asyncio task in the API process.
+"""One worker per pipeline step, its lanes asyncio tasks in the API process.
 
-A worker does ONE job at a time, so a slow verdict never stops intake. One `tick`:
+A worker runs its step in `lanes` (`queue_lanes_*`: intake 2, verdict 3, stage 1),
+so a slow verdict never stops intake and a peak hour of verdicts is cleared side
+by side. Each lane does ONE job at a time; the claim never hands two lanes photos
+of one IHB or one field employee at once (`JobStore.claim`). One `tick` of a lane:
 
   1. the step's switch is off                      -> "off"
   2. today's spend (since midnight IST) has reached
      the step's daily cap                          -> "capped"
   3. another process holds the queue lease         -> "standby"
-  4. `release_stale` (at most once a minute), then `claim` -> "idle" when nothing is ready
+  4. `release_stale` (at most once a minute for the whole step, whichever lane
+     comes first), then `claim`                    -> "idle" when nothing is ready
   5. run the step on the claimed job
-  6. success: `finish` and add the next step's job -> "done"
+  6. success: add the next step's job while the claim still holds, then `finish`
+                                                   -> "done"
      RateLimited: wait, no attempt used            -> "retry"
      StepFailure / any other error: `fail`         -> "retry" or "failed"
      `finish`, `fail` and the hand-back are fenced on the claim's `started_at`: a
      job swept as stale and claimed by another process is left to it, the run's
      cost is kept, and the worker logs it and moves on
+
+The cap is read before each claim, so the lanes can pass it by at most one photo
+each. The lanes share the step's switch, cap and stale sweep; each keeps its own
+job in hand, error, back-off and last word.
 
 The switch decides whether the queues are worked; the lease (`queue_lease.py`)
 decides which process works them, so the old task in a rolling deploy stops
@@ -25,10 +34,10 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.config import get_settings
-from app.core.job_store import STATE_FAILED, get_job_store
+from app.core.job_store import STATE_FAILED, STATE_RUNNING, get_job_store
 from app.core.queue_switches import get_queue_switches
 from app.core.step_intake import run_intake
 from app.core.step_stage import run_stage
@@ -58,7 +67,8 @@ PAUSED_SLEEP_S = 30.0
 STALE_CHECK_EVERY_S = 60.0
 # The longest wait after a tick that raised (doubling from the idle sleep).
 MAX_BACKOFF_S = 60.0
-# How long `stop` lets the job in hand finish before it hands the job back.
+# How long `stop` lets the jobs in hand finish (every lane at once) before it
+# hands them back.
 # Uvicorn gives open requests 5 s first (`--timeout-graceful-shutdown 5` in the
 # Dockerfile) and only then runs the lifespan shutdown, so 5 + 20 stays under
 # ECS's default 30 s stopTimeout, which no task definition here overrides, and
@@ -95,6 +105,44 @@ def midnight_ist_local(now: Optional[datetime] = None, local: Optional[tzinfo] =
     return start.astimezone(local).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
+class _Lane:
+    """One lane of a step: its task, the job in its hand, and what it last did.
+
+    Per lane, not per worker, because each lane runs a job of its own: one
+    lane's success must not clear another's error, and one lane's back-off after
+    a failed tick must not slow a sibling whose ticks go through.
+    """
+
+    def __init__(self, number: int):
+        self.number = number
+        self.task: Optional[asyncio.Task] = None
+        self.current: Optional[Dict[str, Any]] = None
+        # True only while the lane sleeps between ticks, when nothing is in hand.
+        self.napping = False
+        self.last_tick = ""
+        self.last_tick_at = ""
+        self.last_error = ""
+        # When `last_error` was set (monotonic), so the worker can name the newest.
+        self.error_at = float("-inf")
+        self.backoff_s = 0.0
+        self.ticks = 0
+
+    def set_error(self, error: str) -> str:
+        self.last_error = error
+        self.error_at = time.monotonic() if error else float("-inf")
+        return error
+
+    def row(self) -> Dict[str, Any]:
+        return {
+            "lane": self.number,
+            "running": self.task is not None and not self.task.done(),
+            "last_tick": self.last_tick,
+            "last_tick_at": self.last_tick_at,
+            "current": dict(self.current) if self.current else None,
+            "last_error": self.last_error,
+        }
+
+
 class QueueWorker:
     def __init__(
         self,
@@ -106,6 +154,7 @@ class QueueWorker:
         settings=None,
         boundary: Callable[[], str] = midnight_ist_local,
         lease=None,
+        lanes: int = 1,
     ):
         self.step = step
         self._run = run
@@ -122,19 +171,15 @@ class QueueWorker:
         self._idle_s = float(self._settings.queue_idle_sleep_s)
         self._stale_after_s = int(self._settings.queue_stale_after_s)
         self.paused_sleep_s = PAUSED_SLEEP_S
-        self._task: Optional[asyncio.Task] = None
+        # A count below one would be a step nobody works: it is taken as one.
+        self.lanes = max(1, int(lanes))
+        self._lanes: List[_Lane] = [_Lane(number) for number in range(1, self.lanes + 1)]
+        # Shared by the lanes: the sweep releases every stale job of the table, so
+        # one sweep a minute for the step is enough, whichever lane comes first.
         self._last_stale_check = float("-inf")
-        self._last_tick = ""
-        self._last_tick_at = ""
-        self._last_error = ""
-        self._ticks = 0
-        self._current: Optional[Dict[str, Any]] = None
-        self._backoff_s = 0.0
         self._sleep = asyncio.sleep
-        # Set by `stop`: the loop takes no further job. `_napping` is true only
-        # while the loop sleeps between ticks, when nothing is in hand.
+        # Set by `stop`: no lane takes a further job.
         self._stopping = False
-        self._napping = False
 
     @property
     def store(self):
@@ -148,18 +193,24 @@ class QueueWorker:
             self._switches = get_queue_switches()
         return self._switches
 
+    def _lane(self, number: int) -> _Lane:
+        return self._lanes[max(1, min(int(number), self.lanes)) - 1]
+
     # --- one pass -----------------------------------------------------------
 
-    async def tick(self) -> str:
-        result = await self._tick()
-        self._mark_tick(result)
-        self._ticks += 1
+    async def tick(self, lane: int = 1) -> str:
+        """One pass of one lane (lane 1 unless named)."""
+        one = self._lane(lane)
+        result = await self._tick(one)
+        self._mark_tick(one, result)
+        one.ticks += 1
         return result
 
-    def _mark_tick(self, word: str) -> None:
-        """What the worker is doing or last did, and when (local time)."""
-        self._last_tick = word
-        self._last_tick_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    @staticmethod
+    def _mark_tick(lane: _Lane, word: str) -> None:
+        """What the lane is doing or last did, and when (local time)."""
+        lane.last_tick = word
+        lane.last_tick_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     async def _paused(self) -> Optional[str]:
         """"off" or "capped" when the step may not run a job now, else None."""
@@ -186,9 +237,9 @@ class QueueWorker:
         job = await asyncio.to_thread(self.store.claim_job, job_id)
         if job is None:
             return "taken"
-        return await self._work(job)
+        return await self._work(job, self._lanes[0])
 
-    async def _tick(self) -> str:
+    async def _tick(self, lane: _Lane) -> str:
         step = self.step
         paused = await self._paused()
         if paused:
@@ -198,6 +249,8 @@ class QueueWorker:
         if self._lease is not None and not await asyncio.to_thread(self._lease.holds):
             return "standby"
         if time.monotonic() - self._last_stale_check >= STALE_CHECK_EVERY_S:
+            # Marked before the sweep is awaited, so a sibling lane ticking
+            # meanwhile does not sweep as well.
             self._last_stale_check = time.monotonic()
             await asyncio.to_thread(self.store.release_stale, self._stale_after_s)
         if self._stopping:
@@ -207,19 +260,20 @@ class QueueWorker:
         job = await asyncio.to_thread(self.store.claim, step)
         if job is None:
             return "idle"
-        self._current = {
+        lane.current = {
             "job_id": job["job_id"],
             "subject": job["subject"],
             "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         # Not "idle" for the whole of a long job: the pass's own word lands when it ends.
-        self._mark_tick("running")
+        self._mark_tick(lane, "running")
         try:
-            return await self._work(job)
+            return await self._work(job, lane)
         finally:
-            self._current = None
+            lane.current = None
 
-    async def _work(self, job: Dict[str, Any]) -> str:
+    async def _work(self, job: Dict[str, Any], lane: Optional[_Lane] = None) -> str:
+        lane = lane or self._lanes[0]
         job_id = job["job_id"]
         # This run's claim: every write about the job below is fenced on it, so a
         # job swept as stale and claimed by another process is left to that process.
@@ -238,7 +292,7 @@ class QueueWorker:
                                               started_at=started_at))
                 if not skipped:
                     self._claim_gone(job_id, "was finished")
-                self._last_error = ""
+                lane.set_error("")
                 return "done"
         try:
             result = await self._run(job)
@@ -250,46 +304,48 @@ class QueueWorker:
                                   started_at=started_at)
             raise
         except RateLimited as exc:
-            self._last_error = str(exc) or "rate limited"
+            error = lane.set_error(str(exc) or "rate limited")
             logger.warning("%s job %s rate limited, waiting %ss", self.step, job_id, exc.wait_s)
             return await self._fail(
-                job, self._last_error, count_attempt=False, wait_s=exc.wait_s,
+                job, error, count_attempt=False, wait_s=exc.wait_s,
                 cost_usd=getattr(exc, "cost_usd", 0.0),
             )
         except StepFailure as exc:
-            self._last_error = str(exc) or type(exc).__name__
-            logger.warning("%s job %s failed: %s", self.step, job_id, self._last_error)
-            return await self._fail(
-                job, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+            error = lane.set_error(str(exc) or type(exc).__name__)
+            logger.warning("%s job %s failed: %s", self.step, job_id, error)
+            return await self._fail(job, error, cost_usd=getattr(exc, "cost_usd", 0.0))
         except Exception as exc:  # noqa: BLE001 -- any error fails the job, never the worker
-            self._last_error = str(exc) or type(exc).__name__
+            error = lane.set_error(str(exc) or type(exc).__name__)
             logger.exception("%s job %s raised", self.step, job_id)
-            return await self._fail(
-                job, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+            return await self._fail(job, error, cost_usd=getattr(exc, "cost_usd", 0.0))
 
         # The next job is added BEFORE finish: add is idempotent per pending
         # (step, subject), so a re-run after a lost finish is a no-op, and a failed
         # add retries this job instead of silently losing the photograph.
         if result.next_step:
             try:
-                await asyncio.to_thread(
-                    lambda: self.store.add(
-                        result.next_step,
-                        subject=job["subject"],
-                        image_id=result.image_id or job["image_id"],
-                        dh_id=job["dh_id"],
-                        source_url=job["source_url"],
-                        dealer_id=job["dealer_id"],
-                        post_user=job["post_user"],
-                        meta={key: value for key, value in (job["meta"] or {}).items()
-                              if key not in KEPT_FOR_RETRY},
+                held = await asyncio.to_thread(self._still_holds, job)
+                if held:
+                    await asyncio.to_thread(
+                        lambda: self.store.add(
+                            result.next_step,
+                            subject=job["subject"],
+                            image_id=result.image_id or job["image_id"],
+                            dh_id=job["dh_id"],
+                            source_url=job["source_url"],
+                            dealer_id=job["dealer_id"],
+                            post_user=job["post_user"],
+                            meta={key: value for key, value in (job["meta"] or {}).items()
+                                  if key not in KEPT_FOR_RETRY},
+                        )
                     )
-                )
+                else:
+                    self._claim_gone(job_id, f"would have queued its {result.next_step} job")
             except Exception as exc:  # noqa: BLE001
-                self._last_error = f"could not queue the next step: {exc}"
+                error = lane.set_error(f"could not queue the next step: {exc}")
                 logger.exception("%s job %s could not queue %s", self.step, job_id,
                                  result.next_step)
-                return await self._fail(job, self._last_error, cost_usd=result.cost_usd)
+                return await self._fail(job, error, cost_usd=result.cost_usd)
         finished = await asyncio.to_thread(
             lambda: self.store.finish(
                 job_id, cost_usd=result.cost_usd, image_id=result.image_id or "",
@@ -298,8 +354,26 @@ class QueueWorker:
         if not finished:
             self._claim_gone(job_id, "finished")
         # The last error described a pass that has since gone through.
-        self._last_error = ""
+        lane.set_error("")
         return "done"
+
+    def _still_holds(self, job: Dict[str, Any]) -> bool:
+        """Is the job still `running` under this run's claim? Synchronous.
+
+        Asked before the next step's job is added. A run swept as stale after
+        900 s may find that the new holder has already finished the job and its
+        next job has run; adding it again then would queue, and pay for, that
+        photo a second time. The window between this read and the add is a few
+        milliseconds, far shorter than a step's run, so the new holder cannot both
+        claim and finish in it; at worst it finds the add already pending, and
+        `add` is idempotent. A job taken without a claim's time is not fenced.
+        """
+        started_at = job.get("started_at")
+        if not started_at:
+            return True
+        row = self.store.get(job["job_id"])
+        return (row is not None and row["state"] == STATE_RUNNING
+                and row["started_at"] == started_at)
 
     async def _fail(self, job: Dict[str, Any], error: str, **kwargs) -> str:
         job_id = job["job_id"]
@@ -349,85 +423,115 @@ class QueueWorker:
 
     # --- the loop -----------------------------------------------------------
 
-    async def _loop(self) -> None:
+    async def _loop(self, lane: int = 1) -> None:
+        one = self._lane(lane)
         while not self._stopping:
             try:
-                result = await self.tick()
+                result = await self.tick(one.number)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 -- a worker that dies is worse than one that logs
-                self._last_error = str(exc) or type(exc).__name__
-                logger.exception("%s worker tick failed", self.step)
+                one.set_error(str(exc) or type(exc).__name__)
+                logger.exception("%s worker lane %s tick failed", self.step, one.number)
                 # A store that is down fails every tick: wait twice as long each
                 # time, up to a minute, rather than log a traceback every 2 s.
-                self._backoff_s = min(MAX_BACKOFF_S, max(self._idle_s, self._backoff_s * 2))
-                await self._nap(self._backoff_s)
+                one.backoff_s = min(MAX_BACKOFF_S, max(self._idle_s, one.backoff_s * 2))
+                await self._nap(one, one.backoff_s)
                 continue
-            self._backoff_s = 0.0
+            one.backoff_s = 0.0
             if result in ("off", "capped", "standby"):
-                await self._nap(self.paused_sleep_s)
+                await self._nap(one, self.paused_sleep_s)
             elif result == "idle":
-                await self._nap(self._idle_s)
+                await self._nap(one, self._idle_s)
 
-    async def _nap(self, seconds: float) -> None:
+    async def _nap(self, lane: _Lane, seconds: float) -> None:
         """The sleep between ticks, which `stop` cuts short: nothing is in hand."""
         if self._stopping:
             return
-        self._napping = True
+        lane.napping = True
         try:
             await self._sleep(seconds)
         finally:
-            self._napping = False
+            lane.napping = False
 
     def start(self) -> None:
-        if self._task is None or self._task.done():
+        """Start every lane that is not running. Each is an asyncio task."""
+        loop = asyncio.get_running_loop()
+        idle = [lane for lane in self._lanes if lane.task is None or lane.task.done()]
+        if idle:
             self._stopping = False
-            self._task = asyncio.get_running_loop().create_task(
-                self._loop(), name=f"queue-{self.step}")
+        for lane in idle:
+            lane.task = loop.create_task(
+                self._loop(lane.number), name=f"queue-{self.step}-{lane.number}")
 
     async def stop(self, drain_s: float = DRAIN_S) -> None:
-        """Stop taking jobs, let the one in hand finish for up to `drain_s`, then
-        cancel it, which hands it back (`_work`).
+        """Stop taking jobs, let the jobs in hand finish for up to `drain_s`, then
+        cancel them, which hands each back (`_work`).
 
-        A sleeping worker is cancelled at once: waiting out a 30 s paused sleep
-        would only delay the shutdown. A tick that is between sleeps is waited
-        for even when it holds no job yet, because cancelling a claim in flight
-        could leave the claimed job `running` with no one to hand it back.
+        Every lane drains at once, so a step with three busy lanes still stops
+        within one `drain_s`, not three. A sleeping lane is cancelled at once:
+        waiting out a 30 s paused sleep would only delay the shutdown. A lane that
+        is between sleeps is waited for even when it holds no job yet, because
+        cancelling a claim in flight could leave the claimed job `running` with
+        no one to hand it back.
 
-        The task stays on the worker until it has ended, so `status` reads
+        The tasks stay on their lanes until they have ended, so `status` reads
         running for the whole drain.
         """
-        task = self._task
-        if task is None:
+        lanes = [lane for lane in self._lanes if lane.task is not None]
+        if not lanes:
             return
+        tasks = {lane: lane.task for lane in lanes}
         self._stopping = True
         try:
-            if not task.done():
-                if self._napping:
+            busy = set()
+            for lane, task in tasks.items():
+                if task.done():
+                    continue
+                if lane.napping:
                     task.cancel()
                 else:
-                    _, pending = await asyncio.wait({task}, timeout=max(0.0, drain_s))
-                    if pending:
-                        logger.warning("%s worker still busy after %ss; handing its job back",
-                                       self.step, drain_s)
+                    busy.add(task)
+            if busy:
+                _, pending = await asyncio.wait(busy, timeout=max(0.0, drain_s))
+                if pending:
+                    logger.warning("%s worker: %d lane(s) still busy after %ss; handing "
+                                   "their jobs back", self.step, len(pending), drain_s)
+                    for task in pending:
                         task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
         finally:
-            if self._task is task:
-                self._task = None
+            for lane, task in tasks.items():
+                if lane.task is task:
+                    lane.task = None
 
     def status(self) -> Dict[str, Any]:
+        """The step's worker as one row, as before the lanes, plus a row per lane.
+
+        One row for a screen that reads one: "running" while any lane holds a job,
+        dated by the longest-held one; otherwise the newest word of any lane. The
+        error is the newest a lane still carries.
+        """
+        rows = [lane.row() for lane in self._lanes]
+        holding = [lane for lane in self._lanes if lane.current]
+        if holding:
+            longest = min(holding, key=lambda lane: lane.current["started"])
+            last_tick, last_tick_at = "running", longest.last_tick_at
+            current = dict(longest.current)
+        else:
+            newest = max(self._lanes, key=lambda lane: lane.last_tick_at)
+            last_tick, last_tick_at = newest.last_tick, newest.last_tick_at
+            current = None
+        erring = [lane for lane in self._lanes if lane.last_error]
         return {
             "step": self.step,
-            "running": self._task is not None and not self._task.done(),
-            "last_tick": self._last_tick,
-            "last_tick_at": self._last_tick_at,
-            "current": dict(self._current) if self._current else None,
-            "last_error": self._last_error,
-            "ticks": self._ticks,
+            "running": any(row["running"] for row in rows),
+            "last_tick": last_tick,
+            "last_tick_at": last_tick_at,
+            "current": current,
+            "last_error": max(erring, key=lambda lane: lane.error_at).last_error if erring else "",
+            "ticks": sum(lane.ticks for lane in self._lanes),
+            "lanes": rows,
         }
 
 
@@ -470,16 +574,22 @@ async def keep_switches_warm(switches=None, *, every_s: float = PAUSED_SLEEP_S,
 
 
 def start_workers(settings) -> None:
-    """Start the three workers and the switch warmer. Idempotent."""
+    """Start the three workers, each in its lanes, and the switch warmer. Idempotent."""
     global _warmer
     from app.core.queue_lease import get_queue_lease
 
     lease = get_queue_lease()
+    lanes = {
+        "intake": settings.queue_lanes_intake,
+        "verdict": settings.queue_lanes_verdict,
+        "stage": settings.queue_lanes_stage,
+    }
     for step, run in RUNNERS.items():
         if step not in _workers:
             _workers[step] = QueueWorker(
                 step, lambda job, _run=run: _run(job, settings=settings), settings=settings,
-                lease=lease)
+                lease=lease, lanes=lanes[step])
+            logger.info("The %s queue runs in %d lane(s)", step, _workers[step].lanes)
         _workers[step].start()
     if _warmer is None or _warmer.done():
         _warmer = asyncio.get_running_loop().create_task(
@@ -487,7 +597,8 @@ def start_workers(settings) -> None:
 
 
 async def stop_workers(drain_s: float = DRAIN_S) -> None:
-    """Stop the three workers together, so the whole stop takes one drain, not three."""
+    """Stop the three workers together, every lane of each at once, so the whole
+    stop takes one drain, not one per lane."""
     global _warmer
     await asyncio.gather(*(worker.stop(drain_s) for worker in list(_workers.values())))
     _workers.clear()

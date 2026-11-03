@@ -4,7 +4,10 @@
 A worker claims the oldest *ready* job of its step: state `waiting` and
 `not_before` empty or past. Arrival order is `job_id` (BIGSERIAL), and a retried
 job keeps its id, so a job that failed and waits for its retry is skipped while it
-waits and goes ahead of everything newer once it is ready.
+waits and goes ahead of everything newer once it is ready. A job whose IHB
+(`dealer_id`) or field employee (`post_user`) already has a job running in that
+step is passed over until it ends, so no two lanes check one account's or one
+employee's photos at once (`claim`).
 
 **`subject` is the visit, not the photograph**: `dh:<dh_id>`, or `url:<source_url>`
 when there is no `dh_id` (see `visit_subject`). One pending job (`waiting` or
@@ -135,12 +138,25 @@ _INSERT_SQL = (
     "RETURNING *"
 )
 
+# Claims of one step take turns, across lanes and processes alike (a deploy
+# overlaps two), so two lanes cannot both read "nothing running" for one IHB.
+# Released when the claim's transaction ends.
+_CLAIM_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('claim:' || %s))"
+
+# The oldest ready job whose IHB and whose field employee each have no job running
+# in this step: two photos of one account, or by one employee, checked at once
+# would each miss the other as a candidate, which is the reuse this service is
+# here to catch. A blank `dealer_id` or `post_user` is no one in particular.
 _CLAIM_SQL = (
     f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
-    f"WHERE job_id = (SELECT job_id FROM {TABLE} "
-    f"WHERE step = %s AND state = '{STATE_WAITING}' "
-    "AND (not_before IS NULL OR not_before <= %s) "
-    "ORDER BY job_id LIMIT 1 FOR UPDATE SKIP LOCKED) "
+    f"WHERE job_id = (SELECT j.job_id FROM {TABLE} j "
+    f"WHERE j.step = %s AND j.state = '{STATE_WAITING}' "
+    "AND (j.not_before IS NULL OR j.not_before <= %s) "
+    f"AND NOT EXISTS (SELECT 1 FROM {TABLE} r WHERE r.step = j.step "
+    f"AND r.state = '{STATE_RUNNING}' "
+    "AND ((j.dealer_id <> '' AND r.dealer_id = j.dealer_id) "
+    "OR (j.post_user <> '' AND r.post_user = j.post_user))) "
+    "ORDER BY j.job_id LIMIT 1 FOR UPDATE SKIP LOCKED) "
     "RETURNING *"
 )
 
@@ -387,9 +403,18 @@ class JobStore:
         return existing
 
     def claim(self, step: str) -> Optional[Dict[str, Any]]:
-        """The oldest ready job of a step, atomically marked `running`."""
+        """The oldest ready job of a step whose IHB and employee have none running,
+        atomically marked `running`.
+
+        One transaction: the step's lock, then the claim. The claim's statement
+        starts after the lock is held, so it sees every claim committed before it,
+        and its own commit is what lets the next claimer in.
+        """
         now = self._now()
-        claimed = self.db.select(_CLAIM_SQL, (now, step, now))
+        with self.db.transaction() as cursor:
+            cursor.execute(_CLAIM_LOCK_SQL, (step,))
+            cursor.execute(_CLAIM_SQL, (now, step, now))
+            claimed = cursor.fetchall()
         return normalise(claimed[0]) if claimed else None
 
     def claim_job(self, job_id: int) -> Optional[Dict[str, Any]]:

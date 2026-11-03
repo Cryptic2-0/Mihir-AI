@@ -91,6 +91,11 @@ CONFIG_KEYS: Dict[str, str] = {
     # deploy. Missing keys fall back to the defaults in app/config.py.
     "REUPLOAD_MAX_ATTEMPTS": "reuploadMaxAttempts",
     "REUPLOAD_WINDOW_MINUTES": "reuploadWindowMinutes",
+    # Lanes per step queue, tuned by operations without a code change (read at
+    # boot, so a restart takes them up). Missing keys fall back to app/config.py.
+    "QUEUE_LANES_INTAKE": "queueLanesIntake",
+    "QUEUE_LANES_VERDICT": "queueLanesVerdict",
+    "QUEUE_LANES_STAGE": "queueLanesStage",
     # NOT here: STAGE_DB_*, the per-floor stage readings. No environment has ever
     # set them, so all five resolved to <missing> on every boot and the fallback in
     # Settings (`_stage_db_fallback`) pointed stage readings at the record database

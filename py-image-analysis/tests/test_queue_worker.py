@@ -35,6 +35,9 @@ class Switches:
 class Settings:
     queue_idle_sleep_s = 0.01
     queue_stale_after_s = 900
+    queue_lanes_intake = 2
+    queue_lanes_verdict = 3
+    queue_lanes_stage = 1
 
 
 @pytest.fixture
@@ -47,10 +50,10 @@ def store(record_tables, clock):
     return JobStore(db=record_tables, clock=clock)
 
 
-def make(step, run, store, switches=None, boundary="2000-01-01 00:00:00"):
+def make(step, run, store, switches=None, boundary="2000-01-01 00:00:00", lanes=1):
     return QueueWorker(
         step, run, store=store, switches=switches or Switches(), settings=Settings(),
-        boundary=lambda: boundary,
+        boundary=lambda: boundary, lanes=lanes,
     )
 
 
@@ -393,7 +396,7 @@ def test_a_standing_by_worker_waits_like_a_switched_off_one():
     outcomes = ["standby"]
 
     class Worker(QueueWorker):
-        async def tick(self):
+        async def tick(self, lane=1):
             if not outcomes:
                 raise asyncio.CancelledError
             return outcomes.pop(0)
@@ -492,7 +495,7 @@ def test_a_failing_tick_backs_off_up_to_a_minute_and_resets_on_success():
     sleeps = []
 
     class Worker(QueueWorker):
-        async def tick(self):
+        async def tick(self, lane=1):
             if not outcomes:
                 raise asyncio.CancelledError  # the end of the script: stop the loop
             out = outcomes.pop(0)
@@ -1060,3 +1063,352 @@ def test_a_worker_built_without_settings_still_ticks(store):
     worker = QueueWorker("intake", run, store=store, switches=Switches(),
                          boundary=lambda: "2000-01-01 00:00:00")
     assert go(worker.tick()) == "done"
+
+
+# --- lanes ----------------------------------------------------------------------
+
+
+def _add_apart(store, step, count, start=1):
+    """Jobs of different IHBs and employees, so the claim holds none back."""
+    return [store.add(step, subject=f"dh:{n}", dealer_id=f"D{n}", post_user=f"U{n}")
+            for n in range(start, start + count)]
+
+
+def test_a_step_starts_its_lanes(store):
+    """Two intake lanes run two photos at once, and each lane one at a time."""
+    _add_apart(store, "intake", 6)
+    in_flight, most, per_lane, lanes_seen = set(), [0], {}, set()
+    first_two = set()
+    pair = asyncio.Event()
+
+    async def run(job):
+        lane = asyncio.current_task().get_name()
+        lanes_seen.add(lane)
+        assert lane not in per_lane or per_lane[lane] == 0, "a lane ran two photos at once"
+        per_lane[lane] = 1
+        in_flight.add(job["job_id"])
+        most[0] = max(most[0], len(in_flight))
+        if len(in_flight) == 2:
+            pair.set()
+        # The first two wait for each other: lanes that took turns would leave the
+        # first waiting alone until the timeout, and `most` would stay at 1.
+        if job["job_id"] in first_two or len(first_two) < 2:
+            first_two.add(job["job_id"])
+            try:
+                await asyncio.wait_for(pair.wait(), 5)
+            except asyncio.TimeoutError:
+                pass
+        in_flight.discard(job["job_id"])
+        per_lane[lane] = 0
+        return StepResult(None, "x")
+
+    async def main():
+        worker = make("intake", run, store, lanes=2)
+        worker.start()
+        try:
+            await _until(lambda: store.summary("intake")["waiting"] == 0
+                         and store.summary("intake")["running"] == 0)
+        finally:
+            await worker.stop()
+        return worker
+
+    worker = go(main())
+    assert most[0] == 2
+    assert lanes_seen == {"queue-intake-1", "queue-intake-2"}
+    assert len(store.jobs("intake", "done")) == 6
+    assert [row["lane"] for row in worker.status()["lanes"]] == [1, 2]
+
+
+def test_lanes_never_run_two_photos_of_one_ihb(store):
+    """Three lanes, three waiting photos of one IHB: they go one after another."""
+    for n in range(3):
+        store.add("verdict", subject=f"dh:{n}", dealer_id="D1", post_user=f"U{n}")
+    in_flight, most = set(), [0]
+
+    async def run(job):
+        in_flight.add(job["job_id"])
+        most[0] = max(most[0], len(in_flight))
+        # Long enough for the two idle lanes to try a claim while this one runs.
+        await asyncio.sleep(0.3)
+        in_flight.discard(job["job_id"])
+        return StepResult(None, "x")
+
+    async def main():
+        worker = make("verdict", run, store, lanes=3)
+        worker.start()
+        try:
+            await _until(lambda: len(store.jobs("verdict", "done")) == 3)
+        finally:
+            await worker.stop()
+
+    go(main())
+    assert most[0] == 1
+
+
+def test_stop_hands_back_every_lane_within_the_drain(store):
+    """A deploy with three verdict lanes busy: one drain for all three, not three."""
+    jobs = _add_apart(store, "verdict", 3)
+
+    async def main():
+        started = set()
+
+        async def run(job):
+            started.add(job["job_id"])
+            try:
+                await asyncio.Event().wait()  # never ends
+            except asyncio.CancelledError as exc:
+                exc.cost_usd = 0.001
+                raise
+
+        worker = make("verdict", run, store, lanes=3)
+        worker.start()
+        await _until(lambda: len(started) == 3)
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await worker.stop(drain_s=0.5)
+        return loop.time() - began, worker
+
+    took, worker = go(main())
+    assert took < 1.0, f"the lanes drained one after another ({took:.2f} s)"
+    for job in jobs:
+        row = store.get(job["job_id"])
+        assert (row["state"], row["attempts"]) == ("waiting", 0)
+        assert "shutdown" in row["last_error"]
+        assert row["cost_usd"] == pytest.approx(0.001)
+    assert worker.status()["running"] is False
+    assert all(row["current"] is None for row in worker.status()["lanes"])
+
+
+def test_stop_cancels_sleeping_lanes_at_once_and_drains_the_busy_one(store):
+    """One lane holds a job, two sleep: the sleepers end now, the job finishes."""
+    a = _add_apart(store, "verdict", 1)[0]
+
+    async def main():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def run(job):
+            started.set()
+            await release.wait()
+            return StepResult(None, "x")
+
+        worker = make("verdict", run, store, lanes=3)
+        worker.paused_sleep_s = worker._idle_s = 30.0
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        await _until(lambda: sum(lane.napping for lane in worker._lanes) == 2)
+        asyncio.get_running_loop().call_later(0.1, release.set)
+        await worker.stop(drain_s=5)
+
+    go(main())
+    assert store.get(a["job_id"])["state"] == "done"
+
+
+def test_the_switch_and_cap_stop_every_lane(store):
+    _add_apart(store, "verdict", 3)
+    calls = []
+
+    async def run(job):
+        calls.append(job)
+        return StepResult(None, "x")
+
+    async def ticks_of(switches):
+        worker = make("verdict", run, store, switches, lanes=3)
+        worker.start()
+        try:
+            await _until(lambda: all(lane.ticks >= 1 for lane in worker._lanes))
+        finally:
+            await worker.stop()
+        return [row["last_tick"] for row in worker.status()["lanes"]]
+
+    assert go(ticks_of(Switches(on=False))) == ["off", "off", "off"]
+    spent = store.add("verdict", subject="dh:99")
+    store.claim_job(spent["job_id"])
+    store.finish(spent["job_id"], cost_usd=100 / 88.0)
+    assert go(ticks_of(Switches(cap=100.0))) == ["capped", "capped", "capped"]
+    assert calls == [] and store.summary("verdict")["waiting"] == 3
+
+
+def test_lanes_below_one_mean_one(store):
+    async def run(job):
+        return StepResult(None, "x")
+
+    for asked in (0, -2):
+        worker = make("intake", run, store, lanes=asked)
+        assert worker.lanes == 1
+        assert [row["lane"] for row in worker.status()["lanes"]] == [1]
+
+
+def test_start_workers_reads_the_lanes_of_each_step(monkeypatch):
+    from app.core import queue_worker
+
+    class Lanes(Settings):
+        queue_lanes_intake = 2
+        queue_lanes_verdict = 3
+        queue_lanes_stage = 0
+
+    started = []
+    monkeypatch.setattr("app.core.queue_lease.get_queue_lease", lambda: Lease(True))
+    monkeypatch.setattr(queue_worker, "_workers", {})
+    monkeypatch.setattr(queue_worker, "_warmer", None)
+    monkeypatch.setattr(QueueWorker, "start", lambda self: started.append(self))
+
+    async def no_warmer(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(queue_worker, "keep_switches_warm", no_warmer)
+
+    async def boot():
+        queue_worker.start_workers(Lanes())
+
+    go(boot())
+    assert {worker.step: worker.lanes for worker in started} == {
+        "intake": 2, "verdict": 3, "stage": 1}
+
+
+def test_the_settings_carry_the_lanes_and_a_pool_for_them():
+    from app.config import Settings as AppSettings
+
+    fields = AppSettings.model_fields
+    assert (fields["queue_lanes_intake"].default, fields["queue_lanes_verdict"].default,
+            fields["queue_lanes_stage"].default) == (2, 3, 1)
+    assert fields["record_db_pool_size"].default == 10
+
+
+def test_the_lanes_are_read_from_config_manager():
+    from app.core.config_manager import CONFIG_KEYS
+
+    assert CONFIG_KEYS["QUEUE_LANES_INTAKE"] == "queueLanesIntake"
+    assert CONFIG_KEYS["QUEUE_LANES_VERDICT"] == "queueLanesVerdict"
+    assert CONFIG_KEYS["QUEUE_LANES_STAGE"] == "queueLanesStage"
+
+
+def test_the_stale_sweep_runs_once_a_minute_for_the_step_not_once_per_lane(store):
+    sweeps = []
+    real = store.release_stale
+
+    def counted(older_than_s=900):
+        sweeps.append(older_than_s)
+        return real(older_than_s)
+
+    store.release_stale = counted
+
+    async def run(job):
+        return StepResult(None, "x")
+
+    async def main():
+        worker = make("verdict", run, store, lanes=3)
+        worker.start()
+        try:
+            await _until(lambda: all(lane.ticks >= 3 for lane in worker._lanes))
+        finally:
+            await worker.stop()
+
+    go(main())
+    assert sweeps == [900]
+
+
+def test_each_lane_keeps_its_own_error_and_job(store, clock):
+    """One lane's success must not clear another lane's error."""
+    store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.add("verdict", subject="dh:2", dealer_id="D2", post_user="U2")
+
+    async def run(job):
+        if job["subject"] == "dh:1":
+            raise StepFailure("judge down")
+        return StepResult(None, "cleared")
+
+    worker = make("verdict", run, store, lanes=2)
+    assert go(worker.tick(1)) == "retry"
+    assert go(worker.tick(2)) == "done"
+    rows = {row["lane"]: row for row in worker.status()["lanes"]}
+    assert rows[1]["last_error"] == "judge down" and rows[2]["last_error"] == ""
+    assert (rows[1]["last_tick"], rows[2]["last_tick"]) == ("retry", "done")
+    assert worker.status()["last_error"] == "judge down"
+    assert worker.status()["ticks"] == 2
+
+
+def test_status_shows_the_job_each_lane_holds(store):
+    _add_apart(store, "verdict", 2)
+
+    async def main():
+        both = asyncio.Event()
+        held = []
+
+        async def run(job):
+            held.append(job["subject"])
+            if len(held) == 2:
+                both.set()
+            await both.wait()
+            seen.append(worker.status())
+            return StepResult(None, "x")
+
+        seen = []
+        worker = make("verdict", run, store, lanes=2)
+        worker.start()
+        try:
+            await _until(lambda: len(seen) == 2)
+        finally:
+            await worker.stop()
+        return seen[0], worker.status()
+
+    during, after = go(main())
+    assert during["last_tick"] == "running"
+    assert sorted(row["current"]["subject"] for row in during["lanes"]) == ["dh:1", "dh:2"]
+    assert during["current"]["subject"] in ("dh:1", "dh:2")
+    assert all(row["current"] is None for row in after["lanes"])
+
+
+def test_the_queues_screen_lists_each_lane(client, store, monkeypatch):
+    workers = {"verdict": {
+        "running": True, "last_tick": "running", "last_tick_at": "2026-11-03 10:00:00",
+        "last_error": "", "lanes": [
+            {"lane": 1, "running": True, "last_tick": "running",
+             "last_tick_at": "2026-11-03 10:00:00", "last_error": "",
+             "current": {"job_id": 7, "subject": "dh:7", "started": "2026-11-03 10:00:00"}},
+            {"lane": 2, "running": True, "last_tick": "idle",
+             "last_tick_at": "2026-11-03 10:00:01", "last_error": "", "current": None},
+        ]}}
+
+    class Peek:
+        def peek(self, step):
+            return {"enabled": True, "source": "config-manager", "cap_inr": None}
+
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_job_store", lambda: store)
+    monkeypatch.setattr("app.api.v1.endpoints.queues.get_queue_switches", lambda: Peek())
+    monkeypatch.setattr("app.api.v1.endpoints.queues.worker_status", lambda: workers)
+
+    queues = client.get("/api/v1/queues").json()["queues"]
+    verdict = queues["verdict"]
+    assert verdict["worker"]["last_tick"] == "running"  # the old fields stay
+    assert verdict["lanes"] == workers["verdict"]["lanes"]
+    assert queues["intake"]["lanes"] == []  # no worker in this process
+
+
+def test_a_run_whose_claim_was_swept_does_not_queue_the_next_step_again(store, clock):
+    """Run A ran past 900 s and was swept; B claimed it, finished, and its verdict
+    job ran. A then came back with success: queuing verdict again would pay twice."""
+    a = store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+
+    async def run(job):
+        again = _sweep_and_reclaim(store, clock, "intake")
+        store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+        store.finish(again["job_id"], started_at=again["started_at"])
+        ran = store.claim("verdict")
+        store.finish(ran["job_id"], started_at=ran["started_at"])
+        return StepResult("verdict", "kept", image_id="img", cost_usd=0.002)
+
+    assert go(make("intake", run, store).tick()) == "done"
+    assert len(store.jobs("verdict")) == 1
+    job = store.get(a["job_id"])
+    assert job["state"] == "done" and job["cost_usd"] == pytest.approx(0.002)
+
+
+def test_a_run_still_holding_its_claim_queues_the_next_step(store):
+    store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+
+    async def run(job):
+        return StepResult("verdict", "kept", image_id="img")
+
+    assert go(make("intake", run, store).tick()) == "done"
+    queued = store.pending_for("verdict", "dh:1")
+    assert queued is not None and queued["dealer_id"] == "D1"
