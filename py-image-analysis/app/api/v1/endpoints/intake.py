@@ -643,18 +643,21 @@ async def stop_running_checks(timeout_s: float) -> None:
 async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     """The Retail CRM app saying a visit's photograph is saved: check it now and answer.
 
-    The app sends this once `createFollowUp_v4` has put the photograph on the
-    `dealerhistory` row. The visit is read from the CRM, queued for intake as
-    the feeder would queue it, and its job is run at once -- out of turn, under
-    the intake queue's switch and daily cap -- so the answer comes back in this
-    call: about 7 s on stage. The fraud check carries on behind it, as for any
-    visit, and the feeder does not queue the visit a second time.
+    The caller is the node service inside `createFollowUp_v4`, with the app as a
+    fallback. The visit is read from the CRM, queued for intake as the feeder
+    would queue it, and its job is run at once -- out of turn, under the intake
+    queue's switch and daily cap -- so the answer comes back in this call: about
+    7 s on stage. The fraud check carries on behind it, as for any visit, and
+    the feeder does not queue the visit a second time.
+
+    The answer comes within `VISIT_CHECK_WAIT_S` (12 s). A check held by the same
+    IHB or employee, or waiting for a free slot, waits within that budget.
 
     The answer is the same `VisitPhotoCheck` as `GET /intake/visit/{dh_id}`.
-    `checking` comes back when the check is not done within `VISIT_CHECK_WAIT_S`
-    (25 s), or the intake queue is switched off or capped (the visit then waits
-    its turn); the app asks `GET` for the answer later. Sending it again does not
-    check the photo again: a photo already answered is answered from the record.
+    `checking` comes back when the check is not done within the budget, or the
+    intake queue is switched off or capped (the visit then waits its turn); the
+    caller asks `GET` for the answer later. Sending it again does not check the
+    photo again: a photo already answered is answered from the record.
 
     400 without `photo_saved`; 404 for a visit the CRM does not have; 409 when
     the visit has no photo yet; 422 for a visit on another kind of account or
@@ -693,7 +696,8 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     deadline = loop.time() + wait_s
     task = None
     if job is not None and job["state"] == JOB_WAITING:
-        task = asyncio.create_task(run_now("intake", job["job_id"], settings=settings))
+        task = asyncio.create_task(
+            run_now("intake", job["job_id"], settings=settings, wait_s=wait_s))
         _running_checks.add(task)
         task.add_done_callback(_log_failed_check)
         await asyncio.wait({task}, timeout=wait_s)

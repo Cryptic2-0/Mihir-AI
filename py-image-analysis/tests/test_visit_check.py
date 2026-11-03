@@ -302,6 +302,97 @@ def test_a_slow_check_answers_checking(app_call, monkeypatch):
     assert ran == [77]
 
 
+def _hold_dealer_d1(jobs):
+    """A running intake job for dealer D1: the same IHB as CRM visit 77, so the
+    visit's own job is held behind it. Returns the running row."""
+    jobs.add("intake", subject="dh:9", dealer_id="D1", post_user="x")
+    return jobs.claim("intake")
+
+
+def test_the_app_call_waits_for_the_same_dealer_then_checks(app_call, monkeypatch):
+    import threading
+    import time
+
+    import app.core.queue_worker as worker
+
+    client, jobs, _, ran = app_call
+    monkeypatch.setattr(worker, "HOLD_RETRY_S", 0.01)
+    running = _hold_dealer_d1(jobs)
+    assert running is not None
+    lifter = threading.Thread(
+        target=lambda: (time.sleep(0.1), jobs.finish(running["job_id"],
+                                                     started_at=running["started_at"])))
+    lifter.start()
+    try:
+        assert saved(client).json()["state"] == "refused"
+    finally:
+        lifter.join()
+    assert ran == [77]
+
+
+def test_the_app_call_held_past_its_budget_answers_checking_and_leaves_it_queued(
+        app_call, monkeypatch):
+    import app.api.v1.endpoints.intake as module
+    import app.core.queue_worker as worker
+    from app.config import get_settings
+
+    client, jobs, _, ran = app_call
+    monkeypatch.setattr(worker, "HOLD_RETRY_S", 0.01)
+    quick = get_settings().model_copy(update={"visit_check_wait_s": 0.05})
+    monkeypatch.setattr(module, "get_settings", lambda: quick)
+    _hold_dealer_d1(jobs)
+    assert saved(client).json()["state"] == "checking"
+    assert ran == []
+    assert jobs.latest_for_dh("intake", 77)["state"] == "waiting"
+
+
+def test_the_feeder_after_the_app_call_queues_nothing_new(app_call):
+    from app.core.feeder import queue_visit
+
+    client, jobs, crm, ran = app_call
+    saved(client)
+    again = queue_visit(jobs, "crm", crm.row)
+    assert again["job_id"] == jobs.latest_for_dh("intake", 77)["job_id"]
+    assert ran == [77]
+
+
+def test_a_new_photo_on_the_same_visit_is_checked_again(app_call):
+    import dataclasses
+
+    client, _, crm, ran = app_call
+    saved(client)
+    crm.link = "https://example.invalid/77-again.jpg"
+    crm.row = dataclasses.replace(crm.row, source_url=crm.link)
+    saved(client)
+    assert ran == [77, 77]
+
+
+def test_the_check_goes_on_after_the_call_answers(app_call, monkeypatch):
+    """The caller's wait ended at its budget; the check was still recorded."""
+    import time
+
+    import app.api.v1.endpoints.intake as module
+    from app.config import get_settings
+
+    client, jobs, _, ran = app_call
+    quick = get_settings().model_copy(update={"visit_check_wait_s": 0.05})
+    monkeypatch.setattr(module, "get_settings", lambda: quick)
+    ran.slow = 0.5
+    assert saved(client).json()["state"] == "checking"
+    # The stand-in takes 0.5 s: look for the record for up to 5 s, so a loaded
+    # machine does not fail it.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and jobs.latest_for_dh("intake", 77)["state"] != "done":
+        time.sleep(0.05)
+    assert jobs.latest_for_dh("intake", 77)["state"] == "done"
+
+
+def test_the_default_budget_is_12_s():
+    from app.config import get_settings
+
+    assert get_settings().visit_check_wait_s == 12.0
+
+
 def test_the_app_call_needs_the_photo_saved(app_call):
     client, _, _, ran = app_call
     assert saved(client, photo_saved=False).status_code == 400

@@ -1495,10 +1495,12 @@ class Settings(BaseSettings):
     auto_watcher_lookback: int = 500
     # How long `POST /api/v1/intake/visit/{dh_id}` -- the Retail CRM app saying a
     # visit's photograph is saved -- waits for the entry check before answering
-    # `checking` and letting it finish behind. Measured on stage 2026-10-30 over
-    # 1,597 checks: 7 s median, 9 s at the 90th percentile, 70 s at worst (a
-    # rate limit). The app's own timeout must be longer than this.
-    visit_check_wait_s: float = 25.0
+    # `checking` and letting it finish behind: the wait for a free slot, for a
+    # hold by the same IHB or employee to lift, and the check itself, all in this
+    # one budget. Measured on stage 2026-10-30 over 1,597 checks: 7 s median, 9 s
+    # at the 90th percentile, 70 s at worst (a rate limit). The node service
+    # calling it inside `createFollowUp_v4` waits 15 s, so we answer first.
+    visit_check_wait_s: float = 12.0
     # How many out-of-turn checks (`run_now`) may run at once in this process,
     # beside the queue lanes. A check past it waits for a slot within its own
     # budget and then answers `busy`, leaving the job waiting for its turn.

@@ -3981,8 +3981,11 @@ class IntakeAnswerModel(BaseModel):
 
 
 class VisitPhotoSaved(BaseModel):
-    """The Retail CRM app's word that a visit's photograph is in the CRM:
-    `POST /api/v1/intake/visit/{dh_id}`, sent once `createFollowUp_v4` succeeded."""
+    """The word that a visit's photograph is in the CRM:
+    `POST /api/v1/intake/visit/{dh_id}`, sent once `createFollowUp_v4` succeeded --
+    by the node service inside it, or by the Retail CRM app as a fallback. The
+    answer comes within `VISIT_CHECK_WAIT_S` (12 s); a check held by the same IHB
+    or employee waits within that budget."""
 
     photo_saved: bool = Field(
         description="true once createFollowUp_v4 has put the photograph on the visit")

@@ -55,6 +55,11 @@ VALUES ('py-image-analysis.v1.queueLanesVerdict', @group_id, '3', '3', 'Verdict 
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.queueLanesStage', @group_id, '1', '1', 'Stage queue lanes (photos staged side by side)', 1, NOW(), NOW());
 
+-- Out-of-turn checks (the photo-saved call) that may run at once in one process,
+-- beside the queue lanes. Read at boot. Below 1 is taken as 1.
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.visitCheckConcurrency', @group_id, '2', '2', 'Out-of-turn visit checks that may run at once', 1, NOW(), NOW());
+
 -- ─── Record database: PostgreSQL, owned by this service ─────────────────────
 -- The URL log, the match log, the scene log, the verdicts and the local vector
 -- mirror. Schema is created out of band by scripts/postgres_init.sql.
