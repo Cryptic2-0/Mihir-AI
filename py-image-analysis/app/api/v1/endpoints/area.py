@@ -28,6 +28,7 @@ from app.config import get_settings
 from app.core.area_embed import embed_missing
 from app.core.dealer_area import (
     AREA_SORTS,
+    AreaReadError,
     AreaReport,
     AreaSearchError,
     list_references,
@@ -80,10 +81,7 @@ async def dealer_types():
     them has a photograph.
     """
     started = time.perf_counter()
-    try:
-        found = await run_in_threadpool(lambda: get_visit_db().dealer_types())
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    found = await run_in_threadpool(lambda: get_visit_db().dealer_types())
 
     elapsed = round((time.perf_counter() - started) * 1000.0, 2)
     return DealerTypesResponse(
@@ -137,12 +135,9 @@ async def dealers_of_type(
     started = time.perf_counter()
     text = (q or "").strip() or None
 
-    try:
-        found = await run_in_threadpool(
-            lambda: get_visit_db().dealers_of_type(account_type_id, text, limit)
-        )
-    except VisitDatabaseError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    found = await run_in_threadpool(
+        lambda: get_visit_db().dealers_of_type(account_type_id, text, limit)
+    )
 
     elapsed = round((time.perf_counter() - started) * 1000.0, 2)
     truncated = len(found) >= limit
@@ -410,6 +405,11 @@ async def area_search(
             # spends -- only `embed_missing` below does.
             allow_embed=True,
         )
+    except AreaReadError as exc:
+        # The CRM could not be READ while the circle was drawn -- an outage, and
+        # not something the reviewer can retype. Handed on as the database error
+        # it is, so the one handler answers 502 and logs the driver's text.
+        raise VisitDatabaseError(str(exc)) from exc
     except AreaSearchError as exc:
         # A stated reason, not a 500: every one of these is something the
         # reviewer can act on -- a dealer with no visits, no fix, or nothing

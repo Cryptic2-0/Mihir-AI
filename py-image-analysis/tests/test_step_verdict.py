@@ -67,6 +67,20 @@ def job_rows(monkeypatch):
     return rows
 
 
+@pytest.fixture(autouse=True)
+def visit_row_has_no_fix(monkeypatch):
+    """A job with no position of its own reads its visit row's fix from the CRM.
+
+    That is `step_verdict._fix_for`, and every test here is about something else, so
+    it answers "no fix" without touching a database. The test about the fallback
+    patches `_fix_for` itself, after this.
+    """
+    async def no_fix(link):
+        return None, None
+
+    monkeypatch.setattr(step_verdict, "_fix_for", no_fix)
+
+
 @pytest.fixture
 def writes(monkeypatch):
     """Every write the step could make, recorded instead of made."""
@@ -526,6 +540,32 @@ async def test_the_record_writes_run_off_the_event_loop(writes, monkeypatch):
     await step_verdict.run_verdict(_job())
 
     assert len(threads) == 3 and loop_thread not in threads
+
+
+# --- no test here asks the CRM for a visit row ------------------------------------
+
+
+async def test_a_job_with_no_position_never_reaches_the_visit_database(monkeypatch):
+    """`_job()` carries no coordinates, so the step would read the visit row's fix from
+    the CRM. Every test here runs with `_fix_for` stood in (`visit_row_has_no_fix`), so
+    none depends on a visit database being up -- or on the suite's blanket refusal of one.
+    """
+    asked = []
+
+    def visit_db():
+        asked.append("get_visit_db")
+        raise RuntimeError("the CRM is down")
+
+    async def check(image_id, **kwargs):
+        return FraudCheck(image_id=image_id, message="nothing came back flagged")
+
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", visit_db)
+    monkeypatch.setattr(step_verdict, "check_fraud", check)
+    monkeypatch.setattr(step_verdict, "_mark", lambda *a, **k: None)
+
+    await step_verdict.run_verdict(_job())
+
+    assert asked == []
 
 
 # --- a job with no position borrows its visit row's fix ----------------------------

@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
-from app.core.db_guard import live_target_refusal
+from app.core.db_guard import LiveTargetRefused, live_target_refusal
 from app.core.log_limit import RateLimitedWarning
 
 logger = logging.getLogger(__name__)
@@ -122,6 +122,10 @@ __all__ = [
 
 class RecordDatabaseError(RuntimeError):
     """The record database could not be reached, or refused a statement."""
+
+
+class RecordTargetRefused(LiveTargetRefused, RecordDatabaseError):
+    """`db_guard` refused a live target under pytest. Still a `RecordDatabaseError`."""
 
 
 def split_statements(sql: str) -> List[str]:
@@ -234,7 +238,7 @@ class RecordDatabase:
             options += f" -c search_path={schema}"
         refusal = live_target_refusal(self.database, schema)
         if refusal:
-            raise RecordDatabaseError(refusal)
+            raise RecordTargetRefused(refusal)
         try:
             return psycopg.connect(
                 host=settings.record_db_host,

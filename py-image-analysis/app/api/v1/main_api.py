@@ -81,7 +81,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from starlette.concurrency import run_in_threadpool
 
-from app.api.errors import checked_dates
+from app.api.errors import checked_dates, visit_db_unavailable
 from app.api.v1.links import viewable_url
 from app.config import get_settings
 from app.core.budget import Budget
@@ -1857,12 +1857,13 @@ def _visit_db_or_503():
 
     A missing DB_HOST and an unreachable host are both 503 rather than 500:
     the service itself is fine, and the screen that asks this question can say
-    so and fall back to ingesting single URLs.
+    so and fall back to ingesting single URLs. The answer is a fixed sentence;
+    what the driver said is logged.
     """
     try:
         return get_visit_db()
     except VisitDatabaseError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise visit_db_unavailable(exc) from None
 
 
 @router.get("/db/links", response_model=VisitLinksResponse, tags=["Main API 1 - Ingest"])
@@ -1898,7 +1899,7 @@ async def db_links(
     try:
         total = await asyncio.to_thread(db.count, date_from, date_to, post_user)
     except VisitDatabaseError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise visit_db_unavailable(exc) from None
 
     return _window(
         date_from, date_to, post_user, limit, with_scene, total, settings,
@@ -1974,7 +1975,7 @@ async def db_ingest(
         total = await asyncio.to_thread(db.count, date_from, date_to, post_user)
         links = await asyncio.to_thread(db.latest_urls, limit, date_from, date_to, post_user)
     except VisitDatabaseError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise visit_db_unavailable(exc) from None
 
     window = _window(date_from, date_to, post_user, limit, with_scene, total, settings)
     budget = Budget(max_cost, settings, with_scene=with_scene)
@@ -2397,7 +2398,7 @@ async def db_check(
         total = await asyncio.to_thread(db.count, date_from, date_to, post_user)
         links = await asyncio.to_thread(db.latest_urls, limit, date_from, date_to, post_user)
     except VisitDatabaseError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise visit_db_unavailable(exc) from None
 
     window = _window(
         date_from, date_to, post_user, limit, with_scene, total, settings, readings=readings

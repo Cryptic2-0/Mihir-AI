@@ -496,14 +496,6 @@ async def list_checks(
     # ever -- so two checks of the same bytes join to the same row and
     # correctly report the same state, there being one piece of work
     # outstanding between them.
-    #
-    # `_queue_states` swallows its own failures rather than letting them
-    # reach the `except` below, and that is the point of it being a helper:
-    # the queue is a column on this screen and the verdict is its subject.
-    # The queue table is new, so a deployment whose login cannot create it
-    # would otherwise turn a working Turned away screen into a 502 over a
-    # decoration. An empty result reads as a page with nothing queued, which
-    # is the honest degradation.
     queued = await run_in_threadpool(
         _queue_states, [row.get("image_id") or "" for row in rows]
     )

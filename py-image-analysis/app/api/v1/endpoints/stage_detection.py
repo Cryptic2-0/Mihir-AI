@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# A 503 or a 500 here never carries the exception's text: a driver error holds the
+# host, the port and the account, and a failed statement holds the SQL. The full
+# error is logged where each one is raised; a client is told which part failed.
+_DATABASE_DOWN = "The database behind the floor readings could not answer."
+
 
 @router.post(
     "/floor-readings/run",
@@ -73,8 +78,8 @@ async def run_stage_detection(
         logger.exception("Stage detection run failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Stage detection run failed: {exc}",
-        ) from exc
+            detail="Stage detection run failed.",
+        ) from None
 
 
 def _with_declared_stage(rows: list) -> list:
@@ -379,16 +384,17 @@ async def list_floor_readings(
             unread_note=str(settled.get("message") or "") if unread else "",
         )
     except (StageDatabaseError, RecordDatabaseError) as exc:
+        logger.error("Stage database error listing floor readings: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Stage database error: {exc}",
-        ) from exc
+            detail=_DATABASE_DOWN,
+        ) from None
     except Exception as exc:
         logger.exception("Listing floor readings failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Listing floor readings failed: {exc}",
-        ) from exc
+            detail="Listing floor readings failed.",
+        ) from None
 
 
 @router.get(
@@ -421,16 +427,17 @@ async def get_floor_reading(image_id: str, subject: str = ""):
     except HTTPException:
         raise
     except (StageDatabaseError, RecordDatabaseError) as exc:
+        logger.error("Stage database error reading the floor reading for %s: %s", image_id, exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Stage database error: {exc}",
-        ) from exc
+            detail=_DATABASE_DOWN,
+        ) from None
     except Exception as exc:
         logger.exception("Reading floor reading for %s failed: %s", image_id, exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Could not retrieve floor reading: {exc}",
-        ) from exc
+            detail="Could not retrieve floor reading.",
+        ) from None
 
 
 @router.get(
@@ -481,5 +488,5 @@ async def get_dealer_floors(dealer_id: str):
         logger.exception("CRM floor estimate lookup failed for %s: %s", dealer_id, exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Could not read CRM floor estimate: {exc}",
-        ) from exc
+            detail="Could not read CRM floor estimate.",
+        ) from None

@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import get_settings
 from app.core import query_count
-from app.core.db_guard import live_target_refusal
+from app.core.db_guard import LiveTargetRefused, live_target_refusal
 from app.core.record_db import _IDLE_PROBE_S, _cleared, _RecordingCursor, written_table
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,10 @@ class StageDatabaseError(RuntimeError):
     the same reason: a `warn-and-continue` that catches the wrong type becomes
     a 500 that reaches the user.
     """
+
+
+class StageTargetRefused(LiveTargetRefused, StageDatabaseError):
+    """`db_guard` refused a live target under pytest. Still a `StageDatabaseError`."""
 
 
 def split_statements(sql: str) -> List[str]:
@@ -163,7 +167,7 @@ class StageDatabase:
         schema = (settings.stage_db_schema or "").strip()
         refusal = live_target_refusal(self.database, schema)
         if refusal:
-            raise StageDatabaseError(refusal)
+            raise StageTargetRefused(refusal)
         # Only passed when set, so an install pointing at the container keeps
         # libpq's own default and this is a no-op for it. The record database
         # has the same pattern and the same comment about cloud targets.

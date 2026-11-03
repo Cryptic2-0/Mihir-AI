@@ -55,7 +55,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import get_settings
 from app.core import query_count
-from app.core.db_guard import crm_refusal
+from app.core.db_guard import LiveTargetRefused, crm_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,10 @@ __all__ = [
 
 class VisitDatabaseError(RuntimeError):
     """The visit database could not be read."""
+
+
+class VisitTargetRefused(LiveTargetRefused, VisitDatabaseError):
+    """`db_guard` refused the CRM under pytest. Still a `VisitDatabaseError`."""
 
 
 # Table and column names are interpolated into SQL because MySQL will not take
@@ -730,7 +734,7 @@ class VisitDatabase:
         of the code paths that actually talk to the database."""
         refusal = crm_refusal()
         if refusal:
-            raise VisitDatabaseError(refusal)
+            raise VisitTargetRefused(refusal)
         try:
             import pymysql
         except ImportError as exc:  # pragma: no cover - environment problem

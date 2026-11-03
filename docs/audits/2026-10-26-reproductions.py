@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from app.config import Settings
 from app.core import step_verdict as sv, floor_stage_source as fs, step_stage as ss
-from app.core.ingest_worker import FraudCheck
+from app.core.fraud_check import FraudCheck
 from app.core.intake_gate import IntakeResult
 from app.core.costing import Usage
 from app.services.embedding_service import EmbeddingService

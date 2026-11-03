@@ -24,7 +24,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.api.errors import checked_dates
+from app.api.errors import checked_dates, visit_db_unavailable
 from app.config import get_settings
 from app.core.comparison_record import get_comparison_record_store
 from app.core.fraud_employees import build_report
@@ -158,7 +158,7 @@ async def find_field_users(
     opens with the people who have actually been out rather than alphabetically.
     """
     if scope == "crm":
-        found = await _in_threadpool(get_visit_db().users_matching, str(q), int(limit))
+        found = await _in_threadpool(_visit_db().users_matching, str(q), int(limit))
     else:
         rows = await _in_threadpool(get_crm_directory().search_users, str(q), int(limit))
         found = [
@@ -218,7 +218,7 @@ async def field_user_history(
 ):
     """One field employee: who they are, what we examined, and their visits."""
     checked_dates(date_from, date_to)
-    db = get_visit_db()
+    db = _visit_db()
     narrow = await _in_threadpool(
         _filters, q, photo, examined, outcome, counterpart, post_user=str(emp_id)
     )
@@ -338,7 +338,7 @@ async def find_dealers_for_history(
     box on the screen, two subjects, one shape to render.
     """
     if scope == "crm":
-        found = await _in_threadpool(get_visit_db().dealers_matching, str(q), int(limit))
+        found = await _in_threadpool(_visit_db().dealers_matching, str(q), int(limit))
     else:
         rows = await _in_threadpool(get_crm_directory().search_dealers, str(q), int(limit))
         found = [_Dealer(str(row["dealer_id"]), row.get("dealer_name")) for row in rows]
@@ -407,7 +407,8 @@ async def dealer_history(
 ):
     """One dealer: the visits filed against them, and what we examined."""
     checked_dates(date_from, date_to)
-    db = get_visit_db()
+    _dealer_number(dealer_id)
+    db = _visit_db()
     narrow = await _in_threadpool(
         _filters, q, photo, examined, outcome, counterpart, dealer_id=dealer_id
     )
@@ -568,7 +569,9 @@ async def _breakdown(
     """
     from app.core.record_db import record_db_enabled
 
-    db = get_visit_db()
+    if emp_id is None:
+        _dealer_number(dealer_id)
+    db = _visit_db()
     subject = {"emp_id": emp_id} if emp_id is not None else {"dealer_id": dealer_id}
     ranked = await _in_threadpool(
         db.visits_by_counterpart,
@@ -860,6 +863,28 @@ def _filters(
 
 
 # --- the parts both histories share ------------------------------------------
+
+
+def _visit_db():
+    """The CRM handle, or the 503 every screen answers when there isn't one.
+
+    Only for a route's own read of the CRM. The reads here that fall back to an
+    empty answer call `get_visit_db()` themselves, inside their own `except`.
+    """
+    try:
+        return get_visit_db()
+    except VisitDatabaseError as exc:
+        raise visit_db_unavailable(exc) from None
+
+
+def _dealer_number(dealer_id: Optional[str]) -> None:
+    """A blank dealer number is the caller's mistake: 400, before the CRM is asked.
+
+    The visit database refuses it too, as a `VisitDatabaseError` -- which the shared
+    handler can only call a 502, as it cannot tell this from a dead socket.
+    """
+    if not str(dealer_id or "").strip():
+        raise HTTPException(status_code=400, detail="Supply a dealer number")
 
 
 async def _in_threadpool(func, *args, **kwargs):
