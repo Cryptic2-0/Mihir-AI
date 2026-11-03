@@ -38,6 +38,7 @@ class Settings:
     queue_lanes_intake = 2
     queue_lanes_verdict = 3
     queue_lanes_stage = 1
+    visit_check_concurrency = 2
 
 
 @pytest.fixture
@@ -562,6 +563,157 @@ def test_run_now_does_not_run_a_job_a_worker_already_took(store):
 
     assert go(run_now("intake", wanted["job_id"], run=run, store=store,
                       switches=Switches(), settings=Settings())) == "taken"
+
+
+def _held_behind_a_running_dealer(store):
+    """A D1 job running and a D1 job waiting: the waiting one is held."""
+    first = store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+    running = store.claim("intake")
+    assert running["job_id"] == first["job_id"]
+    wanted = store.add("intake", subject="dh:2", dealer_id="D1", post_user="U2")
+    return running, wanted
+
+
+def test_run_now_waits_for_the_same_dealer_then_runs(store, monkeypatch):
+    from app.core import queue_worker
+    from app.core.queue_worker import run_now
+
+    monkeypatch.setattr(queue_worker, "HOLD_RETRY_S", 0.01)
+    running, wanted = _held_behind_a_running_dealer(store)
+    ran = []
+
+    async def run(job):
+        ran.append(job["subject"])
+        return StepResult(None, "x")
+
+    async def main():
+        async def finish_first():
+            await asyncio.sleep(0.05)
+            store.finish(running["job_id"], started_at=running["started_at"])
+
+        task = asyncio.create_task(finish_first())
+        word = await run_now("intake", wanted["job_id"], run=run, store=store,
+                             switches=Switches(), settings=Settings(), wait_s=2.0)
+        await task
+        return word
+
+    assert go(main()) == "done"
+    assert ran == ["dh:2"]
+
+
+def test_run_now_held_past_its_budget_leaves_the_job_waiting(store, monkeypatch):
+    from app.core import queue_worker
+    from app.core.queue_worker import run_now
+
+    monkeypatch.setattr(queue_worker, "HOLD_RETRY_S", 0.01)
+    _, wanted = _held_behind_a_running_dealer(store)
+    ran = []
+
+    async def run(job):
+        ran.append(job["subject"])
+        return StepResult(None, "x")
+
+    assert go(run_now("intake", wanted["job_id"], run=run, store=store,
+                      switches=Switches(), settings=Settings(), wait_s=0.05)) == "held"
+    assert ran == []
+    assert store.get(wanted["job_id"])["state"] == "waiting"
+
+
+def test_run_now_answers_taken_when_a_lane_takes_the_held_job(store, monkeypatch):
+    from app.core import job_store, queue_worker
+    from app.core.queue_worker import run_now
+
+    monkeypatch.setattr(queue_worker, "HOLD_RETRY_S", 0.01)
+    running, wanted = _held_behind_a_running_dealer(store)
+    ran = []
+
+    async def run(job):
+        ran.append(job["subject"])
+        return StepResult(None, "x")
+
+    def lane_finishes_and_takes():
+        # One transaction, as a lane's finish and next claim are one moment to
+        # the polling check: separately, its look could slip between them and
+        # take the job itself.
+        with store.db.transaction() as cursor:
+            cursor.execute(job_store._CLAIM_LOCK_SQL, ("intake",))
+            cursor.execute(f"UPDATE {job_store.TABLE} SET state = 'done' WHERE job_id = %s",
+                           (running["job_id"],))
+            now = store._now()
+            cursor.execute(job_store._CLAIM_SQL, (now, "intake", now))
+            assert cursor.fetchall()[0]["job_id"] == wanted["job_id"]
+
+    async def main():
+        async def lane():
+            await asyncio.sleep(0.03)
+            await asyncio.to_thread(lane_finishes_and_takes)
+
+        task = asyncio.create_task(lane())
+        word = await run_now("intake", wanted["job_id"], run=run, store=store,
+                             switches=Switches(), settings=Settings(), wait_s=2.0)
+        await task
+        return word
+
+    assert go(main()) == "taken"
+    assert ran == []
+
+
+def test_run_now_runs_at_most_the_cap_at_once(store, monkeypatch):
+    from app.core import queue_worker
+    from app.core.queue_worker import run_now
+
+    monkeypatch.setattr(queue_worker, "HOLD_RETRY_S", 0.01)
+    jobs = [store.add("intake", subject=f"dh:{n}", dealer_id=f"D{n}", post_user=f"U{n}")
+            for n in (1, 2, 3)]
+    state = {"now": 0, "peak": 0}
+
+    async def run(job):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        try:
+            await asyncio.sleep(0.1)
+        finally:
+            state["now"] -= 1
+        return StepResult(None, "x")
+
+    async def main():
+        return await asyncio.gather(*(
+            run_now("intake", job["job_id"], run=run, store=store, switches=Switches(),
+                    settings=Settings(), wait_s=0.02)
+            for job in jobs))
+
+    assert sorted(go(main())) == ["busy", "done", "done"]
+    assert state["peak"] == 2
+
+
+def test_a_run_that_raises_frees_its_slot(store, monkeypatch):
+    from app.core import queue_worker
+    from app.core.queue_worker import run_now
+
+    monkeypatch.setattr(queue_worker, "HOLD_RETRY_S", 0.01)
+
+    class OneSlot(Settings):
+        visit_check_concurrency = 1
+
+    first = store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+    second = store.add("intake", subject="dh:2", dealer_id="D2", post_user="U2")
+    calls = []
+
+    async def run(job):
+        calls.append(job["subject"])
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return StepResult(None, "x")
+
+    async def main():
+        words = []
+        for job in (first, second):
+            words.append(await run_now("intake", job["job_id"], run=run, store=store,
+                                       switches=Switches(), settings=OneSlot(), wait_s=0.05))
+        return words
+
+    assert go(main())[1] == "done"
+    assert calls == ["dh:1", "dh:2"]
 
 
 async def _until(condition, timeout_s=5.0):

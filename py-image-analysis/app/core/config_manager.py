@@ -96,6 +96,9 @@ CONFIG_KEYS: Dict[str, str] = {
     "QUEUE_LANES_INTAKE": "queueLanesIntake",
     "QUEUE_LANES_VERDICT": "queueLanesVerdict",
     "QUEUE_LANES_STAGE": "queueLanesStage",
+    # Out-of-turn checks (the app's own submit) running at once in a process;
+    # read at boot like the lanes.
+    "VISIT_CHECK_CONCURRENCY": "visitCheckConcurrency",
     # NOT here: STAGE_DB_*, the per-floor stage readings. No environment has ever
     # set them, so all five resolved to <missing> on every boot and the fallback in
     # Settings (`_stage_db_fallback`) pointed stage readings at the record database

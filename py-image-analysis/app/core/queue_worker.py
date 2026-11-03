@@ -33,6 +33,7 @@ switches and the lease are synchronous, so every call to them goes through
 import asyncio
 import logging
 import time
+import weakref
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Dict, List, Optional
 
@@ -74,6 +75,10 @@ MAX_BACKOFF_S = 60.0
 # ECS's default 30 s stopTimeout, which no task definition here overrides, and
 # the hand-back happens before the container is killed.
 DRAIN_S = 20.0
+# How long an out-of-turn check (`run_one`) waits between looks at a job that is
+# held behind a running one of the same IHB or employee. The holder is a Gemini
+# call of several seconds, so a faster look only costs claim statements.
+HOLD_RETRY_S = 1.0
 
 RUNNERS: Dict[str, Callable[..., Any]] = {
     "intake": run_intake,
@@ -228,21 +233,43 @@ class QueueWorker:
                 return "capped"
         return None
 
-    async def run_one(self, job_id: int) -> str:
+    async def run_one(self, job_id: int, wait_s: float = 0.0) -> str:
         """Run this one job now, out of turn, under the same switch and daily cap.
 
         "off" or "capped" leave it waiting for its turn; "taken" when a worker
         claimed it first; "held" when another job of the step is running for the
-        same IHB or employee, which leaves it waiting too. The lease is not
-        asked: the claim is atomic, so only one process can ever run the job.
+        same IHB or employee, which leaves it waiting too; "busy" when every slot
+        of the out-of-turn pool is in use. The lease is not asked: the claim is
+        atomic, so only one process can ever run the job.
+
+        `wait_s` is the whole budget for getting a slot and, once it has one,
+        for the hold to lift (looked at again every HOLD_RETRY_S); 0 answers
+        at once, as a plain claim would.
         """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, wait_s)
         paused = await self._paused()
         if paused:
             return paused
-        word, job = await asyncio.to_thread(self.store.claim_job, job_id)
-        if job is None:
-            return word
-        return await self._work(job, self._lanes[0])
+        slots = _slots(self._settings)
+        if slots.locked():
+            try:
+                await asyncio.wait_for(slots.acquire(), max(0.0, deadline - loop.time()))
+            except asyncio.TimeoutError:
+                return "busy"
+        else:
+            # Never `wait_for(acquire(), 0)`: it can time out on a free slot.
+            await slots.acquire()
+        try:
+            while True:
+                word, job = await asyncio.to_thread(self.store.claim_job, job_id)
+                if job is not None:
+                    return await self._work(job, self._lanes[0])
+                if word != "held" or loop.time() + HOLD_RETRY_S > deadline:
+                    return word
+                await asyncio.sleep(HOLD_RETRY_S)
+        finally:
+            slots.release()
 
     async def _tick(self, lane: _Lane) -> str:
         step = self.step
@@ -545,22 +572,39 @@ class QueueWorker:
 
 
 _workers: Dict[str, QueueWorker] = {}
+# The out-of-turn slots: one semaphore per running event loop (there is one in
+# production, so one for the process), sized at its first use. A semaphore binds
+# to the loop it is first awaited on, hence the per-loop key; weak so a finished
+# loop (a test's) takes its semaphore with it.
+_slot_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary())
 _warmer: Optional[asyncio.Task] = None
 
 
-async def run_now(step: str, job_id: int, *, settings, run: Optional[Callable[..., Any]] = None,
-                  store=None, switches=None,
+def _slots(settings) -> asyncio.Semaphore:
+    """The running loop's out-of-turn slots: `visit_check_concurrency` of them
+    (at least 1), shared by every `run_now`, whatever the step."""
+    loop = asyncio.get_running_loop()
+    pool = _slot_pools.get(loop)
+    if pool is None:
+        pool = _slot_pools[loop] = asyncio.Semaphore(
+            max(1, int(settings.visit_check_concurrency)))
+    return pool
+
+
+async def run_now(step: str, job_id: int, *, settings, wait_s: float = 0.0,
+                  run: Optional[Callable[..., Any]] = None, store=None, switches=None,
                   boundary: Callable[[], str] = midnight_ist_local) -> str:
     """Run one queued job now: `QueueWorker.run_one` on a worker of its own, so
     the step's own worker and its status are left alone. The step's runner is
-    read from RUNNERS at call time."""
+    read from RUNNERS at call time. `wait_s` is `run_one`'s budget for a hold or a slot."""
     if run is None:
         def run(job, _step=step):
             return RUNNERS[_step](job, settings=settings)
     worker = QueueWorker(step, run, store=store or get_job_store(),
                          switches=switches or get_queue_switches(), settings=settings,
                          boundary=boundary)
-    return await worker.run_one(job_id)
+    return await worker.run_one(job_id, wait_s)
 
 
 async def keep_switches_warm(switches=None, *, every_s: float = PAUSED_SLEEP_S,

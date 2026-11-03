@@ -1499,6 +1499,10 @@ class Settings(BaseSettings):
     # 1,597 checks: 7 s median, 9 s at the 90th percentile, 70 s at worst (a
     # rate limit). The app's own timeout must be longer than this.
     visit_check_wait_s: float = 25.0
+    # How many out-of-turn checks (`run_now`) may run at once in this process,
+    # beside the queue lanes. A check past it waits for a slot within its own
+    # budget and then answers `busy`, leaving the job waiting for its turn.
+    visit_check_concurrency: int = 2
     # How many times a refused photograph may be taken again on the same visit, and
     # for how long after the visit's FIRST refusal. Advisory: the CRM filing is not
     # ours, so `GET /intake/mine` and `/intake/visit/{dh_id}/previous` only report
