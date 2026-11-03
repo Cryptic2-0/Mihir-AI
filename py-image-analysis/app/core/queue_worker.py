@@ -232,15 +232,16 @@ class QueueWorker:
         """Run this one job now, out of turn, under the same switch and daily cap.
 
         "off" or "capped" leave it waiting for its turn; "taken" when a worker
-        claimed it first. The lease is not asked: the claim is atomic, so only
-        one process can ever run the job.
+        claimed it first; "held" when another job of the step is running for the
+        same IHB or employee, which leaves it waiting too. The lease is not
+        asked: the claim is atomic, so only one process can ever run the job.
         """
         paused = await self._paused()
         if paused:
             return paused
-        job = await asyncio.to_thread(self.store.claim_job, job_id)
+        word, job = await asyncio.to_thread(self.store.claim_job, job_id)
         if job is None:
-            return "taken"
+            return word
         return await self._work(job, self._lanes[0])
 
     async def _tick(self, lane: _Lane) -> str:

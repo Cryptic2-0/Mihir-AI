@@ -516,11 +516,52 @@ def test_latest_links_gives_each_subjects_newest_link_in_any_state(store):
 def test_claim_job_takes_that_waiting_job_and_only_once(store):
     first = store.add("intake", subject="dh:1")
     second = store.add("intake", subject="dh:2")
-    taken = store.claim_job(second["job_id"])
+    word, taken = store.claim_job(second["job_id"])
+    assert word == "claimed"
     assert taken["job_id"] == second["job_id"] and taken["state"] == "running"
-    assert store.claim_job(second["job_id"]) is None
+    assert store.claim_job(second["job_id"]) == ("taken", None)
     assert store.latest_for("intake", "dh:1")["state"] == "waiting"
     assert store.claim("intake")["job_id"] == first["job_id"]
+
+
+def test_claim_job_is_held_while_the_same_dealer_runs(store):
+    store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.claim("intake")
+    wanted = store.add("intake", subject="dh:2", dealer_id="D1", post_user="U2")
+    assert store.claim_job(wanted["job_id"]) == ("held", None)
+    assert store.latest_for("intake", "dh:2")["state"] == "waiting"
+
+
+def test_claim_job_is_held_while_the_same_employee_runs(store):
+    store.add("intake", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.claim("intake")
+    wanted = store.add("intake", subject="dh:2", dealer_id="D2", post_user="U1")
+    assert store.claim_job(wanted["job_id"]) == ("held", None)
+
+
+def test_claim_job_blank_dealer_and_employee_hold_nothing(store):
+    store.add("intake", subject="dh:1")
+    store.claim("intake")
+    wanted = store.add("intake", subject="dh:2")
+    word, job = store.claim_job(wanted["job_id"])
+    assert word == "claimed" and job["state"] == "running"
+
+
+def test_claim_job_ignores_another_steps_running_job(store):
+    store.add("verdict", subject="dh:1", dealer_id="D1", post_user="U1")
+    store.claim("verdict")
+    wanted = store.add("intake", subject="dh:2", dealer_id="D1", post_user="U1")
+    assert store.claim_job(wanted["job_id"])[0] == "claimed"
+
+
+def test_claim_job_of_a_job_no_longer_waiting_is_taken(store):
+    wanted = store.add("intake", subject="dh:1", dealer_id="D1")
+    store.claim("intake")
+    assert store.claim_job(wanted["job_id"]) == ("taken", None)
+
+
+def test_claim_job_of_no_such_job_is_taken(store):
+    assert store.claim_job(987654321) == ("taken", None)
 
 
 def test_release_adds_the_cost_a_stopped_run_had_spent(store):

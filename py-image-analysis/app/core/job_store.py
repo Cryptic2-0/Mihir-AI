@@ -110,31 +110,42 @@ _INSERT_SQL = (
 # Released when the claim's transaction ends.
 _CLAIM_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('claim:' || %s))"
 
-# The oldest ready job whose IHB and whose field employee each have no job running
-# in this step: two photos of one account, or by one employee, checked at once
-# would each miss the other as a candidate, which is the reuse this service is
-# here to catch. A blank `dealer_id` or `post_user` is no one in particular.
+# No job of the step is running for the same IHB or the same field employee as
+# job `j`: two photos of one account, or by one employee, checked at once would
+# each miss the other as a candidate, which is the reuse this service is here to
+# catch. A blank `dealer_id` or `post_user` is no one in particular.
 # The hold reads `running` rows only, so it lasts as long as the row says running:
 # a job the stale sweep took back after 900 s no longer holds its IHB or employee,
 # even if the run that hung is still at work; and a row whose process died without
 # handing it back holds them until that sweep, up to 15 minutes.
+# One text for both claims, the next job in turn and the one asked for out of turn.
+_HOLD_SQL = (
+    f"NOT EXISTS (SELECT 1 FROM {TABLE} r WHERE r.step = j.step "
+    f"AND r.state = '{STATE_RUNNING}' "
+    "AND ((j.dealer_id <> '' AND r.dealer_id = j.dealer_id) "
+    "OR (j.post_user <> '' AND r.post_user = j.post_user)))"
+)
+
+# The oldest ready job that nothing holds.
 _CLAIM_SQL = (
     f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
     f"WHERE job_id = (SELECT j.job_id FROM {TABLE} j "
     f"WHERE j.step = %s AND j.state = '{STATE_WAITING}' "
     "AND (j.not_before IS NULL OR j.not_before <= %s) "
-    f"AND NOT EXISTS (SELECT 1 FROM {TABLE} r WHERE r.step = j.step "
-    f"AND r.state = '{STATE_RUNNING}' "
-    "AND ((j.dealer_id <> '' AND r.dealer_id = j.dealer_id) "
-    "OR (j.post_user <> '' AND r.post_user = j.post_user))) "
+    f"AND {_HOLD_SQL} "
     "ORDER BY j.job_id LIMIT 1 FOR UPDATE SKIP LOCKED) "
     "RETURNING *"
 )
 
+# One named job, when it is still waiting and nothing holds it. `not_before` is
+# not asked: the app's call is a request to check this visit now.
 _CLAIM_ONE_SQL = (
-    f"UPDATE {TABLE} SET state = '{STATE_RUNNING}', started_at = %s "
-    f"WHERE job_id = %s AND state = '{STATE_WAITING}' RETURNING *"
+    f"UPDATE {TABLE} AS j SET state = '{STATE_RUNNING}', started_at = %s "
+    f"WHERE j.job_id = %s AND j.state = '{STATE_WAITING}' "
+    f"AND {_HOLD_SQL} RETURNING *"
 )
+
+_STATE_OF_SQL = f"SELECT step, state FROM {TABLE} WHERE job_id = %s"
 
 
 def _text(value: Any, limit: Optional[int] = None) -> str:
@@ -356,14 +367,36 @@ class JobStore:
             claimed = cursor.fetchall()
         return normalise(claimed[0]) if claimed else None
 
-    def claim_job(self, job_id: int) -> Optional[Dict[str, Any]]:
-        """This job, atomically marked `running` if it is still waiting, else None.
+    def claim_job(self, job_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """This job, atomically marked `running` if it is still waiting and nothing
+        holds it: `("claimed", job)`; `("taken", None)` when it is no longer waiting
+        (a worker has it, or it is done, or there is no such job); `("held", None)`
+        when it is waiting but another job of its step is running for the same IHB
+        or employee.
 
         Out of turn: the Retail CRM app's call checks its own visit now rather
-        than after the queue ahead of it (`POST /intake/visit/{dh_id}`).
+        than after the queue ahead of it (`POST /intake/visit/{dh_id}`). It takes
+        the step's lock and follows the same hold rule as `claim`, or it could
+        start a photo beside one the lanes are checking for the same IHB.
         """
-        claimed = self.db.select(_CLAIM_ONE_SQL, (self._now(), int(job_id)))
-        return normalise(claimed[0]) if claimed else None
+        job_id = int(job_id)
+        with self.db.transaction() as cursor:
+            cursor.execute(_STATE_OF_SQL, (job_id,))
+            found = cursor.fetchall()
+            if not found:
+                return "taken", None
+            cursor.execute(_CLAIM_LOCK_SQL, (found[0]["step"],))
+            # The claim's statement starts after the lock is held, so it sees
+            # every claim committed before it, as in `claim`; the job's step is
+            # all the first read was for.
+            cursor.execute(_CLAIM_ONE_SQL, (self._now(), job_id))
+            claimed = cursor.fetchall()
+            if claimed:
+                return "claimed", normalise(claimed[0])
+            cursor.execute(_STATE_OF_SQL, (job_id,))
+            now = cursor.fetchall()
+        waiting = bool(now) and now[0]["state"] == STATE_WAITING
+        return ("held" if waiting else "taken"), None
 
     def finish(
         self,
