@@ -564,3 +564,143 @@ def test_release_leaves_a_job_reclaimed_by_another_run(store, clock):
     # the new holder's own hand-back still goes through
     assert store.release(a["job_id"], started_at=again["started_at"]) is True
     assert store.get(a["job_id"])["state"] == "waiting"
+
+
+def _reclaimed(store, clock, step="verdict"):
+    """A run's claim, then the same job swept as stale and claimed by another run.
+
+    Returns the first run's `started_at` and the row the second run holds.
+    """
+    old = store.claim(step)["started_at"]
+    clock.advance(901)
+    assert store.release_stale(900) == 1
+    again = store.claim(step)
+    assert again["started_at"] != old
+    return old, again
+
+
+def test_a_fenced_out_release_still_adds_the_cost_the_stopped_run_spent(store, clock):
+    """The stopped run's money is spent whoever holds the job now: dropping it
+    let a deploy under-read the daily cap."""
+    a = store.add("verdict", subject="dh:1")
+    old, again = _reclaimed(store, clock)
+    assert store.release(a["job_id"], cost_usd=0.01, started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+    assert job["cost_usd"] == pytest.approx(0.01)
+
+
+def test_a_release_for_a_swept_job_nobody_claimed_again_keeps_its_cost_too(store, clock):
+    """The sweep keeps `started_at`, so the fence alone would let this one through;
+    it is the state that turns it away, and the cost must be kept all the same."""
+    a = store.add("verdict", subject="dh:1")
+    old = store.claim("verdict")["started_at"]
+    clock.advance(901)
+    assert store.release_stale(900) == 1
+    assert store.release(a["job_id"], cost_usd=0.02, started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["attempts"] == 1
+    assert job["cost_usd"] == pytest.approx(0.02)
+
+
+def test_a_fenced_release_that_matches_adds_its_cost_once(store):
+    a = store.add("verdict", subject="dh:1")
+    claimed = store.claim("verdict")
+    assert store.release(a["job_id"], cost_usd=0.01, started_at=claimed["started_at"]) is True
+    assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.01)
+
+
+def test_finish_leaves_a_job_reclaimed_by_another_run_but_keeps_its_cost(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    old, again = _reclaimed(store, clock)
+    assert store.finish(a["job_id"], cost_usd=0.02, image_id="late", outcome="cleared",
+                        started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+    assert job["image_id"] == "" and job["outcome"] == "" and job["finished_at"] is None
+    assert job["cost_usd"] == pytest.approx(0.02)
+    # the new holder's own finish goes through, and its money adds to the first run's
+    assert store.finish(a["job_id"], cost_usd=0.03, outcome="cleared",
+                        started_at=again["started_at"]) is True
+    job = store.get(a["job_id"])
+    assert job["state"] == "done" and job["cost_usd"] == pytest.approx(0.05)
+
+
+def test_finish_on_a_swept_job_nobody_claimed_again_is_fenced_out_too(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    old = store.claim("verdict")["started_at"]
+    clock.advance(901)
+    store.release_stale(900)
+    assert store.finish(a["job_id"], cost_usd=0.02, started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "waiting" and job["cost_usd"] == pytest.approx(0.02)
+
+
+def test_fail_leaves_a_job_reclaimed_by_another_run_but_keeps_its_cost(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    old, again = _reclaimed(store, clock)
+    before = store.get(a["job_id"])
+    assert store.fail(a["job_id"], "late", cost_usd=0.02, started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+    assert job["attempts"] == before["attempts"] and job["last_error"] == before["last_error"]
+    assert job["not_before"] is None
+    assert job["cost_usd"] == pytest.approx(0.02)
+    # the new holder's own failure goes through
+    assert store.fail(a["job_id"], "real", started_at=again["started_at"]) == "waiting"
+    job = store.get(a["job_id"])
+    assert job["attempts"] == before["attempts"] + 1 and job["last_error"] == "real"
+
+
+def test_the_last_failure_of_a_fenced_out_run_is_not_final(store, clock):
+    """Two sweeps already counted, a third failure by a run that no longer holds
+    the job must not fail it for good."""
+    a = store.add("verdict", subject="dh:1")
+    store.claim("verdict")
+    clock.advance(901)
+    store.release_stale(900)
+    old, again = _reclaimed(store, clock)
+    assert store.get(a["job_id"])["attempts"] == MAX_ATTEMPTS - 1
+    assert store.fail(a["job_id"], "late", started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+
+
+def test_fail_with_the_current_claim_behaves_as_it_always_did(store, clock):
+    a = store.add("verdict", subject="dh:1")
+    claimed = store.claim("verdict")
+    assert store.fail(a["job_id"], "boom", cost_usd=0.004,
+                      started_at=claimed["started_at"]) == "waiting"
+    job = store.get(a["job_id"])
+    assert job["attempts"] == 1 and job["cost_usd"] == pytest.approx(0.004)
+    clock.advance(RETRY_WAITS_S[0])
+    claimed = store.claim("verdict")
+    store.fail(a["job_id"], "again", started_at=claimed["started_at"])
+    clock.advance(RETRY_WAITS_S[-1])
+    claimed = store.claim("verdict")
+    assert store.fail(a["job_id"], "third", started_at=claimed["started_at"]) == "failed"
+
+
+def test_remember_leaves_a_job_reclaimed_by_another_run_but_keeps_its_cost(store, clock):
+    a = store.add("verdict", subject="dh:1", meta={"visit_date": "2026-10-01"})
+    old, again = _reclaimed(store, clock)
+    assert store.remember(a["job_id"], "fraud_check", {"image_id": "i"}, cost_usd=0.003,
+                          started_at=old) is False
+    job = store.get(a["job_id"])
+    assert job["meta"] == {"visit_date": "2026-10-01"}
+    assert job["state"] == "running" and job["cost_usd"] == pytest.approx(0.003)
+    # the holder's own answer lands, with its own price on top
+    assert store.remember(a["job_id"], "fraud_check", {"image_id": "i"}, cost_usd=0.001,
+                          started_at=again["started_at"]) is True
+    job = store.get(a["job_id"])
+    assert job["meta"]["fraud_check"] == {"image_id": "i"}
+    assert job["cost_usd"] == pytest.approx(0.004)
+
+
+def test_a_call_without_a_claim_is_not_fenced_and_a_stranger_adds_no_cost(store):
+    """Only a caller that names its claim gets its spend kept on a job it lost; a
+    plain `finish` or `remember` on a job that is not running changes nothing."""
+    a = store.add("verdict", subject="dh:1")
+    assert store.finish(a["job_id"], cost_usd=0.5) is False
+    assert store.remember(a["job_id"], "k", 1, cost_usd=0.5) is False
+    assert store.get(a["job_id"])["cost_usd"] == 0.0

@@ -19,11 +19,16 @@ Timestamps are local strings at one-second resolution, as in `ingest_queue`. The
 clock is injectable (`JobStore(clock=...)`) so a test can move time without
 sleeping. Money spent (`cost_usd`) is added up on every attempt, successful or not,
 so a daily cap sees it.
+
+A run writes about its job under the `started_at` of the claim that took it
+(`finish`, `fail`, `remember`, `release`): a job swept as stale and claimed again
+by another process belongs to that process, and the old run's write finds no row.
+Its cost is added all the same, unfenced, because the money was spent.
 """
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -186,6 +191,19 @@ def _as_timestamp(value: Any) -> Optional[str]:
 def _now() -> str:
     """This machine's clock as a local string. Never UTC: see `ingest_queue._now`."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _claim_fence(started_at: Any) -> Tuple[str, Tuple[Any, ...]]:
+    """The SQL and parameter that tie an update to the claim that took the job.
+
+    A job the stale sweep released and another process claimed again has a fresh
+    `started_at`, so a run holding the old one finds no row to write. Nothing is
+    added when no claim is named, and the update is then fenced on state alone.
+    """
+    claimed_at = _as_timestamp(started_at)
+    if claimed_at is None:
+        return "", ()
+    return " AND started_at = %s::timestamp", (claimed_at,)
 
 
 def _shift(stamp: str, seconds: float) -> str:
@@ -390,21 +408,33 @@ class JobStore:
         cost_usd: float = 0.0,
         image_id: str = "",
         outcome: str = "",
+        started_at: Optional[str] = None,
     ) -> bool:
         """A `running` job done. `image_id` fills the row's only when it is empty
         (intake jobs are queued before the photo is known); `outcome` is what the
-        step answered."""
-        return bool(
+        step answered.
+
+        `started_at` fences it to the claim that took the job, as `release` does:
+        a run whose job was swept and claimed again finishes nothing and False
+        comes back. The run's `cost_usd` is added all the same, because it was
+        spent whoever holds the job now.
+        """
+        spent = max(0.0, _as_float(cost_usd))
+        fence, fence_params = _claim_fence(started_at)
+        finished = bool(
             self.db.execute(
                 f"UPDATE {TABLE} SET state = '{STATE_DONE}', finished_at = %s, "
                 "not_before = NULL, last_error = '', cost_usd = cost_usd + %s, "
                 "image_id = CASE WHEN image_id = '' THEN %s ELSE image_id END, "
                 "outcome = %s "
-                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
-                (self._now(), max(0.0, _as_float(cost_usd)), _text(image_id, 128),
-                 _text(outcome), job_id),
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'" + fence,
+                (self._now(), spent, _text(image_id, 128), _text(outcome), job_id,
+                 *fence_params),
             )
         )
+        if not finished and fence:
+            self._keep_spend(job_id, spent)
+        return finished
 
     def fail(
         self,
@@ -414,39 +444,52 @@ class JobStore:
         count_attempt: bool = True,
         wait_s: Optional[float] = None,
         cost_usd: float = 0.0,
-    ) -> str:
+        started_at: Optional[str] = None,
+    ) -> Union[str, bool]:
         """Record a failed attempt. Returns the new state, `waiting` or `failed`.
 
         Only a `running` job can fail: when it is no longer running (released as
         stale and perhaps claimed again) its current state is returned unchanged.
+
+        `started_at` fences it to the claim that took the job, as `release` does.
+        A run that no longer holds the job writes nothing but its `cost_usd`, and
+        the answer is False rather than a state: it is neither waiting nor failed
+        for that run to say, the job is another run's now.
         """
         job = self.get(job_id)
         if job is None:
             return STATE_FAILED
-        if job["state"] != STATE_RUNNING:
+        fence, fence_params = _claim_fence(started_at)
+        if job["state"] != STATE_RUNNING and not fence:
             return job["state"]
         now = self._now()
         attempts = job["attempts"] + (1 if count_attempt else 0)
         message = _text(error, MAX_ERROR_LENGTH)
         spent = max(0.0, _as_float(cost_usd))
         if count_attempt and attempts >= MAX_ATTEMPTS:
-            self.db.execute(
+            state = STATE_FAILED
+            changed = self.db.execute(
                 f"UPDATE {TABLE} SET state = '{STATE_FAILED}', attempts = %s, "
                 "not_before = NULL, finished_at = %s, last_error = %s, "
-                f"cost_usd = cost_usd + %s WHERE job_id = %s AND state = '{STATE_RUNNING}'",
-                (attempts, now, message, spent, job_id),
+                f"cost_usd = cost_usd + %s WHERE job_id = %s AND state = '{STATE_RUNNING}'"
+                + fence,
+                (attempts, now, message, spent, job_id, *fence_params),
             )
-            return STATE_FAILED
-        if wait_s is None:
-            index = min(max(attempts, 1), len(RETRY_WAITS_S)) - 1
-            wait_s = RETRY_WAITS_S[index]
-        self.db.execute(
-            f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = %s, "
-            "not_before = %s, last_error = %s, cost_usd = cost_usd + %s "
-            f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
-            (attempts, _shift(now, wait_s), message, spent, job_id),
-        )
-        return STATE_WAITING
+        else:
+            state = STATE_WAITING
+            if wait_s is None:
+                index = min(max(attempts, 1), len(RETRY_WAITS_S)) - 1
+                wait_s = RETRY_WAITS_S[index]
+            changed = self.db.execute(
+                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = %s, "
+                "not_before = %s, last_error = %s, cost_usd = cost_usd + %s "
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'" + fence,
+                (attempts, _shift(now, wait_s), message, spent, job_id, *fence_params),
+            )
+        if not changed and fence:
+            self._keep_spend(job_id, spent)
+            return False
+        return state
 
     def requeue(self, job_id: int) -> bool:
         """A `failed` job back to `waiting`, keeping its place. Nothing else.
@@ -483,20 +526,26 @@ class JobStore:
         `started_at` fences the release to the claim that took the job: a job the
         stale sweep released and another process claimed again has a fresh
         `started_at`, so the old run's hand-back leaves the new run alone. Without
-        it any running job is released. False when nothing was released.
+        it any running job is released. False when nothing was released. A fenced
+        release that finds no row still adds `cost_usd` to the job: the stopped
+        run spent it, and a deploy must not make the daily cap under-read.
         """
-        sql = (f"UPDATE {TABLE} SET state = '{STATE_WAITING}', "
-               "not_before = NULL, last_error = %s, cost_usd = cost_usd + %s "
-               f"WHERE job_id = %s AND state = '{STATE_RUNNING}'")
-        params: List[Any] = [_text(reason, MAX_ERROR_LENGTH), max(0.0, _as_float(cost_usd)),
-                             int(job_id)]
-        claimed_at = _as_timestamp(started_at)
-        if claimed_at is not None:
-            sql += " AND started_at = %s::timestamp"
-            params.append(claimed_at)
-        return bool(self.db.execute(sql, tuple(params)))
+        spent = max(0.0, _as_float(cost_usd))
+        fence, fence_params = _claim_fence(started_at)
+        released = bool(
+            self.db.execute(
+                f"UPDATE {TABLE} SET state = '{STATE_WAITING}', "
+                "not_before = NULL, last_error = %s, cost_usd = cost_usd + %s "
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'" + fence,
+                (_text(reason, MAX_ERROR_LENGTH), spent, int(job_id), *fence_params),
+            )
+        )
+        if not released and fence:
+            self._keep_spend(job_id, spent)
+        return released
 
-    def remember(self, job_id: int, key: str, value: Any, *, cost_usd: float = 0.0) -> bool:
+    def remember(self, job_id: int, key: str, value: Any, *, cost_usd: float = 0.0,
+                 started_at: Optional[str] = None) -> bool:
         """Keep something a `running` job paid for on its own meta, and count its cost.
 
         One statement, so the answer and its price land together or not at all: a
@@ -505,17 +554,39 @@ class JobStore:
         The cost goes on the row now rather than on `finish` or `fail`, so a run
         stopped before either still has its spend seen by the daily cap. The key
         replaces any value already there. False when the job was not running.
+
+        `started_at` fences it to the claim that took the job, as `release` does:
+        a run that no longer holds the job must not write its answer into the new
+        holder's meta. The answer is dropped, the cost is added, False comes back.
         """
-        return bool(
+        spent = max(0.0, _as_float(cost_usd))
+        fence, fence_params = _claim_fence(started_at)
+        kept = bool(
             self.db.execute(
                 f"UPDATE {TABLE} SET "
                 "meta = (meta::jsonb || jsonb_build_object(%s::text, %s::jsonb))::text, "
                 "cost_usd = cost_usd + %s "
-                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'",
+                f"WHERE job_id = %s AND state = '{STATE_RUNNING}'" + fence,
                 (_text(key), json.dumps(value, separators=(",", ":"), default=str),
-                 max(0.0, _as_float(cost_usd)), int(job_id)),
+                 spent, int(job_id), *fence_params),
             )
         )
+        if not kept and fence:
+            self._keep_spend(job_id, spent)
+        return kept
+
+    def _keep_spend(self, job_id: int, cost_usd: float) -> None:
+        """Add a run's cost to a job the run no longer holds, whatever state it is in.
+
+        Called when a write fenced on the run's claim found no row: the run's
+        answer is another run's to give now, but its money is spent. Unfenced on
+        purpose, and not issued for a run that spent nothing.
+        """
+        if cost_usd > 0:
+            self.db.execute(
+                f"UPDATE {TABLE} SET cost_usd = cost_usd + %s WHERE job_id = %s",
+                (cost_usd, int(job_id)),
+            )
 
     def release_stale(self, older_than_s: int = 900) -> int:
         """Running jobs older than that go back to `waiting`, one attempt counted."""

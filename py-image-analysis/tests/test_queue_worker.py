@@ -851,3 +851,212 @@ def test_a_hand_back_leaves_a_job_another_process_reclaimed(store, clock):
     job = store.get(a["job_id"])
     assert again["job_id"] == a["job_id"]
     assert job["state"] == "running" and job["started_at"] == again["started_at"]
+
+
+def _sweep_and_reclaim(store, clock, step):
+    """What another process does to a job this one still runs: sweep it as stale
+    and claim it. Returns the new holder's row."""
+    clock.advance(901)
+    assert store.release_stale(900) == 1
+    again = store.claim(step)
+    assert again is not None
+    return again
+
+
+def test_a_fenced_out_hand_back_keeps_its_cost_and_names_the_job_in_a_warning(
+        store, clock, caplog):
+    """A cancelled run whose job another process now holds leaves that run alone,
+    but the money it spent is spent: it goes on the row, and the log says so."""
+    import logging
+
+    a = store.add("intake", subject="dh:1")
+
+    async def main():
+        started = asyncio.Event()
+
+        async def run(job):
+            started.set()
+            try:
+                await asyncio.Event().wait()  # never ends
+            except asyncio.CancelledError as exc:
+                exc.cost_usd = 0.01
+                raise
+
+        worker = make("intake", run, store)
+        worker.start()
+        await asyncio.wait_for(started.wait(), 5)
+        again = await asyncio.to_thread(_sweep_and_reclaim, store, clock, "intake")
+        await worker.stop(drain_s=0.1)
+        return again
+
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        again = go(main())
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == again["started_at"]
+    assert job["cost_usd"] == pytest.approx(0.01)
+    warned = [r.getMessage() for r in caplog.records
+              if r.levelno == logging.WARNING and f"job {a['job_id']} " in r.getMessage()
+              and "intake" in r.getMessage()]
+    assert warned, [r.getMessage() for r in caplog.records]
+
+
+def test_a_hand_back_for_a_claim_that_is_gone_warns_with_the_step_and_job(store, clock, caplog):
+    import logging
+
+    a = store.add("verdict", subject="dh:1")
+    old = store.claim("verdict")["started_at"]
+    clock.advance(901)
+    store.release_stale(900)
+    again = store.claim("verdict")
+    worker = make("verdict", None, store)
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        go(worker._hand_back(a["job_id"], 0.01, started_at=old))
+    assert store.get(a["job_id"])["cost_usd"] == pytest.approx(0.01)
+    assert store.get(a["job_id"])["started_at"] == again["started_at"]
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(f"verdict job {a['job_id']} " in m for m in messages), messages
+
+
+def test_a_finish_fenced_out_is_logged_and_the_worker_moves_on(store, clock, caplog):
+    """The run finished, but the job was swept and claimed by another process
+    meanwhile: its row is that process's. The worker keeps what its run cost and
+    does not write its answer over the new holder's job."""
+    import logging
+
+    a = store.add("verdict", subject="dh:1")
+    holder = {}
+
+    async def run(job):
+        holder["row"] = _sweep_and_reclaim(store, clock, "verdict")
+        return StepResult(None, "cleared", cost_usd=0.01)
+
+    worker = make("verdict", run, store)
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        assert go(worker.tick()) == "done"
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == holder["row"]["started_at"]
+    assert job["outcome"] == "" and job["cost_usd"] == pytest.approx(0.01)
+    assert any(f"verdict job {a['job_id']} " in r.getMessage()
+               for r in caplog.records if r.levelno == logging.WARNING)
+    assert worker.status()["last_error"] == ""
+
+
+@pytest.mark.parametrize("error", [
+    StepFailure("judge down"),
+    RateLimited("slow down", wait_s=120),
+    RuntimeError("bug"),
+])
+def test_a_fail_fenced_out_leaves_the_new_holders_row_and_keeps_the_cost(
+        store, clock, caplog, error):
+    import logging
+
+    a = store.add("verdict", subject="dh:1")
+    holder = {}
+
+    async def run(job):
+        holder["row"] = _sweep_and_reclaim(store, clock, "verdict")
+        error.cost_usd = 0.01
+        raise error
+
+    worker = make("verdict", run, store)
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        assert go(worker.tick()) == "retry"
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == holder["row"]["started_at"]
+    assert job["attempts"] == holder["row"]["attempts"] and job["not_before"] is None
+    assert job["cost_usd"] == pytest.approx(0.01)
+    assert any(f"verdict job {a['job_id']} " in r.getMessage()
+               for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_the_worker_passes_the_claim_to_finish_and_fail(store, clock, monkeypatch):
+    """Every write the worker makes about a job names the claim it holds."""
+    seen = []
+    real_finish, real_fail = store.finish, store.fail
+
+    def finish(job_id, **kwargs):
+        seen.append(("finish", kwargs.get("started_at")))
+        return real_finish(job_id, **kwargs)
+
+    def fail(job_id, error, **kwargs):
+        seen.append(("fail", kwargs.get("started_at")))
+        return real_fail(job_id, error, **kwargs)
+
+    monkeypatch.setattr(store, "finish", finish)
+    monkeypatch.setattr(store, "fail", fail)
+    store.add("verdict", subject="dh:1")
+    store.add("verdict", subject="dh:2")
+    outcomes = [StepFailure("x"), StepResult(None, "x")]
+
+    async def run(job):
+        out = outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    worker = make("verdict", run, store)
+    first = go(worker.tick())
+    second = go(worker.tick())
+    assert (first, second) == ("retry", "done")
+    stamps = {job["subject"]: job["started_at"] for job in store.jobs("verdict")}
+    assert [kind for kind, _ in seen] == ["fail", "finish"]
+    assert all(stamp == stamps["dh:1"] or stamp == stamps["dh:2"] for _, stamp in seen)
+    assert all(stamp for _, stamp in seen)
+
+
+def test_a_job_finished_without_running_because_its_next_job_exists_is_fenced_too(
+        store, clock, caplog, monkeypatch):
+    import logging
+
+    a = store.add("intake", subject="dh:3")
+    store.claim("intake")
+    clock.advance(901)
+    store.release_stale(900)
+    clock.advance(1)
+    store.add("verdict", subject="dh:3")
+    holder = {}
+    real_next_exists = store.next_exists
+
+    def next_exists(*args, **kwargs):
+        found = real_next_exists(*args, **kwargs)
+        # another process takes the job between the check and the finish
+        clock.advance(901)
+        store.release_stale(900)
+        holder["row"] = store.claim("intake")
+        return found
+
+    monkeypatch.setattr(store, "next_exists", next_exists)
+
+    async def run(job):
+        raise AssertionError("must not run")
+
+    with caplog.at_level(logging.WARNING, logger="app.core.queue_worker"):
+        assert go(make("intake", run, store).tick()) == "done"
+    job = store.get(a["job_id"])
+    assert job["state"] == "running" and job["started_at"] == holder["row"]["started_at"]
+    assert job["outcome"] == ""
+
+
+def test_a_worker_built_without_settings_reads_the_configured_ones():
+    """`settings=None` raised since the fields were read straight off the object;
+    a worker built on its own (a script, a test) resolves the process's settings."""
+    from app.config import get_settings
+
+    async def run(job):
+        return StepResult(None, "x")
+
+    worker = QueueWorker("intake", run, store=object(), switches=Switches())
+    configured = get_settings()
+    assert worker._idle_s == float(configured.queue_idle_sleep_s)
+    assert worker._stale_after_s == int(configured.queue_stale_after_s)
+
+
+def test_a_worker_built_without_settings_still_ticks(store):
+    store.add("intake", subject="dh:1")
+
+    async def run(job):
+        return StepResult(None, "x")
+
+    worker = QueueWorker("intake", run, store=store, switches=Switches(),
+                         boundary=lambda: "2000-01-01 00:00:00")
+    assert go(worker.tick()) == "done"

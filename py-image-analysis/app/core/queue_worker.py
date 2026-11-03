@@ -11,6 +11,9 @@ A worker does ONE job at a time, so a slow verdict never stops intake. One `tick
   6. success: `finish` and add the next step's job -> "done"
      RateLimited: wait, no attempt used            -> "retry"
      StepFailure / any other error: `fail`         -> "retry" or "failed"
+     `finish`, `fail` and the hand-back are fenced on the claim's `started_at`: a
+     job swept as stale and claimed by another process is left to it, the run's
+     cost is kept, and the worker logs it and moves on
 
 The switch decides whether the queues are worked; the lease (`queue_lease.py`)
 decides which process works them, so the old task in a rolling deploy stops
@@ -24,6 +27,7 @@ import time
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Dict, Optional
 
+from app.config import get_settings
 from app.core.job_store import STATE_FAILED, get_job_store
 from app.core.queue_switches import get_queue_switches
 from app.core.step_intake import run_intake
@@ -111,9 +115,12 @@ class QueueWorker:
         # tests, a script). `start_workers` passes the process's lease.
         self._lease = lease
         self._boundary = boundary
-        self._settings = settings
-        self._idle_s = float(settings.queue_idle_sleep_s)
-        self._stale_after_s = int(settings.queue_stale_after_s)
+        # The process's settings when none are handed in: a worker built on its own
+        # (a script, a test) has no `Settings` of its own, and the fields below have
+        # their defaults in `Settings`, not here.
+        self._settings = get_settings() if settings is None else settings
+        self._idle_s = float(self._settings.queue_idle_sleep_s)
+        self._stale_after_s = int(self._settings.queue_stale_after_s)
         self.paused_sleep_s = PAUSED_SLEEP_S
         self._task: Optional[asyncio.Task] = None
         self._last_stale_check = float("-inf")
@@ -214,6 +221,9 @@ class QueueWorker:
 
     async def _work(self, job: Dict[str, Any]) -> str:
         job_id = job["job_id"]
+        # This run's claim: every write about the job below is fenced on it, so a
+        # job swept as stale and claimed by another process is left to that process.
+        started_at = job.get("started_at")
         following = NEXT_STEP.get(self.step)
         if job["attempts"] > 0 and following and job["queued_at"]:
             # A retry or a stale reclaim: an earlier run may have succeeded and queued
@@ -223,8 +233,11 @@ class QueueWorker:
             if already:
                 logger.warning("%s job %s: the %s job already exists, finishing without "
                                "re-running", self.step, job_id, following)
-                await asyncio.to_thread(
-                    lambda: self.store.finish(job_id, outcome=NEXT_QUEUED))
+                skipped = await asyncio.to_thread(
+                    lambda: self.store.finish(job_id, outcome=NEXT_QUEUED,
+                                              started_at=started_at))
+                if not skipped:
+                    self._claim_gone(job_id, "was finished")
                 self._last_error = ""
                 return "done"
         try:
@@ -234,25 +247,25 @@ class QueueWorker:
             # check): hand the job back now rather than leave it `running` until
             # the stale sweep, which waits 15 minutes and counts an attempt.
             await self._hand_back(job_id, getattr(exc, "cost_usd", 0.0),
-                                  started_at=job.get("started_at"))
+                                  started_at=started_at)
             raise
         except RateLimited as exc:
             self._last_error = str(exc) or "rate limited"
             logger.warning("%s job %s rate limited, waiting %ss", self.step, job_id, exc.wait_s)
             return await self._fail(
-                job_id, self._last_error, count_attempt=False, wait_s=exc.wait_s,
+                job, self._last_error, count_attempt=False, wait_s=exc.wait_s,
                 cost_usd=getattr(exc, "cost_usd", 0.0),
             )
         except StepFailure as exc:
             self._last_error = str(exc) or type(exc).__name__
             logger.warning("%s job %s failed: %s", self.step, job_id, self._last_error)
             return await self._fail(
-                job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+                job, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
         except Exception as exc:  # noqa: BLE001 -- any error fails the job, never the worker
             self._last_error = str(exc) or type(exc).__name__
             logger.exception("%s job %s raised", self.step, job_id)
             return await self._fail(
-                job_id, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
+                job, self._last_error, cost_usd=getattr(exc, "cost_usd", 0.0))
 
         # The next job is added BEFORE finish: add is idempotent per pending
         # (step, subject), so a re-run after a lost finish is a no-op, and a failed
@@ -276,22 +289,39 @@ class QueueWorker:
                 self._last_error = f"could not queue the next step: {exc}"
                 logger.exception("%s job %s could not queue %s", self.step, job_id,
                                  result.next_step)
-                return await self._fail(job_id, self._last_error, cost_usd=result.cost_usd)
+                return await self._fail(job, self._last_error, cost_usd=result.cost_usd)
         finished = await asyncio.to_thread(
             lambda: self.store.finish(
                 job_id, cost_usd=result.cost_usd, image_id=result.image_id or "",
-                outcome=result.pipeline_state or "",
+                outcome=result.pipeline_state or "", started_at=started_at,
             ))
         if not finished:
-            logger.warning("%s job %s was no longer running when it finished; "
-                           "left as it is", self.step, job_id)
+            self._claim_gone(job_id, "finished")
         # The last error described a pass that has since gone through.
         self._last_error = ""
         return "done"
 
-    async def _fail(self, job_id: int, error: str, **kwargs) -> str:
-        state = await asyncio.to_thread(lambda: self.store.fail(job_id, error, **kwargs))
+    async def _fail(self, job: Dict[str, Any], error: str, **kwargs) -> str:
+        job_id = job["job_id"]
+        state = await asyncio.to_thread(
+            lambda: self.store.fail(job_id, error, started_at=job.get("started_at"), **kwargs))
+        if state is False:
+            # Not this run's job any more; the failure is the new holder's to find
+            # if it comes to it. The run's cost was kept by the store.
+            self._claim_gone(job_id, "failed")
+            return "retry"
         return "failed" if state == STATE_FAILED else "retry"
+
+    def _claim_gone(self, job_id: int, what: str) -> None:
+        """Say that a run's write found no row under its claim, and was left out.
+
+        The job was swept as stale and claimed again (or already settled) while
+        this run was at work, so its row is not this run's to change. The store
+        has added what the run cost.
+        """
+        logger.warning("%s job %s was no longer this run's when it %s (swept and claimed "
+                       "again, or already settled); the row is left as it is and any cost "
+                       "this run spent is kept", self.step, job_id, what)
 
     async def _hand_back(self, job_id: int, cost_usd: float = 0.0, *,
                          started_at: Optional[str] = None) -> None:
@@ -301,7 +331,8 @@ class QueueWorker:
         Shielded, so the write still lands if the cancelled task is cancelled again.
         `cost_usd` is what the run had spent before it was cancelled. `started_at`
         is this run's claim: a job the stale sweep released and another process
-        claimed again is that process's now, and is left running.
+        claimed again is that process's now, and is left running; the store still
+        adds the cancelled run's cost to it, and a warning says so.
         """
         try:
             released = await asyncio.shield(asyncio.to_thread(
@@ -313,6 +344,8 @@ class QueueWorker:
         if released:
             logger.warning("%s job %s stopped mid-run and handed back; it runs again "
                            "with no attempt counted", self.step, job_id)
+        else:
+            self._claim_gone(job_id, "was stopped")
 
     # --- the loop -----------------------------------------------------------
 
