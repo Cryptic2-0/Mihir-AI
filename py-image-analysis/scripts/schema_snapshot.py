@@ -1,20 +1,35 @@
 """The record schema as a JSON description, and the schema the old code built.
 
-    python scripts/schema_snapshot.py --describe record   # read-only, the configured schema
-    python scripts/schema_snapshot.py --describe stage    # the stage database's, if separate
-    python scripts/schema_snapshot.py --capture           # (re)write the two fixtures below
+    python scripts/schema_snapshot.py --describe record > live.json   # read-only
+    python scripts/schema_snapshot.py --describe stage > stage.json   # if it has its own database
+    python scripts/schema_snapshot.py --diff tests/fixtures/schema_before_migrations.json live.json
 
 **`--describe`** prints, for every table in the configured schema, its columns
 (name, type, nullability, default), its indexes (`pg_indexes.indexdef`) and its
 constraints (primary key included), as sorted JSON. It opens a bare connection
 with `default_transaction_read_only=on` and runs SELECTs on `pg_catalog` only, so
-it creates nothing and can be pointed at the live schema to compare it with the
-baseline migration: describe live, describe a schema built by
-`migrations/record/0001_baseline.sql`, and diff the two.
+it creates nothing and can be pointed at the live schema. `--schema` names
+another schema than the configured one.
 
-**`--capture`** built a throwaway `_test` schema the way the code before numbered
-migrations did -- every store's `db` property, every `ensure_table` path -- and
-wrote two fixtures:
+**`--diff A B`** prints every difference between two descriptions, one per line,
+and exits 1 if there is any. `schema_before_migrations.json` is exactly what
+`migrations/record/0001_baseline.sql` builds on an empty schema
+(tests/test_migrations.py), so diffing it (first) against the live description
+(second) shows what the baseline would do there:
+
+* `table X: missing`, or `X.columns.c: {...} -> None`, or `X.indexes.i: '...' ->
+  None` -- the baseline makes it on first start. A missing index on a large table
+  is a real build under a SHARE lock (writers wait); build it by hand first if so.
+* `table X: extra`, or `... : None -> ...` -- live has it and the baseline does not
+  make it. Harmless: the baseline never drops.
+* `... : 'a' -> 'b'` -- both have it, shaped differently. The baseline leaves it
+  as it is (it never retypes or re-keys, except the one-column key moves of
+  `image_reviews` and `floor_readings`).
+
+The two fixtures were written once, by a `--capture` mode that built a throwaway
+`_test` schema the way the code before numbered migrations did -- every store's
+`db` property, every `ensure_table` path -- before that code was deleted (see
+this file at commit "test(db): snapshot the schema today's ensure paths build"):
 
 * `tests/fixtures/schema_before_migrations.json`, the description of that schema,
   which `tests/test_migrations.py` holds the baseline migration to;
@@ -26,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -148,34 +162,54 @@ def dumps(description: Dict[str, Any]) -> str:
 
 def old_way_statements() -> List[str]:
     """The DDL the code before numbered migrations ran on an empty schema, in order."""
-    text = SNAPSHOT_SQL.read_text(encoding="utf-8")
+    text = SNAPSHOT_SQL.read_text(encoding="utf-8").replace("\r\n", "\n")
     return [chunk.strip() for chunk in text.split("\n;\n") if chunk.strip()
             and not all(line.startswith("--") for line in chunk.strip().splitlines())]
 
 
+def has_pgvector(connection) -> bool:
+    return bool(connection.execute(
+        "SELECT count(*) AS n FROM pg_extension WHERE extname = 'vector'").fetchone()["n"])
+
+
 def build_old_way(db) -> None:
-    """Build a schema the way the old code did, by replaying what it ran."""
+    """Build a schema the way the old code did, by replaying what it ran.
+
+    The pgvector column and index were made only where the extension is
+    installed, so without it they are left out here too.
+    """
     with db.connection() as connection:
+        vector = has_pgvector(connection)
         for statement in old_way_statements():
+            if not vector and "vector" in statement and "embedding_v" in statement:
+                continue
             connection.execute(statement)
 
 
 # --- --describe ---------------------------------------------------------------
 
 
-def _connect(which: str):
-    """A read-only bare connection to the configured record or stage database."""
+def _connect(which: str, schema: str = ""):
+    """A read-only bare connection to the configured record or stage database,
+    and the schema to describe: `schema`, else the configured one, else the
+    connection's own (`public` on the live server)."""
     import psycopg
     from psycopg.rows import dict_row
 
     sys.path.insert(0, str(ROOT))
     from app.config import get_settings
+    from app.core.db_guard import live_target_refusal
 
     settings = get_settings()
     prefix = "record_db" if which == "record" else "stage_db"
     host = getattr(settings, f"{prefix}_host")
     if not host:
         raise SystemExit(f"{prefix.upper()}_HOST is not set")
+    name = getattr(settings, f"{prefix}_name")
+    schema = (schema or getattr(settings, f"{prefix}_schema") or "").strip()
+    refusal = live_target_refusal(name, schema)
+    if refusal:  # only under pytest: the suite never reads a live schema, even read-only
+        raise SystemExit(refusal)
     extra = {}
     sslmode = (settings.record_db_sslmode or "").strip()
     if sslmode:
@@ -183,11 +217,9 @@ def _connect(which: str):
     connection = psycopg.connect(
         host=host, port=int(getattr(settings, f"{prefix}_port")),
         user=getattr(settings, f"{prefix}_user"), password=getattr(settings, f"{prefix}_password"),
-        dbname=getattr(settings, f"{prefix}_name"),
-        connect_timeout=int(settings.record_db_connect_timeout),
+        dbname=name, connect_timeout=int(settings.record_db_connect_timeout),
         options="-c default_transaction_read_only=on -c statement_timeout=60000",
         row_factory=dict_row, autocommit=True, **extra)
-    schema = (getattr(settings, f"{prefix}_schema") or "").strip()
     if not schema:
         schema = connection.execute("SELECT current_schema() AS s").fetchone()["s"] or "public"
     return connection, schema
@@ -198,165 +230,22 @@ def main(argv=None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--describe", choices=("record", "stage"),
                        help="print the configured schema as JSON; read-only")
-    group.add_argument("--capture", action="store_true",
-                       help="build a _test schema the old way and rewrite the fixtures")
+    group.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"),
+                       help="print the differences between two descriptions")
     parser.add_argument("--schema", help="describe this schema instead of the configured one")
     args = parser.parse_args(argv)
-    if args.capture:
-        return _capture()
-    connection, schema = _connect(args.describe)
+    if args.diff:
+        before, after = (json.loads(Path(name).read_text(encoding="utf-8")) for name in args.diff)
+        lines = diff(before, after)
+        for line in lines:
+            print(line)
+        return 1 if lines else 0
+    connection, schema = _connect(args.describe, args.schema or "")
     try:
-        sys.stdout.write(dumps(describe(connection, args.schema or schema)))
+        sys.stdout.write(dumps(describe(connection, schema)))
     finally:
         connection.close()
     return 0
-
-
-# --- --capture (needs the code from before numbered migrations) --------------
-
-
-def _capture() -> int:  # pragma: no cover - run once, by hand, before the ensure paths went
-    os.environ["UZI_TEST_SUITE"] = "1"      # db_guard: `_test` targets only
-    os.environ["CONFIG_FROM_ENV"] = "true"
-    sys.path.insert(0, str(ROOT))
-    import psycopg
-    import psycopg.sql
-
-    from app.config import get_settings
-    from app.core.record_db import RecordDatabase
-    from app.core.stage_db import StageDatabase
-
-    schema = os.environ.get("SNAPSHOT_SCHEMA", "uzi_snapshot_test")
-    assert schema.endswith("_test"), schema
-    settings = get_settings().model_copy(update={
-        "record_db_schema": schema, "stage_db_schema": schema,
-        "stage_db_host": get_settings().record_db_host,
-        "stage_db_name": get_settings().record_db_name, "record_db_pool_size": 2})
-    bare = psycopg.connect(host=settings.record_db_host, port=int(settings.record_db_port),
-                           user=settings.record_db_user, password=settings.record_db_password,
-                           dbname=settings.record_db_name, autocommit=True)
-    name = psycopg.sql.Identifier(schema)
-    bare.execute(psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(name))
-    bare.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(name))
-    db, stage = RecordDatabase(settings), StageDatabase(settings)
-    ran: List[str] = []
-    _record_ddl(db, ran)
-    _record_ddl(stage, ran)
-    try:
-        _build_today(db, stage)
-        from psycopg.rows import dict_row
-
-        with psycopg.connect(host=settings.record_db_host, port=int(settings.record_db_port),
-                             user=settings.record_db_user, password=settings.record_db_password,
-                             dbname=settings.record_db_name, autocommit=True,
-                             row_factory=dict_row) as reader:
-            description = describe(reader, schema)
-    finally:
-        db.close()
-        stage.close()
-        bare.execute(psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(name))
-        bare.close()
-    FIXTURES.mkdir(parents=True, exist_ok=True)
-    SNAPSHOT_JSON.write_text(dumps(description), encoding="utf-8", newline="\n")
-    header = ("-- Every DDL statement the code before numbered migrations ran on an empty\n"
-              "-- schema, in order. Written by `scripts/schema_snapshot.py --capture`;\n"
-              "-- replayed by `build_old_way` to make a schema at today's shape.\n")
-    SNAPSHOT_SQL.write_text(header + "".join(f"{statement.strip()}\n;\n" for statement in ran),
-                            encoding="utf-8", newline="\n")
-    print(f"{len(description['tables'])} tables, {len(ran)} statements")
-    return 0
-
-
-def _is_ddl(sql: str) -> bool:
-    head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-    return head in ("CREATE", "ALTER", "DROP", "COMMENT")
-
-
-def _record_ddl(database, ran: List[str]) -> None:
-    """Note every DDL statement `database` runs, through `execute` or a transaction."""
-    from contextlib import contextmanager
-
-    execute, transaction = database.execute, database.transaction
-
-    def noting_execute(sql, params=()):
-        if _is_ddl(sql):
-            assert not params, sql
-            ran.append(sql)
-        return execute(sql, params)
-
-    class _Noting:
-        def __init__(self, cursor):
-            self._cursor = cursor
-
-        def execute(self, sql, params=None):
-            if _is_ddl(sql):
-                assert not params, sql
-                ran.append(sql)
-            return self._cursor.execute(sql, params)
-
-        def __getattr__(self, name):
-            return getattr(self._cursor, name)
-
-    @contextmanager
-    def noting_transaction():
-        with transaction() as cursor:
-            yield _Noting(cursor)
-
-    database.execute = noting_execute
-    database.transaction = noting_transaction
-
-
-def _build_today(db, stage) -> None:
-    """Every store's `db` property and every other `ensure_table` path, as the old code ran them."""
-    from app.config import get_settings
-    from app.core import stage_ladder
-    from app.core.approval_record import ApprovalRecordStore
-    from app.core.auto_watch_record import AutoRunRecordStore
-    from app.core.comparison_record import ComparisonRecordStore
-    from app.core.crm_directory import CrmDirectory
-    from app.core.decoy_crm import DecoyCrmStore
-    from app.core.decoy_db import DecoyStore
-    from app.core.decoy_presets import DecoyEmployeeStore, DecoyIhbStore
-    from app.core.feeder import FeedStore
-    from app.core.floor_stage_record import FloorReadingStore, ProjectFloorStore
-    from app.core.image_project import ImageProjectStore
-    from app.core.ingest_queue import IngestQueueStore
-    from app.core.intake_challenge import IntakeChallengeStore
-    from app.core.intake_photo import IntakePhotoStore
-    from app.core.intake_record import IntakeRecordStore
-    from app.core.job_store import JobStore
-    from app.core.match_record import MatchRecordStore
-    from app.core.pipeline_record import PipelineStore
-    from app.core.print_record import PrintRecordStore
-    from app.core.queue_lease import QueueLease
-    from app.core.review_record import ReviewStore
-    from app.core.scene_record import SceneRecordStore
-    from app.core.stage_draft import StageDraftStore
-    from app.core.stage_prompt import StagePromptStore
-    from app.core.submission_verdict import SubmissionVerdictStore
-    from app.core.tamper_record import TamperRecordStore
-    from app.core.url_record import UrlRecordStore
-    from app.core.vector_store_pg import PgVectorStore
-    from app.core.verdict_record import VerdictRecordStore
-    from app.core.verdict_rule_store import VerdictRuleStore
-    from app.core.visit_index import VisitIndex
-    from app.core.workflow_record import WorkflowStore
-
-    for store in (
-        UrlRecordStore(db), MatchRecordStore(db), SceneRecordStore(db), IntakeRecordStore(db),
-        PgVectorStore(namespace="", database=db, settings=get_settings()),
-        ComparisonRecordStore(db), ApprovalRecordStore(db), AutoRunRecordStore(db),
-        IntakeChallengeStore(db), IntakePhotoStore(db), IngestQueueStore(db),
-        DecoyStore(db), DecoyIhbStore(db), DecoyEmployeeStore(db), DecoyCrmStore(db=db),
-        ReviewStore(db), PipelineStore(db), SubmissionVerdictStore(db), VerdictRecordStore(db),
-        VerdictRuleStore(db), StagePromptStore(db), StageDraftStore(db), ImageProjectStore(db),
-        PrintRecordStore(db), TamperRecordStore(db), WorkflowStore(db), JobStore(db),
-        FeedStore(db), QueueLease(db=db), VisitIndex(db=db), CrmDirectory(db=db),
-        FloorReadingStore(stage), ProjectFloorStore(stage),
-    ):
-        store.db  # noqa: B018 -- the property is what created the table
-    # The stage registry is ensured by three module functions, not a store.
-    db.ensure_table(stage_ladder.TABLE, stage_ladder.CREATE_TABLE_SQL)
 
 
 if __name__ == "__main__":

@@ -64,58 +64,6 @@ PROJECT_COLUMNS = [
 KEYS = {DEALERS: "dealer_id", USERS: "emp_id", PROJECTS: "project_id"}
 COLUMNS = {DEALERS: DEALER_COLUMNS, USERS: USER_COLUMNS, PROJECTS: PROJECT_COLUMNS}
 
-# Kept in step with `scripts/postgres_init.sql` by hand; this copy is the safety
-# net, applied through `RecordDatabase.ensure_table`. Ids are TEXT on all three:
-# they arrive as text from our own rows, and a numeric key would make every
-# read cast.
-CREATE_SQL = {
-    DEALERS: f"""\
-CREATE TABLE IF NOT EXISTS {DEALERS} (
-  dealer_id       TEXT             NOT NULL,
-  dealer_name     TEXT             NULL,
-  dealer_code     TEXT             NULL,
-  account_type_id INTEGER          NULL,
-  account_title   TEXT             NULL,
-  dealer_type     TEXT             NULL,
-  latitude        DOUBLE PRECISION NULL,
-  longitude       DOUBLE PRECISION NULL,
-  location        TEXT             NULL,
-  area            TEXT             NULL,
-  city            TEXT             NULL,
-  pin_no          TEXT             NULL,
-  state_id        INTEGER          NULL,
-  region          INTEGER          NULL,
-  other_brand     TEXT             NULL,
-  steel_req       TEXT             NULL,
-  d_status        INTEGER          NULL,
-  project_id      TEXT             NULL,
-  project_count   INTEGER          NULL,
-  found           BOOLEAN          NOT NULL DEFAULT TRUE,
-  refreshed_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
-  PRIMARY KEY (dealer_id)
-);
-CREATE INDEX IF NOT EXISTS {DEALERS}_idx_state ON {DEALERS} (state_id);""",
-    USERS: f"""\
-CREATE TABLE IF NOT EXISTS {USERS} (
-  emp_id       TEXT        NOT NULL,
-  name         TEXT        NULL,
-  found        BOOLEAN     NOT NULL DEFAULT TRUE,
-  refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (emp_id)
-);""",
-    PROJECTS: f"""\
-CREATE TABLE IF NOT EXISTS {PROJECTS} (
-  project_id       TEXT             NOT NULL,
-  name             TEXT             NULL,
-  area_sqft        DOUBLE PRECISION NULL,
-  floors_estimated INTEGER          NULL,
-  total_floor_raw  INTEGER          NULL,
-  crm_steel_kg     DOUBLE PRECISION NULL,
-  found            BOOLEAN          NOT NULL DEFAULT TRUE,
-  refreshed_at     TIMESTAMPTZ      NOT NULL DEFAULT now(),
-  PRIMARY KEY (project_id)
-);""",
-}
 
 # How many ids go to the CRM in one `IN (...)`.
 BATCH = 500
@@ -201,8 +149,6 @@ class CrmDirectory:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        for table, sql in CREATE_SQL.items():
-            self._db.ensure_table(table, sql)
         return self._db
 
     @property

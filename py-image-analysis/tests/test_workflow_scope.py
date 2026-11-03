@@ -10,8 +10,6 @@ from app.core.workflow_build import build_for, subject_for_link
 
 @pytest.fixture
 def filings(record_tables, monkeypatch):
-    from app.core.comparison_record import CREATE_TABLE_SQL, TABLE
-    record_tables.ensure_table(TABLE, CREATE_TABLE_SQL)
     record_tables.execute("DELETE FROM image_comparisons")
     monkeypatch.setattr("app.core.floor_stage_record.stage_db_enabled", lambda: False)
     ReviewStore(record_tables).db

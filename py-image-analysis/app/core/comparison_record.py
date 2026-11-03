@@ -34,10 +34,9 @@ meaning when layer three arrived and none of them changed name:
     `thresholds`. With `JUDGE_ENABLED` off every row reads `thresholds` and the
     layer-three columns are blank, which is the pre-layer-three table exactly.
 
-The DDL below is kept in step with `scripts/postgres_init.sql` by hand; that file
-is the authority and this copy is the safety net, applied through
-`RecordDatabase.ensure_table`. `tests/test_record_db.py` compares the two and
-fails when they drift.
+The table is made by `migrations/record/0001_baseline.sql`, applied at start-up
+(app/core/migrations.py); this module assumes it is there.
+`tests/test_record_db.py` compares it with `scripts/postgres_init.sql`.
 """
 import hashlib
 import json
@@ -46,7 +45,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.record_db import get_record_db
 from app.core.url_record import url_key
 from app.core.verdict_model import FIELDS as VERDICT_SPEC
 from app.core.verdict_model import FLAG_RULES, VERDICT_FIELDS
@@ -55,7 +54,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "COMPARISON_COLUMNS",
-    "CREATE_TABLE_SQL",
     "ComparisonRecordStore",
     "JUDGE_COLUMNS",
     "LIST_SEPARATOR",
@@ -175,79 +173,6 @@ INT_COLUMNS = (
 BOOL_COLUMNS = ("judged", "judge_truncated")
 FLOAT_COLUMNS = ("judge_cost_usd", *VERDICT_NUMBER_COLUMNS)
 
-
-def _column_type(column: str) -> str:
-    if column == "comparison_id":
-        return "CHAR(64) NOT NULL"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in ("left_url_sha256", "right_url_sha256"):
-        return "CHAR(64) NOT NULL DEFAULT ''"
-    if column in URL_COLUMNS:
-        return "VARCHAR(2048) NOT NULL DEFAULT ''"
-    if column in ("left_image_id", "right_image_id"):
-        return "VARCHAR(128) NOT NULL DEFAULT ''"
-    if column in SCORE_COLUMNS:
-        # Nullable on purpose: `not_comparable` has no similarity, and 0 would
-        # read as "different", which is the one thing it is not.
-        return "DECIMAL(9,6) NULL"
-    if column in BOOL_COLUMNS:
-        return "SMALLINT NULL"
-    if column in INT_COLUMNS:
-        return "BIGINT NULL"
-    if column in FLOAT_COLUMNS:
-        # Nullable for the same reason the scores are: a confidence of 0 is the
-        # model saying "no idea", and a row layer three never touched has not
-        # said that.
-        return "DECIMAL(16,8) NULL"
-    if column == "distance_m":
-        return "DECIMAL(12,3) NULL"
-    if column in ("elapsed_ms", "judge_elapsed_ms"):
-        return "DECIMAL(12,3) NULL"
-    if column == "cost_usd":
-        return "DECIMAL(16,8) NOT NULL DEFAULT 0"
-    if column in ("verdict", "band"):
-        return "VARCHAR(32) NOT NULL DEFAULT ''"
-    if column == "decided_by":
-        return "VARCHAR(16) NOT NULL DEFAULT ''"
-    if column in ("dealer_id", "left_dealer_id", "right_dealer_id",
-                  "left_post_user", "right_post_user", "reviewer"):
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in ("left_visit_date", "right_visit_date"):
-        return "VARCHAR(32) NOT NULL DEFAULT ''"
-    if column in ("method", "judge_model"):
-        return "VARCHAR(128) NOT NULL DEFAULT ''"
-    # Everything the third layer says in words -- its enums, its prose and its
-    # flattened lists. TEXT and not VARCHAR(1024): `summary` is 600 characters of
-    # its own and `fraud_reasons` is eight sentences flattened, and a bound that
-    # has to be recomputed every time a field's `max_len` moves is a bound that
-    # will be wrong.
-    if column in VERDICT_FIELDS or column in ("judge_unavailable", "judge_gaps"):
-        return "TEXT NOT NULL DEFAULT ''"
-    return "VARCHAR(1024) NOT NULL DEFAULT ''"
-
-
-CREATE_TABLE_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {TABLE} (\n"
-    + "".join(f"  {column} {_column_type(column)},\n" for column in COMPARISON_COLUMNS)
-    + "  PRIMARY KEY (comparison_id)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_compared_at ON {TABLE} (compared_at);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);\n"
-    # The column the Verdict screen's fraud filter reads -- the worklist, and
-    # the reason anybody opens that screen. There was a second index here on
-    # `stage`; it went with the column, which the Stage detection screen answers
-    # off `image_scenes` now rather than off a verdict row.
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_fraud ON {TABLE} (fraud);\n"
-    # The upload side, which the Workflow screen (`left_image_id`), History's
-    # outcome lookups (`left_url`) and its coverage counts (`left_post_user`,
-    # `left_dealer_id`) all filter by. Without them each was a scan of the table.
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_image_id ON {TABLE} (left_image_id);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_url ON {TABLE} (left_url);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_post_user ON {TABLE} (left_post_user);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_left_dealer_id ON {TABLE} (left_dealer_id);"
-)
 
 # `first_saved_at` is not in the SET list -- see the module docstring. Everything
 # else is overwritten, because a re-check of the same pair is the current answer
@@ -558,48 +483,7 @@ class ComparisonRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # Columns before the table, and the order is not cosmetic -- the same
-        # reason `SceneRecordStore.db` does it this way round. On a table that
-        # already exists the CREATE is a no-op, so nothing else would ever add
-        # the twenty-odd columns layer three brought.
-        self._ensure_columns(self._db)
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add any column this table predates.
-
-        Every deployed `image_comparisons` was written before layer three
-        existed, and `_INSERT_SQL` names all of its columns -- so the first
-        `put()` against one of those tables raises on the missing column and the
-        endpoint swallows it as `saved: false`. A verdict answered and silently
-        not kept is the worst of the three outcomes, so the columns are added
-        rather than hoped for.
-
-        One pass per process. Each probe is a `LIMIT 0`.
-        """
-        if getattr(db, "_comparison_columns_ensured", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Deliberately not memoised: `ensure_table` is about to
-            # create it with every column, and a later caller must still find
-            # them rather than find this having declared victory.
-            return
-        for column in COMPARISON_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(
-                        f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}"
-                    )
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._comparison_columns_ensured = True
 
     # --- writing ------------------------------------------------------------
 

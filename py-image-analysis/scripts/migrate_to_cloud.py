@@ -14,14 +14,13 @@ managed instance is whatever major version the provider is on this quarter, and
 the failure is a version error at the end of a long copy. `COPY ... TO STDOUT` in
 text format is stable across majors and is what this uses instead.
 
-**The schema is created by the application, not by a dump.** Every store here
-already knows how to build its own table -- `RecordDatabase.ensure_table` plus the
-`_ensure_columns` pass that adds anything an older table predates -- and
-`scripts/postgres_init.sql` cannot be run against a managed instance anyway: it
-opens with `CREATE DATABASE` and `CREATE ROLE`, and a provider hands you one of
-each already made. So this points the application's own settings at the target
-for a moment and lets it build the schema it expects. Nothing can drift, because
-nothing is copied.
+**The schema is created by the application, not by a dump.** The application
+makes its tables with its own numbered migrations (`migrations/record/`, applied
+by `app/core/migrations.py`), and `scripts/postgres_init.sql` cannot be run
+against a managed instance anyway: it opens with `CREATE DATABASE` and `CREATE
+ROLE`, and a provider hands you one of each already made. So this applies those
+same migrations to the target and lets them build the schema the application
+expects. Nothing can drift, because nothing is copied.
 
 **Nothing is written to the source.** It is a read, a create, a copy and a
 comparison. The container is left running and intact and is what to fall back to
@@ -58,36 +57,6 @@ TABLES = (
     # image_comparisons -- copied after the thing it describes.
     "auto_watcher_runs",
 )
-
-
-def _stores():
-    """Every store, so that touching each one builds its table on the target.
-
-    Returned as (table, callable) rather than as instances: each has to be
-    constructed *after* the settings are pointed at the target, or it caches a
-    handle to the source.
-    """
-    from app.core.auto_watch_record import TABLE as AUTO_RUN_TABLE
-    from app.core.auto_watch_record import AutoRunRecordStore
-    from app.core.comparison_record import ComparisonRecordStore
-    from app.core.comparison_record import TABLE as COMPARISON_TABLE
-    from app.core.match_record import TABLE as MATCH_TABLE
-    from app.core.match_record import MatchRecordStore
-    from app.core.scene_record import TABLE as SCENE_TABLE
-    from app.core.scene_record import SceneRecordStore
-    from app.core.url_record import TABLE as URL_TABLE
-    from app.core.url_record import UrlRecordStore
-    from app.core.vector_store_pg import CREATE_TABLE_SQL as VECTOR_DDL
-    from app.core.vector_store_pg import TABLE as VECTOR_TABLE
-
-    return [
-        (URL_TABLE, lambda db: UrlRecordStore(db).db),
-        (MATCH_TABLE, lambda db: MatchRecordStore(db).db),
-        (SCENE_TABLE, lambda db: SceneRecordStore(db).db),
-        (VECTOR_TABLE, lambda db: db.ensure_table(VECTOR_TABLE, VECTOR_DDL)),
-        (COMPARISON_TABLE, lambda db: ComparisonRecordStore(db).db),
-        (AUTO_RUN_TABLE, lambda db: AutoRunRecordStore(db).db),
-    ]
 
 
 def parse_dsn(dsn: str) -> Dict[str, object]:
@@ -288,10 +257,11 @@ def main() -> int:
             "Check the host, that your IP is allowed, and that sslmode is right."
         ) from None
 
-    print("\ncreating the schema on the target (the application's own DDL)")
-    for table, build in _stores():
-        build(target)
-        print(f"  {table}")
+    print("\ncreating the schema on the target (the application's own migrations)")
+    from app.core import migrations
+
+    applied = migrations.apply(target)
+    print(f"  applied: {', '.join(applied) or 'none pending'}")
 
     after_schema = counts(target)
     show("target holds", after_schema)

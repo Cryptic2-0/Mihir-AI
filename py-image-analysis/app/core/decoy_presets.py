@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from app.core.record_db import get_record_db
 
-__all__ = ["IHB_TABLE", "EMPLOYEE_TABLE", "CREATE_IHBS_SQL", "CREATE_EMPLOYEES_SQL",
+__all__ = ["IHB_TABLE", "EMPLOYEE_TABLE",
            "MAX_PRESETS", "MAX_FOUND", "DecoyPresetsFull", "DecoyIhbStore", "DecoyEmployeeStore",
            "suggest_ihb", "suggest_employee", "search_real_ihbs", "search_real_employees"]
 
@@ -38,29 +38,6 @@ EMPLOYEE_TABLE = "decoy_employees"
 MAX_PRESETS = 10
 # A search box's worth of real accounts or employees.
 MAX_FOUND = 50
-
-# Kept in step with `scripts/postgres_init.sql` by hand; tests/test_record_db.py
-# compares the two.
-CREATE_IHBS_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {IHB_TABLE} (
-  id          SERIAL            NOT NULL,
-  dealer_id   VARCHAR(64)       NOT NULL,
-  name        VARCHAR(120)      NOT NULL DEFAULT '',
-  latitude    DOUBLE PRECISION  NOT NULL,
-  longitude   DOUBLE PRECISION  NOT NULL,
-  location    TEXT              NOT NULL DEFAULT '',
-  created_at  TIMESTAMP         NULL,
-  PRIMARY KEY (id)
-);"""
-
-CREATE_EMPLOYEES_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {EMPLOYEE_TABLE} (
-  id          SERIAL        NOT NULL,
-  post_user   VARCHAR(64)   NOT NULL,
-  name        VARCHAR(120)  NOT NULL DEFAULT '',
-  created_at  TIMESTAMP     NULL,
-  PRIMARY KEY (id)
-);"""
 
 
 class DecoyPresetsFull(ValueError):
@@ -79,7 +56,6 @@ class _PresetStore:
     """One list of at most ten, keyed by `key` (the account, or the employee)."""
 
     table = ""
-    create_sql = ""
     key = ""
     columns: tuple = ()
 
@@ -90,7 +66,6 @@ class _PresetStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(self.table, self.create_sql)
         return self._db
 
     def _row(self, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -141,7 +116,6 @@ class DecoyIhbStore(_PresetStore):
     """Ten IHB accounts, each at a place: what a decoy is filed under, and where."""
 
     table = IHB_TABLE
-    create_sql = CREATE_IHBS_SQL
     key = "dealer_id"
     columns = ("dealer_id", "name", "latitude", "longitude", "location")
 
@@ -164,7 +138,6 @@ class DecoyEmployeeStore(_PresetStore):
     """Ten field employees: who a decoy is filed by."""
 
     table = EMPLOYEE_TABLE
-    create_sql = CREATE_EMPLOYEES_SQL
     key = "post_user"
     columns = ("post_user", "name")
 

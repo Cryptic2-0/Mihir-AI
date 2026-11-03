@@ -38,9 +38,6 @@ class _Db:
         self.rows = []
         self.fail = False
 
-    def ensure_table(self, table, sql):
-        assert table == TABLE
-
     def _check(self):
         if self.fail:
             raise RuntimeError("the record database went away")

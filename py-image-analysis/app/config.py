@@ -738,7 +738,7 @@ class Settings(BaseSettings):
     # Co-located in the record database rather than a database of its own,
     # because `uzi_app` has no CREATEDB and the only role on the server that
     # does is `postgres`. The tables are `floor_readings` and `project_floors`,
-    # created on first use by `ensure_table`; every reading is DERIVED from one
+    # made by migrations/record at start-up; every reading is DERIVED from one
     # SQL pass over image_comparisons, image_approvals and image_scenes, at no
     # model cost -- so splitting them out later is this line plus a re-run, not
     # a migration, for as long as the history here is not worth keeping.

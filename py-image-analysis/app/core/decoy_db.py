@@ -49,7 +49,6 @@ from app.core.visit_db import VisitDetail
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "DECOY_COLUMNS",
     "DECOY_DH_ID_BASE",
     "DecoyStore",
@@ -108,7 +107,6 @@ DECOY_COLUMNS: List[str] = [
 
 TIMESTAMP_COLUMNS = ("filed_at",)
 FLOAT_COLUMNS = ("latitude", "longitude")
-BOOL_COLUMNS = ("force",)
 BYTES_COLUMNS = ("photo",)
 
 # What every read except `photo()` selects: each column but the photograph, and
@@ -150,36 +148,6 @@ def photo_dh_id(url: str) -> Optional[int]:
     except ValueError:
         return None
 
-
-def _column_type(column: str) -> str:
-    if column == "dh_id":
-        return "BIGINT NOT NULL"
-    if column in BOOL_COLUMNS:
-        return "BOOLEAN NOT NULL DEFAULT FALSE"
-    if column in BYTES_COLUMNS:
-        return "BYTEA NULL"
-    if column == "photo_mime":
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in FLOAT_COLUMNS:
-        return "DECIMAL(12,8) NULL"
-    if column == "source_url":
-        return "VARCHAR(2048) NOT NULL DEFAULT ''"
-    if column in ("dealer_id", "post_user", "filled_from"):
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in ("visit_date", "entry_timestamp"):
-        return "VARCHAR(32) NOT NULL DEFAULT ''"
-    return "TEXT NOT NULL DEFAULT ''"
-
-
-CREATE_TABLE_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {TABLE} (\n"
-    + "".join(f"  {column} {_column_type(column)},\n" for column in DECOY_COLUMNS)
-    + "  PRIMARY KEY (dh_id)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_filed_at ON {TABLE} (filed_at);"
-)
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(DECOY_COLUMNS)}) "
@@ -324,43 +292,7 @@ class DecoyStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._ensure_columns(self._db)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add the force and photograph columns to a table that predates them.
-
-        `ensure_table` only creates a table that is missing; it does not reshape
-        one that is already there, and this table shipped before an upload could
-        be filed as a file or forced past the account filter. One pass per
-        process, each probe a `LIMIT 0` -- the same shape
-        `intake_photo._ensure_columns` uses.
-        """
-        if getattr(db, "_decoy_columns_ensured", False):
-            return
-        from app.core.record_db import RecordDatabaseError
-
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Not memoised: `ensure_table` creates it with every
-            # column and a later caller must find them rather than find this
-            # having declared victory.
-            return
-        for column in ("force", "photo", "photo_mime"):
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(
-                        f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}"
-                    )
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._decoy_columns_ensured = True
 
     # --- filing ---------------------------------------------------------------
 

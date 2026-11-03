@@ -8,8 +8,8 @@ and stored on `image_intake` (`quality_status`, `quality_reason`, `quality_blur`
 `image_scenes.image_quality`. Deriving it a third time onto every comparison fed
 one flag, and that flag was removed for the same reason.
 
-The application never drops a column -- `_ensure_columns` adds and never
-removes -- so a database that has been written to still has these three, holding
+The application never dropped a column -- its schema code added and never
+removed -- so a database that has been written to still has these three, holding
 values nothing reads. This is the one-off that removes them.
 
 **It destroys data and cannot be undone.** Dry run by default: it prints what it

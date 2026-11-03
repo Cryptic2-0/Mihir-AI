@@ -381,11 +381,6 @@ class FakeRecordDb:
         self.comparisons = comparisons
         self.disapproved = list(disapproved)
         self.queries = []
-        self._submission_scope_tables = {"image_reviews"}
-
-    def ensure_table(self, table, ddl):
-        """This fake models rows only; real migrations run in PostgreSQL regressions."""
-        return None
 
     def _ids_where(self, ok):
         return [
@@ -584,11 +579,12 @@ def test_an_unreadable_approvals_table_fails_closed_and_reports_failure():
 
 # --- the schema is written down twice, and has to agree ----------------------------
 #
-# `scripts/stage_init.sql` is what an admin runs; `floor_stage_record`'s generated
-# DDL is what the application creates on a fresh install. They are the same two
-# tables written twice, and they drifted once already: the questionnaire grew a
-# field, the module's CREATE TABLE grew a column, and the migration did not. This
-# is `test_record_db.py`'s parity check, for the stage database.
+# `scripts/stage_init.sql` is what an admin runs; the baseline migration
+# (`migrations/record/0001_baseline.sql`) is what the application creates. They
+# are the same two tables written twice, and they drifted once already: the
+# questionnaire grew a field, the application's table grew a column, and the
+# admin's script did not. This is `test_record_db.py`'s parity check, for the
+# stage tables.
 
 
 def _ddl_columns(text, table):
@@ -608,24 +604,20 @@ def _ddl_columns(text, table):
 
 
 @pytest.mark.parametrize("table", ["floor_readings", "project_floors"])
-def test_the_stage_migration_and_the_module_define_the_same_table(table):
+def test_the_stage_script_and_the_baseline_define_the_same_table(table):
     from pathlib import Path
 
-    from app.core import floor_stage_record as store
-
-    migration = Path(__file__).resolve().parents[1] / "scripts" / "stage_init.sql"
+    root = Path(__file__).resolve().parents[1]
+    migration = root / "scripts" / "stage_init.sql"
     assert migration.exists(), f"{migration} is missing"
-    module_ddl = {
-        "floor_readings": store.CREATE_FLOOR_READINGS_SQL,
-        "project_floors": store.CREATE_PROJECT_FLOORS_SQL,
-    }[table]
+    baseline = (root / "migrations" / "record" / "0001_baseline.sql").read_text(encoding="utf-8")
 
     assert _ddl_columns(migration.read_text(encoding="utf-8"), table) == _ddl_columns(
-        module_ddl, table
+        baseline, table
     ), (
-        f"{table} differs between stage_init.sql and floor_stage_record. Change both, "
-        "or the application's ensure_table and the admin's migration will disagree "
-        "about the columns."
+        f"{table} differs between stage_init.sql and 0001_baseline.sql. Change both "
+        "(the baseline by a new migration), or the application and the admin's "
+        "script will disagree about the columns."
     )
 
 

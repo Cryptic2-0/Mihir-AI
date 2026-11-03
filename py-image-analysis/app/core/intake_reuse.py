@@ -525,11 +525,8 @@ def released_for(image_id: str, settings=None) -> Optional[Dict[str, Any]]:
     check, and the question asked here is about a photograph.
 
     Read through `get_intake_challenge_store().db` rather than through
-    `get_record_db()` directly, and that is not indirection for its own sake --
-    the `released` column is added to a live table by that store's
-    `_ensure_columns` migration, and a query reaching the table before the
-    migration ran would raise on an unknown column. The store owns whether its
-    own columns exist.
+    `get_record_db()` directly: the store is what a test points at its own
+    database, and it is the one place this table is read from.
 
     Never raises, and answers None for every kind of nothing: the switch off, no
     such photograph, a challenge filed but not released, or a database that could

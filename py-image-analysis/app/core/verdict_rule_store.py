@@ -36,7 +36,6 @@ from app.core.verdict_rules import STARTING_RULE_SET, validate
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "TABLE",
     "VERSION_COLUMNS",
     "VerdictRuleStore",
@@ -51,20 +50,9 @@ TABLE = "verdict_rule_versions"
 
 VERSION_COLUMNS = ["version", "body", "author", "note", "active", "published_at"]
 
-# Kept in step with `scripts/postgres_init.sql` by hand, like every table here.
+# The table is made by migrations/record/0001_baseline.sql.
 # `version` is the caller's own counter and not a SERIAL, for the reason
 # `stage_prompt` gives: it is shown to a person and written onto every verdict.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  version       INTEGER       NOT NULL,
-  body          TEXT          NOT NULL DEFAULT '',
-  author        VARCHAR(64)   NOT NULL DEFAULT '',
-  note          VARCHAR(500)  NOT NULL DEFAULT '',
-  active        SMALLINT      NULL,
-  published_at  TIMESTAMP     NULL,
-  PRIMARY KEY (version)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_active ON {TABLE} (active);"""
 
 # `DO NOTHING`: two publishes landing together compute the same number, and the
 # second must take a fresh one rather than overwrite a version already quoted.
@@ -125,7 +113,6 @@ class VerdictRuleStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- reading ----------------------------------------------------------
@@ -168,7 +155,7 @@ class VerdictRuleStore:
             "active": 0,
             "published_at": _as_timestamp(datetime.now()),
         }
-        db = self.db  # `ensure_table` before the transaction opens, not inside it.
+        db = self.db
         with db.transaction() as cursor:
             for _ in range(_PUBLISH_ATTEMPTS):
                 cursor.execute(f"SELECT COALESCE(MAX(version), 0) + 1 AS next FROM {TABLE}")

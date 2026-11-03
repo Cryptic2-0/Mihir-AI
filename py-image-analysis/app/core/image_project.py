@@ -53,7 +53,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "COLUMNS",
-    "CREATE_TABLE_SQL",
     "ImageProject",
     "ImageProjectStore",
     "TABLE",
@@ -69,9 +68,7 @@ COLUMNS = [
     "basis", "distance_m", "project_count", "note", "resolved_at",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # **Keyed by the LINK, not by `image_id`.** `image_id` is a content hash, so
 # the same photograph filed against several visits shares one -- and that is
@@ -88,25 +85,6 @@ COLUMNS = [
 # `basis` is NOT NULL with no default on purpose: a row here without one would
 # be a project id whose standing nobody can tell, which is exactly the thing
 # this table exists to prevent.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  url_sha256    VARCHAR(64)   NOT NULL,
-  image_id      VARCHAR(64)   NOT NULL DEFAULT '',
-  source_url    TEXT          NOT NULL DEFAULT '',
-  dh_id         INTEGER       NULL,
-  dealer_id     VARCHAR(64)   NOT NULL DEFAULT '',
-  project_id    INTEGER       NULL,
-  basis         VARCHAR(16)   NOT NULL DEFAULT 'none',
-  distance_m    DECIMAL(10,1) NULL,
-  project_count INTEGER       NULL,
-  note          VARCHAR(500)  NOT NULL DEFAULT '',
-  resolved_at   TIMESTAMP     NULL,
-  PRIMARY KEY (url_sha256)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image ON {TABLE} (image_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_project ON {TABLE} (project_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer ON {TABLE} (dealer_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_basis ON {TABLE} (basis);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) "
@@ -216,7 +194,6 @@ class ImageProjectStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- reading ----------------------------------------------------------

@@ -34,7 +34,6 @@ def stages_db(record_tables, monkeypatch):
     stage_draft.reset_stage_draft_store()
 
     for table in TABLES:
-        handle.ensure_table(table, _ddl(table))
         handle.execute(f"DELETE FROM {table}")
     stage_ladder.invalidate()
     stage_ladder._versions.clear()
@@ -47,17 +46,6 @@ def stages_db(record_tables, monkeypatch):
     stage_draft.reset_stage_draft_store()
     stage_ladder.invalidate()
     stage_ladder._versions.clear()
-
-
-def _ddl(table):
-    from app.core import stage_draft, stage_prompt
-
-    return {
-        "construction_stages": stage_ladder.CREATE_TABLE_SQL,
-        "stage_prompt_versions": stage_prompt.CREATE_TABLE_SQL,
-        "stage_prompt_drafts": stage_draft.CREATE_TABLE_SQL,
-        "stage_draft_definitions": stage_draft.CREATE_DEFINITIONS_SQL,
-    }[table]
 
 
 def add(client, **body):

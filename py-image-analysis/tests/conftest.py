@@ -136,32 +136,20 @@ os.environ["NEAR_COPY_ENABLED"] = "false"
 
 from app.config import get_settings  # noqa: E402
 from app.core.gemini_client import GeminiAPIError  # noqa: E402
-from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL  # noqa: E402
 from app.core.intake_record import TABLE as INTAKE_TABLE  # noqa: E402
 from app.core.intake_record import IntakeRecordStore  # noqa: E402
-from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL  # noqa: E402
 from app.core.match_record import TABLE as MATCH_TABLE  # noqa: E402
 from app.core.match_record import MatchRecordStore  # noqa: E402
+from app.core import migrations  # noqa: E402
 from app.core.record_db import RecordDatabase, RecordDatabaseError  # noqa: E402
-from app.core.scene_record import CREATE_TABLE_SQL as SCENE_DDL  # noqa: E402
 from app.core.scene_record import TABLE as SCENE_TABLE  # noqa: E402
 from app.core.scene_record import SceneRecordStore  # noqa: E402
-from app.core.url_record import CREATE_TABLE_SQL as URL_DDL  # noqa: E402
 from app.core.url_record import TABLE as URL_TABLE  # noqa: E402
 from app.core.url_record import UrlRecordStore  # noqa: E402
-from app.core.vector_store_pg import CREATE_TABLE_SQL as VECTOR_DDL  # noqa: E402
-from app.core.vector_store_pg import TABLE as VECTOR_TABLE  # noqa: E402
-from app.core.verdict_record import CREATE_TABLE_SQL as VERDICT_DDL  # noqa: E402
-from app.core.verdict_record import TABLE as VERDICT_TABLE  # noqa: E402
-from app.core.verdict_rule_store import CREATE_TABLE_SQL as VERDICT_RULES_DDL  # noqa: E402
-from app.core.verdict_rule_store import TABLE as VERDICT_RULES_TABLE  # noqa: E402
-from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL  # noqa: E402
 from app.core.job_store import TABLE as JOB_TABLE  # noqa: E402
-from app.core.submission_verdict import CREATE_TABLE_SQL as SUBMISSION_DDL, TABLE as SUBMISSION_TABLE  # noqa: E402
-from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL  # noqa: E402
+from app.core.submission_verdict import TABLE as SUBMISSION_TABLE  # noqa: E402
 from app.core.feeder import FEED_TABLE  # noqa: E402
 from app.core.feeder import SWITCH_TABLE as FEED_SWITCH_TABLE  # noqa: E402
-from app.core.feeder import SWITCH_TABLE_SQL as FEED_SWITCH_DDL  # noqa: E402
 from app.core.vector_store import VectorStore  # noqa: E402
 from app.core.vision_client import SceneAnalysis  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -289,23 +277,18 @@ def record_db():
             database = RecordDatabase(settings)
             # `RecordDatabase.__init__` opens no socket -- it validates the
             # settings and builds an empty pool. So the unreachable-server case
-            # only surfaces on the first statement, and creating the tables
-            # below used to raise straight out of the fixture and ERROR every
-            # test in the session rather than leaving them to skip. Probe here,
-            # inside the `except`, so "configured but not running" degrades the
-            # same way "not configured" does.
-            database.ensure_table(URL_TABLE, URL_DDL)
-            database.ensure_table(MATCH_TABLE, MATCH_DDL)
-            database.ensure_table(SCENE_TABLE, SCENE_DDL)
-            database.ensure_table(INTAKE_TABLE, INTAKE_DDL)
-            # Tests that used to skip for want of a database, now that there is
-            # one: each finds its table here rather than building it first.
-            database.ensure_table(VECTOR_TABLE, VECTOR_DDL)
-            database.ensure_table(VERDICT_TABLE, VERDICT_DDL)
-            database.ensure_table(VERDICT_RULES_TABLE, VERDICT_RULES_DDL)
-            database.ensure_table(JOB_TABLE, JOB_DDL)
-            database.ensure_table(FEED_TABLE, FEED_DDL)
-            database.ensure_table(FEED_SWITCH_TABLE, FEED_SWITCH_DDL)
+            # only surfaces on the first statement, and making the tables below
+            # used to raise straight out of the fixture and ERROR every test in
+            # the session rather than leaving them to skip. Probe here, inside
+            # the `except`, so "configured but not running" degrades the same
+            # way "not configured" does.
+            #
+            # Every table, by the same numbered migrations the API applies at
+            # start-up, into whichever `_test` schema (or database) this run
+            # uses: `uzi_test`, or a task's own `TEST_RECORD_DB_SCHEMA`. A step
+            # that fails is a MigrationError and fails the session loudly.
+            database.scalar("SELECT 1")
+            migrations.apply(database, migrations.RECORD_MIGRATIONS)
         except RecordDatabaseError:
             if database is not None:
                 database.close()
@@ -335,7 +318,6 @@ def clean_record_tables(record_db):
     """
     if record_db is None:
         return
-    record_db.ensure_table(SUBMISSION_TABLE, SUBMISSION_DDL)
     record_db.execute(f"DELETE FROM {SUBMISSION_TABLE}")
     record_db.execute(f"DELETE FROM {URL_TABLE}")
     record_db.execute(f"DELETE FROM {MATCH_TABLE}")

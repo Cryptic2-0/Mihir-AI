@@ -41,10 +41,6 @@ class _Db:
         self.rows = rows or []
         self.executed = []
         self.selected = []
-        self.ensured = []
-
-    def ensure_table(self, table, sql):
-        self.ensured.append(table)
 
     def execute(self, sql, params=()):
         self.executed.append((sql, list(params)))
@@ -105,7 +101,6 @@ def test_normalise_gives_levels_and_flags_back_as_structures():
 def test_save_writes_one_row_and_hands_it_back():
     db = _Db()
     saved = TamperRecordStore(db).save("img_1", _finding(recaptured="clear"), _settings())
-    assert db.ensured == [TABLE]
     assert len(db.executed) == 1
     sql, params = db.executed[0]
     assert sql.startswith(f"INSERT INTO {TABLE}")

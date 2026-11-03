@@ -62,7 +62,6 @@ from app.core.record_db import RecordDatabaseError, get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "StagePromptStore",
     "TABLE",
     "VERSION_COLUMNS",
@@ -75,27 +74,12 @@ TABLE = "stage_prompt_versions"
 
 VERSION_COLUMNS = ["version", "body", "author", "summary", "active", "created_at", "ladder"]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # `version` is the caller's own counter and not a SERIAL: the value is shown to a
 # person, written onto every scene row that was read under it, and quoted in a
 # rollback, so it must be stable and readable rather than whatever a sequence
 # happens to hand out after a failed insert.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  version     INTEGER       NOT NULL,
-  body        TEXT          NOT NULL DEFAULT '',
-  author      VARCHAR(64)   NOT NULL DEFAULT '',
-  summary     VARCHAR(500)  NOT NULL DEFAULT '',
-  active      SMALLINT      NULL,
-  created_at  TIMESTAMP     NULL,
-  ladder      TEXT          NULL,
-  PRIMARY KEY (version)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_active ON {TABLE} (active);
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ladder TEXT NULL;"""
 
 # `DO NOTHING`, emphatically not `DO UPDATE`. `next_version()` reads MAX+1, so
 # two publishes landing together compute the SAME number -- and an upsert would
@@ -289,7 +273,6 @@ class StagePromptStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- reading ----------------------------------------------------------
@@ -399,7 +382,7 @@ class StagePromptStore:
             "created_at": _as_timestamp(datetime.now()),
             "ladder": ladder,
         }
-        db = self.db  # `ensure_table` before the transaction opens, not inside it.
+        db = self.db
         with db.transaction() as cursor:
             for _ in range(_PUBLISH_ATTEMPTS):
                 cursor.execute(f"SELECT COALESCE(MAX(version), 0) + 1 AS next FROM {TABLE}")

@@ -30,7 +30,6 @@ import pytest
 from tests.conftest import _NoDecorations
 
 from app.core.intake_challenge import (
-    CREATE_TABLE_SQL,
     TABLE,
     IntakeChallengeStore,
     normalise,
@@ -47,23 +46,10 @@ def challenges(record_tables):
     function at import time, so patching it leaves this store's own binding
     pointing at whatever `RECORD_DB_HOST` names.
 
-    **The schema comes up through the store's own `db` property, not through
-    `ensure_table` directly**, and that is the whole point rather than a detail.
-    `ensure_table` runs `CREATE TABLE IF NOT EXISTS` and cannot reshape a table
-    that is already there -- and in a test database that has run this suite
-    before, `image_intake_challenges` IS already there, from before `released`
-    and `released_at` existed. Calling it directly therefore skips
-    `_ensure_columns`, leaves the two columns off, and then fails inside
-    `ensure_table` on the `CREATE INDEX ... (released)` at the end of
-    `CREATE_TABLE_SQL` -- which is exactly the failure a deployment would hit,
-    reported here as a broken fixture rather than as the bug it is.
-
-    Going through the property runs the migration and then the create, in that
-    order, which is the order production uses and the only one that works on a
-    table that predates the columns.
+    The table, with `released` and `released_at`, is the migrations' (applied to
+    the test schema by tests/conftest.py).
     """
     store = IntakeChallengeStore(record_tables)
-    store.db  # noqa: B018 -- _ensure_columns then ensure_table, in that order
     record_tables.execute(f"DELETE FROM {TABLE}")
     yield store
     record_tables.execute(f"DELETE FROM {TABLE}")

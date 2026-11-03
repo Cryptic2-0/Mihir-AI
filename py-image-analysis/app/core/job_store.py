@@ -38,7 +38,6 @@ from app.core.record_db import RecordDatabaseError, get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "JOB_COLUMNS",
     "JobStore",
     "MAX_ATTEMPTS",
@@ -98,38 +97,6 @@ JOB_COLUMNS = [
     "outcome",
 ]
 
-# Added after the table shipped. CREATE TABLE IF NOT EXISTS does not reshape a
-# table that is already there, so `JobStore._ensure_columns` adds these.
-_ADDED_COLUMNS = (
-    ("outcome", "TEXT NOT NULL DEFAULT ''"),
-)
-
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  job_id       BIGSERIAL        NOT NULL,
-  step         TEXT             NOT NULL,
-  subject      TEXT             NOT NULL,
-  image_id     VARCHAR(128)     NOT NULL DEFAULT '',
-  dh_id        BIGINT           NULL,
-  source_url   TEXT             NOT NULL DEFAULT '',
-  dealer_id    TEXT             NOT NULL DEFAULT '',
-  post_user    TEXT             NOT NULL DEFAULT '',
-  meta         TEXT             NOT NULL DEFAULT '{{}}',
-  state        TEXT             NOT NULL DEFAULT 'waiting',
-  attempts     SMALLINT         NOT NULL DEFAULT 0,
-  not_before   TIMESTAMP        NULL,
-  queued_at    TIMESTAMP        NULL,
-  started_at   TIMESTAMP        NULL,
-  finished_at  TIMESTAMP        NULL,
-  last_error   TEXT             NOT NULL DEFAULT '',
-  cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
-  outcome      TEXT             NOT NULL DEFAULT '',
-  PRIMARY KEY (job_id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_pending ON {TABLE} (step, subject) WHERE state IN ('waiting','running');
-CREATE INDEX IF NOT EXISTS {TABLE}_claim ON {TABLE} (step, state, job_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_subject ON {TABLE} (step, subject);
-CREATE INDEX IF NOT EXISTS {TABLE}_dh_id ON {TABLE} (dh_id);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(JOB_COLUMNS)}) "
@@ -318,39 +285,7 @@ class JobStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # Columns first, as `comparison_record` does: on a table that already
-        # exists the CREATE is a no-op and nothing else would add them.
-        self._ensure_columns(self._db)
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add the later columns to a table that predates them. Once per process.
-
-        Probed with `LIMIT 0` first, so the ALTER (and its brief exclusive lock)
-        is only issued when the column is really missing. `IF NOT EXISTS` makes
-        two processes racing to add it harmless. A failure is logged, not raised.
-        """
-        if getattr(db, "_pipeline_jobs_columns_ensured", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet: `ensure_table` creates it with every column. Not
-            # memoised, so the next access checks again.
-            return
-        for column, kind in _ADDED_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {column} {kind}")
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        # Set only after the whole loop: a run that died halfway must probe again.
-        db._pipeline_jobs_columns_ensured = True
 
     def _now(self) -> str:
         return self._clock()

@@ -93,7 +93,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CHALLENGE_COLUMNS",
-    "CREATE_TABLE_SQL",
     "IntakeChallengeStore",
     "TABLE",
     "get_intake_challenge_store",
@@ -103,31 +102,14 @@ __all__ = [
 TABLE = "image_intake_challenges"
 
 # `released` and `released_at` sit between `reason` and `decided_at` rather than
-# on the end, so this list matches the column order in the DDL below and in
-# `scripts/postgres_init.sql`, which tests/test_record_db.py compares as exact
-# whitespace-normalised strings. The physical order on an already-deployed table
-# is different -- ALTER appends -- and that matters to nothing here, because
-# every statement in this module names its columns.
+# on the end, matching the column order in migrations/record/0001_baseline.sql.
+# The physical order on an already-deployed table is different -- the columns
+# were appended -- and that matters to nothing here, because every statement in
+# this module names its columns.
 CHALLENGE_COLUMNS = [
     "intake_id", "challenged", "challenger", "reason", "released", "released_at", "decided_at",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  intake_id   CHAR(64)       NOT NULL,
-  challenged  SMALLINT       NULL,
-  challenger  VARCHAR(64)    NOT NULL DEFAULT '',
-  reason      VARCHAR(1024)  NOT NULL DEFAULT '',
-  released    SMALLINT       NULL,
-  released_at TIMESTAMP      NULL,
-  decided_at  TIMESTAMP      NULL,
-  PRIMARY KEY (intake_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_challenged ON {TABLE} (challenged);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_released ON {TABLE} (released);"""
 
 # The two columns a repeat objection must not be allowed to blank.
 #
@@ -255,76 +237,7 @@ class IntakeChallengeStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # **`_ensure_columns` runs BEFORE `ensure_table` here, which is the
-        # reverse of the order in `IntakeRecordStore.db`, and the reversal is
-        # load-bearing.** `CREATE_TABLE_SQL` now ends in a
-        # `CREATE INDEX ... (released)`; `ensure_table` runs every statement in
-        # it and only memoises the table once they have all succeeded. On the
-        # live database the table already exists WITHOUT a `released` column, so
-        # that index would be built against a column that is not there, raise,
-        # and leave the table un-memoised -- and then every access to this store
-        # would raise again, for good. Adding the columns first is what makes the
-        # index creatable.
-        #
-        # The fresh-install case still works: `_ensure_columns` probes with a
-        # `SELECT 1 ... LIMIT 0`, finds no table, and returns without memoising,
-        # and `ensure_table` then creates it with both new columns and both
-        # indexes in one pass.
-        self._ensure_columns(self._db)
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
-
-    # Columns added to this table after it first shipped, oldest first. A new
-    # one goes on the end rather than into `CREATE_TABLE_SQL` alone, because a
-    # deployment that already has the table never re-runs the CREATE.
-    _ADDED_COLUMNS = (
-        ("released", "SMALLINT NULL"),
-        ("released_at", "TIMESTAMP NULL"),
-    )
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add the later columns to a table that predates them.
-
-        `ensure_table` only creates a table that is missing; it does not reshape
-        one already there. One pass per process, each probe a `LIMIT 0` -- the
-        same shape `intake_record._ensure_columns` uses.
-
-        **A failure here is quiet and the consequence is not.** If the ALTER
-        cannot run -- the login is not a member of the owning role, which is the
-        `uzi_app` / `uzi_image_ana` split -- this logs a warning and carries on.
-        On this table that is worse than it is on `image_intake`: the
-        `CREATE INDEX ... (released)` in `CREATE_TABLE_SQL` then keeps failing
-        inside `ensure_table`, so the store raises on every access rather than
-        merely stopping recording. After deploying these two columns, check they
-        are really on the table before trusting anything this store says.
-
-        The memo attribute carries this table's own name on purpose.
-        `IntakeRecordStore` sets `db._intake_columns_ensured` on the same
-        `RecordDatabase` object, and a shared flag would mean whichever store ran
-        first silently skipped the other's ALTERs.
-        """
-        if getattr(db, "_intake_challenge_columns_ensured", False):
-            return
-        from app.core.record_db import RecordDatabaseError
-
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Not memoised: `ensure_table` creates it with every
-            # column and a later caller must find them.
-            return
-        for column, kind in IntakeChallengeStore._ADDED_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {kind}")
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        # Set only after the whole loop: a run that died halfway must probe again.
-        db._intake_challenge_columns_ensured = True
 
     # --- writing --------------------------------------------------------------
 

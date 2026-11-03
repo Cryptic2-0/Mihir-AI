@@ -213,60 +213,14 @@ async def test_reconciliation_event_uses_original_review_subject(monkeypatch):
     assert called == [(IMAGE, "dh:11")]
 
 
-def test_review_migration_preserves_legacy_decisions_and_is_repeatable(record_tables):
-    from app.core.record_db import RecordDatabase
-    from app.core.review_record import CREATE_TABLE_SQL
-    db = RecordDatabase(record_tables.settings.model_copy(update={"record_db_pool_size": 1}))
-    old = CREATE_TABLE_SQL.split(");", 1)[0] + ");"
-    old = "\n".join(line for line in old.splitlines()
-        if not line.strip().startswith(("subject ", "source_url ", "dealer_id ", "dh_id ", "visit_date ")))
-    old = old.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE").replace(
-        "PRIMARY KEY (image_id, subject)", "PRIMARY KEY (image_id)")
-    try:
-        db.execute(old)
-        db.execute("INSERT INTO image_reviews (image_id, reason, decision, reviewer, note) "
-                   "VALUES (%s, 'fraud', 1, 'legacy-reviewer', 'old decision')", (IMAGE,))
-        reviews = ReviewStore(db)
-        assert reviews.get(IMAGE)["decision"] is True
-        db._submission_scope_tables = set()  # Prove the actual migration can run twice.
-        assert ReviewStore(db).get(IMAGE)["reviewer"] == "legacy-reviewer"
-        reviews.open({"image_id": IMAGE, "subject": "dh:11", "reason": "fraud"})
-        assert reviews.get(IMAGE, "dh:11")["decision"] is None
-        assert reviews.count() == 2
-    finally:
-        db.close()
-
-
-def test_stage_migration_preserves_legacy_reading_and_is_repeatable(record_tables):
-    from app.core.record_db import RecordDatabase
-    from app.core.floor_stage_record import CREATE_FLOOR_READINGS_SQL
-    db = RecordDatabase(record_tables.settings.model_copy(update={"record_db_pool_size": 1}))
-    old = CREATE_FLOOR_READINGS_SQL.split(");", 1)[0] + ");"
-    old = "\n".join(line for line in old.splitlines() if not line.strip().startswith("subject "))
-    old = old.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE").replace(
-        "PRIMARY KEY (image_id, subject)", "PRIMARY KEY (image_id)")
-    try:
-        db.execute(old)
-        db.execute("INSERT INTO floor_readings (image_id, headline_stage, dealer_id) "
-                   "VALUES (%s, 'structural_frame', 'legacy-dealer')", (IMAGE,))
-        readings = FloorReadingStore(db)
-        assert readings.get(IMAGE)["dealer_id"] == "legacy-dealer"
-        db._submission_scope_tables = set()
-        assert FloorReadingStore(db).get(IMAGE)["headline_stage"] == "structural_frame"
-        readings.put({"image_id": IMAGE, "subject": "dh:11", "dealer_id": "new-dealer"})
-        assert readings.count() == 2
-        assert readings.get(IMAGE)["dealer_id"] == "legacy-dealer"
-    finally:
-        db.close()
-
-
 def test_submission_schema_matches_installation_script():
     from pathlib import Path
     from tests.test_record_db import _tables, _indexes
-    from app.core.submission_verdict import CREATE_TABLE_SQL
-    script = (Path(__file__).resolve().parents[1] / "scripts/postgres_init.sql").read_text(encoding="utf-8")
-    assert _tables(script)["submission_verdicts"] == _tables(CREATE_TABLE_SQL)["submission_verdicts"]
-    assert _indexes(script)["submission_verdicts"] == _indexes(CREATE_TABLE_SQL)["submission_verdicts"]
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts/postgres_init.sql").read_text(encoding="utf-8")
+    baseline = (root / "migrations/record/0001_baseline.sql").read_text(encoding="utf-8")
+    assert _tables(script)["submission_verdicts"] == _tables(baseline)["submission_verdicts"]
+    assert _indexes(script)["submission_verdicts"] == _indexes(baseline)["submission_verdicts"]
 
 
 async def test_stage_page_counts_only_currently_eligible_filings(stores, monkeypatch):

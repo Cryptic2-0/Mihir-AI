@@ -119,6 +119,40 @@ def test_no_filter_matches_everything():
 # --- against a real table -----------------------------------------------------
 
 
+@pytest.fixture(scope="module", autouse=True)
+def index_column_four_wide(record_db):
+    """The pgvector column, four wide, for this module; back to the shipped width after.
+
+    The baseline migration makes `embedding_v vector(1536)`, the shipped
+    `embedding_dimension`, and the store only reads the schema now. These tests
+    store four-dimensional vectors (and one eight-wide store that must scan), so
+    the suite's own test schema is given a four-wide column and its HNSW index for
+    the length of the module -- the shape a deployment of width 4 would have.
+    """
+    if record_db is None:
+        yield
+        return
+    found = record_db.select("SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n "
+                             "ON n.oid = e.extnamespace WHERE e.extname = 'vector'")
+    if not found:
+        yield   # no pgvector here: the indexed tests skip themselves
+        return
+    home = found[0]["schema"]
+
+    def make(width):
+        record_db.execute(f"DROP INDEX IF EXISTS {VECTOR_TABLE}_idx_embedding_v")
+        record_db.execute(f"ALTER TABLE {VECTOR_TABLE} DROP COLUMN IF EXISTS embedding_v")
+        record_db.execute(f"ALTER TABLE {VECTOR_TABLE} ADD COLUMN embedding_v {home}.vector({width})")
+        record_db.execute(f"CREATE INDEX {VECTOR_TABLE}_idx_embedding_v ON {VECTOR_TABLE} "
+                          f"USING hnsw (embedding_v {home}.vector_cosine_ops)")
+        record_db.forget_schema()
+
+    make(4)
+    yield
+    record_db.execute(f"DELETE FROM {VECTOR_TABLE}")
+    make(1536)
+
+
 @pytest.fixture(params=["scan", "pgvector"])
 def store(request, record_tables):
     """A `PgVectorStore` over the real `image_vectors` table. Skips with no server.

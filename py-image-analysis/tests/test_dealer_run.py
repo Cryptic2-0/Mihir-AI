@@ -17,7 +17,6 @@ OTHER = "233100002"
 def visits(record_tables):
     """Dealer DEALER: four visits. One already ran (a finished job), one is waiting
     in the queue, two have never run. Dealer OTHER: one visit, never run."""
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
     rows = [
         (900001, DEALER, "2026-04-02"), (900002, DEALER, "2026-05-10"),

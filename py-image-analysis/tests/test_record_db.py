@@ -5,10 +5,10 @@ tests/test_match_record.py, tests/test_scene_record.py). These do not, and they
 cover the two things that would otherwise only fail in production:
 
   * the table definitions are written down twice -- in
-    `scripts/postgres_init.sql`, which an admin runs, and in each record module,
-    which the application applies through `ensure_table`. Nothing but this test
-    keeps them equal, and a column added to one and not the other is a write
-    that fails at 3am;
+    `scripts/postgres_init.sql`, which an admin runs, and in
+    `migrations/record/0001_baseline.sql`, which the application applies at
+    start-up. Nothing but this test keeps them equal, and a column added to one
+    and not the other is a write that fails at 3am;
   * the INSERT is built by joining a column list, so a column added to
     `URL_COLUMNS` without a matching placeholder is a silent off-by-one that
     puts every value in the wrong field.
@@ -20,70 +20,46 @@ import pytest
 
 from app.config import Settings
 from app.core.comparison_record import COMPARISON_COLUMNS
-from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
 from app.core.comparison_record import TABLE as COMPARISON_TABLE
 from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
-from app.core.ingest_queue import CREATE_TABLE_SQL as QUEUE_DDL
 from app.core.ingest_queue import TABLE as QUEUE_TABLE
-from app.core.job_store import CREATE_TABLE_SQL as JOB_DDL
-from app.core.decoy_crm import CREATE_TABLE_SQL as DECOY_CRM_DDL
 from app.core.decoy_crm import TABLE as DECOY_CRM_TABLE
-from app.core.decoy_presets import CREATE_EMPLOYEES_SQL as DECOY_EMPLOYEES_DDL
-from app.core.decoy_presets import CREATE_IHBS_SQL as DECOY_IHBS_DDL
 from app.core.decoy_presets import EMPLOYEE_TABLE as DECOY_EMPLOYEES_TABLE
 from app.core.decoy_presets import IHB_TABLE as DECOY_IHBS_TABLE
 from app.core.job_store import TABLE as JOB_TABLE
-from app.core.feeder import CREATE_TABLE_SQL as FEED_DDL
 from app.core.feeder import FEED_TABLE
 from app.core.feeder import SWITCH_TABLE as FEED_SWITCH_TABLE
-from app.core.feeder import SWITCH_TABLE_SQL as FEED_SWITCH_DDL
-from app.core.queue_lease import CREATE_TABLE_SQL as LEASE_DDL
 from app.core.queue_lease import TABLE as LEASE_TABLE
-from app.core.image_project import CREATE_TABLE_SQL as IMAGE_PROJECT_DDL
 from app.core.image_project import TABLE as IMAGE_PROJECT_TABLE
-from app.core.print_record import CREATE_TABLE_SQL as PRINT_DDL
 from app.core.print_record import TABLE as PRINT_TABLE
-from app.core.stage_draft import CREATE_DEFINITIONS_SQL as STAGE_DRAFT_DEFS_DDL
-from app.core.stage_draft import CREATE_TABLE_SQL as STAGE_DRAFT_DDL
 from app.core.stage_draft import DEFINITIONS_TABLE as STAGE_DRAFT_DEFS_TABLE
 from app.core.stage_draft import TABLE as STAGE_DRAFT_TABLE
-from app.core.stage_ladder import CREATE_TABLE_SQL as STAGE_REGISTRY_DDL
 from app.core.stage_ladder import TABLE as STAGE_REGISTRY_TABLE
-from app.core.stage_prompt import CREATE_TABLE_SQL as STAGE_PROMPT_DDL
 from app.core.stage_prompt import TABLE as STAGE_PROMPT_TABLE
-from app.core.intake_challenge import CREATE_TABLE_SQL as CHALLENGE_DDL
 from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
-from app.core.intake_photo import CREATE_TABLE_SQL as PHOTO_DDL
 from app.core.intake_photo import TABLE as PHOTO_TABLE
-from app.core.intake_record import CREATE_TABLE_SQL as INTAKE_DDL
 from app.core.intake_record import INTAKE_COLUMNS
 from app.core.intake_record import TABLE as INTAKE_TABLE
 from app.core.intake_record import _INSERT_SQL as INTAKE_INSERT
-from app.core.match_record import CREATE_TABLE_SQL as MATCH_DDL
 from app.core.match_record import MATCH_COLUMNS
 from app.core.match_record import TABLE as MATCH_TABLE
 from app.core.match_record import _INSERT_SQL as MATCH_INSERT
 from app.core.match_record import MatchRecordStore
-from app.core.pipeline_record import CREATE_TABLE_SQL as PIPELINE_DDL
 from app.core.pipeline_record import TABLE as PIPELINE_TABLE
 from app.core.record_db import RecordDatabase, RecordDatabaseError, record_db_enabled
-from app.core.review_record import CREATE_TABLE_SQL as REVIEW_DDL
 from app.core.review_record import TABLE as REVIEW_TABLE
-from app.core.scene_record import CREATE_TABLE_SQL as SCENE_DDL
-from app.core.workflow_record import CREATE_TABLE_SQL as WORKFLOW_DDL
 from app.core.workflow_record import TABLE as WORKFLOW_TABLE
 from app.core.scene_record import SCENE_COLUMNS
 from app.core.scene_record import TABLE as SCENE_TABLE
 from app.core.scene_record import _INSERT_SQL as SCENE_INSERT
-from app.core.url_record import CREATE_TABLE_SQL as URL_DDL
 from app.core.url_record import TABLE as URL_TABLE
 from app.core.url_record import URL_COLUMNS
 from app.core.url_record import _INSERT_SQL as URL_INSERT
 from app.core.url_record import UrlRecordStore
-from app.core.vector_store_pg import CREATE_TABLE_SQL as VECTOR_DDL
 from app.core.vector_store_pg import TABLE as VECTOR_TABLE
 
 MIGRATION = Path(__file__).resolve().parent.parent / "scripts" / "postgres_init.sql"
+BASELINE = Path(__file__).resolve().parent.parent / "migrations" / "record" / "0001_baseline.sql"
 
 
 def _tables(sql: str):
@@ -125,71 +101,81 @@ def migration_sql():
     return MIGRATION.read_text(encoding="utf-8")
 
 
+@pytest.fixture(scope="module")
+def baseline_sql():
+    """The schema the application makes: its first numbered migration."""
+    assert BASELINE.exists(), f"{BASELINE} is missing"
+    return BASELINE.read_text(encoding="utf-8")
+
+
 # --- the schema is written down twice, and has to agree ----------------------
+#
+# `scripts/postgres_init.sql` (the admin's) and the baseline migration (the
+# application's), table by table.
 
 
 @pytest.mark.parametrize(
-    "table, module_ddl",
+    "table",
     [
-        (URL_TABLE, URL_DDL),
-        (MATCH_TABLE, MATCH_DDL),
-        (SCENE_TABLE, SCENE_DDL),
-        (VECTOR_TABLE, VECTOR_DDL),
-        (COMPARISON_TABLE, COMPARISON_DDL),
-        (INTAKE_TABLE, INTAKE_DDL),
-        (CHALLENGE_TABLE, CHALLENGE_DDL),
+        URL_TABLE,
+        MATCH_TABLE,
+        SCENE_TABLE,
+        VECTOR_TABLE,
+        COMPARISON_TABLE,
+        INTAKE_TABLE,
+        CHALLENGE_TABLE,
         # Registered late, and its absence was a real bug rather than an
         # oversight of coverage: the migration created `image_intake_thumbs`
         # -- a table nothing has read since `intake_thumb.py` became
         # `intake_photo.py` -- while the application created and used
         # `image_intake_photos`. A fresh admin install got both, and one was
         # dead. This entry is what stops that happening twice.
-        (PHOTO_TABLE, PHOTO_DDL),
-        (QUEUE_TABLE, QUEUE_DDL),
+        PHOTO_TABLE,
+        QUEUE_TABLE,
         # The Decoy screen's two lists, registered the day they were written.
-        (DECOY_IHBS_TABLE, DECOY_IHBS_DDL),
-        (DECOY_EMPLOYEES_TABLE, DECOY_EMPLOYEES_DDL),
+        DECOY_IHBS_TABLE,
+        DECOY_EMPLOYEES_TABLE,
         # And the decoys it files into the CRM itself.
-        (DECOY_CRM_TABLE, DECOY_CRM_DDL),
+        DECOY_CRM_TABLE,
         # Gate 4's queue and the cursor over the whole pipeline. Registered here
         # the day they were written rather than the day they first drifted: both
-        # are created by `ensure_table` on first access from the application AND
-        # by the admin running `scripts/postgres_init.sql`, and nothing but this
+        # are created by the application's migrations AND by the admin running
+        # `scripts/postgres_init.sql`, and nothing but this
         # test keeps the two copies equal. `image_pipeline` is the worse of the
         # two to get wrong, because it is the one table the application UPDATEs
         # -- a column present in one copy and absent in the other is a write that
         # fails at 3am, and this row is a cursor nobody would notice had stopped
         # moving.
-        (REVIEW_TABLE, REVIEW_DDL),
-        (PIPELINE_TABLE, PIPELINE_DDL),
+        REVIEW_TABLE,
+        PIPELINE_TABLE,
         # The published stage definitions. Imported here since the day the table
         # was written and parametrized only later, which meant the one table
         # whose whole purpose is to keep history had its two DDL copies
         # unchecked. A column present in one and absent in the other is a
         # published version that a fresh admin install cannot store.
-        (STAGE_PROMPT_TABLE, STAGE_PROMPT_DDL),
-        (STAGE_DRAFT_TABLE, STAGE_DRAFT_DDL),
+        STAGE_PROMPT_TABLE,
+        STAGE_DRAFT_TABLE,
         # The stage registry. Every published ladder cites its ids, so a column
         # one copy has and the other lacks is a stage edit a fresh install
         # cannot store.
-        (STAGE_REGISTRY_TABLE, STAGE_REGISTRY_DDL),
+        STAGE_REGISTRY_TABLE,
         # What a draft proposes, per stage: the relation between a saved draft and
         # the stage rows.
-        (STAGE_DRAFT_DEFS_TABLE, STAGE_DRAFT_DEFS_DDL),
+        STAGE_DRAFT_DEFS_TABLE,
         # Which CRM site each photograph is of. Three indexes, and the
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
-        (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
+        IMAGE_PROJECT_TABLE,
         # The near-copy check's hash and thumbnail per photograph.
-        (PRINT_TABLE, PRINT_DDL),
+        PRINT_TABLE,
         # The step queues' work list.
-        (JOB_TABLE, JOB_DDL),
+        JOB_TABLE,
         # The feeder's place in each source.
-        (FEED_TABLE, FEED_DDL),
+        FEED_TABLE,
         # Whether the feeder reads at all: the console's Start and Stop.
-        (FEED_SWITCH_TABLE, FEED_SWITCH_DDL),
+        FEED_SWITCH_TABLE,
         # Which process works the step queues.
-        (LEASE_TABLE, LEASE_DDL),
+        LEASE_TABLE,
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, DECOY_CRM_TABLE, REVIEW_TABLE,
@@ -197,40 +183,40 @@ def migration_sql():
          STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
          FEED_SWITCH_TABLE, LEASE_TABLE],
 )
-def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, migration_sql):
+def test_the_admin_script_and_the_baseline_define_the_same_table(table, migration_sql, baseline_sql):
     migration_tables = _tables(migration_sql)
     assert table in migration_tables, f"{MIGRATION.name} does not create {table}"
-    assert migration_tables[table] == _tables(module_ddl)[table], (
-        f"{table} differs between {MIGRATION.name} and the record module. "
-        "Change both, or the application's ensure_table and the admin's migration "
-        "will disagree about the columns."
+    assert migration_tables[table] == _tables(baseline_sql)[table], (
+        f"{table} differs between {MIGRATION.name} and {BASELINE.name}. "
+        "Change both (the baseline by a new migration), or the application and "
+        "the admin's script will disagree about the columns."
     )
 
 
 @pytest.mark.parametrize(
-    "table, module_ddl",
+    "table",
     [
-        (URL_TABLE, URL_DDL),
-        (MATCH_TABLE, MATCH_DDL),
-        (SCENE_TABLE, SCENE_DDL),
-        (VECTOR_TABLE, VECTOR_DDL),
-        (COMPARISON_TABLE, COMPARISON_DDL),
-        (INTAKE_TABLE, INTAKE_DDL),
-        (WORKFLOW_TABLE, WORKFLOW_DDL),
-        (CHALLENGE_TABLE, CHALLENGE_DDL),
+        URL_TABLE,
+        MATCH_TABLE,
+        SCENE_TABLE,
+        VECTOR_TABLE,
+        COMPARISON_TABLE,
+        INTAKE_TABLE,
+        WORKFLOW_TABLE,
+        CHALLENGE_TABLE,
         # Registered late, and its absence was a real bug rather than an
         # oversight of coverage: the migration created `image_intake_thumbs`
         # -- a table nothing has read since `intake_thumb.py` became
         # `intake_photo.py` -- while the application created and used
         # `image_intake_photos`. A fresh admin install got both, and one was
         # dead. This entry is what stops that happening twice.
-        (PHOTO_TABLE, PHOTO_DDL),
-        (QUEUE_TABLE, QUEUE_DDL),
+        PHOTO_TABLE,
+        QUEUE_TABLE,
         # The Decoy screen's two lists, registered the day they were written.
-        (DECOY_IHBS_TABLE, DECOY_IHBS_DDL),
-        (DECOY_EMPLOYEES_TABLE, DECOY_EMPLOYEES_DDL),
+        DECOY_IHBS_TABLE,
+        DECOY_EMPLOYEES_TABLE,
         # And the decoys it files into the CRM itself.
-        (DECOY_CRM_TABLE, DECOY_CRM_DDL),
+        DECOY_CRM_TABLE,
         # Three indexes each, and each set is the three ways its table is read:
         # for `image_reviews` the open queue in its wait order, the log
         # newest-first, and the join back from a verdict screen; for
@@ -238,33 +224,33 @@ def test_the_migration_and_the_module_define_the_same_table(table, module_ddl, m
         # plain log order. An index declared in one copy and not the other is a
         # sequential scan nobody has noticed yet, on the two tables every new
         # screen reads on every page load.
-        (REVIEW_TABLE, REVIEW_DDL),
-        (PIPELINE_TABLE, PIPELINE_DDL),
+        REVIEW_TABLE,
+        PIPELINE_TABLE,
         # One index, on `active`, and it is the one every photograph read goes
         # through: `active_body()` runs on the prompt path.
-        (STAGE_PROMPT_TABLE, STAGE_PROMPT_DDL),
-        (STAGE_DRAFT_TABLE, STAGE_DRAFT_DDL),
+        STAGE_PROMPT_TABLE,
+        STAGE_DRAFT_TABLE,
         # Which CRM site each photograph is of. Three indexes, and the
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
-        (IMAGE_PROJECT_TABLE, IMAGE_PROJECT_DDL),
+        IMAGE_PROJECT_TABLE,
         # None beyond the key, in both copies: see the migration's note on why.
-        (PRINT_TABLE, PRINT_DDL),
+        PRINT_TABLE,
         # The claim index; the partial unique index is compared on its own below,
         # because `_indexes` reads plain CREATE INDEX statements only.
-        (JOB_TABLE, JOB_DDL),
+        JOB_TABLE,
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
          INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, DECOY_IHBS_TABLE, DECOY_EMPLOYEES_TABLE, DECOY_CRM_TABLE,
          REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
          PRINT_TABLE, JOB_TABLE],
 )
-def test_the_migration_and_the_module_declare_the_same_indexes(table, module_ddl, migration_sql):
+def test_the_admin_script_and_the_baseline_declare_the_same_indexes(table, migration_sql, baseline_sql):
     """PostgreSQL declares them outside the table, so they drift separately."""
-    assert _indexes(migration_sql).get(table) == _indexes(module_ddl).get(table)
+    assert _indexes(migration_sql).get(table) == _indexes(baseline_sql).get(table)
 
 
-def test_the_pending_job_index_is_the_same_in_both_copies(migration_sql):
+def test_the_pending_job_index_is_the_same_in_both_copies(migration_sql, baseline_sql):
     """The partial unique index is what makes adding a pending visit a no-op."""
 
     def pending(sql):
@@ -274,7 +260,7 @@ def test_the_pending_job_index_is_the_same_in_both_copies(migration_sql):
         assert found, "pipeline_jobs_pending is missing"
         return re.sub(r"\s+", " ", found.group(0))
 
-    assert pending(migration_sql) == pending(JOB_DDL)
+    assert pending(migration_sql) == pending(baseline_sql)
 
 
 def test_every_index_name_carries_its_table(migration_sql):
@@ -809,7 +795,7 @@ def test_a_schema_setting_puts_tables_in_that_schema(record_db):
     # this has to show the setting alone is what decides.
     database = RecordDatabase(record_db.settings.model_copy(update={"record_db_schema": schema}))
     try:
-        database.ensure_table(table, probe_ddl)
+        database.execute(probe_ddl)
         found = [
             row["table_schema"]
             for row in database.select(

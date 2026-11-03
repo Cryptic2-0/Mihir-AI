@@ -1,0 +1,490 @@
+"""Numbered migrations: the runner, the baseline, and start-up.
+
+The baseline is held to two things the code before it did:
+
+* on an empty schema it builds what the old `ensure_table` paths built --
+  `tests/fixtures/schema_before_migrations.json`, written by
+  `scripts/schema_snapshot.py --capture` from that code before it was deleted;
+* on a schema the old code had already built it changes nothing, writes one
+  version row, and the next run applies nothing.
+
+Every schema here is a scratch `_test` schema of its own, dropped afterwards, so
+nothing in the suite's schema is touched.
+"""
+import importlib.util
+import json
+import logging
+import re
+import threading
+from pathlib import Path
+
+import psycopg
+import psycopg.sql
+import pytest
+
+from app.core import migrations
+from app.core.migrations import RECORD_MIGRATIONS, MigrationError
+from app.core.record_db import RecordDatabase
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = RECORD_MIGRATIONS / "0001_baseline.sql"
+
+
+def _load_snapshot():
+    spec = importlib.util.spec_from_file_location("schema_snapshot", ROOT / "scripts" / "schema_snapshot.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+snapshot = _load_snapshot()
+
+
+# --- scratch schemas ------------------------------------------------------------
+
+
+def _bare(settings, statement):
+    """One statement on a connection with no schema: CREATE/DROP SCHEMA."""
+    extra = {"sslmode": settings.record_db_sslmode.strip()} if (settings.record_db_sslmode or "").strip() else {}
+    with psycopg.connect(host=settings.record_db_host, port=int(settings.record_db_port),
+                         user=settings.record_db_user, password=settings.record_db_password,
+                         dbname=settings.record_db_name, autocommit=True,
+                         connect_timeout=int(settings.record_db_connect_timeout), **extra) as bare:
+        bare.execute(statement)
+
+
+@pytest.fixture
+def scratch(record_db):
+    """`scratch(tag)` -> a RecordDatabase on a new, empty `_test` schema of its own."""
+    if record_db is None:
+        pytest.skip("No record database server configured.")
+    suite = record_db.settings.record_db_schema or "uzi_test"
+    base = suite[: -len("_test")] if suite.endswith("_test") else suite
+    made = []
+
+    def make(tag):
+        schema = f"{base}_m{tag}_test"
+        assert schema.endswith("_test") and schema != suite
+        name = psycopg.sql.Identifier(schema)
+        _bare(record_db.settings, psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(name))
+        _bare(record_db.settings, psycopg.sql.SQL("CREATE SCHEMA {}").format(name))
+        settings = record_db.settings.model_copy(update={"record_db_schema": schema, "record_db_pool_size": 3})
+        database = RecordDatabase(settings)
+        made.append((schema, database))
+        return database
+
+    yield make
+    for schema, database in made:
+        database.close()
+        _bare(record_db.settings, psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+            psycopg.sql.Identifier(schema)))
+
+
+def _described(db):
+    with db.connection() as connection:
+        return snapshot.describe(connection, db.settings.record_db_schema)
+
+
+def _versions(db):
+    return [row["version"] for row in db.select("SELECT version FROM schema_migrations ORDER BY version")]
+
+
+def _expected(db):
+    """The fixture, less the pgvector column and index where the server has no extension."""
+    expected = json.loads(snapshot.SNAPSHOT_JSON.read_text(encoding="utf-8"))
+    with db.connection() as connection:
+        if not snapshot.has_pgvector(connection):
+            vectors = expected["tables"]["image_vectors"]
+            vectors["columns"].pop("embedding_v")
+            vectors["indexes"].pop("image_vectors_idx_embedding_v")
+    return expected
+
+
+def _baseline_only(tmp_path):
+    folder = tmp_path / "record"
+    folder.mkdir()
+    (folder / BASELINE.name).write_bytes(BASELINE.read_bytes())
+    return folder
+
+
+# --- the baseline ---------------------------------------------------------------
+
+
+def test_baseline_matches_the_schema_the_code_built(scratch):
+    db = scratch("fresh")
+    assert migrations.apply(db, RECORD_MIGRATIONS)[0] == "0001"
+    assert snapshot.diff(_expected(db), _described(db)) == []
+
+
+def test_baseline_on_an_existing_schema_changes_nothing(scratch, tmp_path):
+    db = scratch("old")
+    snapshot.build_old_way(db)
+    before = _described(db)
+    assert snapshot.diff(_expected(db), before) == []   # the replay is today's shape
+
+    folder = _baseline_only(tmp_path)
+    assert migrations.apply(db, folder) == ["0001"]
+    assert snapshot.diff(before, _described(db)) == []
+    assert _versions(db) == ["0001"]
+    assert migrations.apply(db, folder) == []
+    assert _versions(db) == ["0001"]
+
+
+def test_baseline_on_an_existing_schema_waits_on_no_writer(scratch, tmp_path):
+    """Every table of the old shape held by a writer (ROW EXCLUSIVE). The baseline must
+    not need a lock that conflicts with one: an ALTER (ACCESS EXCLUSIVE) or a CREATE
+    INDEX (SHARE) on a table that has it would queue behind the writer, and every
+    later reader and writer behind the migration."""
+    db = scratch("locks")
+    snapshot.build_old_way(db)
+    tables = sorted(_described(db)["tables"])
+    other = RecordDatabase(db.settings)
+    outcome = {}
+
+    def run():
+        try:
+            outcome["applied"] = migrations.apply(other, _baseline_only(tmp_path))
+        except Exception as exc:  # noqa: BLE001 -- reported below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run)
+    try:
+        with db.connection() as writer:
+            with writer.transaction():
+                writer.execute(f"LOCK TABLE {', '.join(tables)} IN ROW EXCLUSIVE MODE")
+                worker.start()
+                worker.join(30)
+                stuck = worker.is_alive()
+        worker.join(120)   # the writer has let go; a stuck run can finish now
+    finally:
+        other.close()
+    assert not stuck, "the baseline waited on a writer"
+    assert outcome == {"applied": ["0001"]}
+
+
+def _old_shape(table, drop_columns):
+    """`table` as 0001 creates it, less `drop_columns`, keyed by the photograph alone."""
+    found = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", BASELINE.read_text(encoding="utf-8"), re.S)
+    lines = [line for line in found.group(0).splitlines()
+             if not line.strip().startswith(tuple(f"{name} " for name in drop_columns))]
+    return "\n".join(lines).replace("PRIMARY KEY (image_id, subject)", "PRIMARY KEY (image_id)")
+
+
+def test_baseline_rekeys_a_review_keyed_by_the_photograph_alone(scratch):
+    from app.core.review_record import ReviewStore
+
+    db = scratch("reviews")
+    db.execute(_old_shape("image_reviews", ("subject", "source_url", "dealer_id", "dh_id", "visit_date")))
+    db.execute("INSERT INTO image_reviews (image_id, reason, decision, reviewer, note) "
+               "VALUES ('photo', 'fraud', 1, 'legacy-reviewer', 'old decision')")
+
+    assert migrations.apply(db, RECORD_MIGRATIONS)[0] == "0001"
+
+    assert _described(db)["tables"]["image_reviews"]["primary_key"] == "PRIMARY KEY (image_id, subject)"
+    reviews = ReviewStore(db)
+    assert reviews.get("photo")["reviewer"] == "legacy-reviewer"
+    reviews.open({"image_id": "photo", "subject": "dh:11", "reason": "fraud"})
+    assert reviews.get("photo", "dh:11")["decision"] is None
+    assert reviews.count() == 2
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+
+
+def test_baseline_rekeys_a_floor_reading_keyed_by_the_photograph_alone(scratch):
+    from app.core.floor_stage_record import FloorReadingStore
+
+    db = scratch("floors")
+    db.execute(_old_shape("floor_readings", ("subject",)))
+    db.execute("INSERT INTO floor_readings (image_id, headline_stage, dealer_id) "
+               "VALUES ('photo', 'structural_frame', 'legacy-dealer')")
+
+    migrations.apply(db, RECORD_MIGRATIONS)
+
+    assert _described(db)["tables"]["floor_readings"]["primary_key"] == "PRIMARY KEY (image_id, subject)"
+    readings = FloorReadingStore(db)
+    assert readings.get("photo")["headline_stage"] == "structural_frame"
+    readings.put({"image_id": "photo", "subject": "dh:11", "dealer_id": "new-dealer"})
+    assert readings.count() == 2
+    assert readings.get("photo")["dealer_id"] == "legacy-dealer"
+
+
+@pytest.mark.parametrize("table, columns", [
+    ("pipeline_jobs", ("outcome",)),
+    ("image_intake_challenges", ("released", "released_at")),
+    ("pipeline_feed", ("lookback_floor",)),
+    ("image_scenes", ("cost_usd", "answer_temperature")),
+])
+def test_baseline_adds_the_columns_an_older_table_lacks(scratch, table, columns):
+    """What `_ensure_columns` did on first use: a table from before a column gains
+    it, before any index that names it is made."""
+    db = scratch("cols")
+    db.execute(_old_shape(table, columns))
+
+    migrations.apply(db, RECORD_MIGRATIONS)
+
+    described = _described(db)["tables"][table]
+    expected = _expected(db)["tables"][table]
+    assert {name: described["columns"].get(name) for name in columns} == \
+        {name: expected["columns"][name] for name in columns}
+    assert described["indexes"] == expected["indexes"]
+
+
+def test_baseline_gives_an_older_match_table_its_url_key(scratch):
+    """`query_url_sha256` came with a backfill: the rows already there get their key."""
+    db = scratch("matches")
+    db.execute(_old_shape("image_matches", ("query_url_sha256",)))
+    db.execute("INSERT INTO image_matches (match_row_id, query_url, checked_at) "
+               "VALUES ('row-1', 'https://x/a.jpg', now())")
+
+    migrations.apply(db, RECORD_MIGRATIONS)
+
+    assert db.scalar("SELECT query_url_sha256 FROM image_matches") == \
+        __import__("hashlib").sha256(b"https://x/a.jpg").hexdigest()
+
+
+def test_baseline_drops_and_retypes_nothing():
+    """The only DROP is the conditional key move; nothing is retyped or renamed."""
+    text = BASELINE.read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+    assert not re.search(r"\bDROP\s+(TABLE|INDEX|COLUMN|SCHEMA|EXTENSION)\b", code, re.I)
+    assert not re.search(r"\b(ALTER\s+COLUMN|RENAME|CREATE\s+EXTENSION|TRUNCATE|DELETE\s+FROM)\b", code, re.I)
+    assert len(re.findall(r"DROP CONSTRAINT", code)) == 2
+    assert all(f"IF FOUND AND key.width = 1 THEN\n    EXECUTE format('ALTER TABLE {table} DROP CONSTRAINT"
+               in code for table in ("image_reviews", "floor_readings"))
+
+
+# --- the runner -----------------------------------------------------------------
+
+
+def _write(folder, name, text):
+    (folder / name).write_text(text, encoding="utf-8")
+
+
+def test_pending_steps_apply_in_order(scratch, tmp_path):
+    db = scratch("order")
+    _write(tmp_path, "0001_first.sql", "CREATE TABLE t (n INTEGER, step TEXT);")
+    _write(tmp_path, "0002_second.py",
+           "def up(cursor):\n    cursor.execute(\"INSERT INTO t VALUES (2, 'py')\")\n")
+    _write(tmp_path, "0003_third.sql", "INSERT INTO t VALUES (3, 'sql');")
+    _write(tmp_path, "README.md", "not a step")
+
+    assert migrations.apply(db, tmp_path) == ["0001", "0002", "0003"]
+    assert [row["n"] for row in db.select("SELECT n FROM t ORDER BY n")] == [2, 3]
+    rows = db.select("SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version")
+    assert [(row["version"], row["name"]) for row in rows] == [("0001", "first"), ("0002", "second"),
+                                                                ("0003", "third")]
+    assert all(len(row["checksum"]) == 64 and row["applied_at"] for row in rows)
+
+    _write(tmp_path, "0004_fourth.sql", "INSERT INTO t VALUES (4, 'later');")
+    assert migrations.apply(db, tmp_path) == ["0004"]
+    assert migrations.apply(db, tmp_path) == []
+
+
+def test_a_failed_step_rolls_back_and_stops(scratch, tmp_path):
+    db = scratch("fail")
+    _write(tmp_path, "0001_good.sql", "CREATE TABLE kept (n INTEGER);")
+    _write(tmp_path, "0002_bad.sql", "CREATE TABLE half (n INTEGER); SELECT 1 / 0;")
+    _write(tmp_path, "0003_after.sql", "CREATE TABLE never (n INTEGER);")
+
+    with pytest.raises(MigrationError, match="0002"):
+        migrations.apply(db, tmp_path)
+
+    assert _versions(db) == ["0001"]
+    names = {row["table_name"] for row in db.select(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+    assert "kept" in names and "half" not in names and "never" not in names
+
+    _write(tmp_path, "0002_bad.sql", "CREATE TABLE half (n INTEGER);")   # fixed before it ever applied
+    assert migrations.apply(db, tmp_path) == ["0002", "0003"]
+
+
+def test_checksum_mismatch_refuses(scratch, tmp_path):
+    db = scratch("sum")
+    _write(tmp_path, "0001_first.sql", "CREATE TABLE t (n INTEGER);")
+    migrations.apply(db, tmp_path)
+    _write(tmp_path, "0001_first.sql", "CREATE TABLE t (n INTEGER, m INTEGER);")
+    _write(tmp_path, "0002_second.sql", "CREATE TABLE u (n INTEGER);")
+
+    with pytest.raises(MigrationError, match="0001.*changed"):
+        migrations.apply(db, tmp_path)
+    assert _versions(db) == ["0001"]
+
+
+def test_line_endings_are_not_a_change(scratch, tmp_path):
+    """A Windows checkout writes CRLF, the image LF: one step, one checksum."""
+    db = scratch("crlf")
+    (tmp_path / "0001_first.sql").write_bytes(b"CREATE TABLE t (n INTEGER);\nSELECT 1;\n")
+    migrations.apply(db, tmp_path)
+    (tmp_path / "0001_first.sql").write_bytes(b"CREATE TABLE t (n INTEGER);\r\nSELECT 1;\r\n")
+    assert migrations.apply(db, tmp_path) == []
+
+
+def test_two_numbered_alike_are_refused(tmp_path):
+    _write(tmp_path, "0001_a.sql", "SELECT 1;")
+    _write(tmp_path, "0001_b.sql", "SELECT 1;")
+    with pytest.raises(MigrationError, match="0001"):
+        migrations.steps(tmp_path)
+
+
+def test_two_processes_apply_once(scratch, tmp_path):
+    """Two tasks start together. One applies; the other waits on the lock, then finds
+    nothing pending. The step is slow enough that the second asks while the first
+    is still inside it."""
+    db = scratch("race")
+    _write(tmp_path, "0001_slow.sql", "SELECT pg_sleep(1); CREATE TABLE once (n INTEGER); "
+                                      "INSERT INTO once VALUES (1);")
+    first, second = RecordDatabase(db.settings), RecordDatabase(db.settings)
+    start = threading.Barrier(2)
+    results, errors = [], []
+
+    def run(database):
+        try:
+            start.wait()
+            results.append(migrations.apply(database, tmp_path))
+        except Exception as exc:  # noqa: BLE001 -- asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(database,)) for database in (first, second)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+    finally:
+        first.close()
+        second.close()
+    assert errors == []
+    assert sorted(results) == [[], ["0001"]]
+    assert db.scalar("SELECT count(*) FROM once") == 1
+    assert _versions(db) == ["0001"]
+
+
+# --- start-up -------------------------------------------------------------------
+
+
+def test_the_lifespan_applies_migrations_before_the_queues_start(monkeypatch, service):
+    from fastapi.testclient import TestClient
+
+    from app.core import background
+    from app.main import create_app
+
+    order = []
+    monkeypatch.setattr(background, "use_worker_threads", lambda settings: order.append("threads"))
+    monkeypatch.setattr(migrations, "apply_at_start", lambda settings: order.append("migrations") or {})
+    monkeypatch.setattr(background, "start", lambda settings: order.append("queues"))
+
+    async def stopped():
+        order.append("stopped")
+
+    monkeypatch.setattr(background, "stop", stopped)
+    with TestClient(create_app()):
+        pass
+    assert order == ["threads", "migrations", "queues", "stopped"]
+
+
+def test_a_failed_migration_stops_start_up_with_the_error_logged(monkeypatch, service, caplog):
+    from fastapi.testclient import TestClient
+
+    from app.core import background
+    from app.main import create_app
+
+    started = []
+
+    def refuse(settings):
+        raise MigrationError("Migration 0002 (0002_x.sql) failed and was rolled back: boom")
+
+    monkeypatch.setattr(migrations, "apply_at_start", refuse)
+    monkeypatch.setattr(background, "start", lambda settings: started.append(True))
+    with caplog.at_level(logging.ERROR, logger="app.main"):
+        with pytest.raises(MigrationError):
+            with TestClient(create_app()):
+                pass
+    assert started == []
+    assert any("0002" in record.getMessage() or "0002" in str(record.exc_info)
+               for record in caplog.records if record.levelno >= logging.ERROR)
+
+
+def test_start_up_migrates_each_distinct_database_once(monkeypatch):
+    """The stage store falls back to the record database: one database, one run. A
+    stage database of its own is migrated too."""
+    from types import SimpleNamespace
+
+    from app.core import record_db, stage_db
+
+    ran = []
+    monkeypatch.setattr(migrations, "apply", lambda db, folder: ran.append(db) or ["0001"])
+    monkeypatch.setattr(record_db, "get_record_db", lambda: "record")
+    monkeypatch.setattr(stage_db, "get_stage_db", lambda: "stage")
+    same = dict(record_db_host="h", record_db_port=5432, record_db_name="uzi", record_db_schema="",
+                stage_db_host="h", stage_db_port=5432, stage_db_name="uzi", stage_db_schema="")
+
+    assert migrations.apply_at_start(SimpleNamespace(**same)) == {"record": ["0001"]}
+    assert ran == ["record"]
+
+    ran.clear()
+    own = SimpleNamespace(**{**same, "stage_db_name": "uzi_stage_detection"})
+    assert migrations.apply_at_start(own) == {"record": ["0001"], "stage": ["0001"]}
+    assert ran == ["record", "stage"]
+
+    ran.clear()
+    assert migrations.apply_at_start(SimpleNamespace(**{**same, "record_db_host": ""})) == {}
+    assert ran == []
+
+
+# --- describing a schema read-only, for the comparison with live ----------------
+
+
+def test_describe_prints_a_schema_and_cannot_change_it(scratch, capsys, monkeypatch):
+    from app import config
+
+    db = scratch("describe")
+    migrations.apply(db, RECORD_MIGRATIONS)
+    monkeypatch.setattr(config, "get_settings", lambda: db.settings)
+
+    assert snapshot.main(["--describe", "record"]) == 0
+    assert snapshot.diff(_described(db), json.loads(capsys.readouterr().out)) == []
+
+    connection, schema = snapshot._connect("record")
+    try:
+        assert schema == db.settings.record_db_schema
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            connection.execute("CREATE TABLE nothing_here (n INTEGER)")
+    finally:
+        connection.close()
+
+
+def test_describe_refuses_a_live_schema_under_the_suite(record_db, monkeypatch):
+    """The suite never reads a live schema, even read-only: refused before connecting."""
+    if record_db is None:
+        pytest.skip("No record database server configured.")
+    from app import config
+
+    live = record_db.settings.model_copy(update={"record_db_schema": "", "record_db_name": "uzi_image_analysis"})
+    monkeypatch.setattr(config, "get_settings", lambda: live)
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: pytest.fail("connected to a live target"))
+    with pytest.raises(SystemExit, match="live target"):
+        snapshot.main(["--describe", "record"])
+
+
+def test_diff_exits_one_on_a_difference(tmp_path, capsys):
+    same = tmp_path / "a.json"
+    same.write_text(snapshot.SNAPSHOT_JSON.read_text(encoding="utf-8"), encoding="utf-8")
+    assert snapshot.main(["--diff", str(snapshot.SNAPSHOT_JSON), str(same)]) == 0
+    changed = json.loads(same.read_text(encoding="utf-8"))
+    changed["tables"]["image_urls"]["columns"].pop("status")
+    other = tmp_path / "b.json"
+    other.write_text(json.dumps(changed), encoding="utf-8")
+    capsys.readouterr()
+    assert snapshot.main(["--diff", str(snapshot.SNAPSHOT_JSON), str(other)]) == 1
+    assert "image_urls.columns.status" in capsys.readouterr().out
+
+
+# --- one place ------------------------------------------------------------------
+
+
+def test_no_module_makes_its_own_tables():
+    """Tables, columns and keys are made by migrations and nowhere else under app/."""
+    pattern = re.compile(r"ensure_table\(|_ensure_columns|ensure_subject_key|CREATE TABLE")
+    offenders = sorted(
+        str(path.relative_to(ROOT)) for path in (ROOT / "app").rglob("*.py")
+        if pattern.search(path.read_text(encoding="utf-8")))
+    assert offenders == [str(Path("app") / "core" / "migrations.py")]

@@ -72,12 +72,9 @@ defaulted one back as sixty-four SPACES. `normalise` strips them and every SQL
 emptiness test is wrapped in TRIM. Untrimmed, `if row["comparison_id"]:` is True
 for every row that has no comparison -- the very case this table exists for.
 
-**No index in `CREATE_TABLE_SQL` may name a column added later.** `db` runs
-`ensure_table` first and `ensure_subject_key`'s ALTERs after it. Against an older
-table missing a column an index names, `ensure_table` raises and never memoises,
-so every later access raises too -- a trap this repo has fallen into once. An
-index on `subject`, `dh_id` or any later column belongs after its ALTER in
-`ensure_subject_key`, not here.
+**The table and its (image_id, subject) key are made by migrations.** See
+`migrations/record/0001_baseline.sql`: a table keyed by the photograph alone is
+re-keyed there, its rows kept under the empty subject.
 
 **Failure is the caller's to swallow, not this module's.** A failed `open()` is a
 flagged photograph nobody will be shown -- a missing review, not a missing log
@@ -94,7 +91,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "LIST_SEPARATOR",
     "REASONS",
     "REASON_CHALLENGE",
@@ -186,38 +182,13 @@ REVIEW_COLUMNS = [
     "decided_at",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two as
-# exact whitespace-normalised strings, so an alignment change here is a failing
-# test there and not a cosmetic edit.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # The three indexes are the three ways this table is read: `(decision, opened_at)`
 # is the open queue in its wait order and also `approved_ids`, `(opened_at)` is
 # the log read newest-first, and `(comparison_id)` is the join back from a
 # verdict screen that has a pair and wants to know whether the photograph in it
 # is under review.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  image_id       VARCHAR(128)   NOT NULL,
-  subject        TEXT           NOT NULL DEFAULT '',
-  source_url     TEXT           NOT NULL DEFAULT '',
-  dealer_id      TEXT           NOT NULL DEFAULT '',
-  dh_id          BIGINT         NULL,
-  visit_date     TEXT           NOT NULL DEFAULT '',
-  reason         TEXT           NOT NULL DEFAULT '',
-  comparison_id  CHAR(64)       NOT NULL DEFAULT '',
-  intake_id      CHAR(64)       NOT NULL DEFAULT '',
-  opened_at      TIMESTAMP      NULL,
-  decision       SMALLINT       NULL,
-  reviewer       VARCHAR(64)    NOT NULL DEFAULT '',
-  note           VARCHAR(1024)  NOT NULL DEFAULT '',
-  decided_at     TIMESTAMP      NULL,
-  PRIMARY KEY (image_id, subject)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_decision ON {TABLE} (decision, opened_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_opened_at ON {TABLE} (opened_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_comparison ON {TABLE} (comparison_id);"""
 
 # The wait order, and the only order in which this queue is fair.
 #
@@ -504,15 +475,6 @@ class ReviewStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # Existing asset-wide rows migrate to the empty subject without deletion.
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        from app.core.submission_verdict import ensure_subject_key
-        ensure_subject_key(self._db, TABLE, (
-            ("source_url", "TEXT NOT NULL DEFAULT ''"),
-            ("dealer_id", "TEXT NOT NULL DEFAULT ''"),
-            ("dh_id", "BIGINT NULL"),
-            ("visit_date", "TEXT NOT NULL DEFAULT ''"),
-        ))
         return self._db
 
     # --- writing --------------------------------------------------------------

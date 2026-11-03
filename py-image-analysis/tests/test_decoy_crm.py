@@ -12,9 +12,7 @@ from PIL import Image
 
 from app.core import decoy_crm, visit_index
 from app.core.decoy_crm import TABLE, DecoyCrmError, DecoyCrmStore, photo_link, upload_id_of
-from app.core.job_store import CREATE_TABLE_SQL as JOBS_DDL
 from app.core.job_store import TABLE as JOBS
-from app.core.submission_verdict import CREATE_TABLE_SQL as VERDICTS_DDL
 from app.core.submission_verdict import TABLE as VERDICTS
 
 BASE = "https://py-image-analysis.api.stage.example"
@@ -79,7 +77,6 @@ def crm():
 
 @pytest.fixture
 def store(record_tables, crm):
-    record_tables.ensure_table(TABLE, decoy_crm.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {TABLE}")
     yield DecoyCrmStore(db=record_tables, crm=crm, jobs=_Jobs())
     record_tables.execute(f"DELETE FROM {TABLE}")
@@ -125,7 +122,6 @@ def test_fetch_image_serves_our_link_out_of_the_row(store, monkeypatch):
 
 
 def test_without_a_place_it_files_at_the_ihbs_latest_visit(store, crm, record_tables):
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
     record_tables.execute(
         f"INSERT INTO {visit_index.TABLE} (dh_id, source_url, visit_date, latitude, longitude, "
@@ -139,7 +135,6 @@ def test_without_a_place_it_files_at_the_ihbs_latest_visit(store, crm, record_ta
 
 
 def test_an_ihb_never_visited_since_the_floor_is_filed_at_its_own_point(store, record_tables):
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
     row = _file(store, latitude=None, longitude=None, location="")
     assert (row["latitude"], row["longitude"], row["location"]) == (25.5, 87.5, "Own point")
@@ -169,7 +164,6 @@ def test_a_crm_that_refuses_the_row_leaves_nothing_of_ours_behind(store, crm):
 
 def test_removing_takes_the_visit_back_out_of_the_crm_and_the_index(store, crm, record_tables):
     row = _file(store)
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(
         f"INSERT INTO {visit_index.TABLE} (dh_id, source_url, latitude, longitude, dealer_id) "
         "VALUES (%s, %s, 26.0906, 87.9386, '233120949')", (row["crm_dh_id"], row["photo_url"]))
@@ -185,8 +179,6 @@ def test_removing_takes_the_visit_back_out_of_the_crm_and_the_index(store, crm, 
 def test_outcomes_are_the_latest_job_and_the_verdict(store, record_tables):
     row = _file(store)
     dh_id = row["crm_dh_id"]
-    record_tables.ensure_table(JOBS, JOBS_DDL)
-    record_tables.ensure_table(VERDICTS, VERDICTS_DDL)
     record_tables.execute(f"DELETE FROM {JOBS} WHERE dh_id = %s", (dh_id,))
     record_tables.execute(f"DELETE FROM {VERDICTS} WHERE dh_id = %s", (dh_id,))
     try:

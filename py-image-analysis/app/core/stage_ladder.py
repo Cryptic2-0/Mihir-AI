@@ -61,7 +61,6 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "KIND_LADDER",
     "KIND_OFF_LADDER",
     "Ladder",
@@ -113,35 +112,12 @@ MAX_NAME = 64
 # a ladder that was just changed here; this process drops its copy immediately.
 TTL_SECONDS = 5.0
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net. tests/test_record_db.py compares them.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # `stage_id` is assigned MAX+1 by the writer rather than a SERIAL, for the reason
 # `stage_prompt_versions.version` is: it is cited by readings and shown to people,
 # so it must be the next number and not whatever a sequence hands out after a
 # rolled-back insert. `aliases` is a JSON array of every name this stage has had.
-CREATE_TABLE_SQL = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
-  stage_id         INTEGER       NOT NULL,
-  name             VARCHAR(64)   NOT NULL,
-  aliases          TEXT          NOT NULL DEFAULT '',
-  definition       TEXT          NOT NULL DEFAULT '',
-  kind             VARCHAR(16)   NOT NULL DEFAULT 'ladder',
-  position         SMALLINT      NULL,
-  deleted          SMALLINT      NOT NULL DEFAULT 0,
-  role             VARCHAR(32)   NULL,
-  tmt_group        VARCHAR(32)   NULL,
-  phase_by_system  TEXT          NULL,
-  completion_pct   REAL          NULL,
-  created_by       VARCHAR(64)   NOT NULL DEFAULT '',
-  created_at       TIMESTAMP     NULL,
-  PRIMARY KEY (stage_id)
-);
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS definition TEXT NOT NULL DEFAULT '';
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'ladder';
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS position SMALLINT NULL;
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS deleted SMALLINT NOT NULL DEFAULT 0;
-CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_idx_name ON {TABLE} (name);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_live ON {TABLE} (deleted, position);"""
 
 REGISTRY_COLUMNS = [
     "stage_id", "name", "aliases", "definition", "kind", "position", "deleted", "role",
@@ -545,7 +521,6 @@ def _registry_row(row: Mapping[str, Any]) -> Stage:
 
 def _rows(db) -> List[Mapping[str, Any]]:
     """Every stage row, rungs in ladder order. Seeds the table when it is empty."""
-    db.ensure_table(TABLE, CREATE_TABLE_SQL)
     order = f"SELECT * FROM {TABLE} ORDER BY COALESCE(position, 32767), stage_id"
     found = db.select(order)
     if not found:
@@ -1110,7 +1085,6 @@ def apply_body(body: str, author: str = "") -> None:
     if not definitions:
         return
     db = get_record_db()
-    db.ensure_table(TABLE, CREATE_TABLE_SQL)
     _apply_body_with(db, body, author)
     invalidate()
 
@@ -1151,7 +1125,6 @@ def restore_version(version: Optional[int]) -> None:
     row = get_stage_prompt_store().get(int(version or 0)) if version else None
     wanted = _from_version_row(row) if row else seed()
     db = get_record_db()
-    db.ensure_table(TABLE, CREATE_TABLE_SQL)
     with db.transaction() as cursor:
         _sync_rows(cursor, wanted, "rollback")
     invalidate()

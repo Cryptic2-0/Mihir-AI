@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "COLUMNS",
-    "CREATE_TABLE_SQL",
     "TABLE",
     "WorkflowStore",
     "get_workflow_store",
@@ -107,39 +106,6 @@ BOOL_COLUMNS = ("forced", "flagged", "judged")
 FLOAT_COLUMNS = ("similarity",)
 MAX_URL_LENGTH = 2048
 
-
-def _column_type(column: str) -> str:
-    """The SQL type one column takes. Generated, so the DDL cannot drift."""
-    if column == "image_id":
-        return "VARCHAR(128) NOT NULL"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in DATE_COLUMNS:
-        return "DATE NULL"
-    if column == "comparison_id":
-        return "CHAR(64) NOT NULL DEFAULT ''"
-    if column in ("dealer_id", "intake_id"):
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in BIGINT_COLUMNS:
-        return "BIGINT NULL"
-    if column in SMALLINT_COLUMNS or column in BOOL_COLUMNS:
-        return "SMALLINT NULL"
-    if column in FLOAT_COLUMNS:
-        return "DECIMAL(9,6) NULL"
-    if column == "source_url":
-        return f"VARCHAR({MAX_URL_LENGTH}) NOT NULL DEFAULT ''"
-    return "TEXT NOT NULL DEFAULT ''"
-
-
-CREATE_TABLE_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {TABLE} (\n"
-    + "".join(f"  {column} {_column_type(column)},\n" for column in COLUMNS)
-    + "  PRIMARY KEY (image_id)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_built_at ON {TABLE} (built_at);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_reached ON {TABLE} (reached);"
-)
 
 _UPDATED = [c for c in COLUMNS if c != "image_id"]
 _INSERT_SQL = (
@@ -275,42 +241,7 @@ class WorkflowStore:
             from app.core.record_db import get_record_db
 
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._ensure_columns(self._db)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add any column an older copy of the table is missing.
-
-        `ensure_table` is `CREATE TABLE IF NOT EXISTS`, so it does nothing to a
-        table that already exists -- and a column added to `COLUMNS` after the
-        table was created makes every INSERT fail with "column does not exist".
-        The same probe-and-ALTER `scene_record` uses, and for the same reason:
-        this table is derived, so the alternative to healing it is dropping it.
-
-        One pass per process, and a failure is logged rather than raised: the
-        rows can still be rebuilt, and a warning beats taking the route down.
-        """
-        from app.core.record_db import RecordDatabaseError
-
-        if getattr(db, "_workflow_columns_ensured", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet; `ensure_table` is about to make it with every column.
-            return
-        for column in COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}")
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._workflow_columns_ensured = True
 
     def put(self, record: Dict[str, Any]) -> Dict[str, Any]:
         image_id = _text(record.get("image_id"))

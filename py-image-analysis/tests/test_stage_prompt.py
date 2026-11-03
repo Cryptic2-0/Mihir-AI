@@ -101,11 +101,7 @@ class FakeDb:
     def __init__(self, rows=None, stale_reads=0):
         self.rows = dict(rows or {})
         self.cursor = FakeCursor(self.rows, stale_reads)
-        self.ensured = []
         self.committed = None
-
-    def ensure_table(self, table, create_sql):
-        self.ensured.append(table)
 
     @contextmanager
     def transaction(self):
@@ -214,13 +210,6 @@ def test_an_over_long_body_is_refused_outright_and_not_stored_clipped():
     with pytest.raises(ValueError):
         StagePromptStore(db=db).publish(long_body)
     assert db.rows == {}, "nothing may be stored, clipped or otherwise"
-
-
-def test_publishing_ensures_the_table_before_the_transaction_opens():
-    """`ensure_table` inside a transaction would run DDL in it. Not the plan."""
-    db = FakeDb()
-    StagePromptStore(db=db).publish(body_for())
-    assert db.ensured, "the table was never ensured"
 
 
 # --- the generation budget ---------------------------------------------------

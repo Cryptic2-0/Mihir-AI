@@ -40,9 +40,7 @@ store, and the fourth is the reason this file exists at all:
 import pytest
 
 from app.config import get_settings
-from app.core.comparison_record import CREATE_TABLE_SQL as COMPARISON_DDL
 from app.core.comparison_record import TABLE as COMPARISONS_TABLE
-from app.core.comparison_record import ComparisonRecordStore
 from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
 from app.core.intake_challenge import IntakeChallengeStore
 from app.core.intake_photo import IntakePhotoStore
@@ -146,13 +144,7 @@ def wired(client, record_tables, intake_records, monkeypatch):
     pipeline = PipelineStore(record_tables)
     pipeline.db  # noqa: B018
     challenges = IntakeChallengeStore(record_tables)
-    challenges.db  # noqa: B018 -- _ensure_columns before ensure_table; see its docstring
-    # Columns before the table on this one too, and `tests/test_comparison_api.py`
-    # explains why: on a test database that predates layer three the CREATE is a
-    # no-op and nothing else would ever add the twenty-odd columns it brought,
-    # and the `fraud` index in the same script is then a hard error.
-    ComparisonRecordStore._ensure_columns(record_tables)
-    record_tables.ensure_table(COMPARISONS_TABLE, COMPARISON_DDL)
+    challenges.db  # noqa: B018
 
     # Emptied BEFORE, so a run that dies mid-test leaves the evidence behind and
     # the next run still starts clean. `clean_record_tables` in conftest.py does

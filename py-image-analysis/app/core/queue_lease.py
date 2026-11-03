@@ -25,7 +25,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["TABLE", "CREATE_TABLE_SQL", "QueueLease", "get_queue_lease", "reset_queue_lease"]
+__all__ = ["TABLE", "QueueLease", "get_queue_lease", "reset_queue_lease"]
 
 TABLE = "queue_lease"
 NAME = "queues"
@@ -34,14 +34,6 @@ LEASE_S = 60
 # How often a process asks: every worker tick would be a write every second.
 RECHECK_S = 10.0
 
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  name        TEXT        NOT NULL,
-  holder      TEXT        NOT NULL,
-  started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-  renewed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (name)
-);"""
 
 _TAKE_SQL = (
     f"INSERT INTO {TABLE} (name, holder, started_at, renewed_at) VALUES (%s, %s, now(), now()) "
@@ -80,7 +72,6 @@ class QueueLease:
             from app.core.record_db import get_record_db
 
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     def holds(self) -> bool:

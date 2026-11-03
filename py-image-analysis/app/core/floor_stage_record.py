@@ -27,9 +27,8 @@ photograph where no floor could be read separately.
 databases use, because the model writes sentences containing commas.
 `floor_stages` is the one exception and is JSON, for the reason above.
 
-The DDL below is kept in step with `scripts/stage_init.sql` by hand; that file
-is the authority and this copy is the safety net, applied through
-`StageDatabase.ensure_table`.
+Both tables are made by `migrations/record/0001_baseline.sql`, applied at
+start-up to the stage database (the record database, unless it has its own).
 """
 import json
 import logging
@@ -43,8 +42,6 @@ from app.core.stage_db import StageDatabaseError, get_stage_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_FLOOR_READINGS_SQL",
-    "CREATE_PROJECT_FLOORS_SQL",
     "FLOOR_READINGS_COLUMNS",
     "FLOOR_READINGS_TABLE",
     "FloorReadingStore",
@@ -111,9 +108,7 @@ FLOOR_READINGS_COLUMNS = [
     "note",
 ]
 
-# The column list is the single source of truth — the CREATE TABLE is generated
-# from it, so adding a column here adds it to the schema and to every INSERT in
-# one edit. The same pattern `comparison_record.py` uses for `image_comparisons`.
+# The column list every INSERT names. A column added here is a migration too.
 
 TIMESTAMP_COLUMNS = ("read_at",)
 DATE_COLUMNS = ("visit_date",)
@@ -141,50 +136,6 @@ BIGINT_COLUMNS = ("project_id",)
 URL_COLUMNS = ("source_url",)
 MAX_URL_LENGTH = 2048
 
-
-def _column_type(column: str) -> str:
-    """The PostgreSQL type for one column of `floor_readings`.
-
-    Generated from the column name, so the CREATE TABLE cannot disagree with
-    what `to_floor_reading_row` produces — the same trick
-    `comparison_record._column_type` uses.
-    """
-    if column == "image_id":
-        return "VARCHAR(128) NOT NULL"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in DATE_COLUMNS:
-        return "DATE NULL"
-    if column == "comparison_id":
-        return "CHAR(64) NOT NULL DEFAULT ''"
-    if column in ("dealer_id", "approved_by"):
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in BIGINT_COLUMNS:
-        return "BIGINT NULL"
-    if column in SMALLINT_COLUMNS:
-        return "SMALLINT NULL"
-    # Three-state, so nullable is load bearing: NULL is "there was no estimate to
-    # compare against" and 0 is "compared, and within it". See BOOL_COLUMNS.
-    if column in BOOL_COLUMNS:
-        return "SMALLINT NULL"
-    if column in URL_COLUMNS:
-        return "VARCHAR(2048) NOT NULL DEFAULT ''"
-    # headline_stage, headline_basis, floor_stages, whole_building_stage, note
-    return "TEXT NOT NULL DEFAULT ''"
-
-
-CREATE_FLOOR_READINGS_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {FLOOR_READINGS_TABLE} (\n"
-    + "".join(f"  {col} {_column_type(col)},\n" for col in FLOOR_READINGS_COLUMNS)
-    + "  PRIMARY KEY (image_id, subject)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {FLOOR_READINGS_TABLE}_idx_dealer_id"
-    + f" ON {FLOOR_READINGS_TABLE} (dealer_id);\n"
-    + f"CREATE INDEX IF NOT EXISTS {FLOOR_READINGS_TABLE}_idx_headline_stage"
-    + f" ON {FLOOR_READINGS_TABLE} (headline_stage);\n"
-    + f"CREATE INDEX IF NOT EXISTS {FLOOR_READINGS_TABLE}_idx_read_at"
-    + f" ON {FLOOR_READINGS_TABLE} (read_at);"
-)
 
 # INSERT ... ON CONFLICT DO UPDATE — last write wins on a stable key.
 # `image_id` is the conflict target. Every other column is overwritten.
@@ -253,29 +204,6 @@ PF_SMALLINT_COLUMNS = (
 )
 PF_BIGINT_COLUMNS = ("project_id",)
 
-
-def _pf_column_type(column: str) -> str:
-    """The PostgreSQL type for one column of `project_floors`."""
-    if column == "dealer_id":
-        return "VARCHAR(64) NOT NULL"
-    if column in PF_TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in PF_DATE_COLUMNS:
-        return "DATE NULL"
-    if column in PF_BIGINT_COLUMNS:
-        return "BIGINT NULL"
-    if column in PF_SMALLINT_COLUMNS:
-        return "SMALLINT NULL"
-    # message
-    return "TEXT NOT NULL DEFAULT ''"
-
-
-CREATE_PROJECT_FLOORS_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {PROJECT_FLOORS_TABLE} (\n"
-    + "".join(f"  {col} {_pf_column_type(col)},\n" for col in PROJECT_FLOORS_COLUMNS)
-    + "  PRIMARY KEY (dealer_id)\n"
-    + ");"
-)
 
 _PF_UPDATED = [c for c in PROJECT_FLOORS_COLUMNS if c != "dealer_id"]
 
@@ -566,9 +494,6 @@ class FloorReadingStore:
     def db(self):
         if self._db is None:
             self._db = get_stage_db()
-        self._db.ensure_table(FLOOR_READINGS_TABLE, CREATE_FLOOR_READINGS_SQL)
-        from app.core.submission_verdict import ensure_subject_key
-        ensure_subject_key(self._db, FLOOR_READINGS_TABLE)
         return self._db
 
     # --- writing ------------------------------------------------------------
@@ -812,7 +737,6 @@ class ProjectFloorStore:
     def db(self):
         if self._db is None:
             self._db = get_stage_db()
-        self._db.ensure_table(PROJECT_FLOORS_TABLE, CREATE_PROJECT_FLOORS_SQL)
         return self._db
 
     # --- writing ------------------------------------------------------------

@@ -39,9 +39,6 @@ class _Db:
         self.executed = []
         self.selected = []
 
-    def ensure_table(self, table, sql):
-        assert table == TABLE
-
     def execute(self, sql, params=()):
         self.executed.append((sql, list(params)))
         return 1

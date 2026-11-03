@@ -272,9 +272,6 @@ def test_requeue_declines_a_visit_queued_again_and_raises_on_a_real_failure(stor
     assert store.get(a["job_id"])["state"] == "failed"
 
     class Down:
-        def ensure_table(self, *args):
-            pass
-
         def select(self, *args):
             raise RecordDatabaseError("Statement failed: connection refused")
 
@@ -501,22 +498,6 @@ def test_the_jobs_listing_carries_the_outcome(store):
     store.claim("stage")
     store.finish(a["job_id"], outcome="staged")
     assert store.jobs("stage")[0]["outcome"] == "staged"
-
-
-def test_a_table_from_before_the_outcome_column_gains_it(store, record_tables):
-    """The live table already has rows and no `outcome`; CREATE TABLE IF NOT EXISTS
-    reshapes nothing, so the store adds the column, and the old rows read ''."""
-    record_tables.execute("ALTER TABLE pipeline_jobs DROP COLUMN IF EXISTS outcome")
-    record_tables.execute(
-        "INSERT INTO pipeline_jobs (step, subject, state) VALUES ('stage', 'dh:90', 'done')")
-    record_tables._pipeline_jobs_columns_ensured = False
-
-    old = store.jobs("stage")[0]
-    assert old["subject"] == "dh:90" and old["outcome"] == ""
-    a = store.add("stage", subject="dh:91")
-    store.claim("stage")
-    assert store.finish(a["job_id"], outcome="staged") is True
-    assert store.get(a["job_id"])["outcome"] == "staged"
 
 
 def test_latest_links_gives_each_subjects_newest_link_in_any_state(store):

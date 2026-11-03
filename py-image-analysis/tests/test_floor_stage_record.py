@@ -7,8 +7,6 @@ import pytest
 
 from app.config import Settings
 from app.core.floor_stage_record import (
-    CREATE_FLOOR_READINGS_SQL,
-    CREATE_PROJECT_FLOORS_SQL,
     FLOOR_READINGS_COLUMNS,
     FLOOR_READINGS_TABLE,
     PROJECT_FLOORS_COLUMNS,

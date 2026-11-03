@@ -70,36 +70,6 @@ _ARRAY_TYPES = [
     "text", "text", "text",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand; this copy is the safety
-# net, applied through `RecordDatabase.ensure_table`.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  dh_id           BIGINT           NOT NULL,
-  source_url      TEXT             NOT NULL DEFAULT '',
-  visit_date      TEXT             NULL,
-  entry_timestamp TEXT             NULL,
-  latitude        DOUBLE PRECISION NOT NULL,
-  longitude       DOUBLE PRECISION NOT NULL,
-  dealer_id       TEXT             NOT NULL DEFAULT '',
-  post_user       TEXT             NOT NULL DEFAULT '',
-  location        TEXT             NULL,
-  PRIMARY KEY (dh_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_lat_lon ON {TABLE} (latitude, longitude);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer ON {TABLE} (dealer_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_url ON {TABLE} (source_url);"""
-
-CREATE_STATE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
-  name            TEXT        NOT NULL,
-  low_dh_id       BIGINT      NOT NULL,
-  high_dh_id      BIGINT      NOT NULL,
-  account_type_id INTEGER     NOT NULL DEFAULT 0,
-  min_date        TEXT        NOT NULL DEFAULT '',
-  row_count       BIGINT      NOT NULL DEFAULT 0,
-  synced_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (name)
-);"""
 
 _STATE_NAME = "visits"
 
@@ -152,8 +122,6 @@ class VisitIndex:
             from app.core.record_db import get_record_db
 
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._db.ensure_table(STATE_TABLE, CREATE_STATE_SQL)
         return self._db
 
     @property

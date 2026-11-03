@@ -1,5 +1,7 @@
 """Exercise projected SQL and current filing eligibility without external DBs."""
+import re
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,12 +9,17 @@ import pytest
 from app.api.v1.endpoints import stage_detection
 from app.core import floor_stage_source
 from app.core.floor_stage_record import (
-    CREATE_FLOOR_READINGS_SQL,
     FLOOR_READINGS_COLUMNS,
     FloorReadingStore,
     to_floor_reading_row,
 )
 from app.core.record_db import RecordDatabaseError
+
+# The table as the baseline migration makes it (the CREATE alone; SQLite needs no index).
+FLOOR_READINGS_DDL = re.search(
+    r"CREATE TABLE IF NOT EXISTS floor_readings \(.*?\n\);",
+    (Path(__file__).resolve().parents[1] / "migrations" / "record" / "0001_baseline.sql")
+    .read_text(encoding="utf-8"), re.S).group(0)
 
 
 class QueryDatabase:
@@ -20,11 +27,8 @@ class QueryDatabase:
     def __init__(self):
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
-        self.connection.executescript(CREATE_FLOOR_READINGS_SQL)
+        self.connection.executescript(FLOOR_READINGS_DDL)
         self.queries = []
-
-    def ensure_table(self, *args):
-        pass
 
     def select(self, sql, params=()):
         rows = [dict(row) for row in self.connection.execute(sql.replace("%s", "?"), params)]
@@ -48,9 +52,6 @@ class QueryDatabase:
 
 @pytest.fixture
 def readings(monkeypatch):
-    # The production migration remains PostgreSQL-only. These tests concern
-    # SELECT projection/pagination, not schema migration.
-    monkeypatch.setattr("app.core.submission_verdict.ensure_subject_key", lambda *args: None)
     monkeypatch.setattr(stage_detection, "_ELIGIBILITY_BATCH_SIZE", 2)
     db = QueryDatabase()
     yield db, FloorReadingStore(db)

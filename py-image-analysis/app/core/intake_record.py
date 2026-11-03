@@ -43,7 +43,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "INTAKE_COLUMNS",
     "IntakeRecordStore",
     "TABLE",
@@ -119,64 +118,11 @@ INTAKE_COLUMNS = [
     "message",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two and
-# fails when they drift.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # Booleans are SMALLINT NULL and not BOOLEAN, matching every other table here:
 # NULL means the question was never reached, which is a different fact from
 # false and one a BOOLEAN NOT NULL cannot hold.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  intake_id               CHAR(64)         NOT NULL,
-  image_id                VARCHAR(128)     NOT NULL DEFAULT '',
-  checked_at              TIMESTAMP        NULL,
-  source_url              TEXT             NOT NULL DEFAULT '',
-  dh_id                   BIGINT           NULL,
-  dealer_id               TEXT             NOT NULL DEFAULT '',
-  post_user               TEXT             NOT NULL DEFAULT '',
-  visit_date              TEXT             NOT NULL DEFAULT '',
-  status                  TEXT             NOT NULL DEFAULT '',
-  verdict                 TEXT             NOT NULL DEFAULT '',
-  reupload_required       SMALLINT         NULL,
-  stage                   TEXT             NOT NULL DEFAULT '',
-  primary_reason          TEXT             NOT NULL DEFAULT '',
-  reasons                 TEXT             NOT NULL DEFAULT '',
-  legibility              TEXT             NOT NULL DEFAULT '',
-  frame_has_content       SMALLINT         NULL,
-  shows_construction      SMALLINT         NULL,
-  selfie_framing          TEXT             NOT NULL DEFAULT '',
-  building_framing        TEXT             NOT NULL DEFAULT '',
-  work_framing            TEXT             NOT NULL DEFAULT '',
-  confidence              DOUBLE PRECISION NULL,
-  intake_note             TEXT             NOT NULL DEFAULT '',
-  quality_status          TEXT             NOT NULL DEFAULT '',
-  quality_reason          TEXT             NOT NULL DEFAULT '',
-  quality_blur            DOUBLE PRECISION NULL,
-  quality_brightness      DOUBLE PRECISION NULL,
-  quality_dark_fraction   DOUBLE PRECISION NULL,
-  quality_bright_fraction DOUBLE PRECISION NULL,
-  quality_pixels          TEXT             NOT NULL DEFAULT '',
-  intake_model            TEXT             NOT NULL DEFAULT '',
-  answer_temperature      DOUBLE PRECISION NULL,
-  truncated               SMALLINT         NULL,
-  schema_problems         TEXT             NOT NULL DEFAULT '',
-  vision_input_tokens     BIGINT           NULL,
-  vision_output_tokens    BIGINT           NULL,
-  vision_thought_tokens   BIGINT           NULL,
-  total_tokens            BIGINT           NULL,
-  cost_usd                DOUBLE PRECISION NULL,
-  message                 TEXT             NOT NULL DEFAULT '',
-  PRIMARY KEY (intake_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_primary_reason ON {TABLE} (primary_reason);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dh_id ON {TABLE} (dh_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_post_user ON {TABLE} (post_user);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(INTAKE_COLUMNS)}) "
@@ -246,7 +192,7 @@ def _as_timestamp(value: Any) -> Optional[str]:
 
 
 # The three-state booleans, stored SMALLINT NULL. NULL means the question was
-# never reached, which is a different fact from false -- see the DDL above.
+# never reached, which is a different fact from false -- see the note above.
 _BOOL_COLUMNS = (
     "reupload_required", "frame_has_content", "shows_construction", "truncated",
 )
@@ -368,54 +314,7 @@ class IntakeRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._ensure_columns(self._db)
         return self._db
-
-    # Columns added to this table after it first shipped, oldest first. A new
-    # one goes on the end rather than into `CREATE_TABLE_SQL` alone, because a
-    # deployment that already has the table never re-runs the CREATE.
-    _ADDED_COLUMNS = (
-        ("visit_date", "TEXT NOT NULL DEFAULT ''"),
-        ("work_framing", "TEXT NOT NULL DEFAULT ''"),
-    )
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add the later columns to a table that predates them.
-
-        `ensure_table` only creates a table that is missing; it does not reshape
-        one already there. One pass per process, each probe a `LIMIT 0` -- the
-        same shape `intake_photo._ensure_columns` uses.
-
-        **A failure here is quiet and the consequence is not.** If the ALTER
-        cannot run -- the login is not a member of the owning role, which is the
-        `uzi_app` / `uzi_image_ana` split -- this logs a warning and carries on,
-        and then every INSERT fails on the unknown column and is swallowed by
-        `put()`. The log simply stops recording. After deploying a new column,
-        check it is really on the table before trusting what the table says.
-        """
-        if getattr(db, "_intake_columns_ensured", False):
-            return
-        from app.core.record_db import RecordDatabaseError
-
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Not memoised: `ensure_table` creates it with every
-            # column and a later caller must find them.
-            return
-        for column, kind in IntakeRecordStore._ADDED_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {kind}")
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        # Set only after the whole loop: a run that died halfway must probe again.
-        db._intake_columns_ensured = True
 
     # --- writing --------------------------------------------------------------
 

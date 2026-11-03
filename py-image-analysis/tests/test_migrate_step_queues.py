@@ -23,7 +23,6 @@ def db(record_tables):
     # Created here, not assumed: on a fresh test schema nothing earlier in the
     # run has made image_ingest_queue or image_pipeline yet.
     for module in _TABLES:
-        record_tables.ensure_table(module.TABLE, module.CREATE_TABLE_SQL)
         record_tables.execute(f"DELETE FROM {module.TABLE}")
     return record_tables
 

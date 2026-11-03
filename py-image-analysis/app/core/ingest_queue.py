@@ -9,17 +9,15 @@ the table in `queued_at` order, judging each photograph. The step queues
 **Why the table and this module stay.** The rows are history a screen still
 reads: `GET /intake` shows what the queue last said about a photograph, and
 `scripts/backfill_pipeline.py` reads the states to rebuild the pipeline cursor.
-So this keeps the read side -- the store's lookups, `normalise`, the state words
-and the DDL -- and nothing that writes a row. Nothing live enqueues, claims or
+So this keeps the read side -- the store's lookups, `normalise` and the state
+words -- and nothing that writes a row. Nothing live enqueues, claims or
 finishes any more.
 
 **The table name and the vestigial columns.** The table is still called
 `image_ingest_queue` although it never deferred the embed after the pipeline was
 reordered, and `want_scene` and `mime_type` are still columns although nothing
-wrote them after that. The DDL below is compared against
-`scripts/postgres_init.sql` as an exact whitespace-normalised string by
-tests/test_record_db.py, so dropping a column or renaming the table is a
-migration, not an edit here. Rows written before the reorder do carry values in
+wrote them after that. The table is made by `migrations/record/0001_baseline.sql`,
+so dropping a column or renaming the table is a new migration, not an edit here. Rows written before the reorder do carry values in
 both, so `normalise` still reads them back.
 
 **`done` meant the check RAN, not that the photograph is innocent.** A photograph
@@ -40,7 +38,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "IngestQueueStore",
     "QUEUE_COLUMNS",
     "STATES",
@@ -105,31 +102,6 @@ QUEUE_COLUMNS = [
     "message",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two as
-# whitespace-normalised strings, so an alignment change here is a failing test
-# there and not a cosmetic edit.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  image_id     VARCHAR(128)  NOT NULL,
-  intake_id    CHAR(64)      NOT NULL DEFAULT '',
-  source_url   TEXT          NOT NULL DEFAULT '',
-  mime_type    TEXT          NOT NULL DEFAULT '',
-  queued_at    TIMESTAMP     NULL,
-  released_by  TEXT          NOT NULL DEFAULT '',
-  state        TEXT          NOT NULL DEFAULT 'waiting',
-  attempts     SMALLINT      NOT NULL DEFAULT 0,
-  want_scene   SMALLINT      NULL,
-  meta         TEXT          NOT NULL DEFAULT '',
-  started_at   TIMESTAMP     NULL,
-  finished_at  TIMESTAMP     NULL,
-  message      TEXT          NOT NULL DEFAULT '',
-  PRIMARY KEY (image_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_state ON {TABLE} (state, queued_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_queued_at ON {TABLE} (queued_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_intake ON {TABLE} (intake_id);"""
 
 # The drain order: oldest first. `queued_at IS NULL` first is the house guard, so
 # a row whose timestamp is missing sorts deterministically rather than wherever
@@ -279,9 +251,6 @@ class IngestQueueStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # Created if missing, so a read on a fresh database answers "no rows"
-        # rather than raising on a table that was never made.
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     def get(self, image_id: str) -> Optional[Dict[str, Any]]:

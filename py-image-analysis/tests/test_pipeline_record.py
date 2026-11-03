@@ -45,11 +45,11 @@ The other three properties worth pinning:
     gap in it rather than an ingest with a hole in it.
 """
 import logging
+from pathlib import Path
 
 import pytest
 
 from app.core.pipeline_record import (
-    CREATE_TABLE_SQL,
     STATE_CLEARED,
     STATE_CORPUS,
     STATE_CLOSED,
@@ -99,16 +99,9 @@ def pipeline(record_tables):
     `get_pipeline_store` on those grounds; this fixture is what that guard asks
     for instead.
 
-    The schema comes up through the store's own `db` property and not through
-    `ensure_table` directly, copying `tests/test_intake_challenge.py::challenges`.
-    There is no `_ensure_columns` on this store today -- the table is new -- but
-    the property is the order production uses, and the day a twelfth column
-    arrives it is the only route that runs the ALTER before the three
-    `CREATE INDEX` statements at the end of `CREATE_TABLE_SQL`, one of which names
-    `state`.
+    The table is the migrations' (applied to the test schema by tests/conftest.py).
     """
     store = PipelineStore(record_tables)
-    store.db  # noqa: B018 -- the migration, in the order production runs it
     record_tables.execute(f"DELETE FROM {TABLE}")
     yield store
     record_tables.execute(f"DELETE FROM {TABLE}")
@@ -126,18 +119,24 @@ def _pin(record_tables, image_id, entered_at=ENTERED_ON):
     )
 
 
+BASELINE_SQL = (Path(__file__).resolve().parents[1] / "migrations" / "record"
+                / "0001_baseline.sql").read_text(encoding="utf-8")
+
+
 class _RefusingDb:
     """A record database that cannot be reached, for the swallowing test.
 
-    `ensure_table` is the first thing `PipelineStore.db` touches, so raising
-    there reaches every method through the one door. `RecordDatabaseError`
-    because that is what an unreachable server actually raises -- though `mark`
-    catches `Exception`, deliberately and more widely than any other write in
-    this package.
+    Every method raises, so every store method meets it through the one door.
+    `RecordDatabaseError` because that is what an unreachable server actually
+    raises -- though `mark` catches `Exception`, deliberately and more widely
+    than any other write in this package.
     """
 
-    def ensure_table(self, *_args, **_kwargs):
-        raise RecordDatabaseError("no record database in this test")
+    def __getattr__(self, _name):
+        def refuse(*_args, **_kwargs):
+            raise RecordDatabaseError("no record database in this test")
+
+        return refuse
 
 
 # --- the vocabulary ------------------------------------------------------------
@@ -610,15 +609,15 @@ def test_clearing_reports_what_it_threw_away(pipeline):
 def test_the_table_declares_the_three_ways_it_is_read():
     """State-and-clock, dealer, and the plain log order.
 
-    `tests/test_record_db.py` compares this string against
+    `tests/test_record_db.py` compares the baseline migration against
     `scripts/postgres_init.sql` and catches the two copies drifting apart; this
     catches them being changed together in a way that drops the index the funnel
     and the stuck filter are both answered from.
     """
-    assert f"{TABLE}_idx_state ON {TABLE} (state, entered_at)" in CREATE_TABLE_SQL
-    assert f"{TABLE}_idx_dealer ON {TABLE} (dealer_id)" in CREATE_TABLE_SQL
-    assert f"{TABLE}_idx_entered_at ON {TABLE} (entered_at)" in CREATE_TABLE_SQL
-    assert "released     SMALLINT      NULL" in CREATE_TABLE_SQL, (
+    assert f"{TABLE}_idx_state ON {TABLE} (state, entered_at)" in BASELINE_SQL
+    assert f"{TABLE}_idx_dealer ON {TABLE} (dealer_id)" in BASELINE_SQL
+    assert f"{TABLE}_idx_entered_at ON {TABLE} (entered_at)" in BASELINE_SQL
+    assert "released     SMALLINT      NULL" in BASELINE_SQL, (
         "SMALLINT NULL and never BOOLEAN: nobody having objected is its own fact"
     )
 

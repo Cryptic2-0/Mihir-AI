@@ -17,7 +17,6 @@ import json
 import pytest
 
 from app.core.ingest_queue import (
-    CREATE_TABLE_SQL,
     STATE_DONE,
     STATE_ERROR,
     STATE_RUNNING,
@@ -42,7 +41,6 @@ def queue(record_tables):
     module imports that function at import time, so patching it would leave this
     store's own binding pointing at whatever `RECORD_DB_HOST` names.
     """
-    record_tables.ensure_table(TABLE, CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {TABLE}")
     yield IngestQueueStore(record_tables)
     record_tables.execute(f"DELETE FROM {TABLE}")

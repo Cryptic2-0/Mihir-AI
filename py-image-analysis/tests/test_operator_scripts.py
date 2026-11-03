@@ -64,7 +64,6 @@ def points(record_tables):
     """Thirty visit photos, dh_id 100..129, none of them in the corpus yet."""
     from app.core import visit_index
 
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
     record_tables.execute_many(
         f"INSERT INTO {visit_index.TABLE} (dh_id, source_url, latitude, longitude) VALUES (%s, %s, 0, 0)",

@@ -31,19 +31,6 @@ __all__ = ["PrintRecordStore", "get_print_record_store", "reset_print_record_sto
 TABLE = "image_prints"
 MAX_URL_LENGTH = 2048
 
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  image_id    VARCHAR(128)    NOT NULL,
-  source_url  VARCHAR({MAX_URL_LENGTH})   NOT NULL DEFAULT '',
-  phash       BIGINT          NOT NULL,
-  width       INTEGER         NOT NULL,
-  height      INTEGER         NOT NULL,
-  thumb       BYTEA           NOT NULL,
-  created_at  TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  crop_hashes BIGINT[]        NULL,
-  PRIMARY KEY (image_id)
-);
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS crop_hashes BIGINT[] NULL;"""
 
 _UPSERT_SQL = (
     f"INSERT INTO {TABLE} (image_id, source_url, phash, width, height, thumb, crop_hashes) "
@@ -65,7 +52,6 @@ class PrintRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     def put(self, image_id: str, source_url: str, found: Print) -> None:

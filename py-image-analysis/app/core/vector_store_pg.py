@@ -23,20 +23,20 @@ noise; explicitly little-endian rather than native so a database file copied
 between machines still decodes.
 
 **Searching: through pgvector where the server has it, else a scan.** Where
-the `vector` extension is installed (stage, since 2026-10-26), the store adds
-an `embedding_v vector(<dimension>)` column beside the bytes, an HNSW index on
-it, and fills the column for any row written without it. An unfiltered search
+the `vector` extension is installed (stage, since 2026-10-26), the baseline
+migration (`migrations/record/0001_baseline.sql`) adds an `embedding_v
+vector(1536)` column beside the bytes and an HNSW index on it, and the store
+fills the column for any row written without it. An unfiltered search
 is then one `ORDER BY embedding_v <=> query LIMIT k` -- a few milliseconds and
 a few kilobytes, where the scan pulled every vector across the VPN (about 700 MB
 an upload at the 113,000 photos since 1 April). The index is approximate (HNSW);
 a reused photograph sits far closer to its original than anything else does,
 which is the case such an index gets right.
 
-The setup runs once per process (`RecordDatabase.ensure_once`): every /compare
-builds a store, and `ALTER TABLE` takes the table's strongest lock even when the
-column is already there. Rows written without the column after that -- by the
-old task finishing its job through a deploy -- are filled by the next search
-once `REFILL_S` has passed.
+The store looks the column up once per process (`RecordDatabase.ensure_once`),
+because every /compare builds a store; it changes no schema. Rows written
+without the column -- by the old task finishing its job through a deploy -- are
+filled by the next search once `REFILL_S` has passed.
 
 A search with a metadata filter is answered in the database too, because
 filtering after an index `LIMIT` would silently drop matches and reading the whole
@@ -76,7 +76,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PgVectorStore",
     "TABLE",
-    "CREATE_TABLE_SQL",
     "encode_vector",
     "decode_vector",
     "matches_filter",
@@ -98,7 +97,8 @@ _BYTES_PER_VALUE = 4
 MAX_ID_LENGTH = 128
 MAX_NAMESPACE_LENGTH = 64
 
-# One row per vector, keyed by namespace AND id. There is one live namespace now
+# The table (migrations/record/0001_baseline.sql): one row per vector, keyed
+# by namespace AND id. There is one live namespace now
 # -- the image corpus -- and the key stays composite anyway, because the retired
 # `scene` namespace still has rows under the same `image_id`s until
 # `scripts/drop_scene_vectors.py` is run. `VECTOR_NAMESPACE` is the empty string
@@ -109,23 +109,6 @@ MAX_NAMESPACE_LENGTH = 64
 # `doc_id` is indexed on its own for the cross-namespace question ("everything
 # stored about this image"), which the composite key cannot answer with the
 # namespace unknown.
-#
-# Kept in step with scripts/postgres_init.sql by hand; tests/test_record_db.py
-# fails when the two drift.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  namespace       VARCHAR({MAX_NAMESPACE_LENGTH})     NOT NULL DEFAULT '',
-  doc_id          VARCHAR({MAX_ID_LENGTH})    NOT NULL,
-  dimension       BIGINT          NOT NULL DEFAULT 0,
-  embedding       BYTEA           NOT NULL,
-  metadata_json   TEXT            NULL,
-  updated_at      TIMESTAMP       NULL,
-  PRIMARY KEY (namespace, doc_id)
-);
-CREATE INDEX IF NOT EXISTS image_vectors_idx_doc_id ON {TABLE} (doc_id);
-CREATE INDEX IF NOT EXISTS image_vectors_idx_updated_at ON {TABLE} (updated_at);
-"""
-
 _INSERT_SQL = f"""\
 INSERT INTO {TABLE} (namespace, doc_id, dimension, embedding, metadata_json, updated_at)
 VALUES (%s, %s, %s, %s, %s, %s)
@@ -149,8 +132,8 @@ ON CONFLICT (namespace, doc_id) DO UPDATE SET
   updated_at = EXCLUDED.updated_at
 """
 
-# The pgvector column and its index. Added by the store rather than written into
-# CREATE_TABLE_SQL, so a server without the extension still gets a working table.
+# The pgvector column and its index, made by the baseline migration only where the
+# extension is installed, so a server without it still has a working table.
 INDEX_COLUMN = "embedding_v"
 _INDEX_NAME = f"{TABLE}_idx_{INDEX_COLUMN}"
 # pgvector's HNSW search returns at most `hnsw.ef_search` rows (40 by default);
@@ -504,7 +487,7 @@ class PgVectorStore(VectorStore):
         self.dimension = self.settings.embedding_dimension
         self.batch_size = max(1, int(self.settings.vector_scan_batch))
         self._db = database
-        self._ensured = False
+        self._looked = False
         # None: pgvector wherever the server has it. False: always scan.
         self._use_pgvector = use_pgvector
         # The process's pgvector setup on this table, or None to scan.
@@ -515,7 +498,7 @@ class PgVectorStore(VectorStore):
 
     @property
     def db(self):
-        """The record database, resolved late and its table created once.
+        """The record database, resolved late, and whether pgvector answers here.
 
         Late because constructing a store must not open a connection: `_build`
         in app/core/vector_store.py runs at import-time reach, and a process
@@ -524,17 +507,16 @@ class PgVectorStore(VectorStore):
         """
         if self._db is None:
             self._db = get_record_db()
-        if not self._ensured:
-            self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-            self._ensured = True
+        if not self._looked:
+            self._looked = True
             if self._use_pgvector is not False:
                 try:
                     self._index = self._db.ensure_once(
                         f"{TABLE}.{INDEX_COLUMN}.{self.dimension}",
-                        lambda: self._set_up_index(self._db))
+                        lambda: self._find_index(self._db))
                 except Exception as exc:  # noqa: BLE001 -- a scan is slower, never wrong
-                    # Not kept: the next store tries again.
-                    logger.warning("pgvector could not be set up on %s; searching by scan: %s",
+                    # Not kept: the next store looks again.
+                    logger.warning("Could not look for pgvector on %s; searching by scan: %s",
                                    TABLE, exc)
         return self._db
 
@@ -544,9 +526,10 @@ class PgVectorStore(VectorStore):
         self.db
         return self._index is not None
 
-    def _set_up_index(self, db) -> Optional[_Index]:
-        """The pgvector column and its index, each made only if missing. None to
-        search by scan: no extension, or a column of another width."""
+    def _find_index(self, db) -> Optional[_Index]:
+        """The pgvector column and its index, as the migrations left them. None to
+        search by scan: no extension, no column, a column of another width, or no
+        index. Reads the catalogue only; the schema is the migrations' to change."""
         found = db.select(
             "SELECT n.nspname AS schema, e.extversion AS version FROM pg_extension e "
             "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'", ())
@@ -560,10 +543,6 @@ class PgVectorStore(VectorStore):
         width_sql = ("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass "
                      "AND attname = %s AND NOT attisdropped")
         width = db.scalar(width_sql, (TABLE, INDEX_COLUMN), None)
-        if width is None:
-            db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {INDEX_COLUMN} "
-                       f"{schema}.vector({self.dimension})")
-            width = db.scalar(width_sql, (TABLE, INDEX_COLUMN), None)
         if width is None or int(width) != self.dimension:
             logger.warning("The %s column holds %s dimensions and this store %s; "
                            "searching by scan", INDEX_COLUMN, width, self.dimension)
@@ -571,8 +550,8 @@ class PgVectorStore(VectorStore):
         if not db.scalar("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
                          "WHERE i.indrelid = %s::regclass AND c.relname = %s",
                          (TABLE, _INDEX_NAME), 0):
-            db.execute(f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON {TABLE} "
-                       f"USING hnsw ({INDEX_COLUMN} {schema}.vector_cosine_ops)")
+            logger.warning("%s has no %s index; searching by scan", TABLE, _INDEX_NAME)
+            return None
         return _Index(str(schema), iterative=_version(version) >= (0, 8))
 
     def _refill_if_due(self) -> None:

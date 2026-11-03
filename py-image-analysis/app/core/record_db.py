@@ -116,7 +116,6 @@ __all__ = [
     "get_record_db",
     "reset_record_db",
     "record_db_enabled",
-    "split_statements",
 ]
 
 
@@ -136,46 +135,12 @@ def _answers(connection) -> bool:
     return True
 
 
-def split_statements(sql: str) -> List[str]:
-    """One DDL string as the statements it holds.
-
-    PostgreSQL declares a table's secondary indexes as their own `CREATE INDEX`
-    statements rather than inside the table, so every `CREATE_TABLE_SQL` in this
-    package is a table followed by its indexes. The driver's extended query
-    protocol takes one statement per `execute`, so they are separated here.
-
-    Split at depth zero: a semicolon cannot appear inside `DECIMAL(9,6)` but it
-    can inside a quoted default, and counting parentheses and quotes is cheaper
-    than being wrong about it.
-    """
-    statements: List[str] = []
-    current = ""
-    depth = 0
-    quoted = False
-    for character in sql:
-        if character == "'":
-            quoted = not quoted
-        elif not quoted:
-            if character == "(":
-                depth += 1
-            elif character == ")":
-                depth -= 1
-            elif character == ";" and depth == 0:
-                statements.append(current)
-                current = ""
-                continue
-        current += character
-    statements.append(current)
-    return [statement.strip() for statement in statements if statement.strip()]
-
-
 class RecordDatabase:
     """A small pooled connection to `uzi_image_analysis`.
 
-    Deliberately not an ORM and not a migration framework. Three tables with
-    fixed columns, written by three modules, read by a handful of queries -- the
-    schema lives in `scripts/postgres_init.sql` and in the `CREATE_TABLE_SQL` of
-    each record module, and this class is the thing that runs SQL against it.
+    Deliberately not an ORM. The schema is made by the numbered steps in
+    `migrations/record/`, applied once at start-up (`app/core/migrations.py`),
+    and this class is the thing that runs SQL against it.
     """
 
     def __init__(self, settings=None):
@@ -203,16 +168,10 @@ class RecordDatabase:
             ),
             wait_s=timeout, on_wait=self._waited, clock=lambda: self._clock(),
         )
-        # Its own lock, and not `self._lock`: ensure_table runs a statement
-        # while holding it, and running a statement borrows a connection, which
-        # takes `self._lock`. One non-reentrant lock for both would deadlock on
-        # the first table ever created.
+        # Serialises `ensure_once`. Its own lock and not the pool's: a setup runs
+        # statements while holding it, and each statement borrows a connection.
         self._schema_lock = threading.Lock()
-        # Tables this instance has already checked for. Checked once per
-        # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
-        # not free, and an ingest run would otherwise pay for it 59,000 times.
-        self._ensured: set = set()
-        # What `ensure_once` set up, and what each setup answered.
+        # What `ensure_once` looked up, and what each lookup answered.
         self._prepared: Dict[str, Any] = {}
         self._clock = time.monotonic
         # A short pool stays short for a while: one line a minute, with a count.
@@ -390,29 +349,12 @@ class RecordDatabase:
 
     # --- schema --------------------------------------------------------------
 
-    def ensure_table(self, table: str, create_sql: str) -> None:
-        """Create a table and its indexes if they are not there. Once per process.
-
-        `scripts/postgres_init.sql` is the authority and is meant to be run by an
-        admin before the service starts. This is the safety net for a fresh
-        install, a test database and the case where somebody dropped a table --
-        every statement is `IF NOT EXISTS`, so running both is not a conflict.
-        """
-        if table in self._ensured:
-            return
-        with self._schema_lock:
-            if table in self._ensured:
-                return
-            for statement in split_statements(create_sql):
-                self.execute(statement)
-            self._ensured.add(table)
-
     def ensure_once(self, key: str, setup: Callable[[], Any]) -> Any:
         """Run `setup()` once per process and keep what it returned.
 
-        For schema work `IF NOT EXISTS` cannot express -- the pgvector column,
-        whose answer is which schema the extension is in, or none. A setup that
-        raises is not kept, so the next caller tries again.
+        For a question about the schema asked once rather than per request --
+        where the pgvector column is and how wide, or that it is not there. A
+        setup that raises is not kept, so the next caller tries again.
         """
         if key in self._prepared:
             return self._prepared[key]
@@ -422,9 +364,8 @@ class RecordDatabase:
             return self._prepared[key]
 
     def forget_schema(self) -> None:
-        """Drop the memo of which tables were checked. Used by tests that wipe."""
+        """Drop what `ensure_once` kept, as a new process would. Used by tests."""
         with self._schema_lock:
-            self._ensured.clear()
             self._prepared.clear()
 
 

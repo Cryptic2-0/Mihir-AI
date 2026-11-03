@@ -38,11 +38,12 @@ read that fails quietly is `approved_ids`, and it fails CLOSED, which is the
 opposite direction from every other swallow in this codebase and is tested
 alongside.
 """
+from pathlib import Path
+
 import pytest
 
 from app.core.record_db import RecordDatabaseError
 from app.core.review_record import (
-    CREATE_TABLE_SQL,
     LIST_SEPARATOR,
     REASON_CHALLENGE,
     REASON_FRAUD,
@@ -76,18 +77,9 @@ def reviews(record_tables):
     binding pointing at whatever `RECORD_DB_HOST` names -- which is the LIVE
     database on a developer's machine.
 
-    The schema comes up through the store's own `db` property and not through
-    `ensure_table` directly, copying `tests/test_intake_challenge.py::challenges`.
-    Today the two are the same thing -- `image_reviews` is new, so there is no
-    older shape of it anywhere and no `_ensure_columns` to run first -- but the
-    day a column is added to this table the property is the only route that runs
-    the ALTER before the three `CREATE INDEX` statements at the end of
-    `CREATE_TABLE_SQL`, one of which names `decision`. Going through the property
-    is the order production uses, and a fixture that reached past it would be
-    testing a shape no deployment has.
+    The table is the migrations' (applied to the test schema by tests/conftest.py).
     """
     store = ReviewStore(record_tables)
-    store.db  # noqa: B018 -- the migration, in the order production runs it
     record_tables.execute(f"DELETE FROM {TABLE}")
     yield store
     record_tables.execute(f"DELETE FROM {TABLE}")
@@ -106,19 +98,25 @@ def _pin(record_tables, image_id, opened_at=OPENED_ON):
     )
 
 
+BASELINE_SQL = (Path(__file__).resolve().parents[1] / "migrations" / "record"
+                / "0001_baseline.sql").read_text(encoding="utf-8")
+
+
 class _RefusingDb:
     """A record database that cannot be reached, for the raising tests.
 
-    `ensure_table` is the first thing `ReviewStore.db` touches, so raising there
-    reaches every method in the store through the one door and none of them has
-    to be stubbed individually. `RecordDatabaseError` and not some other
-    exception, because that is the class `approved_ids` catches and the whole
-    point of the two tests at the bottom of this file is which methods catch it
-    and which deliberately do not.
+    Every method raises, so every method in the store meets it through the one
+    door and none of them has to be stubbed individually. `RecordDatabaseError`
+    and not some other exception, because that is the class `approved_ids`
+    catches and the whole point of the two tests at the bottom of this file is
+    which methods catch it and which deliberately do not.
     """
 
-    def ensure_table(self, *_args, **_kwargs):
-        raise RecordDatabaseError("no record database in this test")
+    def __getattr__(self, _name):
+        def refuse(*_args, **_kwargs):
+            raise RecordDatabaseError("no record database in this test")
+
+        return refuse
 
 
 # --- the shape of one row -------------------------------------------------------
@@ -523,14 +521,14 @@ def test_the_one_read_that_swallows_fails_closed(reviews):
 def test_the_table_declares_the_three_ways_it_is_read():
     """The indexes are the queue, the log and the join back from a verdict screen.
 
-    Asserted here as well as in `tests/test_record_db.py`, which compares this
-    string against `scripts/postgres_init.sql`: that test catches the two copies
-    drifting apart, and this one catches them being changed together in a way
-    that drops the index the open queue is ordered by.
+    Asserted here as well as in `tests/test_record_db.py`, which compares the
+    baseline migration against `scripts/postgres_init.sql`: that test catches the
+    two copies drifting apart, and this one catches them being changed together
+    in a way that drops the index the open queue is ordered by.
     """
-    assert f"{TABLE}_idx_decision ON {TABLE} (decision, opened_at)" in CREATE_TABLE_SQL
-    assert f"{TABLE}_idx_opened_at ON {TABLE} (opened_at)" in CREATE_TABLE_SQL
-    assert f"{TABLE}_idx_comparison ON {TABLE} (comparison_id)" in CREATE_TABLE_SQL
-    assert "decision       SMALLINT       NULL" in CREATE_TABLE_SQL, (
+    assert f"{TABLE}_idx_decision ON {TABLE} (decision, opened_at)" in BASELINE_SQL
+    assert f"{TABLE}_idx_opened_at ON {TABLE} (opened_at)" in BASELINE_SQL
+    assert f"{TABLE}_idx_comparison ON {TABLE} (comparison_id)" in BASELINE_SQL
+    assert "decision       SMALLINT       NULL" in BASELINE_SQL, (
         "SMALLINT NULL and never BOOLEAN NOT NULL: the NULL is the queue"
     )

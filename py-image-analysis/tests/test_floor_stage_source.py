@@ -33,7 +33,6 @@ def gate_db(comparisons, disapproved=(), fraudulent=()):
     candidate vetoed, every assertion `== []`.
     """
     db = MagicMock()
-    db._submission_scope_tables = {"image_reviews"}
 
     def route(sql, params=None):
         if "FROM submission_verdicts" in sql or "SELECT image_id, reviewer FROM image_reviews" in sql:
@@ -288,7 +287,6 @@ def test_a_cross_on_one_pair_vetoes_the_photograph_on_every_other():
     found = candidates(db=gate_db(comparisons, disapproved=["img-1"]))
 
     assert found == []
-
 
 
 def test_a_fraud_finding_on_one_pair_vetoes_the_photograph_on_every_other():

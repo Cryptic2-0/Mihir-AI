@@ -98,7 +98,7 @@ def configure_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Open the vector store, creating its table if needed, and seed the sample."""
+    """Migrate the record database, seed the sample, then start the queues."""
     settings = get_settings()
     logger.info("Starting Image Embedding API")
     # First, before anything is handed to a thread: the queue lanes and the
@@ -150,6 +150,21 @@ async def lifespan(app: FastAPI):
         logger.info(
             "Stage database: STAGE_DB_HOST is not set (stage readings are computed and not stored)"
         )
+
+    # The schema, before anything reads or writes a table: the seeding below,
+    # the queues and the screens' loops. Numbered steps in migrations/record,
+    # applied once under an advisory lock (app/core/migrations.py). A failure
+    # stops start-up: a process on the wrong schema would fail every write.
+    from app.core import migrations
+
+    try:
+        applied = await run_in_threadpool(migrations.apply_at_start, settings)
+    except Exception:
+        logger.exception("Database migrations failed; not starting")
+        raise
+    for database, versions in (applied or {}).items():
+        logger.info("Migrations on the %s database: %s", database,
+                    ", ".join(versions) if versions else "none pending")
 
     if settings.seed_sample_image:
         # Imported here so the module graph stays importable without credentials.

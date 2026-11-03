@@ -95,21 +95,10 @@ def wired(monkeypatch, record_db):
 
     from app.core import approval_record, comparison_record
     from app.core.approval_record import ApprovalRecordStore
-    from app.core.approval_record import CREATE_TABLE_SQL as APPROVAL_DDL
     from app.core.approval_record import TABLE as APPROVAL_TABLE
-    from app.core.comparison_record import (
-        CREATE_TABLE_SQL,
-        TABLE,
-        ComparisonRecordStore,
-    )
+    from app.core.comparison_record import TABLE, ComparisonRecordStore
 
-    # Columns before the table, which is the order `ComparisonRecordStore.db`
-    # itself uses and the order this has to copy. A test database created before
-    # layer three has none of its columns, the CREATE is a no-op on a table that
-    # exists, and the `fraud` index inside the same script is then a hard error --
-    # which is exactly the shape of the failure a deployed install would hit.
-    ComparisonRecordStore._ensure_columns(record_db)
-    record_db.ensure_table(TABLE, CREATE_TABLE_SQL)
+    # The tables are the migrations' (tests/conftest.py applies them).
     # Before, not after: a run that dies mid-test leaves the evidence behind and
     # the next run still starts clean. `clean_record_tables` in conftest.py does
     # the same for the other three, and does not know about this one.
@@ -120,7 +109,6 @@ def wired(monkeypatch, record_db):
     # compares LEFT against RIGHT, so the pair's `comparison_id` is the same
     # hash across every test in this file. Without a clean table, a tick left
     # by one test would still be sitting on the row the next test reads back.
-    record_db.ensure_table(APPROVAL_TABLE, APPROVAL_DDL)
     record_db.execute(f"DELETE FROM {APPROVAL_TABLE}")
     approval_record._approval_records = ApprovalRecordStore(record_db)
 
@@ -129,22 +117,17 @@ def wired(monkeypatch, record_db):
     # pair -- and the Verdict response joins it, so a test asserting on that join
     # has to write into the same database the endpoint reads.
     from app.core import intake_challenge, review_record
-    from app.core.intake_challenge import CREATE_TABLE_SQL as CHALLENGE_DDL
     from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
     from app.core.intake_challenge import IntakeChallengeStore
-    from app.core.review_record import CREATE_TABLE_SQL as REVIEW_DDL
     from app.core.review_record import TABLE as REVIEW_TABLE
     from app.core.review_record import ReviewStore
 
-    record_db.ensure_table(REVIEW_TABLE, REVIEW_DDL)
     record_db.execute(f"DELETE FROM {REVIEW_TABLE}")
     reviews = ReviewStore(record_db)
     review_record._reviews = reviews
     # The getter itself, not only its cache: `no_live_clients` replaces
     # `get_review_store` with a guard, so the cached store is never reached.
     monkeypatch.setattr("app.core.review_record.get_review_store", lambda: reviews)
-    IntakeChallengeStore._ensure_columns(record_db)
-    record_db.ensure_table(CHALLENGE_TABLE, CHALLENGE_DDL)
     record_db.execute(f"DELETE FROM {CHALLENGE_TABLE}")
     intake_challenge._intake_challenges = IntakeChallengeStore(record_db)
 

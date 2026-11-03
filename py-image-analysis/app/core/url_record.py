@@ -8,8 +8,9 @@ it made it into the index.
 This was a CSV until now, written in a dialect a bulk loader could read, with a
 generated `urls_schema.sql` beside it. The file was always a staging post on the
 way to a table; the table is `image_urls` in `uzi_image_analysis` on PostgreSQL
-and this module writes it directly. `scripts/postgres_init.sql` creates it, and
-carries the ``\\copy`` that backfills the rows the CSV era left behind.
+and this module writes it directly. `migrations/record/0001_baseline.sql` creates
+it; `scripts/postgres_init.sql` carries the ``\\copy`` that backfills the rows
+the CSV era left behind.
 
 The key is the URL, not the image: two links to the same picture are two rows
 that share one `image_id`, and a link that failed to download has a row with no
@@ -65,40 +66,11 @@ MAX_MESSAGE_LENGTH = 1000
 
 TABLE = "image_urls"
 
-# One row per URL, and `image_id` indexed but not unique: the same picture may
-# legitimately arrive from two different links.
-#
-# The indexes are their own statements, which is how PostgreSQL declares them --
-# `RecordDatabase.ensure_table` splits on the semicolons and runs each in turn.
-# Index names are schema-global rather than scoped to their table, so each one
-# carries the table's name; both `image_urls` and `image_matches` would
-# otherwise want an `idx_ingested_at`.
-#
-# Kept in step with scripts/postgres_init.sql by hand. That file is the
-# authority and is meant to be run by an admin before the service starts; this
-# copy is the safety net for a fresh install and for the test database, applied
-# through RecordDatabase.ensure_table.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  url_sha256      CHAR(64)        NOT NULL,
-  source_url      VARCHAR({MAX_URL_LENGTH})   NOT NULL,
-  image_id        VARCHAR(128)    NOT NULL DEFAULT '',
-  ingested_at     TIMESTAMP       NULL,
-  status          VARCHAR(16)     NOT NULL DEFAULT '',
-  message         VARCHAR({MAX_MESSAGE_LENGTH + 24})   NOT NULL DEFAULT '',
-  mime_type       VARCHAR(64)     NOT NULL DEFAULT '',
-  content_sha256  VARCHAR(64)     NOT NULL DEFAULT '',
-  size_bytes      BIGINT          NOT NULL DEFAULT 0,
-  vector_indexed  SMALLINT        NOT NULL DEFAULT 0,
-  dimensions      BIGINT          NOT NULL DEFAULT 0,
-  total_tokens    BIGINT          NOT NULL DEFAULT 0,
-  cost_usd        DECIMAL(16,8)   NOT NULL DEFAULT 0,
-  metadata_json   TEXT            NULL,
-  PRIMARY KEY (url_sha256)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_status ON {TABLE} (status);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_ingested_at ON {TABLE} (ingested_at);"""
+# The table (migrations/record/0001_baseline.sql) has one row per URL, and
+# `image_id` indexed but not unique: the same picture may legitimately arrive
+# from two different links. Index names are schema-global rather than scoped to
+# their table, so each one carries the table's name; both `image_urls` and
+# `image_matches` would otherwise want an `idx_ingested_at`.
 
 # Every column, then every column except the key updated in place. The key is
 # the URL's hash and cannot change without being a different row.
@@ -262,7 +234,6 @@ class UrlRecordStore:
         """
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- writing ------------------------------------------------------------

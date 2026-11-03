@@ -34,7 +34,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
 
-from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.record_db import get_record_db
 from app.core.url_record import url_key
 
 logger = logging.getLogger(__name__)
@@ -116,48 +116,7 @@ TABLE = "image_matches"
 # because an index name is schema-global in PostgreSQL -- see the same note in
 # app/core/url_record.py.
 #
-# Kept in step with scripts/postgres_init.sql by hand; that file is the
-# authority and this copy is the safety net, applied through
-# RecordDatabase.ensure_table.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  match_row_id                 CHAR(64)       NOT NULL,
-  match_id                     CHAR(64)       NOT NULL DEFAULT '',
-  checked_at                   TIMESTAMP      NULL,
-  query_image_id               VARCHAR(128)   NOT NULL DEFAULT '',
-  query_url                    VARCHAR({MAX_URL_LENGTH})  NOT NULL DEFAULT '',
-  query_url_sha256             CHAR(64)       NOT NULL DEFAULT '',
-  query_scene                  VARCHAR(128)   NOT NULL DEFAULT '',
-  query_construction_state     VARCHAR(128)   NOT NULL DEFAULT '',
-  candidate_rank               BIGINT         NOT NULL DEFAULT 0,
-  is_primary                   SMALLINT       NOT NULL DEFAULT 0,
-  candidate_image_id           VARCHAR(128)   NOT NULL DEFAULT '',
-  candidate_url                VARCHAR({MAX_URL_LENGTH})  NOT NULL DEFAULT '',
-  candidate_scene              VARCHAR(128)   NOT NULL DEFAULT '',
-  candidate_construction_state VARCHAR(128)   NOT NULL DEFAULT '',
-  candidate_ingested_at        VARCHAR(32)    NOT NULL DEFAULT '',
-  image_score                  DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  agreement                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  combined_score               DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  threshold                    DECIMAL(9,6)   NOT NULL DEFAULT 0,
-  primary_match_found          SMALLINT       NOT NULL DEFAULT 0,
-  verdict                      VARCHAR(16)    NOT NULL DEFAULT '',
-  ranked_by                    VARCHAR(16)    NOT NULL DEFAULT '',
-  matched_fields               VARCHAR(512)   NOT NULL DEFAULT '',
-  differing_fields             VARCHAR(512)   NOT NULL DEFAULT '',
-  total_candidates             BIGINT         NOT NULL DEFAULT 0,
-  total_tokens                 BIGINT         NOT NULL DEFAULT 0,
-  cost_usd                     DECIMAL(16,8)  NOT NULL DEFAULT 0,
-  message                      VARCHAR({MAX_MESSAGE_LENGTH + 24})  NOT NULL DEFAULT '',
-  metadata_json                TEXT           NULL,
-  PRIMARY KEY (match_row_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_match_id ON {TABLE} (match_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_candidate ON {TABLE} (candidate_image_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_image ON {TABLE} (query_image_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_url ON {TABLE} (query_url_sha256);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_verdict ON {TABLE} (verdict);"""
+# The table is made by migrations/record/0001_baseline.sql.
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(MATCH_COLUMNS)}) "
@@ -352,81 +311,7 @@ class MatchRecordStore:
         """The record database, resolved on first use -- see UrlRecordStore.db."""
         if self._db is None:
             self._db = get_record_db()
-        # Migration BEFORE ensure_table, and the order is not cosmetic. On a table
-        # that already exists, `CREATE TABLE IF NOT EXISTS` is a no-op -- so the
-        # column is never added -- and the index statements that follow it then
-        # fail outright on the missing column, taking the whole store down rather
-        # than leaving it merely unmigrated.
-        self._ensure_query_url_key(self._db)
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
-
-    @staticmethod
-    def _ensure_query_url_key(db) -> None:
-        """Add `query_url_sha256` to a table that predates it, and backfill it.
-
-        `ensure_table` only creates, so a database written before this column
-        existed would keep taking inserts -- the INSERT names its columns -- and
-        answer every "have I checked this link before" with nothing. That is the
-        worst failure available here: it reads as "never seen it" and quietly
-        pays for a reading of an image already on file.
-
-        Runs *before* `ensure_table`, which is what makes it work at all: on an
-        existing table the CREATE is a no-op, so nothing else would ever add the
-        column. On a database with no table yet this does nothing and returns --
-        the CREATE that follows declares the column and its index itself.
-
-        Once per process, and cheap: two `LIMIT 0` selects that either succeed or
-        do not. The backfill is one UPDATE over rows that are already there, and
-        it runs before the index is created so the index is built on finished
-        data.
-        """
-        if getattr(db, "_match_query_url_key", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table to migrate. Deliberately not cached: `ensure_table` is
-            # about to create it, and a later caller must still find the column
-            # present rather than find this having declared victory.
-            return
-        try:
-            db.select(f"SELECT query_url_sha256 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            try:
-                db.execute(
-                    f"ALTER TABLE {TABLE} "
-                    f"ADD COLUMN query_url_sha256 CHAR(64) NOT NULL DEFAULT ''"
-                )
-                db.execute(
-                    f"UPDATE {TABLE} SET "
-                    f"query_url_sha256 = encode(sha256(convert_to(query_url, 'UTF8')), 'hex') "
-                    f"WHERE query_url <> '' AND query_url_sha256 = ''"
-                )
-            except RecordDatabaseError as exc:
-                # `sha256()` is built in from PostgreSQL 11. Kept for a server
-                # older than that, where the backfill is done in Python instead.
-                logger.info("Backfilling %s.query_url_sha256 row by row: %s", TABLE, exc)
-                try:
-                    rows = db.select(
-                        f"SELECT match_row_id, query_url FROM {TABLE} "
-                        f"WHERE query_url <> '' AND query_url_sha256 = ''"
-                    )
-                    for row in rows:
-                        db.execute(
-                            f"UPDATE {TABLE} SET query_url_sha256 = %s WHERE match_row_id = %s",
-                            (url_key(row["query_url"]), row["match_row_id"]),
-                        )
-                except RecordDatabaseError as inner:
-                    logger.warning("Could not backfill %s: %s", TABLE, inner)
-            try:
-                db.execute(
-                    f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_query_url "
-                    f"ON {TABLE} (query_url_sha256)"
-                )
-            except RecordDatabaseError:
-                pass  # already there, or the backend named it something else
-        db._match_query_url_key = True
 
     # --- writing ------------------------------------------------------------
 

@@ -113,7 +113,6 @@ def test_removing_one_frees_its_slot(ihbs, employees):
 def visits(record_tables, monkeypatch):
     """233154296 visited twice (it moved); the others never since the date floor."""
     monkeypatch.setattr(decoy_presets, "_crm", lambda: _Crm())
-    record_tables.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {visit_index.TABLE}")
     record_tables.execute_many(
         f"INSERT INTO {visit_index.TABLE} (dh_id, source_url, visit_date, latitude, longitude, "

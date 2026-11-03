@@ -32,30 +32,11 @@ from app.core.record_db import RecordDatabaseError, get_record_db
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["TABLE", "CREATE_TABLE_SQL", "PHOTO_PATH", "DecoyCrmError", "DecoyCrmStore",
+__all__ = ["TABLE", "PHOTO_PATH", "DecoyCrmError", "DecoyCrmStore",
            "get_decoy_crm_store", "photo_link", "upload_id_of"]
 
 TABLE = "decoy_crm_uploads"
 
-# Kept in step with `scripts/postgres_init.sql` by hand; tests/test_record_db.py
-# compares the two.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  id          SERIAL            NOT NULL,
-  crm_dh_id   BIGINT            NULL,
-  dealer_id   VARCHAR(64)       NOT NULL,
-  post_user   VARCHAR(64)       NOT NULL,
-  visit_date  VARCHAR(10)       NOT NULL,
-  latitude    DOUBLE PRECISION  NOT NULL,
-  longitude   DOUBLE PRECISION  NOT NULL,
-  location    TEXT              NOT NULL DEFAULT '',
-  note        TEXT              NOT NULL DEFAULT '',
-  photo       BYTEA             NOT NULL,
-  photo_mime  VARCHAR(64)       NOT NULL DEFAULT 'image/jpeg',
-  photo_url   TEXT              NOT NULL DEFAULT '',
-  filed_at    TIMESTAMP         NULL,
-  PRIMARY KEY (id)
-);"""
 
 PHOTO_PATH = "/api/v1/decoy/crm/{id}/photo"
 _PHOTO_LINK = re.compile(r"/api/v1/decoy/crm/(\d+)/photo$")
@@ -116,7 +97,6 @@ class DecoyCrmStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     @property
@@ -277,7 +257,6 @@ class DecoyCrmStore:
 
             self.crm.delete_visit(int(dh_id), row["photo_url"])
             db = self.db
-            db.ensure_table(visit_index.TABLE, visit_index.CREATE_TABLE_SQL)
             db.execute(f"DELETE FROM {visit_index.TABLE} WHERE dh_id = %s", (int(dh_id),))
             self.jobs.drop_waiting([visit_subject(int(dh_id), row["photo_url"])])
         self.db.execute(f"DELETE FROM {TABLE} WHERE id = %s", (int(upload_id),))

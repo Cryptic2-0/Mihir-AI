@@ -24,22 +24,20 @@ of an upload, not a stack of attempts.
 **Ordered newest first**, because this is a worklist like the verdicts are: the
 row anyone wants is the one that just arrived.
 
-The DDL below is kept in step with `scripts/postgres_init.sql` by hand; that file
-is the authority and this copy is the safety net, applied through
-`RecordDatabase.ensure_table`.
+The table is made by `migrations/record/0001_baseline.sql`, applied at start-up
+(app/core/migrations.py); this module assumes it is there.
 """
 import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "AUTO_RUN_COLUMNS",
-    "CREATE_TABLE_SQL",
     "AutoRunRecordStore",
     "LIST_SEPARATOR",
     "STATUSES",
@@ -138,48 +136,6 @@ FLOAT_COLUMNS = ("latitude", "longitude", "radius_m", "top_similarity", "elapsed
 URL_COLUMNS = ("source_url",)
 LIST_COLUMNS = ("comparison_ids",)
 
-
-def _column_type(column: str) -> str:
-    if column == "dh_id":
-        return "BIGINT NOT NULL"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in INT_COLUMNS:
-        # Nullable, unlike a count that defaults to 0: a run that failed before
-        # it read the circle counted nothing, and 0 there would read as "looked,
-        # and found none" -- a different and much stronger claim.
-        return "BIGINT NULL"
-    if column in ("latitude", "longitude"):
-        return "DECIMAL(12,8) NULL"
-    if column == "top_similarity":
-        return "DECIMAL(9,6) NULL"
-    if column in ("radius_m", "elapsed_ms"):
-        return "DECIMAL(14,3) NULL"
-    if column == "cost_usd":
-        return "DECIMAL(16,8) NOT NULL DEFAULT 0"
-    if column in URL_COLUMNS:
-        return "VARCHAR(2048) NOT NULL DEFAULT ''"
-    if column in ("dealer_id", "post_user", "visit_call"):
-        return "VARCHAR(64) NOT NULL DEFAULT ''"
-    if column in ("visit_date", "entry_timestamp", "status", "worst_verdict", "worst_fraud"):
-        return "VARCHAR(32) NOT NULL DEFAULT ''"
-    if column in LIST_COLUMNS or column in ("message", "error", "location"):
-        return "TEXT NOT NULL DEFAULT ''"
-    return "VARCHAR(255) NOT NULL DEFAULT ''"
-
-
-CREATE_TABLE_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {TABLE} (\n"
-    + "".join(f"  {column} {_column_type(column)},\n" for column in AUTO_RUN_COLUMNS)
-    + "  PRIMARY KEY (dh_id)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_detected_at ON {TABLE} (detected_at);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer_id ON {TABLE} (dealer_id);\n"
-    # The worklist filter: the reason anybody opens the screen is to see what was
-    # flagged, and `status` is what separates "found nothing" from "could not look".
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_worst_fraud ON {TABLE} (worst_fraud);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_status ON {TABLE} (status);"
-)
 
 _UPDATED = [c for c in AUTO_RUN_COLUMNS if c != "dh_id"]
 
@@ -315,45 +271,7 @@ class AutoRunRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._ensure_columns(self._db)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add any column this table predates.
-
-        `_INSERT_SQL` names every column in `AUTO_RUN_COLUMNS`, so the first
-        `put()` against an older table raises on the missing one -- and the
-        watcher swallows that as "could not record the run". The work would have
-        happened and the verdicts would be in `image_comparisons`; what would be
-        lost is the account of the upload, silently, on every poll.
-
-        One pass per process. Each probe is a `LIMIT 0`. The same shape
-        `comparison_record._ensure_columns` uses, deliberately -- two tables that
-        both outlive their schema should age the same way.
-        """
-        if getattr(db, "_auto_run_columns_ensured", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Deliberately not memoised: `ensure_table` creates it
-            # with every column, and a later caller must still find them rather
-            # than find this having declared victory.
-            return
-        for column in AUTO_RUN_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(
-                        f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}"
-                    )
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._auto_run_columns_ensured = True
 
     # --- writing ------------------------------------------------------------
 

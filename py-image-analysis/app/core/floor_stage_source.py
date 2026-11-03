@@ -293,10 +293,6 @@ def candidates(limit=None, *, dealer_id=None, since=None, image_ids=None,
                 passed_gate="ho_approved" if approved else "model_pass", compared_at=row.get("judged_at"),
             ))
         if subject in (None, "") and (filing_keys is None or legacy_ids):
-            from app.core.comparison_record import CREATE_TABLE_SQL as comparison_ddl, TABLE as comparison_table
-            from app.core.approval_record import CREATE_TABLE_SQL as approval_ddl, TABLE as approval_table
-            database.ensure_table(comparison_table, comparison_ddl)
-            database.ensure_table(approval_table, approval_ddl)
             legacy = _legacy_candidates(None, dealer_id=dealer_id, since=since,
                                         image_ids=legacy_ids, db=database, failures=errors)
             found.extend(one for one in legacy if (one.image_id, "") not in durable)

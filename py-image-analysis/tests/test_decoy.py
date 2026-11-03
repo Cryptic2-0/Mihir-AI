@@ -23,7 +23,6 @@ import pytest
 
 from app.core.decoy_db import (
     DECOY_DH_ID_BASE,
-    CREATE_TABLE_SQL,
     DecoyStore,
     TABLE,
     is_decoy,
@@ -104,7 +103,6 @@ def test_a_row_with_no_entry_timestamp_falls_back_to_when_it_was_filed():
 @pytest.fixture
 def decoy_store(record_tables):
     """An empty `decoy_uploads` on the test database. Skips when there is none."""
-    record_tables.ensure_table(TABLE, CREATE_TABLE_SQL)
     record_tables.execute(f"DELETE FROM {TABLE}")
     return DecoyStore(record_tables)
 

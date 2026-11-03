@@ -32,7 +32,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "TABLE",
     "VERDICT_COLUMNS",
     "VerdictRecordStore",
@@ -69,28 +68,6 @@ VERDICT_COLUMNS = [
     "cost_usd",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand, like every table here.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  verdict_id    CHAR(64)         NOT NULL,
-  image_id      VARCHAR(128)     NOT NULL DEFAULT '',
-  source_url    TEXT             NOT NULL DEFAULT '',
-  dealer_id     TEXT             NOT NULL DEFAULT '',
-  post_user     TEXT             NOT NULL DEFAULT '',
-  visit_date    TEXT             NOT NULL DEFAULT '',
-  judged_at     TIMESTAMP        NULL,
-  rule_version  INTEGER          NULL,
-  verdict       TEXT             NOT NULL DEFAULT '',
-  top_rule      TEXT             NOT NULL DEFAULT '',
-  rules         TEXT             NOT NULL DEFAULT '[]',
-  facts         TEXT             NOT NULL DEFAULT '{{}}',
-  decided_by    TEXT             NOT NULL DEFAULT '',
-  cost_usd      DOUBLE PRECISION NULL,
-  PRIMARY KEY (verdict_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id, judged_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_judged_at ON {TABLE} (judged_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_top_rule ON {TABLE} (top_rule);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(VERDICT_COLUMNS)}) "
@@ -186,7 +163,6 @@ class VerdictRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     def save(self, row: Dict[str, Any]) -> None:

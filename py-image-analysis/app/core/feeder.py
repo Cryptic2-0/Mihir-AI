@@ -51,37 +51,20 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.core.job_store import get_job_store, visit_subject
-from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CREATE_TABLE_SQL", "FEED_TABLE", "FeedStore", "Feeder", "SWITCH_TABLE",
-           "SWITCH_TABLE_SQL", "account_kind", "get_feeder", "queue_visit", "reset_feeder",
+__all__ = ["FEED_TABLE", "FeedStore", "Feeder", "SWITCH_TABLE",
+           "account_kind", "get_feeder", "queue_visit", "reset_feeder",
            "visits_of_kind"]
 
 FEED_TABLE = "pipeline_feed"
 
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {FEED_TABLE} (
-  source          TEXT      NOT NULL,
-  position        BIGINT    NULL,
-  updated_at      TIMESTAMP NULL,
-  lookback_floor  BIGINT    NULL,
-  PRIMARY KEY (source)
-);"""
 
 SWITCH_TABLE = "pipeline_feed_switch"
 # The one row this table holds.
 SWITCH_NAME = "feeder"
-
-SWITCH_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {SWITCH_TABLE} (
-  name        TEXT      NOT NULL,
-  enabled     BOOLEAN   NOT NULL DEFAULT FALSE,
-  changed_by  TEXT      NOT NULL DEFAULT '',
-  changed_at  TIMESTAMP NULL,
-  PRIMARY KEY (name)
-);"""
 
 
 def _now() -> str:
@@ -160,26 +143,7 @@ class FeedStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(FEED_TABLE, CREATE_TABLE_SQL)
-        self._ensure_floor_column(self._db)
-        self._db.ensure_table(SWITCH_TABLE, SWITCH_TABLE_SQL)
         return self._db
-
-    @staticmethod
-    def _ensure_floor_column(db) -> None:
-        """Add `lookback_floor` to a table that predates it. Probed first, once per process."""
-        if getattr(db, "_pipeline_feed_floor_ensured", False):
-            return
-        try:
-            db.select(f"SELECT lookback_floor FROM {FEED_TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            try:
-                db.execute(f"ALTER TABLE {FEED_TABLE} ADD COLUMN IF NOT EXISTS lookback_floor BIGINT NULL")
-                logger.info("Added %s.lookback_floor to an older table", FEED_TABLE)
-            except RecordDatabaseError as exc:
-                logger.warning("Could not add %s.lookback_floor: %s", FEED_TABLE, exc)
-                return
-        db._pipeline_feed_floor_ensured = True
 
     def switch(self) -> Dict[str, Any]:
         """`enabled`, and who last pressed Start or Stop and when. No row is off."""

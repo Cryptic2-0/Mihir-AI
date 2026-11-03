@@ -44,7 +44,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "IntakePhotoStore",
     "TABLE",
     "get_intake_photo_store",
@@ -54,6 +53,8 @@ __all__ = [
 
 TABLE = "image_intake_photos"
 
+# The table is made by migrations/record/0001_baseline.sql.
+#
 # BYTEA and not a path: this database is already where every other record lives, a
 # file on the API's disk would not survive the container being replaced, and the
 # rows are tens of kilobytes.  `intake_id` is the log's own key, so a photograph
@@ -62,22 +63,6 @@ TABLE = "image_intake_photos"
 # `original` is nullable on purpose: the thumbnail is always written when anything
 # is, and the original only while INTAKE_KEEP_ORIGINAL is on -- so a row with a
 # picture and no original is a legible state rather than a broken one.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  intake_id       CHAR(64)      NOT NULL,
-  image_id        VARCHAR(128)  NOT NULL DEFAULT '',
-  mime_type       VARCHAR(64)   NOT NULL DEFAULT 'image/jpeg',
-  width           INTEGER       NULL,
-  height          INTEGER       NULL,
-  size_bytes      BIGINT        NULL,
-  thumbnail       BYTEA         NOT NULL,
-  original_mime   VARCHAR(64)   NOT NULL DEFAULT '',
-  original_bytes  BIGINT        NULL,
-  original        BYTEA         NULL,
-  stored_at       TIMESTAMP     NULL,
-  PRIMARY KEY (intake_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id);"""
 
 _COLUMNS = (
     "intake_id", "image_id", "mime_type", "width", "height", "size_bytes",
@@ -141,50 +126,7 @@ class IntakePhotoStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._ensure_columns(self._db)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add the original-bytes columns to a table that predates them.
-
-        This table shipped holding a thumbnail only, an hour before it was asked
-        to hold the originals too. One pass per process, each probe a `LIMIT 0` --
-        the same shape `auto_watch_record._ensure_columns` uses, so two tables
-        that both outlive their schema age the same way.
-        """
-        if getattr(db, "_intake_photo_columns_ensured", False):
-            return
-        from app.core.record_db import RecordDatabaseError
-
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Not memoised: `ensure_table` creates it with every
-            # column and a later caller must find them rather than find this
-            # having declared victory.
-            return
-        for column, kind in (
-            ("original_mime", "VARCHAR(64) NOT NULL DEFAULT ''"),
-            ("original_bytes", "BIGINT NULL"),
-            ("original", "BYTEA NULL"),
-            # Added later again. Nullable rather than defaulted to now(), because
-            # a row that predates the column was written at a moment nobody
-            # recorded, and stamping it with the migration's clock would invent a
-            # date -- every old row would claim to have been stored the day
-            # somebody ran the upgrade.
-            ("stored_at", "TIMESTAMP NULL"),
-        ):
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {kind}")
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._intake_photo_columns_ensured = True
 
     # --- writing --------------------------------------------------------------
 

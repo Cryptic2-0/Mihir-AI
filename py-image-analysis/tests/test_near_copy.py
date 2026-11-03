@@ -455,9 +455,6 @@ class _Sql:
     def __init__(self):
         self.calls = []
 
-    def ensure_table(self, table, sql):
-        assert "ADD COLUMN IF NOT EXISTS crop_hashes" in sql
-
     def select(self, sql, params=()):
         self.calls.append((sql, list(params)))
         return []

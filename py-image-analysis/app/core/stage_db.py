@@ -54,7 +54,6 @@ __all__ = [
     "get_stage_db",
     "reset_stage_db",
     "stage_db_enabled",
-    "split_statements",
 ]
 
 
@@ -73,48 +72,15 @@ class StageTargetRefused(LiveTargetRefused, StageDatabaseError):
     """`db_guard` refused a live target under pytest. Still a `StageDatabaseError`."""
 
 
-def split_statements(sql: str) -> List[str]:
-    """One DDL string as the statements it holds.
-
-    PostgreSQL declares a table's secondary indexes as their own `CREATE INDEX`
-    statements rather than inside the table, so every `CREATE_TABLE_SQL` in this
-    package is a table followed by its indexes. The driver's extended query
-    protocol takes one statement per `execute`, so they are separated here.
-
-    Split at depth zero: a semicolon cannot appear inside `DECIMAL(9,6)` but it
-    can inside a quoted default, and counting parentheses and quotes is cheaper
-    than being wrong about it.
-    """
-    statements: List[str] = []
-    current = ""
-    depth = 0
-    quoted = False
-    for character in sql:
-        if character == "'":
-            quoted = not quoted
-        elif not quoted:
-            if character == "(":
-                depth += 1
-            elif character == ")":
-                depth -= 1
-            elif character == ";" and depth == 0:
-                statements.append(current)
-                current = ""
-                continue
-        current += character
-    statements.append(current)
-    return [statement.strip() for statement in statements if statement.strip()]
-
-
 class StageDatabase:
     """A small pooled connection to `uzi_stage_detection`.
 
-    Deliberately not an ORM and not a migration framework. Two tables with
-    fixed columns, written by two stores in `app/core/floor_stage_record.py`,
-    and this class is the thing that runs SQL against them.
+    Deliberately not an ORM. Two tables with fixed columns, written by two
+    stores in `app/core/floor_stage_record.py` and made by `migrations/record/`
+    at start-up, and this class is the thing that runs SQL against them.
 
     The surface — `select`, `select_one`, `scalar`, `execute`, `execute_many`,
-    `transaction`, `ensure_table` — is identical to `RecordDatabase`, so every
+    `transaction` — is identical to `RecordDatabase`, so every
     store written against one can be pointed at the other with no change. That
     is deliberate: one pool shape, one exception hierarchy, one set of patterns
     a caller has to know.
@@ -144,15 +110,6 @@ class StageDatabase:
             ),
             wait_s=timeout, clock=lambda: self._clock(),
         )
-        # Its own lock, and not `self._lock`: ensure_table runs a statement
-        # while holding it, and running a statement borrows a connection, which
-        # takes `self._lock`. One non-reentrant lock for both would deadlock on
-        # the first table ever created.
-        self._schema_lock = threading.Lock()
-        # Tables this instance has already checked for. Checked once per
-        # process, not per write: CREATE TABLE IF NOT EXISTS is cheap but it is
-        # not free, and a run would otherwise pay for it on every row.
-        self._ensured: set = set()
         self._clock = time.monotonic
 
     # --- connections ---------------------------------------------------------
@@ -308,30 +265,6 @@ class StageDatabase:
             raise StageDatabaseError(f"Transaction failed: {exc}") from exc
         if recording is not None and recording.tables:
             _cleared(recording.tables)
-
-    # --- schema --------------------------------------------------------------
-
-    def ensure_table(self, table: str, create_sql: str) -> None:
-        """Create a table and its indexes if they are not there. Once per process.
-
-        `scripts/stage_init.sql` is the authority and is meant to be run by an
-        admin before the service starts. This is the safety net for a fresh
-        install, a test database and the case where somebody dropped a table —
-        every statement is `IF NOT EXISTS`, so running both is not a conflict.
-        """
-        if table in self._ensured:
-            return
-        with self._schema_lock:
-            if table in self._ensured:
-                return
-            for statement in split_statements(create_sql):
-                self.execute(statement)
-            self._ensured.add(table)
-
-    def forget_schema(self) -> None:
-        """Drop the memo of which tables were checked. Used by tests that wipe."""
-        with self._schema_lock:
-            self._ensured.clear()
 
 
 _stage_db: Optional[StageDatabase] = None

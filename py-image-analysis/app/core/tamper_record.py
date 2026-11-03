@@ -34,7 +34,6 @@ from app.core.tamper_check import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "LIST_SEPARATOR",
     "TABLE",
     "TAMPER_COLUMNS",
@@ -71,38 +70,6 @@ TAMPER_COLUMNS = [
     "cost_usd",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand, like every other table
-# here -- that file is the authority and this copy is the safety net, applied
-# through `RecordDatabase.ensure_table`.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  check_id        CHAR(64)         NOT NULL,
-  image_id        VARCHAR(128)     NOT NULL DEFAULT '',
-  checked_at      TIMESTAMP        NULL,
-  source_url      TEXT             NOT NULL DEFAULT '',
-  model           TEXT             NOT NULL DEFAULT '',
-  prompt_version  TEXT             NOT NULL DEFAULT '',
-  recaptured      TEXT             NOT NULL DEFAULT '',
-  screenshot      TEXT             NOT NULL DEFAULT '',
-  stamp_edited    TEXT             NOT NULL DEFAULT '',
-  ai_made         TEXT             NOT NULL DEFAULT '',
-  evidence        TEXT             NOT NULL DEFAULT '',
-  shape           TEXT             NOT NULL DEFAULT '',
-  flags           TEXT             NOT NULL DEFAULT '',
-  asked           SMALLINT         NULL,
-  answered        SMALLINT         NULL,
-  error           TEXT             NOT NULL DEFAULT '',
-  prompt_tokens   BIGINT           NULL,
-  output_tokens   BIGINT           NULL,
-  thought_tokens  BIGINT           NULL,
-  cost_usd        DOUBLE PRECISION NULL,
-  PRIMARY KEY (check_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_image_id ON {TABLE} (image_id, checked_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_checked_at ON {TABLE} (checked_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_flags ON {TABLE} (flags);
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS shape TEXT NOT NULL DEFAULT '';
-ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS asked SMALLINT NULL;"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(TAMPER_COLUMNS)}) "
@@ -203,7 +170,6 @@ class TamperRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- writing --------------------------------------------------------------

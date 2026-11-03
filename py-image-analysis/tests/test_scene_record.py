@@ -13,8 +13,6 @@ import io
 import pytest
 
 from app.core.scene_record import SCENE_COLUMNS, SceneRecordStore, split_list
-from app.core.scene_record import TABLE as SCENE_TABLE
-from app.core.scene_record import _column_type
 
 from tests.conftest import ingest, make_image
 
@@ -189,29 +187,6 @@ def test_the_export_still_spells_flags_true_and_false(store):
     assert exported["gst_number_visible"] == ""
     # DECIMAL(16,8) would stringify as 0.00053000; the export has always said 0.00053.
     assert exported["cost_usd"] == "0.00053"
-
-
-def test_a_field_added_to_the_questionnaire_reaches_an_existing_table(record_tables):
-    """Regression: `CREATE TABLE IF NOT EXISTS` never alters, so a table written
-    by an older release is missing the new column and every put() raises --
-    silently, because the service swallows a log failure as a warning."""
-    stale = SCENE_COLUMNS[:-1]
-    dropped = SCENE_COLUMNS[-1]
-    record_tables.execute(f"DROP TABLE IF EXISTS {SCENE_TABLE}")
-    record_tables.execute(
-        f"CREATE TABLE {SCENE_TABLE} ("
-        + ", ".join(f"{c} {_column_type(c)}" for c in stale)
-        + ", PRIMARY KEY (image_id))"
-    )
-    record_tables.forget_schema()
-    if hasattr(record_tables, "_scene_columns_ensured"):
-        del record_tables._scene_columns_ensured
-
-    store = SceneRecordStore(record_tables)
-    store.put(row())
-
-    assert store.get("img-1")["scene"] == "Building Construction"
-    assert dropped in store.get("img-1")
 
 
 # --- through the API --------------------------------------------------------

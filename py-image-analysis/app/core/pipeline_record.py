@@ -121,7 +121,6 @@ from app.core.record_db import get_record_db
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_TABLE_SQL",
     "PIPELINE_COLUMNS",
     "PipelineStore",
     "ALL_STATES",
@@ -316,29 +315,6 @@ PIPELINE_COLUMNS = [
     "last_error",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two as
-# whitespace-normalised strings, so realigning this block is a failing test there
-# and not a cosmetic edit.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  image_id     VARCHAR(128)  NOT NULL,
-  state        TEXT          NOT NULL DEFAULT '',
-  entered_at   TIMESTAMP     NULL,
-  source_url   TEXT          NOT NULL DEFAULT '',
-  dh_id        BIGINT        NULL,
-  dealer_id    TEXT          NOT NULL DEFAULT '',
-  post_user    TEXT          NOT NULL DEFAULT '',
-  visit_date   TEXT          NOT NULL DEFAULT '',
-  released     SMALLINT      NULL,
-  intake_id    CHAR(64)      NOT NULL DEFAULT '',
-  last_error   TEXT          NOT NULL DEFAULT '',
-  PRIMARY KEY (image_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_state ON {TABLE} (state, entered_at);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_dealer ON {TABLE} (dealer_id);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_entered_at ON {TABLE} (entered_at);"""
 
 # `source_url` and `last_error` are TEXT and so have no length the database will
 # enforce, but both arrive from outside. 2048 is what `url_record` caps a link
@@ -675,21 +651,6 @@ class PipelineStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        # No `_ensure_columns` here, and that is not an omission. This table is
-        # new in this change, so no deployment has an older shape of it to
-        # migrate -- `ensure_table` creating it with all eleven columns is the
-        # whole story.
-        #
-        # If it ever gains a twelfth, copy the pattern from
-        # `app/core/intake_challenge.py` and not from `intake_record`, and mind
-        # the trap that module records: `CREATE_TABLE_SQL` here ENDS IN THREE
-        # `CREATE INDEX` STATEMENTS, one of them over `(state, entered_at)`, and
-        # `ensure_table` runs every statement in the string even against a table
-        # that already exists. Against an older table missing a column an index
-        # names, that CREATE INDEX fails -- so the ALTERs have to run BEFORE
-        # `ensure_table`, which is the reverse of the obvious order. It is a live
-        # bug this repo has already hit once.
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- writing ------------------------------------------------------------

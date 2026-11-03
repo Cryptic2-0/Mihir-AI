@@ -36,8 +36,6 @@ from app.core.stage_prompt import MAX_BODY, _first_value, _as_timestamp, _text, 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CREATE_DEFINITIONS_SQL",
-    "CREATE_TABLE_SQL",
     "DEFINITIONS_TABLE",
     "DRAFT_COLUMNS",
     "StageDraftStore",
@@ -53,9 +51,7 @@ DRAFT_COLUMNS = [
     "model", "cost_usd", "created_at", "updated_at",
 ]
 
-# Kept in step with `scripts/postgres_init.sql` by hand -- that file is the
-# authority and this copy is the safety net, applied through
-# `RecordDatabase.ensure_table`. tests/test_record_db.py compares the two.
+# The table is made by migrations/record/0001_baseline.sql.
 #
 # `notes` is the plain English that produced the body, kept beside it because it
 # is the only record of what somebody was TRYING to change. A draft reopened a
@@ -66,21 +62,6 @@ DRAFT_COLUMNS = [
 # against the wording in the code. It is what makes a stale draft visible: a
 # draft based on v3 offered for publishing while v5 is live is about to undo two
 # changes, and only this column can say so.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  draft_id    INTEGER       NOT NULL,
-  body        TEXT          NOT NULL DEFAULT '',
-  author      VARCHAR(64)   NOT NULL DEFAULT '',
-  summary     VARCHAR(500)  NOT NULL DEFAULT '',
-  notes       TEXT          NOT NULL DEFAULT '',
-  based_on    INTEGER       NULL,
-  model       VARCHAR(64)   NOT NULL DEFAULT '',
-  cost_usd    DECIMAL(16,8) NULL,
-  created_at  TIMESTAMP     NULL,
-  updated_at  TIMESTAMP     NULL,
-  PRIMARY KEY (draft_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_updated ON {TABLE} (updated_at);"""
 
 # What a draft proposes, one row per STAGE rather than one blob of prose.
 #
@@ -92,13 +73,6 @@ CREATE INDEX IF NOT EXISTS {TABLE}_idx_updated ON {TABLE} (updated_at);"""
 # by name, so renaming a stage does not orphan the drafts that describe it.
 DEFINITIONS_TABLE = "stage_draft_definitions"
 
-CREATE_DEFINITIONS_SQL = f"""CREATE TABLE IF NOT EXISTS {DEFINITIONS_TABLE} (
-  draft_id    INTEGER       NOT NULL,
-  stage_id    INTEGER       NOT NULL,
-  definition  TEXT          NOT NULL DEFAULT '',
-  PRIMARY KEY (draft_id, stage_id)
-);
-CREATE INDEX IF NOT EXISTS {DEFINITIONS_TABLE}_idx_stage ON {DEFINITIONS_TABLE} (stage_id);"""
 
 # `DO NOTHING`, for the reason `stage_prompt` gives at length: the id is
 # `MAX + 1` read in the caller's own snapshot, so two saves landing together
@@ -148,8 +122,6 @@ class StageDraftStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
-        self._db.ensure_table(DEFINITIONS_TABLE, CREATE_DEFINITIONS_SQL)
         return self._db
 
     # --- what a draft says, stage by stage --------------------------------
@@ -348,7 +320,7 @@ class StageDraftStore:
                 f"before saving another."
             )
 
-        db = self.db  # `ensure_table` before the transaction opens, not inside it.
+        db = self.db
         with db.transaction() as cursor:
             for _ in range(_SAVE_ATTEMPTS):
                 cursor.execute(f"SELECT COALESCE(MAX(draft_id), 0) + 1 AS next FROM {TABLE}")

@@ -28,11 +28,10 @@ rule, enforced by the primary key rather than by the reader, and a delete is one
 statement instead of a compaction. `/api/v1/scenes.csv` still exports the CSV,
 which was the only part of the file anybody actually wanted.
 
-The questionnaire in app/core/image_fields.py decides the columns, so the DDL
-below is generated from it rather than written out: a field added there becomes
-a column here with no second edit. What is *not* generated is the type each
-column takes -- see `_column_type`, where "blank means never answered" is the
-distinction that has to survive the round trip.
+The questionnaire in app/core/image_fields.py decides the columns `to_row`
+writes and the INSERT names. A field added there is a column too, so it is also
+a new migration (`migrations/record/`): "blank means never answered" -- NULL,
+not '' -- is the distinction its column type has to keep.
 """
 import csv
 import io
@@ -49,7 +48,7 @@ from app.core.image_fields import (
     OBJECT_FIELDS as FIELD_OBJECTS,
 )
 import json
-from app.core.record_db import RecordDatabaseError, get_record_db
+from app.core.record_db import get_record_db
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +58,7 @@ logger = logging.getLogger(__name__)
 # what it cost, then the file it came from.
 # `people_count` and `ppe_observed` are questionnaire fields *and* legacy names.
 # They are listed once, in the legacy block, because a repeated column name is a
-# duplicate column in the DDL and an ambiguous one in a SELECT.
+# duplicate column in the table and an ambiguous one in a SELECT.
 _LEGACY_COLUMNS = [
     "people_count",
     "scene",
@@ -128,7 +127,7 @@ INT_COLUMNS = (
     "people_count",
     *[name for name in FIELD_INTS if name != "people_count"],
     # Not a questionnaire integer -- the version of the stage definitions that
-    # read the photograph. Here so `_column_type` gives it BIGINT NULL: NULL is
+    # read the photograph. Its column is BIGINT NULL: NULL is
     # "the built-in wording", which a `TEXT NOT NULL DEFAULT ''` column could not
     # tell apart from a version nobody recorded.
     "stage_prompt_version",
@@ -151,51 +150,9 @@ BOOL_COLUMNS = ("scene_truncated", *FIELD_BOOLS)
 FLOAT_COLUMNS = ("cost_usd", "answer_temperature")
 TIMESTAMP_COLUMNS = ("created_at",)
 
-MAX_IMAGE_ID_LENGTH = 128
 
 TABLE = "image_scenes"
 
-
-def _column_type(column: str) -> str:
-    """The SQL type one column takes, and whether it may be NULL.
-
-    Nullability is the whole reason this is not a table of TEXT. A blank
-    presence flag means "the model was never asked", which is not the same as
-    "the model said no" -- the questionnaire forces a value onto every flag
-    precisely so the two can be told apart, and a NOT NULL column with a default
-    would lose the distinction on the way back out. Integers are nullable for
-    the same reason. Text columns are not: an unanswered free-text field and an
-    empty one read the same to every caller, and `NOT NULL DEFAULT ''` means a
-    reader never has to handle None where it declared a str.
-    """
-    if column == "image_id":
-        return f"VARCHAR({MAX_IMAGE_ID_LENGTH}) NOT NULL"
-    if column in TIMESTAMP_COLUMNS:
-        return "TIMESTAMP NULL"
-    if column in BOOL_COLUMNS:
-        return "SMALLINT NULL"
-    if column in INT_COLUMNS:
-        return "BIGINT NULL"
-    if column in FLOAT_COLUMNS:
-        return "DECIMAL(16,8) NULL"
-    return "TEXT NOT NULL DEFAULT ''"
-
-
-# Generated from SCENE_COLUMNS, so a field added to the questionnaire becomes a
-# column here without a second edit -- and cannot drift from what `to_row`
-# writes, because both walk the same list.
-#
-# Kept in step with scripts/postgres_init.sql by hand; that file is the
-# authority and this copy is the safety net, applied through
-# RecordDatabase.ensure_table.
-CREATE_TABLE_SQL = (
-    f"CREATE TABLE IF NOT EXISTS {TABLE} (\n"
-    + "".join(f"  {column} {_column_type(column)},\n" for column in SCENE_COLUMNS)
-    + "  PRIMARY KEY (image_id)\n"
-    + ");\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_created_at ON {TABLE} (created_at);\n"
-    + f"CREATE INDEX IF NOT EXISTS {TABLE}_idx_scene ON {TABLE} (scene);"
-)
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(SCENE_COLUMNS)}) "
@@ -432,56 +389,7 @@ class SceneRecordStore:
         """The record database, resolved on first use -- see UrlRecordStore.db."""
         if self._db is None:
             self._db = get_record_db()
-        # Columns BEFORE the table, and the order is not cosmetic -- the same
-        # reason MatchRecordStore._ensure_query_url_key runs before its
-        # ensure_table. On a table that already exists the CREATE is a no-op, so
-        # nothing else would ever add a column.
-        self._ensure_columns(self._db)
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
-
-    @staticmethod
-    def _ensure_columns(db) -> None:
-        """Add any questionnaire field the table predates.
-
-        `SCENE_COLUMNS` is generated from app/core/image_fields.py and
-        `_INSERT_SQL` names every one of them, so adding a field to the
-        questionnaire makes every `put()` against an existing table raise on the
-        missing column. The CSV store this replaced handled that case -- it
-        compared the header and rewrote the file -- and the capability has to
-        survive the move or the module docstring's promise that "a field added
-        there becomes a column here with no second edit" is false for exactly
-        the databases that matter, the ones already deployed.
-
-        It fails silently without this, which is what makes it worth the round
-        trips: `EmbeddingService._record_scene` swallows the error as a warning,
-        so ingest keeps answering 200 with `recorded: false` while the scene
-        table quietly stops growing.
-
-        One pass per process. Each probe is a `LIMIT 0` that either succeeds or
-        does not, and the whole thing is skipped once the memo is set.
-        """
-        if getattr(db, "_scene_columns_ensured", False):
-            return
-        try:
-            db.select(f"SELECT 1 FROM {TABLE} LIMIT 0")
-        except RecordDatabaseError:
-            # No table yet. Deliberately not memoised: `ensure_table` is about to
-            # create it with every column, and a later caller must still find
-            # them rather than find this having declared victory.
-            return
-        for column in SCENE_COLUMNS:
-            try:
-                db.select(f"SELECT {column} FROM {TABLE} LIMIT 0")
-            except RecordDatabaseError:
-                try:
-                    db.execute(
-                        f"ALTER TABLE {TABLE} ADD COLUMN {column} {_column_type(column)}"
-                    )
-                    logger.info("Added %s.%s to an older table", TABLE, column)
-                except RecordDatabaseError as exc:
-                    logger.warning("Could not add %s.%s: %s", TABLE, column, exc)
-        db._scene_columns_ensured = True
 
     # --- writing ------------------------------------------------------------
 

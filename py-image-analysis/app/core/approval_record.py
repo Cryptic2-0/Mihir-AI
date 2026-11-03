@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "APPROVAL_COLUMNS",
-    "CREATE_TABLE_SQL",
     "ApprovalRecordStore",
     "TABLE",
     "get_approval_record_store",
@@ -38,18 +37,6 @@ TABLE = "image_approvals"
 
 APPROVAL_COLUMNS = ["comparison_id", "approved", "reviewer", "decided_at"]
 
-# Kept in step with `scripts/postgres_init.sql` by hand, the same rule every
-# other table in this file follows -- that file is the authority and this copy
-# is the safety net, applied through `RecordDatabase.ensure_table`.
-CREATE_TABLE_SQL = f"""\
-CREATE TABLE IF NOT EXISTS {TABLE} (
-  comparison_id  CHAR(64)      NOT NULL,
-  approved       SMALLINT      NULL,
-  reviewer       VARCHAR(64)   NOT NULL DEFAULT '',
-  decided_at     TIMESTAMP     NULL,
-  PRIMARY KEY (comparison_id)
-);
-CREATE INDEX IF NOT EXISTS {TABLE}_idx_approved ON {TABLE} (approved);"""
 
 _INSERT_SQL = (
     f"INSERT INTO {TABLE} ({', '.join(APPROVAL_COLUMNS)}) "
@@ -124,7 +111,6 @@ class ApprovalRecordStore:
     def db(self):
         if self._db is None:
             self._db = get_record_db()
-        self._db.ensure_table(TABLE, CREATE_TABLE_SQL)
         return self._db
 
     # --- writing --------------------------------------------------------------
