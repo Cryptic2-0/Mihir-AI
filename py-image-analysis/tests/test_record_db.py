@@ -563,7 +563,7 @@ def test_a_long_wait_for_a_pooled_connection_is_logged(monkeypatch, caplog):
     database = _pooled(monkeypatch, size=1)
     now = [100.0]
     database._clock = lambda: now[0]
-    database._slots = _SlowSlots(database._slots, now, 1.5)
+    database._pool._slots = _SlowSlots(database._pool._slots, now, 1.5)
 
     with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
         with database.connection():
@@ -579,7 +579,7 @@ def test_slow_borrows_are_logged_at_most_once_a_minute(monkeypatch, caplog):
     database = _pooled(monkeypatch, size=1)
     now = [100.0]
     database._clock = lambda: now[0]
-    database._slots = _SlowSlots(database._slots, now, 1.5)
+    database._pool._slots = _SlowSlots(database._pool._slots, now, 1.5)
 
     with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
         for _ in range(3):     # 1.5 s apart: one line, two held back
@@ -600,7 +600,7 @@ def test_a_quick_borrow_is_not_logged(monkeypatch, caplog):
     database = _pooled(monkeypatch, size=1)
     now = [100.0]
     database._clock = lambda: now[0]
-    database._slots = _SlowSlots(database._slots, now, 0.2)
+    database._pool._slots = _SlowSlots(database._pool._slots, now, 0.2)
 
     with caplog.at_level(logging.WARNING, logger="app.core.record_db"):
         with database.connection():

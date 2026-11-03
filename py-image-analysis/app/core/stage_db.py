@@ -35,7 +35,6 @@ fallback is in `app/config.py`, not here — this module reads `stage_db_host`
 and does not know where it came from.
 """
 import logging
-import queue
 import threading
 import time
 from contextlib import contextmanager
@@ -44,7 +43,8 @@ from typing import Any, Dict, List, Optional, Sequence
 from app.config import get_settings
 from app.core import query_count
 from app.core.db_guard import LiveTargetRefused, live_target_refusal
-from app.core.record_db import _IDLE_PROBE_S, _cleared, _RecordingCursor, written_table
+from app.core.db_pool import ConnectionPool
+from app.core.record_db import _IDLE_PROBE_S, _answers, _cleared, _RecordingCursor, written_table
 
 logger = logging.getLogger(__name__)
 
@@ -130,15 +130,19 @@ class StageDatabase:
             )
         self.database = self.settings.stage_db_name
         size = max(1, int(self.settings.record_db_pool_size))
-        # LIFO: the connection used most recently is the one least likely to
-        # have been closed by the server underneath us, so reusing it first
-        # keeps the probe-and-reconnect path cold.
-        self._pool: "queue.LifoQueue" = queue.LifoQueue(maxsize=size)
-        self._size = size
-        # One permit per connection a caller may hold. Taken in `_borrow`, given
-        # back by `_release` AND by `_discard` -- see `_borrow` for why a
-        # semaphore and not a counter.
-        self._slots = threading.Semaphore(size)
+        timeout = max(1, int(self.settings.record_db_connect_timeout))
+        # The record pool's shape exactly: see app/core/db_pool.py.
+        self._pool = ConnectionPool(
+            lambda: self._connect(), size,
+            max_idle_s=_IDLE_PROBE_S, max_age_s=None,
+            is_alive=_answers, is_closed=lambda connection: connection.closed,
+            exhausted=lambda: StageDatabaseError(
+                f"No stage database connection came free within {timeout}s "
+                f"(pool size {size}). Every connection is in use, or a "
+                "caller is holding one without giving it back."
+            ),
+            wait_s=timeout, clock=lambda: self._clock(),
+        )
         # Its own lock, and not `self._lock`: ensure_table runs a statement
         # while holding it, and running a statement borrows a connection, which
         # takes `self._lock`. One non-reentrant lock for both would deadlock on
@@ -208,111 +212,17 @@ class StageDatabase:
     def connection(self):
         """Borrow a live connection, and give it back.
 
-        A connection that raised is closed rather than returned: after a failed
-        statement its state is unknown, and the cost of one extra handshake is
-        nothing against the cost of handing the next caller a session sitting in
-        an aborted transaction — which on PostgreSQL answers every subsequent
-        statement with "current transaction is aborted" until it is rolled back.
-
-        `finally`, and `BaseException` rather than `Exception`: a Ctrl-C or a
-        cancelled task in the middle of `yield` must still hand the slot back.
-        Letting one escape without releasing leaks a permit, and enough leaked
-        permits is a pool that never lends again.
+        A connection that raised is closed rather than returned, and its slot
+        freed: see `ConnectionPool.borrow`.
         """
-        connection = self._borrow()
-        query_count.add("record")
-        returned = False
-        try:
+        with self._pool.borrow() as connection:
+            query_count.add("record")
             yield connection
-        except BaseException:
-            returned = True
-            self._discard(connection)
-            raise
-        finally:
-            if not returned:
-                self._release(connection)
-
-    def _borrow(self):
-        """A live connection, and the slot that entitles the caller to hold it.
-
-        The slot is a semaphore permit, not a counter, and that is the whole
-        design. A permit is taken here and given back by `_release` *or*
-        `_discard`, so a connection that died frees capacity for whoever is
-        waiting — with a plain counter the waiter is parked on the queue, which
-        only `_release` ever feeds, and a batch of simultaneous failures parks it
-        forever. The wait is bounded for the same reason: better to tell a caller
-        the pool is exhausted than to hold a threadpool worker for the life of
-        the process.
-        """
-        timeout = max(1, int(self.settings.record_db_connect_timeout))
-        if not self._slots.acquire(timeout=timeout):
-            raise StageDatabaseError(
-                f"No stage database connection came free within {timeout}s "
-                f"(pool size {self._size}). Every connection is in use, or a "
-                "caller is holding one without giving it back."
-            )
-        try:
-            try:
-                connection, used = self._pool.get_nowait()
-            except queue.Empty:
-                # No idle connection, but the permit says there is room for one.
-                return self._connect()
-
-            try:
-                if connection.closed:
-                    raise StageDatabaseError("connection closed")
-                # Only a connection that sat idle pays the round trip; see
-                # `record_db._IDLE_PROBE_S`.
-                if self._clock() - used >= _IDLE_PROBE_S:
-                    connection.execute("SELECT 1")
-            except Exception:
-                try:
-                    connection.close()
-                except Exception:  # pragma: no cover - closing a dead socket
-                    pass
-                return self._connect()
-            return connection
-        except BaseException:
-            # Left empty-handed, so the permit is not ours to keep. Without this
-            # a server that is down burns one permit per attempt and the pool is
-            # dead even after the server comes back.
-            self._slots.release()
-            raise
-
-    def _release(self, connection) -> None:
-        try:
-            self._pool.put_nowait((connection, self._clock()))
-        except queue.Full:  # pragma: no cover - only if the pool over-filled
-            try:
-                connection.close()
-            except Exception:  # pragma: no cover - closing a dead socket
-                pass
-        finally:
-            self._slots.release()
-
-    def _discard(self, connection) -> None:
-        try:
-            connection.close()
-        except Exception:  # pragma: no cover - closing a dead socket
-            pass
-        self._slots.release()
 
     def close(self) -> None:
-        """Close every idle connection. Used on shutdown and by tests.
-
-        The permits are left alone: an idle connection in the queue holds none,
-        and one still checked out belongs to the caller holding it, who will
-        give it back through `_release`.
-        """
-        while True:
-            try:
-                connection, _ = self._pool.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                connection.close()
-            except Exception:  # pragma: no cover - closing a dead socket
-                pass
+        """Close every idle connection. Used on shutdown and by tests. A
+        connection still lent belongs to the caller holding it."""
+        self._pool.close()
 
     # --- statements ----------------------------------------------------------
 

@@ -119,7 +119,7 @@ def test_crm_refusal_always_refuses_under_the_suite(monkeypatch):
 _SEEN_STAGE = []
 
 
-def test_stage_pool_is_closed_between_tests_part_one():
+def test_stage_pool_is_closed_between_tests_part_one(monkeypatch):
     from app.core.stage_db import get_stage_db
 
     try:
@@ -127,7 +127,10 @@ def test_stage_pool_is_closed_between_tests_part_one():
     except Exception:
         pytest.skip("no stage database configured")
     fake = type("Conn", (), {"closed": False, "close": lambda self: setattr(self, "closed", True)})()
-    db._pool.put_nowait((fake, 0.0))
+    monkeypatch.setattr(db, "_connect", lambda: fake)
+    with db.connection():
+        pass
+    assert db._pool.idle == 1
     _SEEN_STAGE.append(fake)
 
 
