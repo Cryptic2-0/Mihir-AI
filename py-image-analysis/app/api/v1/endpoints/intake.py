@@ -650,8 +650,10 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
     7 s on stage. The fraud check carries on behind it, as for any visit, and
     the feeder does not queue the visit a second time.
 
-    The answer comes within `VISIT_CHECK_WAIT_S` (12 s). A check held by the same
-    IHB or employee, or waiting for a free slot, waits within that budget.
+    The check waits up to `VISIT_CHECK_WAIT_S` (12 s) before answering `checking`;
+    that wait starts after the CRM read and queueing, so the call can take longer.
+    A check held by the same IHB or employee, or waiting for a free slot, waits
+    within that budget.
 
     The answer is the same `VisitPhotoCheck` as `GET /intake/visit/{dh_id}`.
     `checking` comes back when the check is not done within the budget, or the
