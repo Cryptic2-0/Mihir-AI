@@ -154,20 +154,27 @@ async def _keep(job: Dict[str, Any], found: FraudCheck, store) -> float:
     0 once it is kept, because `remember` put the money on the row with it. When
     it cannot be kept the run goes on as before, carrying its own cost: a retry
     then pays the judge again, which is no worse than it was.
+
+    Kept under this run's claim (`started_at`): when the job was swept and another
+    process holds it, the answer is not written into that process's job, but the
+    store still adds the cost, so a False under a claim leaves nothing to carry
+    either, and the finish or failure that follows must not count it again.
     """
     job_id = job.get("job_id")
     if job_id is None:
         return found.cost_usd
+    claim = job.get("started_at")
     try:
         store = store or get_job_store()
         kept = await asyncio.to_thread(
             lambda: store.remember(int(job_id), KEPT_CHECK, asdict(found),
-                                   cost_usd=found.cost_usd))
+                                   cost_usd=found.cost_usd, started_at=claim))
     except Exception as exc:  # noqa: BLE001 -- keeping it saves money, routing it is the job
         logger.warning("Could not keep verdict job %s's judgement; a retry will pay for "
                        "it again: %s", job_id, exc)
         return found.cost_usd
-    return 0.0 if kept else found.cost_usd
+    # Without a claim a False means the row was not running and nothing was added.
+    return 0.0 if kept or claim else found.cost_usd
 
 
 async def run_verdict(job: Dict[str, Any], *, settings=None, store=None) -> StepResult:

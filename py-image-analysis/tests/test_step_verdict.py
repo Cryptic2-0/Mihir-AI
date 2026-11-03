@@ -54,7 +54,7 @@ class _NoJobRow:
     def __init__(self):
         self.kept = []
 
-    def remember(self, job_id, key, value, *, cost_usd=0.0):
+    def remember(self, job_id, key, value, *, cost_usd=0.0, started_at=None):
         self.kept.append((job_id, key, value, cost_usd))
         return False
 
@@ -761,3 +761,100 @@ async def test_a_failed_remember_still_routes_and_carries_the_cost(writes, monke
     assert calls == ["img-upload"]
     assert result.pipeline_state == "cleared"
     assert result.cost_usd == pytest.approx(0.003)
+
+
+# --- the judgement is kept on the run's own claim, and its cost counted once -------
+
+
+def _claimed_worker(store, monkeypatch, judge):
+    """A verdict worker on the test schema, the judge stood in for, and the job queued."""
+    from app.core.queue_worker import QueueWorker
+
+    monkeypatch.setattr(step_verdict, "get_job_store", lambda: store)
+    monkeypatch.setattr(step_verdict, "check_fraud", judge)
+    job = store.add("verdict", subject="dh:900000001", image_id="img-upload",
+                    dh_id=900000001, source_url=UPLOAD, dealer_id="D1",
+                    meta={"visit_date": "2026-10-01", **_AT})
+    worker = QueueWorker("verdict", step_verdict.run_verdict, store=store, switches=_On(),
+                         settings=get_settings(), boundary=lambda: "2000-01-01 00:00:00")
+    return worker, job
+
+
+async def test_the_judgement_is_kept_under_the_runs_claim_and_counted_once(
+        writes, monkeypatch, record_tables):
+    from app.core.job_store import JobStore
+
+    store = JobStore(db=record_tables)
+    asked = []
+    real = store.remember
+
+    def remember(job_id, key, value, **kwargs):
+        asked.append(kwargs.get("started_at"))
+        return real(job_id, key, value, **kwargs)
+
+    monkeypatch.setattr(store, "remember", remember)
+    worker, job = _claimed_worker(store, monkeypatch, _clean)
+
+    assert await worker.tick() == "done"
+
+    row = store.get(job["job_id"])
+    assert asked == [row["started_at"]] and row["started_at"]
+    assert row["meta"]["fraud_check"]["cost_usd"] == 0.003
+    # On the row when `remember` kept it; the finish adds nothing more.
+    assert row["state"] == "done" and row["cost_usd"] == pytest.approx(0.003)
+
+
+@pytest.mark.parametrize("routing", ["finishes", "fails"])
+async def test_a_judgement_paid_on_a_lost_claim_is_counted_once_and_not_kept(
+        writes, monkeypatch, record_tables, routing):
+    """The job was swept as stale and claimed by another process while this run
+    waited on the judge. The money is spent, so it is counted -- once, by the
+    store -- and the answer is not written into the new holder's job. The finish
+    or failure that follows must not count it a second time."""
+    from datetime import datetime, timedelta
+
+    from app.core.job_store import JobStore
+
+    now = [datetime(2026, 10, 15, 12, 0, 0)]
+    store = JobStore(db=record_tables, clock=lambda: now[0].strftime("%Y-%m-%d %H:%M:%S"))
+    holder = {}
+
+    async def judge(image_id, **kwargs):
+        now[0] += timedelta(seconds=901)
+        assert store.release_stale(900) == 1
+        holder["row"] = store.claim("verdict")
+        return await _clean(image_id, **kwargs)
+
+    if routing == "fails":
+        class Down:
+            def put(self, record):
+                raise RuntimeError("submission_verdicts is down")
+
+        monkeypatch.setattr(step_verdict, "SubmissionVerdictStore", Down)
+    worker, job = _claimed_worker(store, monkeypatch, judge)
+
+    assert await worker.tick() == ("done" if routing == "finishes" else "retry")
+
+    row = store.get(job["job_id"])
+    assert row["state"] == "running" and row["started_at"] == holder["row"]["started_at"]
+    assert "fraud_check" not in row["meta"]
+    assert row["cost_usd"] == pytest.approx(0.003)
+
+
+async def test_a_remember_fenced_out_leaves_no_cost_to_carry(writes, monkeypatch):
+    _counting_judge(monkeypatch)
+
+    class Fenced:
+        def __init__(self):
+            self.asked = []
+
+        def remember(self, job_id, key, value, *, cost_usd=0.0, started_at=None):
+            self.asked.append(started_at)
+            return False  # the claim is gone; the store has counted the cost
+
+    store = Fenced()
+    result = await step_verdict.run_verdict(
+        {**_job(), "started_at": "2026-10-15 12:00:00"}, store=store)
+
+    assert store.asked == ["2026-10-15 12:00:00"]
+    assert result.pipeline_state == "cleared" and result.cost_usd == 0.0
