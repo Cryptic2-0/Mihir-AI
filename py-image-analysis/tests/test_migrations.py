@@ -514,8 +514,86 @@ def test_the_image_ships_the_migrations_where_the_runner_looks():
 
 def test_no_module_makes_its_own_tables():
     """Tables, columns and keys are made by migrations and nowhere else under app/."""
-    pattern = re.compile(r"ensure_table\(|_ensure_columns|ensure_subject_key|CREATE TABLE")
+    pattern = re.compile(r"ensure_table\(|_ensure_columns|ensure_subject_key|CREATE TABLE"
+                         r"|ALTER TABLE .*(ADD|DROP|ALTER)|CREATE (UNIQUE )?INDEX")
     offenders = sorted(
         str(path.relative_to(ROOT)) for path in (ROOT / "app").rglob("*.py")
         if pattern.search(path.read_text(encoding="utf-8")))
     assert offenders == [str(Path("app") / "core" / "migrations.py")]
+
+
+# --- no statement timeout on a migration ------------------------------------------
+
+
+def _short_timeout(db, seconds=1):
+    """The pool's `statement_timeout`, cut to `seconds` before its first connection."""
+    db.settings = db.settings.model_copy(update={"record_db_read_timeout": seconds})
+    return db
+
+
+def test_a_long_step_is_not_cut_by_the_statement_timeout(scratch, tmp_path):
+    """A step that outlasts the pool's statement timeout still applies: cancelling it
+    would refuse start-up on every restart, and the step could never land."""
+    db = _short_timeout(scratch("slow"))
+    _write(tmp_path, "0001_slow.sql", "SELECT pg_sleep(2.5); CREATE TABLE slow (n INTEGER);")
+
+    assert migrations.apply(db, tmp_path) == ["0001"]
+    assert _versions(db) == ["0001"]
+    # The connection goes back to the pool, so its timeout is put back as it was.
+    assert db.scalar("SHOW statement_timeout") == "1s"
+
+
+def test_waiting_for_the_lock_is_not_cut_by_the_statement_timeout(scratch, tmp_path):
+    """A second process waits out the first one's migration instead of dying at 120 s."""
+    db = _short_timeout(scratch("wait"))
+    _write(tmp_path, "0001_first.sql", "CREATE TABLE waited (n INTEGER);")
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with db.connection() as holder:
+            holder.execute(migrations.LOCK_SQL)
+            held.set()
+            release.wait(10)
+            holder.execute(migrations.UNLOCK_SQL)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(10)
+        threading.Timer(2.5, release.set).start()
+        assert migrations.apply(db, tmp_path) == ["0001"]
+    finally:
+        release.set()
+        holder.join(10)
+
+
+def test_a_failed_unlock_is_loud_and_frees_the_lock(scratch, tmp_path, monkeypatch, caplog):
+    """If the lock cannot be released, the connection is closed rather than pooled
+    holding it, so the next deploy does not wait out a lock nobody owns."""
+    db = scratch("unlock")
+    _write(tmp_path, "0001_first.sql", "CREATE TABLE t (n INTEGER);")
+    monkeypatch.setattr(migrations, "UNLOCK_SQL", "SELECT 1/0")
+
+    with caplog.at_level(logging.WARNING, logger=migrations.logger.name):
+        assert migrations.apply(db, tmp_path) == ["0001"]
+    assert any("release the migration lock" in record.getMessage() and record.levelno >= logging.WARNING
+               for record in caplog.records)
+    settings = db.settings
+    with psycopg.connect(host=settings.record_db_host, port=int(settings.record_db_port),
+                         user=settings.record_db_user, password=settings.record_db_password,
+                         dbname=settings.record_db_name, autocommit=True) as other:
+        got = other.execute("SELECT pg_try_advisory_lock(hashtext('uzi-migrations'))").fetchone()[0]
+        other.execute("SELECT pg_advisory_unlock(hashtext('uzi-migrations'))")
+    assert got is True
+
+
+def test_the_baseline_takes_both_scope_locks_before_it_alters_anything():
+    """An old task's re-key holds these two locks and then alters; this step must take
+    them first, in the old code's order, or the two can wait on each other."""
+    # Comments describe the statements and name them too; only the SQL counts.
+    lines = BASELINE.read_text(encoding="utf-8").splitlines()
+    text = " ".join(line for line in lines if not line.lstrip().startswith("--"))
+    first_alter = min(i for i in (text.find("ALTER TABLE"), text.find("CREATE TABLE")) if i >= 0)
+    for table in ("image_reviews", "floor_readings"):
+        taken = text.find(f"pg_advisory_xact_lock(hashtext('submission-scope:{table}'))")
+        assert 0 <= taken < first_alter, f"{table}'s scope lock is not taken before the first change"

@@ -27,6 +27,16 @@
 -- Never edit this file once it is applied anywhere: its checksum is recorded, and
 -- a changed applied step refuses start-up. A change is a new 0002_<name>.sql.
 
+-- 0. The two key-move locks, before anything else ------------------------------
+--
+-- A task still on the old code takes one of these and then alters the table. This
+-- step used to alter first and take them near the end, so on an older-shaped schema
+-- the two could wait on each other. Taking both first, as the old code would, means
+-- the older task finishes its re-key (or this one does) before the other starts.
+-- Transaction-scoped: held until this step commits.
+SELECT pg_advisory_xact_lock(hashtext('submission-scope:image_reviews'));
+SELECT pg_advisory_xact_lock(hashtext('submission-scope:floor_readings'));
+
 -- 1. Tables -------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS image_urls (

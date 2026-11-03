@@ -109,8 +109,17 @@ def apply(db, folder=RECORD_MIGRATIONS) -> List[str]:
     wanted = steps(folder)
     applied: List[str] = []
     with db.connection() as connection:
-        connection.execute(LOCK_SQL)
+        # The pool's statement_timeout (120 s) would cancel a long step, and the wait
+        # for another process's lock, on every restart: start-up would be refused
+        # again each time and the step could never land. A migration has no timeout;
+        # the session's own is put back before the connection returns to the pool.
+        previous = connection.execute(
+            "SELECT current_setting('statement_timeout') AS value").fetchone()["value"]
+        connection.execute("SET statement_timeout = 0")
+        locked = False
         try:
+            connection.execute(LOCK_SQL)
+            locked = True
             connection.execute(TABLE_SQL)
             done = {
                 row["version"]: row["checksum"]
@@ -149,11 +158,29 @@ def apply(db, folder=RECORD_MIGRATIONS) -> List[str]:
                 logger.info("Applied migration %s (%s) in %.1f s", step.version, step.path.name,
                             time.monotonic() - started)
         finally:
-            try:
-                connection.execute(UNLOCK_SQL)
-            except Exception:  # noqa: BLE001 -- a dead connection took the lock with it
-                logger.debug("Could not release the migration lock", exc_info=True)
+            _let_go(connection, previous, locked)
     return applied
+
+
+def _let_go(connection, previous: str, locked: bool) -> None:
+    """Give back the lock and the session's timeout, or close the connection that cannot.
+
+    A connection that kept the lock, or the zero timeout, must not go back to the
+    pool: the next deploy would wait on a lock nobody owns, or a screen's query would
+    run with no limit. Closing it frees the lock (a session lock dies with its
+    connection), and the pool replaces a closed connection on its next borrow.
+    """
+    try:
+        if locked:
+            connection.execute(UNLOCK_SQL)
+        connection.execute("SELECT set_config('statement_timeout', %s, false)", (previous,))
+    except Exception:  # noqa: BLE001 -- a dead connection took the lock with it
+        logger.warning("Could not release the migration lock or restore the session's "
+                       "statement timeout; closing the connection", exc_info=True)
+        try:
+            connection.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _target(settings, prefix: str) -> Tuple[str, int, str, str]:

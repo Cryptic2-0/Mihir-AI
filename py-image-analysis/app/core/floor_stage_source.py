@@ -342,12 +342,9 @@ def _legacy_candidates(
             failures.append(str(exc))
         return []
 
-    # A missing or unreadable review gate must never authorize a reading.
-    reviews_ready = _ensure_reviews(database)
-    if not reviews_ready:
-        if failures is not None:
-            failures.append("The head office review gate is unavailable")
-        return []
+    # No separate readiness check for the review table: the gate's own SQL reads
+    # `image_reviews`, so a missing or unreadable table raises above and nothing
+    # is authorized.
     sql = GATE_SQL
     # No parameters in the gate itself any more: the fraud test moved out of the
     # WHERE and into `_fraudulent_images`, which is per photograph.
@@ -398,21 +395,20 @@ def _legacy_candidates(
     # subtracted from. Two reviewers disagreeing about one photograph resolves the
     # safe way round.
     ticked = _approved_images(database, failures, image_ids=image_ids)
-    if reviews_ready:
-        # Gate 4's approvals, which live in `image_reviews` and are keyed on the
-        # PHOTOGRAPH. They join the same set the `image_approvals` ticks are in
-        # and they lift the fraud veto in exactly the same way, because they are
-        # the same act: a person looked at this photograph and said yes. Keeping
-        # two sets apart here would mean a photograph head office approved on the
-        # gate 4 queue was still vetoed by a fraud finding it was approved IN
-        # SPITE OF, which is the whole point of there being a queue.
-        #
-        # `setdefault`, so a tick recorded against a comparison keeps its own
-        # reviewer's name where both tables know about the photograph. Neither
-        # name is more right than the other; picking one and saying which is
-        # better than a name that changes with the row order.
-        for approved_id, approved_by in _review_approved_images(database, failures, image_ids=image_ids).items():
-            ticked.setdefault(approved_id, approved_by)
+    # Gate 4's approvals, which live in `image_reviews` and are keyed on the
+    # PHOTOGRAPH. They join the same set the `image_approvals` ticks are in
+    # and they lift the fraud veto in exactly the same way, because they are
+    # the same act: a person looked at this photograph and said yes. Keeping
+    # two sets apart here would mean a photograph head office approved on the
+    # gate 4 queue was still vetoed by a fraud finding it was approved IN
+    # SPITE OF, which is the whole point of there being a queue.
+    #
+    # `setdefault`, so a tick recorded against a comparison keeps its own
+    # reviewer's name where both tables know about the photograph. Neither
+    # name is more right than the other; picking one and saying which is
+    # better than a name that changes with the row order.
+    for approved_id, approved_by in _review_approved_images(database, failures, image_ids=image_ids).items():
+        ticked.setdefault(approved_id, approved_by)
     fraudulent = _fraudulent_images(database, failures, image_ids=image_ids) - set(ticked)
 
     found: Dict[str, Candidate] = {}
@@ -584,21 +580,6 @@ def _disapproved_images(database, failures: Optional[list] = None, *, image_ids=
     return {str(row.get("left_image_id") or "").strip() for row in rows}
 
 
-def _ensure_reviews(database) -> bool:
-    """Ensure the scoped review table; false closes stage admission."""
-    from app.core.review_record import ReviewStore, TABLE
-
-    try:
-        ReviewStore(database).db
-    except Exception as exc:  # noqa: BLE001 -- callers report and retry
-        logger.warning(
-            "%s could not be reached, so stage admission is refused for this "
-            "run: %s", TABLE, exc,
-        )
-        return False
-    return True
-
-
 def _review_approved_images(database, failures: Optional[list] = None, *, image_ids=None) -> Dict[str, Optional[str]]:
     """Every photograph HEAD OFFICE has approved, off the gate 4 queue.
 
@@ -625,9 +606,9 @@ def _review_approved_images(database, failures: Optional[list] = None, *, image_
     is what makes the decision auditable, and that is not this module's to show.
 
     Read as SQL rather than through `ReviewStore.approved_ids`, which answers the
-    same question, because that store carries its own connection: see
-    `_ensure_reviews` for why a run handed a `db` has to stay on it. The store's
-    method is the one an endpoint should call.
+    same question, because that store carries its own connection and a run handed
+    a `db` has to stay on it. The store's method is the one an endpoint should
+    call.
     """
     from app.core.record_db import RecordDatabaseError
 

@@ -606,7 +606,6 @@ class ReviewStore:
         if flag is None:
             raise ValueError("A head office decision is a tick or a cross, not silence")
         database = self.db
-        self._ensure_stage_jobs(database)
         with database.transaction() as cursor:
             cursor.execute(
                 f"UPDATE {TABLE} SET decision = %s, reviewer = %s, note = %s, decided_at = %s "
@@ -662,7 +661,6 @@ class ReviewStore:
         if not key:
             return None
         database = self.db
-        self._ensure_stage_jobs(database)
         with database.transaction() as cursor:
             cursor.execute(
                 f"UPDATE {TABLE} SET decision = NULL, opened_at = %s "
@@ -676,11 +674,6 @@ class ReviewStore:
                 cursor.execute(_WIDEN_SQL, (token, _reason_pattern(token), token, key, _text(subject)))
             self._queue_stage(cursor, reopened)
         return self.get(key, subject)
-
-    @staticmethod
-    def _ensure_stage_jobs(database):
-        from app.core.job_store import JobStore
-        JobStore(database).db
 
     @staticmethod
     def _queue_stage(cursor, review):
