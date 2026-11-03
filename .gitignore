@@ -104,3 +104,5 @@ py-image-analysis/.spend_meter*.jsonl
 # Research output, not source
 py-image-analysis/reports/
 py-image-analysis/research_notes/
+
+exports/
