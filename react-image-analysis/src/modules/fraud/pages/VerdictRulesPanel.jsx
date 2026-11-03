@@ -224,9 +224,7 @@ function RuleCard({ rule, facts, operators, outcomes, families, envOff, onChange
         )}
       </div>
 
-      {builtin ? (
-        <p className="m-0 text-xs text-muted-foreground leading-relaxed">{rule.reason}</p>
-      ) : (
+      {!builtin && (
         <Field label="What the reviewer reads" hint="{fact_name} puts that fact's value in.">
           <input
             value={rule.reason}
