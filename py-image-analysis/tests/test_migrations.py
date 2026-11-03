@@ -478,6 +478,37 @@ def test_diff_exits_one_on_a_difference(tmp_path, capsys):
     assert "image_urls.columns.status" in capsys.readouterr().out
 
 
+# --- the image ------------------------------------------------------------------
+
+
+def test_the_image_ships_the_migrations_where_the_runner_looks():
+    """Read from the Dockerfile and .dockerignore; no Docker run. The runner looks
+    for migrations/record beside app/, so the image must COPY the folder to
+    WORKDIR/migrations and the build context must not ignore it."""
+    import fnmatch
+
+    lines = [line.strip() for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()]
+    workdirs = [line.split(None, 1)[1] for line in lines if line.startswith("WORKDIR ")]
+    copies = [line.split()[1:] for line in lines if line.startswith("COPY ") and "--from" not in line]
+    assert ["migrations", "./migrations"] in copies
+    assert ["app", "./app"] in copies
+    assert workdirs[-1] == "/app"
+    assert RECORD_MIGRATIONS == ROOT / "migrations" / "record"   # app/core -> ../../migrations
+
+    ignore = ROOT / ".dockerignore"
+    patterns = [line.strip().rstrip("/") for line in ignore.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.strip().startswith(("#", "!"))] if ignore.exists() else []
+    shipped = [path.relative_to(ROOT).as_posix() for path in RECORD_MIGRATIONS.iterdir()
+               if migrations._STEP_NAME.match(path.name)]
+    assert shipped, "no migration steps found"
+    for relative in shipped:
+        parts = relative.split("/")
+        prefixes = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+        hit = [p for p in patterns for prefix in prefixes
+               if fnmatch.fnmatch(prefix, p) or fnmatch.fnmatch(parts[-1], p)]
+        assert not hit, f".dockerignore drops {relative} ({hit})"
+
+
 # --- one place ------------------------------------------------------------------
 
 

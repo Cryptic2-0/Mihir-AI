@@ -52,6 +52,9 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 
 COPY app ./app
+# The numbered schema steps the API applies at start-up (app/core/migrations.py
+# reads /app/migrations/record). Without them the process refuses to start.
+COPY migrations ./migrations
 # postgres_init.sql and the provisioning scripts, so a container can create or
 # migrate its own schema without a second image.
 COPY scripts ./scripts
