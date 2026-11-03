@@ -106,7 +106,7 @@ def _allowance(job: Dict[str, Any], settings) -> int:
     """
     if _text(job.get("last_error")):
         return 0
-    return int(getattr(settings, "auto_watcher_max_embeds", 0) or 0)
+    return int(settings.auto_watcher_max_embeds)
 
 
 def _failure(error: StepFailure, cost_usd: float) -> StepFailure:
@@ -304,7 +304,7 @@ def _mark(image_id: str, state: str, job: Dict[str, Any], challenged: bool, sett
     created still says which visit it belongs to. `released` only when the photo
     was challenged through: for that column NULL means "never objected".
     """
-    if not bool(getattr(settings, "pipeline_state_enabled", True)):
+    if not bool(settings.pipeline_state_enabled):
         return
     if not record_db_enabled(settings):
         return

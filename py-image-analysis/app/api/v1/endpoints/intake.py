@@ -206,12 +206,12 @@ def _record(result: IntakeResult, *, image_id: str, source_url: str,
 
     # After the row, and only if the row was written: a thumbnail keyed on an
     # `intake_id` that does not exist is an orphan nothing can ever show.
-    if key and image_bytes and getattr(settings, "intake_photo_enabled", False):
+    if key and image_bytes and settings.intake_photo_enabled:
         try:
             get_intake_photo_store().put(
                 key, image_bytes, image_id=image_id, mime_type=mime_type,
-                longest_edge=int(getattr(settings, "intake_photo_px", 320) or 320),
-                keep_original=bool(getattr(settings, "intake_keep_original", False)),
+                longest_edge=int(settings.intake_photo_px),
+                keep_original=bool(settings.intake_keep_original),
             )
         except Exception as exc:  # noqa: BLE001 -- a picture must not fail the check
             logger.warning("Could not store the intake thumbnail: %s", exc)
@@ -697,7 +697,7 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
             jobs.pending_for, "intake", visit_subject(dh_id, visit.source_url))
 
     loop = asyncio.get_running_loop()
-    wait_s = max(0.0, float(getattr(settings, "visit_check_wait_s", 25.0)))
+    wait_s = max(0.0, float(settings.visit_check_wait_s))
     deadline = loop.time() + wait_s
     task = None
     if job is not None and job["state"] == JOB_WAITING:

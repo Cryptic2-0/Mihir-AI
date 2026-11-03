@@ -200,9 +200,9 @@ async def check_fraud(
     if settings is None:
         settings = get_settings()
 
-    ceiling = float(getattr(settings, "auto_watcher_max_cost_per_upload", 0.0) or 0.0)
+    ceiling = float(settings.auto_watcher_max_cost_per_upload)
     budget = Budget(
-        ceiling, settings, with_scene=bool(getattr(settings, "scene_analysis_enabled", True))
+        ceiling, settings, with_scene=bool(settings.scene_analysis_enabled)
     )
     try:
         return await _check(
@@ -229,7 +229,7 @@ async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date,
     answer = FraudCheck(image_id=_text(image_id), source_url=link)
     # The service-wide setting, not `AUTO_WATCHER_ACCOUNT_TYPE_ID`. That override
     # exists only because the old watcher had the setting first.
-    kind = int(getattr(settings, "account_type_id", 0) or 0)
+    kind = int(settings.account_type_id)
 
     # --- 1. look nearby ---------------------------------------------------------
     report = await _circle(
@@ -282,7 +282,7 @@ async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date,
     # judge, so the reads would buy nothing this verdict reads.
     unread = [one for one in found.candidates if not one.read]
     copied = bool(found.duplicates or found.copies)
-    if unread and not copied and int(getattr(settings, "candidate_read_on_demand", 0) or 0) > 0:
+    if unread and not copied and int(settings.candidate_read_on_demand) > 0:
         from app.core.candidate_reads import read_unread
 
         left = max(0.0, ceiling - budget.spent) if ceiling > 0 else 0.0
@@ -474,7 +474,7 @@ async def _circle(answer: "FraudCheck", link, dealer, latitude, longitude, allow
             float(longitude),
             budget=budget,
             allowance=allowance,
-            radius_m=float(getattr(settings, "auto_watcher_radius_m", 300.0) or 300.0),
+            radius_m=float(settings.auto_watcher_radius_m),
             settings=settings,
             account_type_id=kind,
             # The job says which account the photo was filed on, so the photo
@@ -733,7 +733,7 @@ def _open_review(
     happened to be saved.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, "review_queue_enabled", True)):
+    if not bool(settings.review_queue_enabled):
         logger.warning(
             "REVIEW_QUEUE_ENABLED is off, so %s is held at in_review with no review "
             "row: %s", image_id, "; ".join(grounds),
@@ -768,7 +768,7 @@ def _reviews_kept(settings) -> bool:
     worth a retry: the second has nowhere to write however often it is asked, and
     every retry of a verdict pays the judge again.
     """
-    return bool(getattr(settings, "review_queue_enabled", True)) and record_db_enabled(settings)
+    return bool(settings.review_queue_enabled) and record_db_enabled(settings)
 
 
 def _decided_review(image_id: str, settings=None, *, subject: str = "") -> Optional[Dict[str, Any]]:
@@ -779,7 +779,7 @@ def _decided_review(image_id: str, settings=None, *, subject: str = "") -> Optio
     row alone in any case. Synchronous (one read); never raises.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, "review_queue_enabled", True)):
+    if not bool(settings.review_queue_enabled):
         return None
     if not record_db_enabled(settings):
         return None

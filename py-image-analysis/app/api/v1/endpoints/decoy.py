@@ -107,7 +107,7 @@ def _require_enabled(settings) -> None:
     a missing `RECORD_DB_HOST` is a database that was never configured. They are
     fixed in different places.
     """
-    if not getattr(settings, "decoy_enabled", True):
+    if not settings.decoy_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The decoy visit table is disabled. Set DECOY_ENABLED=true to turn it on.",
@@ -208,9 +208,9 @@ def _stand_in() -> Dict[str, Any]:
         return _STAND_IN
 
     settings = get_settings()
-    number = str(getattr(settings, "decoy_home_dealer_id", "") or "").strip()
-    latitude = getattr(settings, "decoy_home_latitude", None)
-    longitude = getattr(settings, "decoy_home_longitude", None)
+    number = str(settings.decoy_home_dealer_id or "").strip()
+    latitude = settings.decoy_home_latitude
+    longitude = settings.decoy_home_longitude
     # Both halves or neither: a number without a fix draws a circle round nothing,
     # and a fix without a number has no account to search.
     if number and latitude is not None and longitude is not None:
@@ -218,7 +218,7 @@ def _stand_in() -> Dict[str, Any]:
             "dealer_id": number,
             "latitude": float(latitude),
             "longitude": float(longitude),
-            "location": str(getattr(settings, "decoy_home_location", "") or ""),
+            "location": str(settings.decoy_home_location or ""),
             "source": "settings",
         })
         logger.info(
@@ -606,7 +606,7 @@ async def list_uploads(
     a screen that does not distinguish them.
     """
     settings = get_settings()
-    if not getattr(settings, "decoy_enabled", True):
+    if not settings.decoy_enabled:
         return DecoyUploadsResponse(
             enabled=False, limit=limit, offset=offset, watcher=await run_in_threadpool(safe_queue_status),
             message="The decoy visit table is disabled. Set DECOY_ENABLED=true to turn it on.",
@@ -797,7 +797,7 @@ async def find_real_employees(q: str = _REAL_Q, limit: int = Query(20, ge=1, le=
 def _public_base(request: Request, settings) -> str:
     """Where the CRM's screens reach this service: PUBLIC_BASE_URL, else the host
     the request came in on."""
-    configured = str(getattr(settings, "public_base_url", "") or "").strip().rstrip("/")
+    configured = str(settings.public_base_url or "").strip().rstrip("/")
     if configured:
         return configured
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
@@ -874,7 +874,7 @@ async def file_into_crm(
 async def list_crm_uploads(limit: int = Query(50, ge=1, le=MAX_PAGE), offset: int = Query(0, ge=0)):
     """Every decoy filed into the CRM, newest first, with its latest job and verdict."""
     settings = get_settings()
-    if not getattr(settings, "decoy_enabled", True) or not record_db_enabled(settings):
+    if not settings.decoy_enabled or not record_db_enabled(settings):
         return DecoyCrmUploadsResponse(
             enabled=False, message="Decoys are off: DECOY_ENABLED and RECORD_DB_HOST are both needed.")
     store = get_decoy_crm_store()

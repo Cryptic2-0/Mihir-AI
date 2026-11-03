@@ -17,25 +17,12 @@ from app.config import Settings
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
-# Files still holding a `getattr(settings, ...)` fallback because another task of
-# the same batch (2026-11-02, architecture batch 2) rewrites them: Task A owns the
-# watcher and queue files, Task B the two endpoints. Delete a path from this tuple
-# the moment its file stops reading settings with a default, and the scan covers it.
-LEFT_TO_OTHER_TASKS = (
-    "app/core/auto_watch.py",
-    "app/core/ingest_worker.py",
-    "app/core/ingest_queue.py",
-    "app/core/fraud_check.py",
-    "app/core/step_verdict.py",
-    "app/main.py",
-    "app/api/v1/endpoints/decoy.py",
-    "app/api/v1/endpoints/intake.py",
-)
-
 # What a settings object is called in this codebase. The match is on the last name
 # of the expression, so `self.settings`, `self._settings` and a bare `settings` are
-# the same thing, as is a fresh `get_settings()`.
+# the same thing, as is a fresh `get_settings()` or a module's own `_settings()`
+# helper (costing, image_quality, intake_model, same_building, tamper_check).
 _SETTINGS_NAMES = {"settings", "_settings", "resolved"}
+_SETTINGS_HELPERS = {"get_settings", "_settings"}
 # verdict_rules.py names a rule set's dict `settings` too; its methods are not fields.
 _DICT_METHODS = {"get", "items", "keys", "values"}
 
@@ -44,7 +31,9 @@ def _is_settings(node: ast.AST) -> bool:
     if isinstance(node, ast.BoolOp):  # `settings or get_settings()`
         return any(_is_settings(value) for value in node.values)
     if isinstance(node, ast.Call):
-        return isinstance(node.func, ast.Name) and node.func.id == "get_settings"
+        func = node.func
+        return (isinstance(func, ast.Name) and func.id in _SETTINGS_HELPERS) or (
+            isinstance(func, ast.Attribute) and func.attr in _SETTINGS_HELPERS)
     if isinstance(node, ast.Attribute):
         return node.attr in _SETTINGS_NAMES
     return isinstance(node, ast.Name) and node.id in _SETTINGS_NAMES
@@ -53,8 +42,7 @@ def _is_settings(node: ast.AST) -> bool:
 def _scanned_files():
     for path in sorted(APP.rglob("*.py")):
         relative = "app/" + path.relative_to(APP).as_posix()
-        if relative not in LEFT_TO_OTHER_TASKS:
-            yield relative, ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        yield relative, ast.parse(path.read_text(encoding="utf-8"), filename=relative)
 
 
 def test_every_settings_read_is_a_field():
@@ -67,6 +55,22 @@ def test_every_settings_read_is_a_field():
                     and _is_settings(node.args[0])):
                 found.append(f"{relative}:{node.lineno}  {ast.unparse(node)}")
     assert not found, "a default outside Settings:\n" + "\n".join(found)
+
+
+def test_the_scan_sees_every_way_a_module_reaches_settings():
+    """A scan that silently skips a spelling is worse than none, so the spellings are pinned.
+
+    Five modules reach `Settings` through their own `_settings()` helper instead of
+    `get_settings()`; a `getattr` default on one of those would have slipped past.
+    """
+    def call(source):
+        return ast.parse(source, mode="eval").body
+
+    for spelling in ("settings", "self.settings", "self._settings", "get_settings()",
+                     "_settings()", "self._settings()", "settings or get_settings()"):
+        assert _is_settings(call(spelling)), spelling
+    for spelling in ("rule_set", "self.cache", "load()", "rules.settings_of()"):
+        assert not _is_settings(call(spelling)), spelling
 
 
 def test_a_settings_attribute_that_is_read_exists():
