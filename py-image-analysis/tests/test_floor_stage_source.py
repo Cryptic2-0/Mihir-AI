@@ -802,3 +802,71 @@ def test_the_hourly_loop_runs_the_safety_net_not_the_reconcile(monkeypatch):
     assert background._stage_catchup() == {"queued": 0}
     assert calls == ["queue"]
     assert background.last_stage_catchup() == {"queued": 0}
+
+
+
+# --- the app's reading: the stage of the officer's own photo, whatever the gate says
+
+
+def _app_scenes(construction=True):
+    scenes = MagicMock()
+    scenes.get_many.return_value = {"img-app": {
+        "image_id": "img-app", "construction_present": construction,
+        "construction_stage": "structural_frame",
+        "floor_stages": [
+            {"floor_index": 0, "stage": "structural_frame", "work_complete": False},
+            {"floor_index": 1, "stage": "structural_frame", "work_complete": False},
+        ],
+    }}
+    return scenes
+
+
+def _app_visits():
+    visits = MagicMock()
+    visits.floor_estimate_candidates.return_value = {}
+    return visits
+
+
+def test_the_apps_reading_is_read_whatever_the_gate_says_and_never_kept():
+    # A photograph under suspicion has no row the gate passes. The field officer
+    # still sees its stage: an absent reading would tell them they are suspected.
+    from app.core.floor_stage_source import reading_for_photo
+
+    refusing_gate = MagicMock()
+    refusing_gate.select.side_effect = AssertionError("the gate must not be asked")
+    keeper = MagicMock()
+    reading = reading_for_photo(
+        "img-app", subject="dh:14143681", source_url="https://example.invalid/a.png",
+        dealer_id="233195638", visit_date="2026-11-05",
+        record_db=refusing_gate, scene_store=_app_scenes(), visit_db=_app_visits(),
+        reading_store=keeper,
+    )
+
+    assert reading["headline_stage"] == "structural_frame"
+    assert reading["headline_floor"] == 1
+    assert [row["floor_index"] for row in reading["floor_stages"]] == [0, 1]
+    assert reading["passed_gate"] == ""
+    assert not keeper.put.called
+
+
+def test_a_photograph_with_no_building_work_has_no_reading_for_the_app():
+    from app.core.floor_stage_source import reading_for_photo
+
+    assert reading_for_photo(
+        "img-app", subject="dh:1", source_url="https://example.invalid/a.png", dealer_id="D1",
+        scene_store=_app_scenes(construction=False), visit_db=_app_visits(),
+    ) is None
+
+
+def test_a_known_position_spares_the_crm_its_link_scan():
+    # `details_for_urls` is a full scan of 3.3M rows for a link the visit index
+    # does not hold yet; the app asks again every few seconds.
+    from app.core.floor_stage_source import reading_for_photo
+
+    visits = _app_visits()
+    reading_for_photo(
+        "img-app", subject="dh:1", source_url="https://example.invalid/a.png", dealer_id="D1",
+        latitude=22.58, longitude=88.48, scene_store=_app_scenes(), visit_db=visits,
+    )
+
+    assert not visits.details_for_urls.called

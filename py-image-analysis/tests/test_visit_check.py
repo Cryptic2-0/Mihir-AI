@@ -462,3 +462,77 @@ def test_the_app_call_with_the_queue_off_leaves_the_visit_waiting(app_call, monk
     body = saved(client).json()
     assert body["state"] == "checking" and ran == []
     assert jobs.latest_for_dh("intake", 77)["state"] == "waiting"
+
+
+
+# --- the app's floor reading: shown whatever the fraud check says -----------------
+
+
+def _stage_wired(wired, record_tables, monkeypatch, *, verdict, outcome, reading=None):
+    import app.api.v1.endpoints.intake as module
+
+    client, intakes = wired
+    jobs = JobStore(record_tables)
+    monkeypatch.setattr(module, "get_job_store", lambda: jobs)
+    check(intakes, record_tables, intake_id="e" * 64, image_id="img-stage", dh_id=4300, verdict=verdict)
+    done(jobs, 4300, image_id="img-stage", outcome=outcome)
+    asked = []
+
+    def read(image_id, **kwargs):
+        asked.append((image_id, kwargs))
+        return reading
+
+    monkeypatch.setattr(module, "reading_for_photo", read)
+    monkeypatch.setattr(module, "_photo_position", lambda image_id: (22.58, 88.48))
+    monkeypatch.setattr(module, "_reading_tmt", lambda row: None)
+    return client, asked
+
+
+# A stored reading's shape, gate fields included, as `reading_for_photo` returns it.
+SUSPECTED = {
+    "image_id": "img-stage", "subject": "dh:4300", "read_at": "2026-11-05 14:48:18",
+    "comparison_id": "c" * 64, "passed_gate": "", "approved": None, "approved_by": "",
+    "note": "Project 440680 has no usable floor estimate.", "dealer_id": "D1", "project_id": 440680,
+    "headline_stage": "structural_frame", "headline_floor": 1, "floors_observed": 2,
+    "floors_estimated": None, "whole_building_stage": "structural_frame",
+    "floor_stages": [
+        {"floor_index": 0, "stage": "structural_frame", "work_complete": False, "evidence": "columns"},
+        {"floor_index": 1, "stage": "structural_frame", "work_complete": False, "evidence": "columns"},
+    ],
+}
+
+
+def test_the_app_is_shown_an_accepted_photos_stage_with_nothing_of_the_fraud_check(
+        wired, record_tables, monkeypatch):
+    # Accepted at intake, and the verdict queue has it -- suspected or not, the
+    # answer is the same shape: the stage, and no word of the gate.
+    client, asked = _stage_wired(wired, record_tables, monkeypatch, verdict="accept",
+                                 outcome="queued_fraud", reading=SUSPECTED)
+
+    body = client.get("/api/v1/intake/visit/4300/stage").json()
+
+    assert body["state"] == "ready"
+    assert body["headline_stage"] == "structural_frame" and body["headline_floor"] == 1
+    assert [row["floor_index"] for row in body["floor_stages"]] == [0, 1]
+    for gate_word in ("passed_gate", "comparison_id", "approved", "approved_by", "verdict", "fraud", "note"):
+        assert gate_word not in body
+    assert asked[0][0] == "img-stage"
+    assert asked[0][1]["subject"] == "dh:4300"
+    assert (asked[0][1]["latitude"], asked[0][1]["longitude"]) == (22.58, 88.48)
+
+
+def test_a_refused_photo_has_no_stage_for_the_app(wired, record_tables, monkeypatch):
+    client, asked = _stage_wired(wired, record_tables, monkeypatch, verdict="reupload",
+                                 outcome="held", reading=SUSPECTED)
+
+    body = client.get("/api/v1/intake/visit/4300/stage").json()
+
+    assert body["state"] == "not_accepted" and body["floor_stages"] == []
+    assert asked == []
+
+
+def test_an_accepted_photo_with_no_stage_on_file_says_so(wired, record_tables, monkeypatch):
+    client, _ = _stage_wired(wired, record_tables, monkeypatch, verdict="accept",
+                             outcome="queued_fraud", reading=None)
+
+    assert client.get("/api/v1/intake/visit/4300/stage").json()["state"] == "no_reading"

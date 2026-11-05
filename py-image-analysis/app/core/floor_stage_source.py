@@ -79,6 +79,7 @@ __all__ = [
     "RunReport",
     "candidates",
     "queue_missing",
+    "reading_for_photo",
     "reconcile",
     "refresh_for_image",
     "run",
@@ -645,8 +646,14 @@ def run(
     scene_store=None,
     visit_db=None,
     reading_store=None,
+    given: Optional[List[Candidate]] = None,
+    fixes: Optional[Dict[str, Tuple[float, float]]] = None,
 ) -> RunReport:
     """Read the passed uploads, resolve a floor reading for each, keep it.
+
+    `given` names the photographs to read instead of asking the gate, for
+    `reading_for_photo` alone; `fixes` supplies where each account was visited
+    so the CRM is not scanned for it.
 
     **Nothing here spends anything.** Every per-floor answer was bought once when
     the image was read and is taken off `image_scenes`; the floor estimate is one
@@ -669,7 +676,7 @@ def run(
         report.dropped.setdefault(reason, 0)
 
     gate_failures: list = []
-    wanted = candidates(
+    wanted = list(given) if given is not None else candidates(
         limit, dealer_id=dealer_id, since=since, image_ids=image_ids, db=record_db,
         failures=gate_failures, subject=subject,
     )
@@ -705,13 +712,14 @@ def run(
     # ONE batched, cached call. `details_for_urls` is a full scan of 3.3M rows
     # against somebody else's production MySQL because `selfieimage_s3` carries no
     # index, so it is asked once for the whole run and never per candidate.
-    fixes: Dict[str, Tuple[float, float]] = {}
+    known_fixes = fixes
+    fixes = dict(known_fixes or {})
     try:
         if visit_db is None:
             from app.core.visit_db import get_visit_db
 
             visit_db = get_visit_db()
-        details = visit_db.details_for_urls(
+        details = {} if known_fixes is not None else visit_db.details_for_urls(
             [one.source_url for one in wanted if one.source_url]
         )
         by_url = {one.source_url: one for one in wanted}
@@ -826,6 +834,56 @@ def run(
             report.message = f"The readings were produced and could not be written: {exc}"
 
     return report
+
+
+def reading_for_photo(
+    image_id: str,
+    *,
+    subject: str = "",
+    source_url: str = "",
+    dealer_id: str = "",
+    visit_date: Optional[str] = None,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    record_db=None,
+    scene_store=None,
+    visit_db=None,
+    reading_store=None,
+) -> Optional[Dict[str, Any]]:
+    """The floor reading of one photograph for the field officer who took it, or None.
+
+    **The gate is not asked, and nothing is kept.** Everything a reading is made
+    of was answered when the photograph was read at intake, before any verdict, so
+    the stage is known whatever the fraud check later says. The officer is shown
+    it either way: a reading that arrives for a clean photo and never for a
+    suspected one would tell them which theirs is. The Stage detection screen
+    still reads only the gate's photographs (`run` and `_visible_readings`), and
+    this one is not stored, so nothing here puts a suspected photo on it.
+
+    With a position, the account's site is chosen from it and the CRM is not
+    scanned by link (`details_for_urls`, 3.3M unindexed rows); without one the
+    project is chosen by date, which for an IHB's single project is the same.
+    None when the photograph has no questionnaire, shows no building work, or
+    names no stage.
+    """
+    key = str(image_id or "").strip()
+    if not key:
+        return None
+    account = str(dealer_id or "").strip()
+    fixes = ({account: (float(latitude), float(longitude))}
+             if account and latitude is not None and longitude is not None else {})
+    report = run(
+        limit=1,
+        store=False,
+        record_db=record_db,
+        scene_store=scene_store,
+        visit_db=visit_db,
+        reading_store=reading_store,
+        given=[Candidate(image_id=key, subject=subject or "", source_url=source_url or "",
+                         dealer_id=account, visit_date=visit_date, passed_gate="")],
+        fixes=fixes,
+    )
+    return report.readings[0] if report.readings else None
 
 
 def refresh_for_image(

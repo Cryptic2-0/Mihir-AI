@@ -4812,6 +4812,32 @@ class SitePriority(BaseModel):
     stage: Optional[int] = Field(default=None, description="The furthest stage index reached.")
 
 
+class VisitStageReading(BaseModel):
+    """The stage of a visit's photo, floor by floor: `GET /api/v1/intake/visit/{dh_id}/stage`.
+
+    For the field officer who filed it, and so **only the stage**: it is read from
+    the answers taken at intake, before any verdict, and the same answer comes back
+    whatever the fraud check later finds. Nothing of the gate, the verdict, the
+    comparison or a reviewer is in it -- any of those would tell the officer they
+    are suspected. The Stage detection screen reads `/progress/floor-readings`,
+    which keeps to the gate's photographs.
+    """
+
+    dh_id: int
+    state: str = Field(
+        description="`ready`; `not_seen` or `checking` (the photo is not checked yet); `not_accepted` "
+                    "(refused, or the check failed: there is no stage to show); `no_reading` "
+                    "(accepted, but no stage could be read off it)")
+    headline_stage: str = ""
+    headline_floor: Optional[int] = Field(default=None, description="The top floor with work outstanding; null for a whole-building reading")
+    floors_observed: Optional[int] = None
+    floors_estimated: Optional[int] = None
+    whole_building_stage: str = ""
+    floor_stages: List[FloorStageItem] = Field(default_factory=list)
+    tmt: Optional[TmtForecast] = None
+    read_at: Optional[str] = None
+
+
 class FloorReadingModel(BaseModel):
     """A per-floor construction stage reading for one image, resolved with CRM context."""
 

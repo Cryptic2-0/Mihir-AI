@@ -125,6 +125,7 @@ from app.core.job_store import (
 from app.core.my_photos import list_for_user
 from app.core.reupload import reupload_state
 from app.core.visit_check import visit_status
+from app.core.floor_stage_source import reading_for_photo
 from app.core.pipeline_record import STATE_HELD, STATE_RELEASED, get_pipeline_store
 from app.core.scene_record import get_scene_record_store
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, get_review_store
@@ -155,6 +156,7 @@ from app.models.schemas import (
     ReuploadInfo,
     VisitPhotoCheck,
     VisitPhotoSaved,
+    VisitStageReading,
 )
 from app.services.embedding_service import usage_report
 
@@ -589,6 +591,84 @@ async def visit_check(dh_id: int):
         raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
     current_link = await run_in_threadpool(_visit_link, dh_id)
     return await _answer_visit(dh_id, current_link)
+
+
+def _photo_position(image_id: str):
+    """`(latitude, longitude)` of the photo's visit from our own record of it, else
+    `(None, None)`: with it the reading does not scan the CRM by link. Never raises."""
+    try:
+        from app.core.vector_store import get_vector_store
+
+        meta = get_vector_store().get(image_id) or {}
+        latitude, longitude = meta.get("latitude"), meta.get("longitude")
+        if latitude in (None, "") or longitude in (None, ""):
+            return None, None
+        return float(latitude), float(longitude)
+    except Exception as exc:  # noqa: BLE001 -- without it the project is chosen by date
+        logger.warning("Could not read where photo %s was taken: %s", image_id, exc)
+        return None, None
+
+
+def _reading_tmt(row: Dict[str, Any]):
+    """The TMT still needed for a reading's site, as the Stage detection screen works
+    it out. None when it cannot be: the stage stands without it."""
+    try:
+        from app.api.v1.endpoints.stage_detection import _with_tmt
+
+        return (_with_tmt([dict(row)]) or [{}])[0].get("tmt")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not work out the TMT for a visit's reading: %s", exc)
+        return None
+
+
+@router.get("/visit/{dh_id}/stage", response_model=VisitStageReading, tags=[TAG])
+async def visit_stage(dh_id: int):
+    """The stage of a visit's photo, floor by floor, for the Retail CRM app.
+
+    **Shown whatever the fraud check finds.** The stage is read from the answers
+    taken at intake, before any verdict, without asking the gate, and nothing is
+    stored: a reading that came for a clean photo and never for a suspected one
+    would tell the officer which theirs is. So the answer is the same for both,
+    ready as soon as the photo is accepted, and carries only the stage -- no gate,
+    verdict, comparison or reviewer. The Stage detection screen reads
+    `/progress/floor-readings`, which keeps to the gate's photographs, so a
+    suspected photo is never on it.
+
+    `state` is `ready`, `not_seen`/`checking` (ask again), `not_accepted` (refused
+    or failed: no stage to show) or `no_reading`. Free, and writes nothing.
+    """
+    if not record_db_enabled():
+        raise HTTPException(status_code=503, detail="RECORD_DB_HOST is not set, so no check is kept.")
+    current_link = await run_in_threadpool(_visit_link, dh_id)
+    answer = await run_in_threadpool(
+        visit_status, dh_id, get_job_store(), get_intake_record_store(), current_link
+    )
+    state, row = answer["state"], answer["row"]
+    if state in ("not_seen", "checking"):
+        return VisitStageReading(dh_id=dh_id, state=state)
+    if state != "accepted" or row is None:
+        return VisitStageReading(dh_id=dh_id, state="not_accepted")
+    image_id = str(row.get("image_id") or "")
+    latitude, longitude = await run_in_threadpool(_photo_position, image_id)
+    reading = await run_in_threadpool(lambda: reading_for_photo(
+        image_id, subject=f"dh:{dh_id}", source_url=str(row.get("source_url") or ""),
+        dealer_id=str(row.get("dealer_id") or ""), visit_date=row.get("visit_date") or None,
+        latitude=latitude, longitude=longitude,
+    ))
+    if reading is None:
+        return VisitStageReading(dh_id=dh_id, state="no_reading")
+    tmt = await run_in_threadpool(_reading_tmt, reading)
+    return VisitStageReading(
+        dh_id=dh_id, state="ready",
+        headline_stage=str(reading.get("headline_stage") or ""),
+        headline_floor=reading.get("headline_floor"),
+        floors_observed=reading.get("floors_observed"),
+        floors_estimated=reading.get("floors_estimated"),
+        whole_building_stage=str(reading.get("whole_building_stage") or ""),
+        floor_stages=reading.get("floor_stages") or [],
+        tmt=tmt,
+        read_at=str(reading["read_at"]) if reading.get("read_at") else None,
+    )
 
 
 # How often the app's call re-reads the answer while a queue worker runs its check.
