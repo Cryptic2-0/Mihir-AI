@@ -500,11 +500,13 @@ async def list_checks(
         _queue_states, [row.get("image_id") or "" for row in rows]
     )
     aheads = await run_in_threadpool(_verdict_aheads, rows, challenges)
+    described = await run_in_threadpool(_descriptions, [row.get("image_id") or "" for row in rows])
 
     return IntakeChecksResponse(
         checks=[
             IntakeCheck(**{**row, "post_user": users.get(row["intake_id"], row.get("post_user") or "")},
                         has_photo=row["intake_id"] in with_photo,
+                        photo_description=described.get(row.get("image_id") or "", ""),
                         dealer_name=names.get(row.get("dealer_id") or ""),
                         dealer_place=places.get(row.get("dealer_id") or ""),
                         queue_state=queued.get(row.get("image_id") or ""),
@@ -556,7 +558,9 @@ async def _answer_visit(dh_id: int, current_link: Optional[str]) -> VisitPhotoCh
         challenges = await run_in_threadpool(
             get_intake_challenge_store().for_ids, [row["intake_id"]]
         )
-        check = IntakeCheck(**row, **_challenge_fields(challenges.get(row["intake_id"])))
+        described = await run_in_threadpool(_descriptions, [row.get("image_id") or ""])
+        check = IntakeCheck(**row, photo_description=described.get(row.get("image_id") or "", ""),
+                            **_challenge_fields(challenges.get(row["intake_id"])))
     worded = {rule.name: rule.message for rule in REUPLOAD_RULES}
     reasons = [
         IntakeReason(rule=name, message=worded.get(name, ""))
@@ -876,6 +880,20 @@ async def list_rules():
 
 
 # --- what the person at the site says about a refusal ---------------------------
+
+
+def _descriptions(image_ids) -> Dict[str, str]:
+    """What each photograph shows, by `image_id`: its scene summary, in one query.
+
+    A photograph with no scene record has no entry, and a store that cannot be
+    read gives none at all -- the description dresses the answer, it is not it.
+    """
+    try:
+        records = get_scene_record_store().get_many(image_ids)
+    except Exception as exc:  # noqa: BLE001 -- the check stands without its description
+        logger.warning("Could not read the photo descriptions: %s", exc)
+        return {}
+    return {image_id: (record.get("summary") or "").strip() for image_id, record in records.items()}
 
 
 def _challenge_fields(challenge) -> dict:

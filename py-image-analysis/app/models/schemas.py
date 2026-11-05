@@ -3755,6 +3755,13 @@ class IntakeCheck(BaseModel):
     work_framing: Optional[str] = None
     confidence: Optional[float] = None
     intake_note: str = ""
+    photo_description: str = Field(
+        default="",
+        description="What the photograph shows, in a few sentences: the summary written when "
+                    "it was described (`image_scenes.summary`), on accepts and refusals alike, "
+                    "where `intake_note` is written only on a refusal. Empty when the photograph "
+                    "was never described -- refused by the free local look, or a failed check.",
+    )
 
     # --- what the free local look measured, on passes too ---------------------
     quality_status: Optional[str] = None

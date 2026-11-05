@@ -144,6 +144,32 @@ def test_the_route_words_the_reasons_and_shows_the_challenge(wired, record_table
     assert body["check"]["challenge_reason"] == "The house is in the frame"
 
 
+def test_the_route_says_what_the_photo_shows(wired, record_tables, monkeypatch):
+    # The app shows this under "What the photo shows", on accepts and refusals
+    # alike: `intake_note` is written only on a refusal.
+    import app.api.v1.endpoints.intake as module
+
+    client, _, _ = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/visit.jpg", described=False)
+    module.get_scene_record_store().put(
+        {"image_id": "img-challenge-1", "summary": "A two-storey house with its walls plastered."})
+
+    check = client.get("/api/v1/intake/visit/4242").json()["check"]
+    listed = client.get("/api/v1/intake", params={"dh_id": 4242}).json()["checks"][0]
+
+    assert check["photo_description"] == "A two-storey house with its walls plastered."
+    assert listed["photo_description"] == "A two-storey house with its walls plastered."
+
+
+def test_a_photo_never_described_has_no_description(wired, record_tables, monkeypatch):
+    client, _, _ = _challenge_wired(
+        wired, record_tables, monkeypatch,
+        source_url="https://example.invalid/visit.jpg", described=False)
+
+    assert client.get("/api/v1/intake/visit/4242").json()["check"]["photo_description"] == ""
+
+
 def test_the_route_answers_not_seen_for_an_unknown_visit(wired, record_tables, monkeypatch):
     import app.api.v1.endpoints.intake as module
 
