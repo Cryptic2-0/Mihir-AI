@@ -4824,6 +4824,12 @@ class FloorReadingModel(BaseModel):
         description="The verdict row in image_comparisons that let this upload through the gate",
     )
     dealer_id: str = ""
+    post_user: str = Field(
+        default="",
+        description="The employee who filed the visit (`dealerhistory.post_user`), read from the CRM by "
+                    "the reading's `dh:` subject for the page. Empty for a reading not keyed by a visit, "
+                    "or when the CRM could not be read.",
+    )
     visit_date: Optional[str] = None
     project_id: Optional[int] = None
     floors_estimated: Optional[int] = Field(

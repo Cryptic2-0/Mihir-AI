@@ -251,3 +251,70 @@ def test_get_dealer_floors_live_and_cached(client, monkeypatch):
     assert resp_live.status_code == 200
     assert resp_live.json()["project_id"] == 888
     assert resp_live.json()["floors_estimated"] == 2
+
+
+class _Filers:
+    """The CRM's `filers_of`, answering from a dict, or failing."""
+
+    def __init__(self, known=None, fails=False):
+        self.known, self.fails, self.asked = known or {}, fails, []
+
+    def filers_of(self, dh_ids):
+        self.asked.append(sorted(dh_ids))
+        if self.fails:
+            raise RuntimeError("CRM unreachable")
+        return {n: self.known[n] for n in dh_ids if n in self.known}
+
+
+def test_a_reading_names_the_employee_who_filed_its_visit(monkeypatch):
+    from app.api.v1.endpoints import stage_detection
+
+    crm = _Filers({14143680: {"post_user": "1394", "dealer_id": "233039047"}})
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: crm)
+    rows = stage_detection._with_filer([
+        {"image_id": "img-1", "subject": "dh:14143680"},
+        {"image_id": "img-2", "subject": "url:https://example.invalid/a.png"},
+    ])
+
+    assert rows[0]["post_user"] == "1394"
+    assert "post_user" not in rows[1]
+    assert crm.asked == [[14143680]]
+    assert stage_detection.FloorReadingModel(**rows[0]).post_user == "1394"
+
+
+def test_an_older_reading_with_no_visit_key_is_named_from_the_visit_index(monkeypatch, record_tables):
+    # 960 of stage's readings predate the `dh:` subject. Their link finds the
+    # visit in `visit_points`, our own indexed copy -- never the CRM, where a
+    # lookup by link is a ~4 s scan of 3.3M rows.
+    from app.api.v1.endpoints import stage_detection
+
+    # `visit_points` is not among the tables emptied between tests: replace, then remove.
+    record_tables.execute(
+        "INSERT INTO visit_points (dh_id, source_url, latitude, longitude, dealer_id, post_user) "
+        "VALUES (%s, %s, 0, 0, %s, %s) ON CONFLICT (dh_id) DO UPDATE SET "
+        "source_url = EXCLUDED.source_url, post_user = EXCLUDED.post_user",
+        (501, "https://example.invalid/old.png", "D1", "4126"))
+    crm = _Filers()
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: crm)
+    monkeypatch.setattr("app.core.record_db.get_record_db", lambda: record_tables)
+    try:
+        rows = stage_detection._with_filer([
+            {"image_id": "img-old", "subject": "", "source_url": "https://example.invalid/old.png"},
+            {"image_id": "img-gone", "subject": "", "source_url": "https://example.invalid/unknown.png"},
+        ])
+    finally:
+        record_tables.execute("DELETE FROM visit_points WHERE dh_id = %s", (501,))
+
+    assert rows[0]["post_user"] == "4126"
+    assert "post_user" not in rows[1]
+    assert crm.asked == []
+
+
+def test_a_crm_that_cannot_be_read_costs_the_name_not_the_page(monkeypatch):
+    from app.api.v1.endpoints import stage_detection
+
+    monkeypatch.setattr("app.core.visit_db.get_visit_db", lambda: _Filers(fails=True))
+    rows = stage_detection._with_filer([{"image_id": "img-1", "subject": "dh:7"}])
+
+    assert rows == [{"image_id": "img-1", "subject": "dh:7"}]
+    assert stage_detection.FloorReadingModel(image_id="img-1").post_user == ""

@@ -12,7 +12,8 @@ vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(), getFloorReadings: vi.fn(), getStageLadder: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
-  DealerName: () => null, ProjectName: () => null, UserName: () => null,
+  DealerName: () => null, ProjectName: () => null, SubjectLabel: () => null,
+  UserName: ({ id }) => <span>{`employee ${id}`}</span>,
 }));
 
 function Harness() {
@@ -45,5 +46,22 @@ describe("Stage detection's filters live in the URL", () => {
     fireEvent.change(screen.getByPlaceholderText("IHB number or name"), { target: { value: "99" } });
     await waitFor(() =>
       expect(screen.getByLabelText("Current URL").textContent).toBe("/report/stage?stage=plinth&dealer_id=99"));
+  });
+});
+
+describe("Stage detection names who filed each visit", () => {
+  it("shows the reading's employee in a User column", async () => {
+    getStageLadder.mockResolvedValue({ stages: [{ stage: "plinth" }], off_ladder: [] });
+    getFloorReadings.mockResolvedValue({
+      items: [{ image_id: "img-1", subject: "dh:14143680", headline_stage: "plinth", dealer_id: "233039047", post_user: "1394" }],
+      total: 1,
+    });
+    render(
+      <MemoryRouter initialEntries={["/report/stage"]}>
+        <Harness />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("employee 1394")).toBeTruthy();
+    expect(screen.getByText("User")).toBeTruthy();
   });
 });

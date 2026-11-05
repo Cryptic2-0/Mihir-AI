@@ -176,10 +176,55 @@ def _with_crm(rows: list) -> list:
     reach the CRM: one `GET /progress/floor-readings` silenced `/v1/health` for
     forty seconds, two DB_CONNECT_TIMEOUTs back to back.
 
-    Neither half raises, so this does not either. An unreachable CRM still costs
+    None of them raises, so this does not either. An unreachable CRM still costs
     the request those forty seconds; it no longer costs every other request them.
     """
-    return _with_tmt(_with_declared_stage(rows))
+    return _with_filer(_with_tmt(_with_declared_stage(rows)))
+
+
+def _with_filer(rows: list) -> list:
+    """Name the employee who filed each reading's visit, as `post_user`.
+
+    A reading carries no employee. One keyed by its visit (`dh:<dh_id>`) is
+    asked of the CRM, once for the page -- `filers_of` is a primary-key `IN` on
+    `dealerhistory`. One with no visit key (the readings written before the
+    `dh:` subject, about half of stage's) is found by its link in `visit_points`,
+    our indexed copy of the CRM's visits: the CRM itself would scan 3.3M rows
+    for it. Never raises: a store that cannot be read costs the column, not
+    the screen.
+    """
+    by_visit, by_link = {}, {}
+    for row in rows:
+        subject = str(row.get("subject") or "")
+        if subject.startswith("dh:") and subject[3:].isdigit():
+            by_visit[id(row)] = int(subject[3:])
+        elif row.get("source_url"):
+            by_link[id(row)] = str(row["source_url"])
+    found = {}
+    if by_visit:
+        try:
+            from app.core.visit_db import get_visit_db
+
+            filers = get_visit_db().filers_of(set(by_visit.values()))
+            found.update({key: (filers.get(dh_id) or {}).get("post_user") for key, dh_id in by_visit.items()})
+        except Exception as exc:  # noqa: BLE001 -- the reading stands without its filer
+            logger.warning("Could not read who filed %d visit(s): %s", len(by_visit), exc)
+    if by_link:
+        try:
+            from app.core.record_db import get_record_db
+
+            points = get_record_db().select(
+                "SELECT source_url, post_user FROM visit_points WHERE source_url = ANY(%s)",
+                (sorted(set(by_link.values())),))
+            users = {point["source_url"]: point["post_user"] for point in points}
+            found.update({key: users.get(link) for key, link in by_link.items()})
+        except Exception as exc:  # noqa: BLE001 -- the reading stands without its filer
+            logger.warning("Could not read who filed %d older reading(s): %s", len(by_link), exc)
+    for row in rows:
+        user = (found.get(id(row)) or "").strip()
+        if user:
+            row["post_user"] = user
+    return rows
 
 
 def _with_tmt(rows: list) -> list:

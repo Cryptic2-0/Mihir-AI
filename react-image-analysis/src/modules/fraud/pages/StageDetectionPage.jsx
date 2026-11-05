@@ -17,7 +17,7 @@ import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
-import { DealerName, ProjectName, SubjectLabel } from "../components/Subject.jsx";
+import { DealerName, ProjectName, SubjectLabel, UserName } from "../components/Subject.jsx";
 import {
   Badge,
   DealerSearch,
@@ -178,6 +178,12 @@ function StageGrid({ readings, onOpen, emptyMessage }) {
                   fallback={EMPTY}
                 />
               </span>
+              {/* Who filed the visit, by name: plain text for the same reason. */}
+              {reading.post_user && (
+                <span className="text-[10px] text-muted-foreground truncate">
+                  <SubjectLabel kind="user" id={reading.post_user} fallback={EMPTY} />
+                </span>
+              )}
               {/* When the reading was TAKEN, which is not when the visit happened.
                   A backfilled corpus was read months after it was photographed, and
                   a card showing only the stage invites the second reading of the
@@ -763,6 +769,10 @@ export default function StageDetectionPage({
                 ["visit_date", "date", "Visit"],
                 ["dealer_id", "id", "Dealer", (r) => (
                   <DealerName id={r.dealer_id} name={r.dealer_name} />
+                )],
+                // Who filed the visit. Empty on a reading the CRM could not name.
+                ["post_user", "id", "User", (r) => (
+                  r.post_user ? <UserName id={r.post_user} /> : EMPTY
                 )],
                 // The reading carries the project id itself, so this names the
                 // actual site rather than guessing from the account.
