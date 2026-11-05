@@ -763,6 +763,11 @@ class VisitDatabase:
                 # would abort it.
                 read_timeout=int(settings.db_read_timeout),
                 charset="utf8mb4",
+                # Off, the first SELECT opens a REPEATABLE READ transaction that
+                # nothing here ends, and a pooled connection kept reading that
+                # snapshot until `visit_db_pool_max_age_s` replaced it: a re-filed
+                # visit's new photo stayed invisible for up to ten minutes.
+                autocommit=True,
             )
         except Exception as exc:
             raise VisitDatabaseError(

@@ -152,3 +152,17 @@ def test_a_query_outside_any_request_is_not_counted_and_does_not_fail():
     db, _, _ = pooled()
     assert query_count.current() is None
     assert db._select("SELECT 1", ()) == [(1,)]
+
+
+def test_every_crm_read_sees_what_was_committed_since_the_connection_opened(monkeypatch):
+    # InnoDB's REPEATABLE READ pins a non-autocommit connection to the snapshot of
+    # its first SELECT. A pooled connection lives `visit_db_pool_max_age_s`, so the
+    # feeder and the app's visit lookup saw a re-filed visit's previous photo for
+    # up to ten minutes (2026-11-04, dh 14143679). Autocommit reads afresh each time.
+    import pymysql
+
+    seen = {}
+    monkeypatch.setattr("app.core.visit_db.crm_refusal", lambda: None)
+    monkeypatch.setattr(pymysql, "connect", lambda **kwargs: seen.update(kwargs) or object())
+    VisitDatabase(settings=settings_with())._connect()
+    assert seen["autocommit"] is True
