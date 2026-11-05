@@ -1061,8 +1061,8 @@ def _attach_visits(
 
     One call to the cached `details_for_urls`, and only for the candidates the
     buckets did not already carry a row for -- the account's own visits arrive
-    with theirs attached. A candidate the CRM no longer holds a row for takes its
-    visit from our own record of it instead (`_filed_visit`).
+    with theirs attached. A candidate whose link that call found on no CRM row
+    takes its visit from our own record of it instead (`_filed_visits`).
     """
     if visit_db is None:
         gaps.append(
@@ -1078,6 +1078,10 @@ def _attach_visits(
     # the verdict.
     decoys = [link for link in missing if photo_dh_id(link) is not None]
     missing = [link for link in missing if photo_dh_id(link) is None]
+    # Only these links were asked of the CRM. A candidate that arrived with its
+    # row, or a decoy, was never looked up, so its absence from `details` says
+    # nothing about whether the CRM still has it.
+    looked_up = set(missing)
     details: Dict[str, Any] = _decoy_details(decoys, gaps)
     if missing:
         try:
@@ -1086,20 +1090,24 @@ def _attach_visits(
             logger.warning("Could not read the candidates' visit rows: %s", exc)
             _read_error(gaps, "Could not read the candidates' visit rows", exc)
             gaps.append("some candidates' visit rows could not be read")
+            # A lookup that failed found nothing missing: every link is unknown.
+            looked_up = set()
+
+    misses = [
+        one for one in candidates
+        if one.dh_id is None and one.image_id and one.source_url
+        and one.source_url in looked_up and one.source_url not in details
+    ]
+    filed, unreadable = _filed_visits(misses, upload, visit_db, vector_store)
 
     rescued = 0
-    unreadable = False
     for candidate in candidates:
         detail = details.get(candidate.source_url) if candidate.dh_id is None else None
-        if detail is None and candidate.dh_id is None and candidate.image_id:
-            try:
-                detail = _filed_visit(vector_store, candidate)
-            except Exception as exc:
-                logger.warning("Could not read %s from our own record: %s", candidate.image_id, exc)
-                unreadable = True
-                detail = None
-            if detail is not None:
-                rescued += 1
+        if detail is None and candidate.dh_id is None and candidate.source_url in filed:
+            detail = filed[candidate.source_url]
+            # The visit it was filed on, so it reads as that filing from here on.
+            candidate.dh_id = detail.dh_id
+            rescued += 1
         if detail is not None:
             candidate.visit_date = candidate.visit_date or _day(detail.visit_date)
             candidate.dealer_id = candidate.dealer_id or (detail.dealer_id or None)
@@ -1125,22 +1133,78 @@ def _attach_visits(
         )
 
 
-def _filed_visit(vector_store, candidate: "Candidate") -> Optional[VisitDetail]:
-    """The visit our own vector record of a photograph says it was filed on.
+def _filed_visits(
+    candidates: Sequence[Candidate], upload: Candidate, visit_db, vector_store
+) -> Tuple[Dict[str, VisitDetail], bool]:
+    """The visit each re-filed candidate was on, by link, and whether a read failed.
 
     Filing a visit again overwrites `selfie_image_s3` on the same `dh_id`, so the
     replaced photograph's link is on no CRM row any more and `details_for_urls`
     finds nothing -- the candidate then has no account and `_of_kind` drops it.
     But a replaced photograph is still evidence (swapping it is how a reused one
-    is hidden), and the metadata written at ingest still names the visit. Only a
-    record that names an account is trusted: without one the candidate would be
-    dropped anyway. Raises whatever the store raises; the caller counts it.
+    is hidden), and the metadata written at ingest still names the visit.
+
+    A miss has other causes, so a record is believed only when the CRM bears out
+    the re-filing: its `dh_id` still exists and now carries another photograph.
+    A removed decoy or a deleted test visit is gone outright, and resurrecting it
+    would judge against a visit nobody filed. That check is one primary-key read
+    for all of them -- never a lookup by link: `selfieimage_s3` is unindexed.
+
+    A record naming the upload's own visit is never used. A retry overwrites its
+    own visit's link, and reading the old one back would call the retry a repeat
+    of its own photograph -- the accusation `_previous_filings`' `dh_id <> %s`
+    exists to refuse.
+
+    Never raises. The first failed read stops the rest -- a store that is down
+    for one id is down for the next -- and is one warning and one note.
     """
     reader = getattr(vector_store, "get", None)
-    if reader is None or not candidate.image_id:
-        return None
-    meta = reader(candidate.image_id)
+    current_links = getattr(visit_db, "links_of", None)
+    if not candidates or reader is None or current_links is None:
+        return {}, False
+    own_visit = str(upload.dh_id).strip() if upload.dh_id is not None else None
+    records: Dict[str, VisitDetail] = {}
+    unreadable = False
+    for candidate in candidates:
+        try:
+            meta = reader(candidate.image_id)
+        except Exception as exc:
+            logger.warning("Could not read %s from our own record: %s", candidate.image_id, exc)
+            unreadable = True
+            break
+        detail = _filed_visit(meta, candidate)
+        if detail is None or str(detail.dh_id) == own_visit:
+            continue
+        records[candidate.source_url] = detail
+    if not records:
+        return {}, unreadable
+    try:
+        now = current_links([one.dh_id for one in records.values()]) or {}
+    except Exception as exc:
+        logger.warning("Could not read the re-filed candidates' visits: %s", exc)
+        return {}, True
+    refiled = {}
+    for link, detail in records.items():
+        # '' is a visit with no photograph at all, which is not "filed again
+        # with another photo"; the candidate's own link means it was never moved.
+        held = (now.get(detail.dh_id) or "").strip()
+        if held and held != link:
+            refiled[link] = detail
+    return refiled, unreadable
+
+
+def _filed_visit(meta, candidate: "Candidate") -> Optional[VisitDetail]:
+    """The visit our own vector record of a photograph says it was filed on.
+
+    Trusted only when it is about this link and names both the account and the
+    visit. The record is keyed by the image's content, so it can be about another
+    link onto the same bytes -- that link's visit, not this one's; without an
+    account the candidate would be dropped anyway; and without a `dh_id` the
+    re-filing cannot be checked against the CRM.
+    """
     if not meta:
+        return None
+    if str(meta.get("source_url") or "").strip() != candidate.source_url:
         return None
     dealer = str(meta.get("dealer_id") or "").strip()
     if not dealer:
@@ -1156,6 +1220,8 @@ def _filed_visit(vector_store, candidate: "Candidate") -> Optional[VisitDetail]:
         dh_id = int(meta["dh_id"]) if meta.get("dh_id") not in (None, "") else None
     except (TypeError, ValueError):
         dh_id = None
+    if dh_id is None:
+        return None
     return VisitDetail(
         source_url=candidate.source_url,
         visit_date=meta.get("visit_date") or None,

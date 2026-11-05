@@ -2850,6 +2850,22 @@ class VisitDatabase:
             for row in rows
         }
 
+    def links_of(self, dh_ids: Iterable[Any]) -> Dict[int, str]:
+        """Each visit's photo link as the CRM holds it now, by its key: one
+        primary-key `IN (...)` read -- never a lookup by link, because
+        `selfieimage_s3` is unindexed. Ids that are not whole numbers are
+        skipped; a visit the CRM no longer has is simply absent, and one with no
+        photo yet reads ''."""
+        wanted = sorted({int(one) for one in dh_ids if str(one or "").strip().isdigit()})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT `dh_id`, `{self.url_column}` FROM `{self.table}` WHERE `dh_id` IN ({marks})",
+            tuple(wanted),
+        )
+        return {int(row[0]): (_to_text(row[1]) or "").strip() for row in rows}
+
     def delete_visit(self, dh_id: int, link: str) -> bool:
         """Remove a visit the Decoy screen filed: its id AND its link, so nothing
         else can go."""

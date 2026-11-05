@@ -166,7 +166,7 @@ async def test_the_candidate_notes_reach_the_verdict_record(monkeypatch):
     answer = await _check_with_gathered()
 
     assert note in answer.gaps
-    assert note in answer.message
+    assert answer.message.count(note) == 1
 
 
 async def test_the_unread_note_is_not_said_twice(monkeypatch):

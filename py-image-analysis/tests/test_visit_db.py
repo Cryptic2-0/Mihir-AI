@@ -1054,3 +1054,19 @@ def test_filers_of_asks_nothing_for_no_visits():
     db, statements, _ = db_with_rows([])
     assert db.filers_of([]) == {}
     assert statements == []
+
+
+def test_links_of_reads_each_visits_photo_by_its_key():
+    db, statements, _ = db_with_rows([(4242, " https://example.invalid/new.png "), (4243, None)])
+    assert db.links_of([4243, 4242, "4242", None, "x"]) == {
+        4242: "https://example.invalid/new.png", 4243: "",
+    }
+    sql, params = statements[0]
+    assert "`dh_id` IN (%s, %s)" in sql and params == (4242, 4243)
+    assert len(statements) == 1
+
+
+def test_links_of_asks_nothing_for_no_visits():
+    db, statements, _ = db_with_rows([])
+    assert db.links_of([None, "x"]) == {}
+    assert statements == []

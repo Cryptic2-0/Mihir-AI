@@ -745,14 +745,20 @@ def test_a_store_that_scores_a_set_itself_is_asked_to():
 # --- a candidate whose link left the CRM -------------------------------------------
 
 OLD = "https://example.invalid/old.png"
+OLD2 = "https://example.invalid/old-2.png"
+NEW = "https://example.invalid/new.png"
+REFILED = 14143680
 
 
 class RecordVectors(FakeVectors):
-    """The vector store, also answering `get` -- our own record of a photograph."""
+    """The vector store, also answering `get` -- our own record of a photograph.
 
-    def __init__(self, record=None, raises=False, **kwargs):
+    `records` answers per id; anything else gets `record`."""
+
+    def __init__(self, record=None, raises=False, records=None, **kwargs):
         super().__init__(**kwargs)
         self.record = record
+        self.records = dict(records or {})
         self.raises = raises
         self.got = []
 
@@ -760,28 +766,60 @@ class RecordVectors(FakeVectors):
         self.got.append(doc_id)
         if self.raises:
             raise RuntimeError("the vector store went away")
-        return self.record
+        return self.records.get(doc_id, self.record)
 
 
 class KindVisits(FakeVisits):
+    """Every account of the wanted kind, and each visit's current photo link by
+    its key -- `links_of`, answering from `links` or failing."""
+
+    def __init__(self, rows=(), details=None, links=None, links_raise=False, details_raise=False):
+        super().__init__(rows=rows, details=details)
+        self.links = dict(links or {})
+        self.links_raise = links_raise
+        self.details_raise = details_raise
+
     def dealers_of_kind(self, dealer_ids, account_type_id):
         return set(dealer_ids)
 
+    def details_for_urls(self, urls):
+        if self.details_raise:
+            self.calls.append(("details_for_urls", tuple(urls)))
+            raise RuntimeError("the CRM went away")
+        return super().details_for_urls(urls)
 
-def _overwritten(record=None, raises=False, details=None, **overrides):
+    def links_of(self, dh_ids):
+        self.calls.append(("links_of", tuple(dh_ids)))
+        if self.links_raise:
+            raise RuntimeError("the CRM went away")
+        return {int(one): self.links[int(one)] for one in dh_ids if int(one) in self.links}
+
+
+def _overwritten(record=None, raises=False, details=None, links=None, records=None,
+                 visit_db=None, extra=False, **overrides):
+    """One candidate, OLD, found by the match bucket with its link on no CRM row,
+    and the visit our record names re-filed with NEW. `extra` adds a second, OLD2."""
+    hits = [
+        ("img_upload", 1.0, {"source_url": "s3://upload.jpg"}),
+        ("img-old", 0.97, {"source_url": OLD}),
+    ]
+    urls = {OLD: "img-old"}
+    if extra:
+        hits.append(("img-old-2", 0.96, {"source_url": OLD2}))
+        urls[OLD2] = "img-old-2"
     vectors = RecordVectors(
         record=record,
         raises=raises,
-        vectors={"img_upload": [1.0, 0.0], "img-old": [0.99, 0.01]},
-        hits=[
-            ("img_upload", 1.0, {"source_url": "s3://upload.jpg"}),
-            ("img-old", 0.97, {"source_url": OLD}),
-        ],
+        records=records,
+        vectors={"img_upload": [1.0, 0.0], "img-old": [0.99, 0.01], "img-old-2": [0.98, 0.02]},
+        hits=hits,
     )
+    if visit_db is None:
+        visit_db = KindVisits(details=details, links={REFILED: NEW} if links is None else links)
     kwargs = dict(
         vector_store=vectors,
-        visit_db=KindVisits(details=details),
-        url_store=FakeUrls({OLD: "img-old"}),
+        visit_db=visit_db,
+        url_store=FakeUrls(urls),
         account_type_id=10,
         dealer_id="D9",
         post_user="1394",
@@ -793,13 +831,20 @@ def _overwritten(record=None, raises=False, details=None, **overrides):
 
 FILED = {
     "source_url": OLD,
-    "dh_id": 14143680,
+    "dh_id": REFILED,
     "dealer_id": "233039047",
     "post_user": "1394",
     "visit_date": "2026-11-05",
     "latitude": 22.5807569,
     "longitude": 88.4817568,
 }
+
+RESCUED = "read from our own record"
+UNREADABLE = "our own record of them could not be read"
+
+
+def _notes(found, words):
+    return [gap for gap in found.gaps if words in gap]
 
 
 def test_a_candidate_whose_link_left_the_crm_keeps_its_visit_from_our_record():
@@ -812,7 +857,16 @@ def test_a_candidate_whose_link_left_the_crm_keeps_its_visit_from_our_record():
     assert one.same_user is True
     assert one.same_dealer is False
     assert one.distance_m is not None
-    assert any("read from our own record" in gap for gap in found.gaps)
+    assert _notes(found, RESCUED) == [
+        "1 candidate(s) are no longer on any CRM visit -- the visit was filed again with "
+        "another photo -- so their visit was read from our own record of them"
+    ]
+
+
+def test_a_rescued_candidate_carries_the_visit_key_of_our_record():
+    found, _ = _overwritten(record=dict(FILED))
+
+    assert [one.dh_id for one in found.candidates] == [REFILED]
 
 
 def test_our_record_without_an_ihb_does_not_rescue_a_candidate():
@@ -827,8 +881,15 @@ def test_a_vector_store_that_cannot_be_read_leaves_the_candidate_as_it_was():
     found, _ = _overwritten(raises=True)
 
     assert found.candidates == []
-    notes = [gap for gap in found.gaps if "could not be read" in gap and "our own record" in gap]
-    assert len(notes) == 1
+    assert len(_notes(found, UNREADABLE)) == 1
+    assert _notes(found, RESCUED) == []
+
+
+def test_a_vector_store_that_raises_is_not_asked_again_in_the_same_check():
+    found, vectors = _overwritten(raises=True, extra=True)
+
+    assert len(vectors.got) == 1
+    assert len(_notes(found, UNREADABLE)) == 1
 
 
 def test_a_candidate_the_crm_still_has_is_not_read_from_our_record():
@@ -838,3 +899,121 @@ def test_a_candidate_the_crm_still_has_is_not_read_from_our_record():
 
     assert vectors.got == []
     assert [one.dealer_id for one in found.candidates] == ["CRM1"]
+
+
+def test_a_candidate_that_came_with_its_crm_visit_is_not_read_from_our_record():
+    """The account's own visits arrive with their row attached, so they are never
+    looked up -- and a link never looked up has not been found missing."""
+    own = "https://example.invalid/own.png"
+
+    def gathered(vectors):
+        return run(
+            visit_db=KindVisits(rows=[visit(own, dealer="D1", user="U1")]),
+            url_store=FakeUrls({own: "img-own"}),
+            vector_store=vectors,
+            account_type_id=0,
+        )
+
+    plain = gathered(FakeVectors(vectors={"img_upload": [1.0, 0.0], "img-own": [0.9, 0.1]}))
+    vectors = RecordVectors(
+        record={"source_url": own, "dh_id": 5, "dealer_id": "D1", "post_user": "U1",
+                "visit_date": "2025-07-01", "latitude": 22.60, "longitude": 88.40},
+        vectors={"img_upload": [1.0, 0.0], "img-own": [0.9, 0.1]},
+    )
+    found = gathered(vectors)
+
+    assert vectors.got == []
+    assert _notes(found, RESCUED) == []
+    assert [one.distance_m for one in found.candidates] == [
+        one.distance_m for one in plain.candidates
+    ]
+
+
+def test_a_retry_of_the_uploads_own_visit_is_not_rescued_onto_it(monkeypatch):
+    """Filing the same visit again overwrites its link with the retry's. The old
+    link's record names the upload's own visit, and reading it back would make the
+    retry a repeat of its own photograph -- what `_previous_filings`' `dh_id <> %s`
+    already refuses to say."""
+    import app.core.candidates as candidates
+
+    monkeypatch.setattr(candidates, "_previous_filings", lambda *args: [])
+    same = "s3://old-same-bytes.jpg"
+    vectors = RecordVectors(
+        record={"source_url": same, "dh_id": 77, "dealer_id": "D1", "post_user": "U1",
+                "visit_date": "2025-08-01", "latitude": HERE[0], "longitude": HERE[1]},
+        vectors={"img_upload": [1.0, 0.0]},
+    )
+    found = run(
+        visit_db=KindVisits(links={77: "s3://upload.jpg"}),
+        url_store=FakeUrls({same: "img_upload", "s3://upload.jpg": "img_upload"}),
+        vector_store=vectors,
+        account_type_id=10,
+        dh_id=77,
+    )
+
+    assert found.duplicates == []
+    assert found.candidates == []
+    assert _notes(found, RESCUED) == []
+
+
+def test_a_visit_the_crm_removed_is_not_rescued():
+    """A removed decoy or a deleted test visit: its key is on no CRM row."""
+    found, _ = _overwritten(record=dict(FILED), links={})
+
+    assert found.candidates == []
+    assert _notes(found, RESCUED) == []
+
+
+def test_a_visit_that_still_carries_the_candidates_link_is_not_rescued():
+    found, _ = _overwritten(record=dict(FILED), links={REFILED: OLD})
+
+    assert found.candidates == []
+
+
+def test_our_record_without_a_visit_key_does_not_rescue_a_candidate():
+    record = dict(FILED)
+    del record["dh_id"]
+    found, _ = _overwritten(record=record)
+
+    assert found.candidates == []
+
+
+def test_our_record_of_another_link_does_not_rescue_a_candidate():
+    """The record is keyed by the image's content, not its link: it can name the
+    visit another copy of the same bytes was filed on."""
+    found, _ = _overwritten(record=dict(FILED, source_url="https://example.invalid/other.png"))
+
+    assert found.candidates == []
+
+
+def test_the_visits_are_checked_in_one_read_by_their_key():
+    visits = KindVisits(links={REFILED: NEW, 999: NEW})
+    found, _ = _overwritten(
+        visit_db=visits, extra=True,
+        records={"img-old": dict(FILED), "img-old-2": dict(FILED, source_url=OLD2, dh_id=999)},
+    )
+
+    assert [call for call in visits.calls if call[0] == "links_of"] == [
+        ("links_of", (REFILED, 999))
+    ]
+    assert sorted(one.dh_id for one in found.candidates) == [999, REFILED]
+
+
+def test_a_visit_table_that_cannot_say_the_current_links_rescues_nothing():
+    found, _ = _overwritten(
+        record=dict(FILED), visit_db=KindVisits(links={REFILED: NEW}, links_raise=True)
+    )
+
+    assert found.candidates == []
+    assert len(_notes(found, UNREADABLE)) == 1
+    assert _notes(found, RESCUED) == []
+
+
+def test_visit_rows_that_could_not_be_read_are_not_misses():
+    found, vectors = _overwritten(
+        record=dict(FILED), visit_db=KindVisits(links={REFILED: NEW}, details_raise=True)
+    )
+
+    assert vectors.got == []
+    assert _notes(found, RESCUED) == []
+    assert _notes(found, UNREADABLE) == []
