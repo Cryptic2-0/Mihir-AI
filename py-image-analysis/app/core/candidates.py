@@ -73,6 +73,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.core.comparison import _cosine, _day, _days_between
 from app.core.decoy_db import photo_dh_id
 from app.core.geo import haversine_m
+from app.core.visit_db import VisitDetail
 
 logger = logging.getLogger(__name__)
 
@@ -436,7 +437,7 @@ def gather(
     timings["cosine"] = _ms(clock)
 
     clock = time.perf_counter()
-    _attach_visits(candidates, upload, visit_db, latitude, longitude, gaps)
+    _attach_visits(candidates, upload, visit_db, latitude, longitude, gaps, vector_store)
     timings["visits"] = _ms(clock)
 
     # Only accounts of the wanted kind. Here rather than in any of the four
@@ -1054,12 +1055,14 @@ def _attach_visits(
     latitude: Optional[float],
     longitude: Optional[float],
     gaps: List[str],
+    vector_store=None,
 ) -> None:
     """The match numbers off the visit rows: metres, days, same account, same user.
 
     One call to the cached `details_for_urls`, and only for the candidates the
     buckets did not already carry a row for -- the account's own visits arrive
-    with theirs attached.
+    with theirs attached. A candidate the CRM no longer holds a row for takes its
+    visit from our own record of it instead (`_filed_visit`).
     """
     if visit_db is None:
         gaps.append(
@@ -1084,8 +1087,19 @@ def _attach_visits(
             _read_error(gaps, "Could not read the candidates' visit rows", exc)
             gaps.append("some candidates' visit rows could not be read")
 
+    rescued = 0
+    unreadable = False
     for candidate in candidates:
         detail = details.get(candidate.source_url) if candidate.dh_id is None else None
+        if detail is None and candidate.dh_id is None and candidate.image_id:
+            try:
+                detail = _filed_visit(vector_store, candidate)
+            except Exception as exc:
+                logger.warning("Could not read %s from our own record: %s", candidate.image_id, exc)
+                unreadable = True
+                detail = None
+            if detail is not None:
+                rescued += 1
         if detail is not None:
             candidate.visit_date = candidate.visit_date or _day(detail.visit_date)
             candidate.dealer_id = candidate.dealer_id or (detail.dealer_id or None)
@@ -1099,6 +1113,59 @@ def _attach_visits(
                 candidate.distance_m = round(
                     haversine_m(float(latitude), float(longitude), fix[0], fix[1]), 1
                 )
+    if unreadable:
+        gaps.append(
+            "some candidates are no longer on any CRM visit and our own record of them could "
+            "not be read, so they were left without a visit"
+        )
+    if rescued:
+        gaps.append(
+            f"{rescued} candidate(s) are no longer on any CRM visit -- the visit was filed "
+            f"again with another photo -- so their visit was read from our own record of them"
+        )
+
+
+def _filed_visit(vector_store, candidate: "Candidate") -> Optional[VisitDetail]:
+    """The visit our own vector record of a photograph says it was filed on.
+
+    Filing a visit again overwrites `selfie_image_s3` on the same `dh_id`, so the
+    replaced photograph's link is on no CRM row any more and `details_for_urls`
+    finds nothing -- the candidate then has no account and `_of_kind` drops it.
+    But a replaced photograph is still evidence (swapping it is how a reused one
+    is hidden), and the metadata written at ingest still names the visit. Only a
+    record that names an account is trusted: without one the candidate would be
+    dropped anyway. Raises whatever the store raises; the caller counts it.
+    """
+    reader = getattr(vector_store, "get", None)
+    if reader is None or not candidate.image_id:
+        return None
+    meta = reader(candidate.image_id)
+    if not meta:
+        return None
+    dealer = str(meta.get("dealer_id") or "").strip()
+    if not dealer:
+        return None
+
+    def _number(value):
+        try:
+            return float(value) if value not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        dh_id = int(meta["dh_id"]) if meta.get("dh_id") not in (None, "") else None
+    except (TypeError, ValueError):
+        dh_id = None
+    return VisitDetail(
+        source_url=candidate.source_url,
+        visit_date=meta.get("visit_date") or None,
+        latitude=_number(meta.get("latitude")),
+        longitude=_number(meta.get("longitude")),
+        dealer_id=dealer,
+        post_user=str(meta.get("post_user") or "").strip() or None,
+        location=meta.get("location") or None,
+        dh_id=dh_id,
+    )
 
 
 def _decoy_details(links: Sequence[str], gaps: List[str]) -> Dict[str, Any]:

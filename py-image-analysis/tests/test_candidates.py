@@ -740,3 +740,101 @@ def test_a_store_that_scores_a_set_itself_is_asked_to():
     found = run(visit_db=visits, url_store=urls, vector_store=vectors, same_user_matches=1)
     assert asked == [(["img_u1", "img_u2", "img_u3", "img_u4"], 1)]
     assert [one.image_id for one in found.candidates if SAME_USER_BUCKET in one.buckets] == ["img_u4"]
+
+
+# --- a candidate whose link left the CRM -------------------------------------------
+
+OLD = "https://example.invalid/old.png"
+
+
+class RecordVectors(FakeVectors):
+    """The vector store, also answering `get` -- our own record of a photograph."""
+
+    def __init__(self, record=None, raises=False, **kwargs):
+        super().__init__(**kwargs)
+        self.record = record
+        self.raises = raises
+        self.got = []
+
+    def get(self, doc_id):
+        self.got.append(doc_id)
+        if self.raises:
+            raise RuntimeError("the vector store went away")
+        return self.record
+
+
+class KindVisits(FakeVisits):
+    def dealers_of_kind(self, dealer_ids, account_type_id):
+        return set(dealer_ids)
+
+
+def _overwritten(record=None, raises=False, details=None, **overrides):
+    vectors = RecordVectors(
+        record=record,
+        raises=raises,
+        vectors={"img_upload": [1.0, 0.0], "img-old": [0.99, 0.01]},
+        hits=[
+            ("img_upload", 1.0, {"source_url": "s3://upload.jpg"}),
+            ("img-old", 0.97, {"source_url": OLD}),
+        ],
+    )
+    kwargs = dict(
+        vector_store=vectors,
+        visit_db=KindVisits(details=details),
+        url_store=FakeUrls({OLD: "img-old"}),
+        account_type_id=10,
+        dealer_id="D9",
+        post_user="1394",
+    )
+    kwargs.update(overrides)
+    gaps_found = run(**kwargs)
+    return gaps_found, vectors
+
+
+FILED = {
+    "source_url": OLD,
+    "dh_id": 14143680,
+    "dealer_id": "233039047",
+    "post_user": "1394",
+    "visit_date": "2026-11-05",
+    "latitude": 22.5807569,
+    "longitude": 88.4817568,
+}
+
+
+def test_a_candidate_whose_link_left_the_crm_keeps_its_visit_from_our_record():
+    found, _ = _overwritten(record=dict(FILED))
+
+    assert [one.image_id for one in found.candidates] == ["img-old"]
+    one = found.candidates[0]
+    assert one.dealer_id == "233039047"
+    assert one.post_user == "1394"
+    assert one.same_user is True
+    assert one.same_dealer is False
+    assert one.distance_m is not None
+    assert any("read from our own record" in gap for gap in found.gaps)
+
+
+def test_our_record_without_an_ihb_does_not_rescue_a_candidate():
+    record = dict(FILED)
+    del record["dealer_id"]
+    found, _ = _overwritten(record=record)
+
+    assert found.candidates == []
+
+
+def test_a_vector_store_that_cannot_be_read_leaves_the_candidate_as_it_was():
+    found, _ = _overwritten(raises=True)
+
+    assert found.candidates == []
+    notes = [gap for gap in found.gaps if "could not be read" in gap and "our own record" in gap]
+    assert len(notes) == 1
+
+
+def test_a_candidate_the_crm_still_has_is_not_read_from_our_record():
+    found, vectors = _overwritten(
+        record=dict(FILED), details={OLD: visit(OLD, dealer="CRM1", user="U7")}
+    )
+
+    assert vectors.got == []
+    assert [one.dealer_id for one in found.candidates] == ["CRM1"]
