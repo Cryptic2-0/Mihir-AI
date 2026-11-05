@@ -259,6 +259,13 @@ async def _check(image_id: str, *, source_url, dealer_id, post_user, visit_date,
         ),
     )
     answer.candidates = len(found.candidates)
+    # The notes on what gather left out and why, so the record says why a candidate
+    # is missing. Its unread note is skipped: _check_message words that count from
+    # dropped_unread already, and saying it twice reads as two different facts.
+    unread_note = f"{found.dropped_unread} photograph(s) picked out of the visit table"
+    for note in found.gaps:
+        if note not in answer.gaps and not note.startswith(unread_note):
+            answer.gaps.append(note)
     if found.read_errors:
         # A list a store could not finish is the wrong evidence: judging it would
         # pay for a verdict the retry then pays for again.

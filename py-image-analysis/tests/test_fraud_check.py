@@ -125,3 +125,56 @@ async def test_the_uploads_own_link_is_never_bought_again(circle):
     await _look(allowance=10, skip_link=UPLOAD)
 
     assert circle["attempted"] == ["s3://a.jpg"]
+
+
+def _gathered(monkeypatch, *, gaps=(), dropped_unread=0):
+    """`check_fraud` with the circle and the judge faked, and `gather` returning no
+    candidates but the notes it is being asked to carry."""
+    from app.core.candidates import Candidate, CandidateSet
+    from app.core.judgement import unavailable
+
+    async def no_circle(*args, **kwargs):
+        return None
+
+    def gather(link, image_id, **kwargs):
+        return CandidateSet(
+            upload=Candidate(index=0, source_url=link, image_id=image_id),
+            gaps=list(gaps), dropped_unread=dropped_unread,
+        )
+
+    async def judge_upload(found, settings=None):
+        return unavailable("there is nothing to judge")
+
+    monkeypatch.setattr(fraud_check, "_circle", no_circle)
+    monkeypatch.setattr(fraud_check, "gather", gather)
+    monkeypatch.setattr(fraud_check, "judge_upload", judge_upload)
+    monkeypatch.setattr(fraud_check, "record_db_enabled", lambda *_: False)
+
+
+async def _check_with_gathered():
+    return await fraud_check.check_fraud(
+        "img_1", source_url=UPLOAD, dealer_id="D1", latitude=22.5726, longitude=88.3639,
+        settings=Settings(auto_watcher_max_neighbours=15),
+    )
+
+
+async def test_the_candidate_notes_reach_the_verdict_record(monkeypatch):
+    note = ("2 photograph(s) were picked and then left out because their account is not "
+            "of the kind this check looks at (account_type_id 10)")
+    _gathered(monkeypatch, gaps=[note])
+
+    answer = await _check_with_gathered()
+
+    assert note in answer.gaps
+    assert note in answer.message
+
+
+async def test_the_unread_note_is_not_said_twice(monkeypatch):
+    note = ("3 photograph(s) picked out of the visit table have never been read into the "
+            "corpus, so they carry no vector and no questionnaire and were left out rather "
+            "than paid for")
+    _gathered(monkeypatch, gaps=[note], dropped_unread=3)
+
+    answer = await _check_with_gathered()
+
+    assert answer.message.count("never been read into the corpus") == 1
