@@ -1367,6 +1367,15 @@ export function getFraudEmployee(base, empId, signal) {
   return send(v1(base, `/history/fraud-employees/${encodeURIComponent(empId)}`), { method: "GET", signal });
 }
 
+/**
+ * Code, state, manager and joining date of any field employee, from the CRM. See
+ * `GET /history/users/{emp_id}/profile`: unlike the fraud report it answers for
+ * everybody, and `known` is false when the CRM could not be read.
+ */
+export function getEmployeeProfile(base, empId, signal) {
+  return send(v1(base, `/history/users/${encodeURIComponent(empId)}/profile`), { method: "GET", signal });
+}
+
 export function getHistoryBreakdown(base, kind, id, params, signal) {
   const path = kind === "dealer" ? "dealers" : "users";
   return send(

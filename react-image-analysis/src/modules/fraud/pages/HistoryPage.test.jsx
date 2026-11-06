@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { findFieldUsers, getFraudEmployees, getHistory, getHistoryBreakdown } from "../api.js";
+import {
+  findFieldUsers, getEmployeeProfile, getFraudEmployee, getFraudEmployees, getHistory,
+  getHistoryBreakdown,
+} from "../api.js";
 import { historySubject, routeFor, screenFromLocation } from "../routes.js";
 import HistoryPage from "./HistoryPage.jsx";
 
@@ -12,7 +15,7 @@ vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
-  getFraudEmployees: vi.fn(),
+  getFraudEmployees: vi.fn(), getEmployeeProfile: vi.fn(), getFraudEmployee: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -21,6 +24,28 @@ vi.mock("../components/Subject.jsx", () => ({
 const NAME = "Ruhul Amin Sheikh";
 const PERSON = { emp_id: 4666, name: NAME, label: NAME, code: "EMP4666" };
 const visit = (dh_id) => ({ dh_id, visit_date: "2026-10-01", entry_timestamp: "2026-10-01 10:00:00" });
+const PROFILE = {
+  emp_id: "4666", name: NAME, code: "RAS-4666", active: true, state: "Bihar",
+  manager: "R. Sen", joined: "2021-06-01", known: true,
+};
+const fraudCase = (n) => ({
+  dh_id: n, comparison_id: `c${n}`, headline: `Headline ${n}`,
+  filed: { url: "https://x/a.png", turn: 0, date: "2026-04-24", ihb_id: "233", ihb_name: "ADEEB ANJUM" },
+  matched: { url: "https://x/b.png", turn: 0, date: "2026-04-03", ihb_id: "234", ihb_name: "TAUSIK" },
+  ruling: { reviewer: "soumya", decided_at: "2026-10-29 14:23:28", note: "Fraud", note_is_default: true },
+});
+const REPORT = (frauds) => ({
+  emp_id: "4666", name: NAME,
+  employee: { code: "RAS-4666", active: true, state: "Bihar", manager: "R. Sen", joined: "2021-06-01" },
+  activity: null,
+  summary: { frauds, different_ihb: 0, same_ihb: 0, first_filed: null, last_filed: null,
+             first_ruled: null, last_ruled: null },
+  frauds: Array.from({ length: frauds }, (_, at) => fraudCase(at + 1)),
+  refusals: [], coverage: {}, sources: { crm: "ok" },
+});
+const counterpart = (n) => ({
+  id: `D${n}`, label: `IHB ${n}`, visits: 100 - n, examined: 4, refused: 1, flagged: n === 2 ? 2 : 0,
+});
 
 function Harness() {
   const location = useLocation();
@@ -69,6 +94,8 @@ beforeEach(() => {
   getFraudEmployees.mockResolvedValue({ employees: [
     { emp_id: "3453", name: "Ekramul Haque", frauds: 23, refusals_upheld: 0, items: [] },
   ], untied: 0, excluded_reviewers: [] });
+  getEmployeeProfile.mockResolvedValue(PROFILE);
+  getFraudEmployee.mockRejectedValue(Object.assign(new Error("No upheld ruling"), { status: 404 }));
 });
 
 afterEach(() => {
@@ -160,5 +187,186 @@ describe("History keeps its place", () => {
     open("/history/user/4666");
     await screen.findByRole("heading", { name: NAME });
     expect(screen.queryByRole("heading", { name: "Fraud employees" })).toBeNull();
+  });
+});
+
+describe("An employee's page reads as a report", () => {
+  const MONTH_BUTTON = /^(Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Jan|Feb|Mar) \d{4},/;
+
+  it("sets the employee's facts out as labelled blocks", async () => {
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+
+    for (const [label, value] of [
+      ["Code", "RAS-4666"], ["Reports to", "R. Sen"], ["Joined", "2021-06-01"], ["State", "Bihar"],
+    ]) {
+      const block = (await screen.findByText(label)).parentElement;
+      expect(within(block).getByText(value)).toBeTruthy();
+    }
+  });
+
+  it("keeps the blocks and says why when the CRM could not be read", async () => {
+    getEmployeeProfile.mockResolvedValue({ emp_id: "4666", known: false });
+    open("/history/user/4666");
+
+    expect(await screen.findByText(/the CRM could not be read, so the manager, state/i)).toBeTruthy();
+    expect(screen.getByText("Reports to")).toBeTruthy();
+  });
+
+  it("always draws the twelve months of April 2026 to March 2027", async () => {
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    await waitFor(() => expect(getHistoryBreakdown).toHaveBeenCalled());
+
+    const months = await screen.findAllByRole("button", { name: MONTH_BUTTON });
+    expect(months).toHaveLength(12);
+    expect(months[0].getAttribute("aria-label")).toMatch(/^Apr 2026,/);
+    expect(months[11].getAttribute("aria-label")).toMatch(/^Mar 2027,/);
+  });
+
+  it("does not draw a failed read as an empty year", async () => {
+    getHistoryBreakdown.mockRejectedValue(new Error("boom"));
+    open("/history/user/4666");
+
+    expect(await screen.findByText("The monthly figures could not be read.")).toBeTruthy();
+  });
+
+  it("narrows the visits to a month clicked on the graph", async () => {
+    getHistoryBreakdown.mockResolvedValue({
+      counterparts: [], months: [{ month: "2026-04", visits: 5 }], counterpart_total: 0,
+    });
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Apr 2026, 5 visits/ }));
+
+    await waitFor(() => expect(getHistory.mock.calls.at(-1)[3]).toMatchObject({
+      date_from: "2026-04-01", date_to: "2026-04-30",
+    }));
+  });
+});
+
+describe("Findings on the employee's page", () => {
+  it("lists the confirmed frauds and opens the whole report from See all", async () => {
+    getFraudEmployee.mockResolvedValue(REPORT(4));
+    open("/history/user/4666");
+
+    expect(await screen.findByText("4 confirmed frauds")).toBeTruthy();
+    expect(screen.getByText("Headline 1")).toBeTruthy();
+    expect(screen.queryByText("Headline 4")).toBeNull();          // three on the card, the rest behind See all
+    fireEvent.click(screen.getByRole("button", { name: "See all 4" }));
+
+    const report = await screen.findByRole("dialog");
+    expect(await within(report).findByText("Confirmed frauds (4)")).toBeTruthy();
+    expect(url()).toContain("all=findings");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(url()).not.toContain("all="));
+  });
+
+  it("tells an employee with no ruling so, and does not call it an error", async () => {
+    open("/history/user/4666");
+
+    expect(await screen.findByText(/has not upheld any ruling on this employee/)).toBeTruthy();
+    expect(screen.queryByText(/could not be read:/)).toBeNull();
+  });
+
+  it("does not mistake a failed read for no ruling", async () => {
+    getFraudEmployee.mockRejectedValue(Object.assign(new Error("boom"), { status: 502 }));
+    open("/history/user/4666");
+
+    expect(await screen.findByText(/The findings could not be read: boom/)).toBeTruthy();
+    expect(screen.queryByText(/has not upheld any ruling/)).toBeNull();
+  });
+
+  it("is not asked for on an IHB's page", async () => {
+    open("/history/dealer/99");
+    await screen.findByRole("heading", { name: "An IHB" });
+
+    expect(getFraudEmployee).not.toHaveBeenCalled();
+    expect(getEmployeeProfile).not.toHaveBeenCalled();
+    expect(screen.queryByText("Findings")).toBeNull();
+  });
+});
+
+describe("See all", () => {
+  const manyIhbs = () => getHistoryBreakdown.mockImplementation(async (_base, _kind, _id, params) => ({
+    counterparts: Array.from({ length: params.limit <= 5 ? params.limit : 50 }, (_, at) => counterpart(at + 1)),
+    counterpart_total: 40, rest_visits: 900, months: [], known: true,
+    offset: params.offset || 0,
+  }));
+
+  it("opens every IHB in a popup and narrows the visits to the one chosen", async () => {
+    manyIhbs();
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+
+    fireEvent.click(await screen.findByRole("button", { name: "See all 40" }));
+    const popup = await screen.findByRole("dialog");
+    expect(within(popup).getByRole("heading", { name: "All IHBs" })).toBeTruthy();
+    expect(url()).toContain("all=ihbs");
+    await waitFor(() => expect(getHistoryBreakdown.mock.calls.at(-1)[3]).toMatchObject({
+      limit: 50, offset: 0, sort: "visits",
+    }));
+
+    fireEvent.click(await within(popup).findByRole("button", { name: "IHB 2" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(url()).not.toContain("all=");
+    await waitFor(() => expect(getHistory.mock.calls.at(-1)[3]).toMatchObject({ counterpart: "D2" }));
+    // The narrowing is named, and can be taken off again where it is shown.
+    expect(await screen.findByText("IHB: IHB 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove IHB: IHB 2" }));
+    await waitFor(() => expect(getHistory.mock.calls.at(-1)[3].counterpart).toBeUndefined());
+  });
+
+  it("asks for the next fifty when the list is paged, and in another order when told", async () => {
+    manyIhbs();
+    open("/history/user/4666?all=ihbs");
+    const popup = await screen.findByRole("dialog");
+    await within(popup).findByRole("button", { name: "IHB 1" });
+
+    fireEvent.click(within(popup).getByRole("button", { name: "Most flagged" }));
+
+    await waitFor(() => expect(getHistoryBreakdown.mock.calls.at(-1)[3]).toMatchObject({
+      sort: "flagged", offset: 0,
+    }));
+  });
+
+  it("opens the whole visit wall, and a visit opened over it takes Escape first", async () => {
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+
+    fireEvent.click(await screen.findByRole("button", { name: "See all 60 visits" }));
+    const wall = await screen.findByRole("dialog");
+    expect(within(wall).getByRole("heading", { name: "All visits" })).toBeTruthy();
+    expect(within(wall).getByRole("navigation", { name: "Pages" })).toBeTruthy();
+    expect(url()).toContain("all=visits");
+
+    fireEvent.click(within(wall).getAllByRole("button", { name: /2026-10-01/ })[0]);
+    await waitFor(() => expect(url()).toContain("visit="));
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+
+    fireEvent.keyDown(window, { key: "Escape" });               // closes the visit only
+    await waitFor(() => expect(url()).not.toContain("visit="));
+    expect(url()).toContain("all=visits");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    fireEvent.keyDown(window, { key: "Escape" });               // then the wall
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(url()).not.toContain("all=");
+  });
+
+  it("is part of the address, so a link or a reload lands on the open popup", async () => {
+    open("/history/user/4666?all=visits");
+
+    const wall = await screen.findByRole("dialog");
+    expect(within(wall).getByRole("heading", { name: "All visits" })).toBeTruthy();
+  });
+
+  it("ignores a popup name it does not know", async () => {
+    open("/history/user/4666?all=nonsense");
+    await screen.findByRole("heading", { name: NAME });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
