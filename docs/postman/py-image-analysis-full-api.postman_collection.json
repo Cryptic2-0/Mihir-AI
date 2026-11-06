@@ -4790,6 +4790,48 @@
           "response": []
         },
         {
+          "name": "Fraud employee report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/history/fraud-employees/:emp_id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "history",
+                "fraud-employees",
+                ":emp_id"
+              ],
+              "variable": [
+                {
+                  "key": "emp_id",
+                  "value": "{{post_user}}",
+                  "description": "Required. An employee with an upheld ruling; 404 otherwise."
+                }
+              ]
+            },
+            "description": "**Read-only.** One employee's fraud report: each confirmed fraud as a case the business can read (both photographs with the upright turn, why the pair was flagged, what ties the two together, what the CRM's own reviewer did with the photo, and head office's ruling), the refusals upheld, a summary, and `coverage` -- how many cases carry each detail. Reads the record database and, once and by primary key, the CRM; a CRM that cannot be read leaves those details out and answers `sources.crm = \"unavailable\"`. The same rulings count as on **Fraud employees**. 404 when the employee has no upheld ruling; 502 when the record database cannot be read."
+          },
+          "response": []
+        },
+        {
           "name": "Find field users",
           "event": [
             {
