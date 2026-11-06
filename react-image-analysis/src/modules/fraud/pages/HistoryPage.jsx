@@ -663,6 +663,20 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   ].filter(Boolean).length;
 
   const hint = `Click a photograph for what happened to it. “Not looked at” is not a pass.`;
+  // The visits as a table: the card's preview and the See all popup draw the same one.
+  const visitTable = (shown) => (
+    <DataTable
+      plain
+      columns={columns}
+      rows={shown}
+      sort={sort}
+      onSort={(key) => setSort((current) => nextSort(current, key))}
+      onSelectRow={(row) => openRow(row.dh_id)}
+      rowKey={(row, index) => row.dh_id || index}
+      maxHeight="none"
+      emptyMessage={emptyMessage}
+    />
+  );
   const filterPanel = (stacked) => (
     <VisitFilters
       narrow={narrow}
@@ -930,6 +944,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
             onSeeAll={() => writeQuery({ all: "visits" })}
             emptyMessage={emptyMessage}
             hint={hint}
+            view={view}
+            onView={setView}
+            renderList={visitTable}
           />
         </div>
       )}
@@ -1008,19 +1025,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
               emptyMessage={emptyMessage}
               inset="px-0"
             />
-          ) : (
-            <DataTable
-              plain
-              columns={columns}
-              rows={rows}
-              sort={sort}
-              onSort={(key) => setSort((current) => nextSort(current, key))}
-              onSelectRow={(row) => openRow(row.dh_id)}
-              rowKey={(row, index) => row.dh_id || index}
-              maxHeight="none"
-              emptyMessage={emptyMessage}
-            />
-          )}
+          ) : visitTable(rows)}
         </SeeAllModal>
       )}
 

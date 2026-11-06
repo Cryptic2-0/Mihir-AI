@@ -99,6 +99,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.localStorage.removeItem("vv.historyView");
   cleanup();
   vi.resetAllMocks();
 });
@@ -354,6 +355,29 @@ describe("See all", () => {
     fireEvent.keyDown(window, { key: "Escape" });               // then the wall
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(url()).not.toContain("all=");
+  });
+
+  it("shows the page's visits as a list when List is chosen, and opens a visit from a row", async () => {
+    window.localStorage.removeItem("vv.historyView");
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    const card = (await screen.findByRole("heading", { name: "Visits" })).closest("section");
+    expect(within(card).queryByRole("table")).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "List" }));
+    const table = within(card).getByRole("table");
+    expect(within(table).getByText("What happened")).toBeTruthy();
+    expect(within(table).getAllByRole("row")).toHaveLength(3);       // header + two visits
+    expect(screen.queryByRole("dialog")).toBeNull();                 // on the page, not a popup
+
+    fireEvent.click(within(table).getAllByRole("row")[1]);
+    await waitFor(() => expect(url()).toContain("visit=1"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(url()).not.toContain("visit="));
+
+    // The choice is one for the screen: See all opens in the list too.
+    fireEvent.click(screen.getByRole("button", { name: "See all 60 visits" }));
+    expect(within(await screen.findByRole("dialog")).getByRole("table")).toBeTruthy();
   });
 
   it("is part of the address, so a link or a reload lands on the open popup", async () => {

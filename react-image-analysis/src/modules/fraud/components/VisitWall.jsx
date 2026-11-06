@@ -185,11 +185,16 @@ export function MonthGroups({ rows, named, onOpen, emptyMessage, inset = "px-5" 
  * @param title,note  What is being shown and under which narrowing.
  * @param filters     A `VisitFilters`, placed in the Filters panel.
  * @param filterCount How many of those are set, so a closed panel still says it is on.
+ * @param view,onView  "grid" or "list", shared with the See all popup so the screen
+ *   remembers one choice. Without `onView` there is no switch and the card is a wall.
+ * @param renderList  Draws the given rows as the list (the screen's own table).
  */
 export function VisitCard({
   title, note, rows, total, outcome, onOutcome, coverage, filters, filterCount, chips,
-  onOpen, onSeeAll, emptyMessage, named, hint,
+  onOpen, onSeeAll, emptyMessage, named, hint, view = "grid", onView, renderList,
 }) {
+  const listed = view === "list" && renderList;
+  const preview = rows.slice(0, PREVIEW);
   return (
     <section className="bg-card border border-border/80 rounded-2xl shadow-xs min-w-0">
       <div className="flex items-center justify-between gap-3 flex-wrap px-5 py-3.5 border-b border-divider">
@@ -199,6 +204,16 @@ export function VisitCard({
         </span>
         <span className="flex items-center gap-2 flex-wrap">
           <OutcomeTabs value={outcome} onChange={onOutcome} coverage={coverage} />
+          {onView && renderList && (
+            <Segmented
+              options={[
+                { value: "grid", label: "Photos" },
+                { value: "list", label: "List" },
+              ]}
+              value={view}
+              onChange={onView}
+            />
+          )}
           <Dropdown
             label={filterCount ? `Filters (${filterCount})` : "Filters"}
             panelClass="w-auto"
@@ -215,19 +230,25 @@ export function VisitCard({
         </div>
       )}
 
-      <div className="pt-3">
-        <MonthGroups
-          rows={rows.slice(0, PREVIEW)}
-          named={named}
-          onOpen={onOpen}
-          emptyMessage={emptyMessage}
-        />
-      </div>
+      {listed ? (
+        <div className="pt-1 px-2 min-w-0 overflow-x-auto">{renderList(preview)}</div>
+      ) : (
+        <div className="pt-3">
+          <MonthGroups
+            rows={preview}
+            named={named}
+            onOpen={onOpen}
+            emptyMessage={emptyMessage}
+          />
+        </div>
+      )}
 
       <div className="px-5 py-3 mt-2 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
         {/* The "not a pass" half stays however short this gets: "Not looked at" read as
             a clean bill is the one misreading this screen has to prevent. */}
-        <span className="text-[11px] text-muted-foreground min-w-0">{hint}</span>
+        <span className="text-[11px] text-muted-foreground min-w-0">
+          {listed ? hint.replace("photograph", "row") : hint}
+        </span>
         {total > 0 && (
           <GhostButton size="sm" onClick={onSeeAll}>
             See all {count(total)} visit{total === 1 ? "" : "s"}
