@@ -11,7 +11,7 @@
 import { useState } from "react";
 
 import { ImageFrame, PhotoLightbox } from "./ui.jsx";
-import { days, metres, shortDate } from "../lib/format.js";
+import { dayOnly, days, metres, shortDate } from "../lib/format.js";
 
 const FILE_WORDS = {
   identical_file: "The same file",
@@ -34,6 +34,24 @@ function Photo({ url, turn, label, children }) {
       </button>
       {big && <PhotoLightbox src={url} label={label} rotation={turn ?? 0} onClose={() => setBig(false)} />}
       <figcaption className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">{children}</figcaption>
+    </figure>
+  );
+}
+
+/**
+ * Where the matched photograph would be when the pair is no longer on file. A plain
+ * note in a box of the same shape as the frame: the person silhouette an empty frame
+ * draws reads as "somebody's selfie", and a date and IHB of "undated" and "—" as facts.
+ */
+function MissingPhoto() {
+  return (
+    <figure className="m-0 min-w-0">
+      <div
+        className="flex items-center justify-center rounded-lg border border-border bg-subtle p-3 text-center text-xs text-muted-foreground"
+        style={{ aspectRatio: "4/3", maxHeight: "320px" }}
+      >
+        The matched photo is no longer on file
+      </div>
     </figure>
   );
 }
@@ -64,6 +82,8 @@ export default function FraudCase({ item, ticks }) {
   };
   const crm = item.crm_review;
   const crmOnly = crm && crm.status !== 2;
+  // Who and when, with the date as a day like every other date on the card.
+  const reviewed = crm ? [crm.by, crm.on && dayOnly(crm.on)].filter(Boolean) : [];
 
   const facts = [];
   if (on("strength") && item.similarity_pct != null) {
@@ -94,16 +114,20 @@ export default function FraudCase({ item, ticks }) {
             <span>CRM visit {item.dh_id}{filed.visit_time ? ` · filed ${filed.visit_time}` : ""}</span>
           )}
         </Photo>
-        <Photo url={matched.url} turn={matched.turn} label="matched photograph">
-          <span className="font-mono font-semibold text-foreground">
-            Filed {matched.date || "undated"}
-            {item.same_employee ? " · same employee" : matched.employee_name ? ` · by ${matched.employee_name}` : ""}
-          </span>
-          <span>
-            IHB <b className="font-semibold text-foreground">{matched.ihb_name || matched.ihb_id || "—"}</b>
-            {place(matched)}
-          </span>
-        </Photo>
+        {matched.url ? (
+          <Photo url={matched.url} turn={matched.turn} label="matched photograph">
+            <span className="font-mono font-semibold text-foreground">
+              Filed {matched.date || "undated"}
+              {item.same_employee ? " · same employee" : matched.employee_name ? ` · by ${matched.employee_name}` : ""}
+            </span>
+            <span>
+              IHB <b className="font-semibold text-foreground">{matched.ihb_name || matched.ihb_id || "—"}</b>
+              {place(matched)}
+            </span>
+          </Photo>
+        ) : (
+          <MissingPhoto />
+        )}
       </div>
 
       {facts.length > 0 && (
@@ -127,7 +151,7 @@ export default function FraudCase({ item, ticks }) {
           }`}
         >
           <b className="font-semibold text-foreground">{crm.words}</b>
-          {[crm.by, crm.on].filter(Boolean).length ? ` — ${[crm.by, crm.on].filter(Boolean).join(", ")}` : ""}
+          {reviewed.length ? ` — ${reviewed.join(", ")}` : ""}
           {crm.remark ? ` — “${crm.remark}”` : ""}
         </div>
       )}

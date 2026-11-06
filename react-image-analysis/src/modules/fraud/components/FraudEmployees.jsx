@@ -30,9 +30,16 @@ import { defaultTicks, loadTicks, saveTicks } from "../lib/reportDetails.js";
  * The print copy is laid out off-screen rather than hidden: a photograph turned
  * upright is sized from its measured frame, and a `display: none` copy has no size,
  * so it would print sideways.
+ *
+ * It is measured at 700px and printed at the page's own width, which is about 718px on
+ * A4 with default margins. A turned photograph is sized once, from the frame it was
+ * measured in (the frame's ResizeObserver does not run again in the print layout), and
+ * `overflow: hidden` clips whatever outgrows the frame it prints in. So the measuring
+ * width stays under the printable one: the printed frames are the same size or larger
+ * than the ones the photographs were fitted to, never smaller.
  */
 const PRINT_CSS = `
-.fraud-report-print { position: fixed; left: -10000px; top: 0; width: 760px; }
+.fraud-report-print { position: fixed; left: -10000px; top: 0; width: 700px; }
 @media print {
   body > *:not(.fraud-report-print) { display: none !important; }
   .fraud-report-print { position: static !important; width: auto !important; }
@@ -105,7 +112,7 @@ function Report({ person, detail, ticks }) {
       {ticks.summary && summary && (
         <div className="flex flex-wrap gap-3">
           <Stat value={summary.frauds} label="confirmed frauds" tone="bad" />
-          <Stat value={summary.different_ihb} label="filed for a different IHB than the photo first came from" />
+          <Stat value={summary.different_ihb} label="matched a photo filed for a different IHB" />
           <Stat value={range(summary.first_filed, summary.last_filed)} label="visits filed" />
           <Stat value={range(summary.first_ruled, summary.last_ruled)} label="ruled by head office" />
         </div>
@@ -282,7 +289,8 @@ export default function FraudEmployees({ baseUrl, live, revision }) {
                   onReset={() => setAll(defaultTicks())}
                   onAll={() => setAll(Object.fromEntries(Object.keys(defaultTicks()).map((key) => [key, true])))}
                 />
-                <Btn size="sm" kind="primary" onClick={() => window.print()}>
+                {/* The print copy is built from the loaded report: until then it would print blank. */}
+                <Btn size="sm" kind="primary" disabled={!detail} onClick={() => window.print()}>
                   Download PDF
                 </Btn>
               </span>

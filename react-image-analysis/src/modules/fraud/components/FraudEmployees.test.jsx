@@ -110,6 +110,35 @@ describe("Fraud employees", () => {
     expect(print).toHaveBeenCalled();
   });
 
+  it("keeps Download PDF off until the report has loaded, since the print copy is built from it", async () => {
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    let release;
+    getFraudEmployee.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    const download = () => within(report).getByRole("button", { name: "Download PDF" });
+
+    expect(within(report).getByText("Loading the report…")).toBeTruthy();
+    expect(download().disabled).toBe(true);
+    fireEvent.click(download());
+    expect(print).not.toHaveBeenCalled();
+
+    release(DETAIL);
+    await within(report).findByText(HEADLINE);
+    await waitFor(() => expect(download().disabled).toBe(false));
+    fireEvent.click(download());
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what the different-IHB count means without assuming which photo came first", async () => {
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    await within(report).findByText(HEADLINE);
+
+    expect(within(report).getByText("matched a photo filed for a different IHB")).toBeTruthy();
+    expect(within(report).queryByText(/first came from/)).toBeNull();
+  });
+
   it("lets the Details popup change what each case shows, and remembers it", async () => {
     const view = render(<FraudEmployees baseUrl="/api" live revision={0} />);
     const report = await openReport();
@@ -163,6 +192,7 @@ describe("Fraud employees", () => {
     render(<FraudEmployees baseUrl="/api" live revision={0} />);
     const failed = await openReport();
     expect(await within(failed).findByText("The report could not be read")).toBeTruthy();
+    expect(within(failed).getByRole("button", { name: "Download PDF" }).disabled).toBe(true);   // nothing to print
   });
 
   it("exports the list as shown to a CSV", async () => {
