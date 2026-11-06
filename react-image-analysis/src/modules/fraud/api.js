@@ -1359,6 +1359,14 @@ export function getFraudEmployees(base, signal) {
   return send(v1(base, "/history/fraud-employees"), { method: "GET", signal });
 }
 
+/**
+ * One employee's report: each confirmed fraud as a case, with how many carry each
+ * detail and whether the CRM could be read. See `GET /history/fraud-employees/{emp_id}`.
+ */
+export function getFraudEmployee(base, empId, signal) {
+  return send(v1(base, `/history/fraud-employees/${encodeURIComponent(empId)}`), { method: "GET", signal });
+}
+
 export function getHistoryBreakdown(base, kind, id, params, signal) {
   const path = kind === "dealer" ? "dealers" : "users";
   return send(
