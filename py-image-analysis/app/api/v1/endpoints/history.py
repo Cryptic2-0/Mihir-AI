@@ -135,13 +135,24 @@ async def fraud_employees() -> FraudEmployeesResponse:
     return FraudEmployeesResponse(**report)
 
 
+def _optional_crm_read(emp_id: str, what: str, read, fallback):
+    """One CRM detail the report can do without: `fallback` (and a warning) when it cannot be read."""
+    try:
+        return read()
+    except Exception as exc:  # noqa: BLE001 -- the other details are still worth showing
+        logger.warning("Fraud report for %s: could not read the CRM %s: %s", emp_id, what, exc)
+        return fallback
+
+
 def _fraud_detail(emp_id: str):
     """One employee's report with every detail the cases carry, or None.
 
     Which rulings count, and who the employee is, are the list's own (`_fraud_report`),
     so the two screens cannot disagree. Postgres is read first and its errors propagate
-    (the app answers 502); the CRM is read once, by primary key, inside one `try`: if it
-    fails the report comes back without the CRM details and says so in `sources`.
+    (the app answers 502). The CRM's visit reviews are the core read, by primary key: if
+    that fails the report comes back without any CRM detail and says so in `sources`. The
+    employee's profile, the IHBs' places and their steel are each read on their own; one
+    failing leaves just that detail out and `sources` stays `ok`.
     """
     from app.api.v1.endpoints.compare import _orientations
 
@@ -178,12 +189,15 @@ def _fraud_detail(emp_id: str):
     try:
         visit_db = get_visit_db()
         visits = visit_db.visit_reviews([one.get("dh_id") for one in frauds])
-        employee = visit_db.employee_profile(wanted)
-        places = visit_db.dealer_places(all_ihbs)
-        steel = visit_db.dealer_steel(filed_ihbs - {""})
     except Exception as exc:  # noqa: BLE001 -- the report still has everything Postgres holds
         logger.warning("Fraud report for %s: could not read the CRM details: %s", wanted, exc)
-        crm_ok, visits, places, steel, employee = False, {}, {}, {}, None
+        crm_ok, visits = False, {}
+    if crm_ok:
+        # Each of these is its own query (a state table, the project tables): one missing
+        # grant leaves that detail out without discarding the visit reviews already read.
+        employee = _optional_crm_read(wanted, "employee", lambda: visit_db.employee_profile(wanted), None)
+        places = _optional_crm_read(wanted, "places", lambda: visit_db.dealer_places(all_ihbs), {})
+        steel = _optional_crm_read(wanted, "steel", lambda: visit_db.dealer_steel(filed_ihbs - {""}), {})
 
     people = ({wanted} | {str(row.get("right_post_user") or "").strip() for row in rows}
               | {str(one.get("approve_by") or "").strip() for one in visits.values()}

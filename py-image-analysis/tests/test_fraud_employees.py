@@ -270,6 +270,34 @@ def test_the_detail_route_survives_a_crm_failure(wired, record_tables, monkeypat
     assert body["frauds"][0]["crm_review"] is None and body["employee"] is None
 
 
+@pytest.mark.parametrize("failing", ["employee_profile", "dealer_places", "dealer_steel"])
+def test_one_failed_optional_crm_read_keeps_the_visit_reviews(wired, record_tables, monkeypatch, failing):
+    # The visit reviews are the core CRM read. The profile, the places and the steel are each
+    # their own query (a hard-coded state table, the project tables): one missing grant must
+    # not throw away what was already read.
+    import app.api.v1.endpoints.history as module
+
+    def broken(self, *args):
+        raise RuntimeError(f"{failing} is not readable")
+
+    client, reviews = wired
+    _store_pair(record_tables)
+    _upheld(reviews, 1, comparison_id=PAIR)
+    monkeypatch.setattr(_Visits, failing, broken)
+    monkeypatch.setattr(module, "get_visit_db", lambda: _Visits())
+
+    response = client.get("/api/v1/history/fraud-employees/4666")
+
+    assert response.status_code == 200
+    body = response.json()
+    case = body["frauds"][0]
+    assert body["sources"] == {"crm": "ok"}
+    assert case["crm_review"]["words"] == "Rejected in the CRM"
+    assert (body["employee"] is None) == (failing == "employee_profile")
+    assert (case["filed"]["area"] is None) == (failing == "dealer_places")
+    assert (case["steel"] is None) == (failing == "dealer_steel")
+
+
 def test_an_employee_with_no_upheld_ruling_is_a_404(wired):
     client, _ = wired
     assert client.get("/api/v1/history/fraud-employees/9999").status_code == 404
