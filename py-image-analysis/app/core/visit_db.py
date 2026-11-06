@@ -2866,6 +2866,117 @@ class VisitDatabase:
         )
         return {int(row[0]): (_to_text(row[1]) or "").strip() for row in rows}
 
+    # --- what the fraud employee report adds ---------------------------------
+    #
+    # Each is one batched primary-key read. Never by photo link: `selfieimage_s3`
+    # is unindexed, and the CRM's production MySQL is not ours to scan.
+
+    def visit_reviews(self, dh_ids: Iterable[Any]) -> Dict[int, Dict[str, Any]]:
+        """What the CRM holds about each visit's photograph, by `dh_id`.
+
+        `selfie_status` is the CRM's own reviewer (1 approved, 2 rejected, 0 pending);
+        `approve_by`, `action_date` and `action_remarks` are who, when and why. Also
+        the visit's own date, `entry_timestamp` and `remarks` (the visit form's
+        answers, HTML). Ids that are not whole numbers are skipped; a visit the CRM
+        no longer has is absent.
+        """
+        wanted = sorted({int(one) for one in dh_ids if str(one or "").strip().isdigit()})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT `dh_id`, `{self.date_column}`, `{self.order_column}`, `selfie_status`, "
+            f"`approve_by`, `action_date`, `action_remarks`, `remarks` "
+            f"FROM `{self.table}` WHERE `dh_id` IN ({marks})",
+            tuple(wanted),
+        )
+        return {
+            int(row[0]): {
+                "visit_date": _to_text(row[1]),
+                "entry_timestamp": _to_text(row[2]),
+                "selfie_status": _to_int(row[3]),
+                "approve_by": _to_text(row[4]),
+                "action_date": _to_text(row[5]),
+                "action_remarks": _to_text(row[6]),
+                "remarks": _to_text(row[7]),
+            }
+            for row in rows
+        }
+
+    def employee_profile(self, emp_id: Any) -> Optional[Dict[str, Any]]:
+        """One field employee: name, code, whether still active, state (id and name),
+        their immediate senior's id and the joining date. None for no row or a bad id."""
+        wanted = _to_int(emp_id)
+        if wanted is None:
+            return None
+        rows = self._select(
+            f"SELECT e.`{self.employee_id_column}`, e.`{self.employee_name_column}`, "
+            f"e.`{self.employee_code_column}`, e.`active`, e.`emp_state_id`, e.`immediate_sr`, "
+            f"e.`dateOfJoining`, s.`state_name` "
+            f"FROM `{self.employee_table}` e LEFT JOIN `state_tbl` s ON s.`state_id` = e.`emp_state_id` "
+            f"WHERE e.`{self.employee_id_column}` = %s",
+            (wanted,),
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "emp_id": _to_text(row[0]),
+            "name": _to_text(row[1]),
+            "code": _to_text(row[2]),
+            "active": None if row[3] is None else bool(row[3]),
+            "state_id": _to_int(row[4]),
+            "state": _to_text(row[7]),
+            "manager_id": _to_text(row[5]),
+            "joined": _to_text(row[6]),
+        }
+
+    def dealer_places(self, dealer_ids: Iterable[Any]) -> Dict[str, Dict[str, Optional[str]]]:
+        """The area and pin code each IHB is registered with, by dealer number."""
+        wanted = sorted({int(one) for one in dealer_ids if str(one or "").strip().isdigit()})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT `{self.master_dealer_column}`, `area`, `pin_no` "
+            f"FROM `{self.master_table}` WHERE `{self.master_dealer_column}` IN ({marks})",
+            tuple(wanted),
+        )
+        return {_to_text(row[0]) or "": {"area": _to_text(row[1]), "pin_no": _to_text(row[2])} for row in rows}
+
+    def dealer_steel(self, dealer_ids: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
+        """The steel required by each IHB's linked projects, by dealer number.
+
+        `required_kg` sums the numeric `steel_reqrd` of each project once (None when
+        none parses; `steel_reqrd` is text, and `project_sites` already reads it as
+        `crm_steel_kg`); `projects` counts them. `actual_lifting` is deliberately not
+        read: it is 0 on every one of 60,000 projects sampled, an unused column whose
+        unit nobody can state, and "lifted 0" would read as "bought no steel".
+        """
+        wanted = sorted({int(one) for one in dealer_ids if str(one or "").strip().isdigit()})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self._select(
+            f"SELECT a.`account_id`, p.`project_id`, p.`steel_reqrd` "
+            f"FROM `{self.project_account_table}` a "
+            f"JOIN `{self.project_table}` p ON p.`project_id` = a.`project_id` "
+            f"WHERE a.`account_id` IN ({marks})",
+            tuple(wanted),
+        )
+        seen = set()
+        found: Dict[str, Dict[str, Any]] = {}
+        for account, project, required in rows:
+            if (account, project) in seen:
+                continue
+            seen.add((account, project))
+            one = found.setdefault(_to_text(account) or "", {"projects": 0, "required_kg": None})
+            one["projects"] += 1
+            kg = _to_float(required)
+            if kg is not None:
+                one["required_kg"] = (one["required_kg"] or 0.0) + kg
+        return found
+
     def delete_visit(self, dh_id: int, link: str) -> bool:
         """Remove a visit the Decoy screen filed: its id AND its link, so nothing
         else can go."""

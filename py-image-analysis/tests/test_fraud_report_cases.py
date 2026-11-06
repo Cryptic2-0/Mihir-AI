@@ -44,7 +44,7 @@ def detail(person, **over):
                     "approve_by": "77", "action_date": "2026-04-18", "action_remarks": "Not a site photo",
                     "remarks": "<b>Discussion:&nbsp;</b>Others(follow up)<br>"}},
         places={"233120949": {"area": "Kalyani", "pin_no": "741235"}},
-        steel={"233120949": {"required_kg": 40000.0, "lifted": 0.0}},
+        steel={"233120949": {"projects": 1, "required_kg": 40000.0}},
         names={"3453": "Ekramul Haque", "77": "Rahul Das", "9": "R. Sen"},
         challenges={},
         employee={"emp_id": "3453", "name": "Ekramul Haque", "code": "EKR-3453", "active": True,
@@ -76,7 +76,7 @@ def test_a_case_carries_pair_crm_and_ruling_facts():
     assert case["crm_review"] == {"status": 2, "words": "Rejected in the CRM", "by": "Rahul Das",
                                   "on": "2026-04-18", "remark": "Not a site photo"}
     assert (case["reason"], case["shows"]) == (PLAIN, "A slab being shuttered.")
-    assert case["steel"] == {"required_kg": 40000.0, "lifted": 0.0}
+    assert case["steel"] == {"projects": 1, "required_kg": 40000.0}
     assert case["remarks"] == "Discussion: Others(follow up)"
     assert case["ruling"] == {"reviewer": "soumya", "decided_at": "2026-10-30 18:42:39",
                               "note": "Fraud", "note_is_default": True}
