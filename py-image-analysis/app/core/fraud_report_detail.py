@@ -14,6 +14,8 @@ from typing import Any, Dict, Optional
 from app.core.near_copy import hamming
 
 __all__ = [
+    "build_detail",
+    "differences_text",
     "EDITED_COPY_BITS",
     "FILE_EDITED",
     "FILE_IDENTICAL",
@@ -152,3 +154,171 @@ def plain_reason(row: Dict[str, Any]) -> Optional[str]:
 def note_is_default(note: Any) -> bool:
     """Head office's note says nothing when it is blank or the word the button writes."""
     return _text(note).lower() in ("", "fraud")
+
+
+def differences_text(raw: Any) -> Optional[str]:
+    """`people_activity; lighting_condition` as "People activity, lighting condition"."""
+    parts = [one.strip().replace("_", " ") for one in re.split(r"[;,]", _text(raw)) if one.strip()]
+    joined = ", ".join(parts)
+    return joined[:1].upper() + joined[1:] if joined else None
+
+
+def _day(value: Any) -> Optional[str]:
+    return _text(value)[:10] or None
+
+
+def _number(value: Any) -> Optional[float]:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+# What counts as "on file" for each popup row, over one employee's cases.
+_PRESENT = {
+    "strength": lambda c: c["similarity_pct"] is not None,
+    "days": lambda c: c["days_apart"] is not None,
+    "distance": lambda c: c["distance_m"] is not None,
+    "copy": lambda c: c["file_check"] is not None,
+    "reason": lambda c: bool(c["reason"]),
+    "differs": lambda c: bool(c["differs"]),
+    "shows": lambda c: bool(c["shows"]),
+    "ihb": lambda c: bool(c["filed"]["area"] or c["filed"]["pin_no"]),
+    "steel": lambda c: c["steel"] is not None,
+    "crm": lambda c: c["crm_review"] is not None,
+    "visit": lambda c: c["dh_id"] is not None,
+    "remarks": lambda c: bool(c["remarks"]),
+    "ruling": lambda c: True,
+    "note": lambda c: not c["ruling"]["note_is_default"],
+    "objection": lambda c: bool(c["objection"]),
+}
+
+
+def _case(item, *, emp_id, comparisons, files, prints, scenes, turns, visits, places, steel, names, challenges):
+    row = comparisons.get(_text(item.get("comparison_id"))) or {}
+    left_id, right_id = _text(row.get("left_image_id")), _text(row.get("right_image_id"))
+    left_ihb = _text(row.get("left_dealer_id")) or _text(item.get("ihb_id"))
+    right_ihb = _text(row.get("right_dealer_id")) or _text(item.get("matched_ihb_id"))
+    same_ihb = (left_ihb == right_ihb) if left_ihb and right_ihb else None
+    matched_emp = _text(row.get("right_post_user"))
+    same_employee = (matched_emp == emp_id) if matched_emp else None
+    kind = file_check(files.get(left_id), files.get(right_id), prints.get(left_id), prints.get(right_id))
+    visit = visits.get(item.get("dh_id")) or {}
+    similarity = _number(row.get("similarity"))
+    days_apart = row.get("days_apart")
+    return {
+        "dh_id": item.get("dh_id"),
+        "comparison_id": item.get("comparison_id"),
+        "headline": headline(same_ihb, kind),
+        "filed": {
+            "url": item.get("photo_url"),
+            "turn": turns.get(left_id),
+            "date": _day(item.get("visit_date")),
+            "ihb_id": item.get("ihb_id"),
+            "ihb_name": item.get("ihb_name"),
+            "area": (places.get(left_ihb) or {}).get("area"),
+            "pin_no": (places.get(left_ihb) or {}).get("pin_no"),
+            "visit_time": time_filed(visit.get("entry_timestamp"), visit.get("visit_date") or item.get("visit_date")),
+        },
+        "matched": {
+            "url": _text(row.get("right_url")) or item.get("matched_url"),
+            "turn": turns.get(right_id),
+            "date": _day(row.get("right_visit_date")),
+            "ihb_id": right_ihb or None,
+            "ihb_name": item.get("matched_ihb_name"),
+            "area": (places.get(right_ihb) or {}).get("area"),
+            "pin_no": (places.get(right_ihb) or {}).get("pin_no"),
+            "employee_id": matched_emp or None,
+            "employee_name": names.get(matched_emp),
+        },
+        "same_employee": same_employee,
+        "same_ihb": same_ihb,
+        "similarity_pct": None if similarity is None else round(similarity * 100),
+        "days_apart": None if days_apart is None else int(days_apart),
+        "distance_m": _number(row.get("distance_m")),
+        "file_check": kind,
+        "reason": plain_reason(row),
+        "differs": differences_text(row.get("scene_differences")),
+        "shows": _text((scenes.get(left_id) or {}).get("summary")) or None,
+        "steel": steel.get(left_ihb) or None,
+        "crm_review": crm_review(
+            visit.get("selfie_status"), names.get(_text(visit.get("approve_by"))),
+            _day(visit.get("action_date")), _text(visit.get("action_remarks")) or None,
+        ) if visit else None,
+        "remarks": remarks_text(visit.get("remarks")),
+        "ruling": {
+            "reviewer": item.get("reviewer"),
+            "decided_at": item.get("decided_at"),
+            "note": item.get("note"),
+            "note_is_default": note_is_default(item.get("note")),
+        },
+        "objection": _text(challenges.get(_text(item.get("intake_id")))) or None,
+    }
+
+
+def build_detail(
+    person: Dict[str, Any],
+    *,
+    comparisons: Dict[str, Dict[str, Any]],
+    files: Dict[str, str],
+    prints: Dict[str, int],
+    scenes: Dict[str, Dict[str, Any]],
+    turns: Dict[str, Optional[int]],
+    visits: Dict[int, Dict[str, Any]],
+    places: Dict[str, Dict[str, Any]],
+    steel: Dict[str, Dict[str, Any]],
+    names: Dict[str, str],
+    challenges: Dict[str, str],
+    employee: Optional[Dict[str, Any]],
+    activity: Optional[Dict[str, Any]],
+    crm_ok: bool,
+) -> Dict[str, Any]:
+    """One employee's report: every confirmed fraud as a case, the refusals, a summary,
+    and how many cases carry each detail.
+
+    `person` is one entry of `fraud_employees.build_report(...)["employees"]`. Every
+    other argument is a lookup the route has already read, keyed by the id its name
+    says; a missing key is a detail that is not on file, never an error.
+    """
+    emp_id = _text(person.get("emp_id"))
+    items = person.get("items") or []
+    cases = [
+        _case(one, emp_id=emp_id, comparisons=comparisons, files=files, prints=prints, scenes=scenes,
+              turns=turns, visits=visits, places=places, steel=steel, names=names, challenges=challenges)
+        for one in items if one.get("kind") == "fraud"
+    ]
+    filed = [c["filed"]["date"] for c in cases if c["filed"]["date"]]
+    ruled = [d for d in (_day(c["ruling"]["decided_at"]) for c in cases) if d]
+    coverage = {key: {"have": sum(1 for c in cases if present(c)), "of": len(cases)}
+                for key, present in _PRESENT.items()}
+    shown_employee = None if employee is None else {
+        "code": employee.get("code"),
+        "active": employee.get("active"),
+        "state": employee.get("state"),
+        "manager": names.get(_text(employee.get("manager_id"))),
+        "joined": _day(employee.get("joined")),
+    }
+    coverage["emp"] = {"have": int(shown_employee is not None), "of": 1}
+    coverage["empmore"] = {"have": int(bool(shown_employee and any(
+        shown_employee[key] for key in ("state", "manager", "joined")))), "of": 1}
+    coverage["activity"] = {"have": int(bool(activity and any(v is not None for v in activity.values()))), "of": 1}
+    coverage["summary"] = {"have": 1, "of": 1}
+    return {
+        "emp_id": emp_id,
+        "name": person.get("name"),
+        "employee": shown_employee,
+        "activity": activity,
+        "summary": {
+            "frauds": len(cases),
+            "different_ihb": sum(1 for c in cases if c["same_ihb"] is False),
+            "same_ihb": sum(1 for c in cases if c["same_ihb"] is True),
+            "first_filed": min(filed) if filed else None,
+            "last_filed": max(filed) if filed else None,
+            "first_ruled": min(ruled) if ruled else None,
+            "last_ruled": max(ruled) if ruled else None,
+        },
+        "frauds": cases,
+        "refusals": [dict(one) for one in items if one.get("kind") == "refusal"],
+        "coverage": coverage,
+        "sources": {"crm": "ok" if crm_ok else "unavailable"},
+    }
