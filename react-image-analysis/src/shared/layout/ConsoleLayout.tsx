@@ -19,6 +19,7 @@ import {
   HiOutlineChevronLeft,
   HiOutlineChevronRight,
   HiOutlineShieldCheck,
+  HiOutlineSquare2Stack,
   HiXMark,
 } from 'react-icons/hi2';
 
@@ -74,6 +75,12 @@ function ConsoleLayoutInner() {
       label: 'Fraud detection',
       icon: <HiOutlineShieldCheck className="w-4 h-4" />,
       items: NAV.filter((item) => item.group === 'fraud'),
+    },
+    {
+      key: 'crmit',
+      label: 'CRMIT Fraud',
+      icon: <HiOutlineSquare2Stack className="w-4 h-4" />,
+      items: NAV.filter((item) => item.group === 'crmit'),
     },
   ];
 

@@ -7,6 +7,7 @@ import ForbiddenNotice from "@/shared/ui/ForbiddenNotice";
 
 import DealerRunPage from "./pages/DealerRunPage.jsx";
 import DecoyPage from "./pages/DecoyPage.jsx";
+import CrmitFraudPage from "./pages/CrmitFraudPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import PipelinePage from "./pages/PipelinePage.jsx";
@@ -55,6 +56,10 @@ const SCREEN_COPY = {
   decoy: ["Decoy upload", "File a controlled visit photograph and follow it through the real pipeline."],
   dealer: ["Dealer run", "Every visit of one dealer since 1 April, through the real queues."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
+  crmit: [
+    "CRMIT Fraud panel",
+    "Photographs 90% or more alike across the whole corpus, and what was found about each.",
+  ],
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
 };
 
@@ -262,6 +267,7 @@ export default function FraudModule() {
               )}
               {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
               {screen === "rules" && <RulesPage {...shared} />}
+              {screen === "crmit" && <CrmitFraudPage {...shared} onNavigate={navigate} />}
               {screen === "history" && (
                 <HistoryPage {...shared} onNavigate={navigate} subject={historyAsked} />
               )}

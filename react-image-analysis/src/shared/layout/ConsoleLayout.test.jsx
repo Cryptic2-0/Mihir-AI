@@ -93,6 +93,7 @@ describe("ConsoleLayout", () => {
       ["Decoy upload", "/decoy"],
       ["Dealer run", "/dealer-run"],
       ["History", "/history"],
+      ["Look-alike photos", "/crmit-fraud"],
     ]);
   });
 
@@ -107,6 +108,8 @@ describe("ConsoleLayout", () => {
     ["/dealer-run", ["Dealer run"]],
     ["/dealer-run/user/4666", ["Dealer run"]],
     ["/history", ["History"]],
+    ["/crmit-fraud", ["Look-alike photos"]],
+    ["/crmit-fraud?scope=different_ihb&open=img-1", ["Look-alike photos"]],
     // No nav entry of its own.
     ["/workflow/image-123", []],
     ["/account", []],

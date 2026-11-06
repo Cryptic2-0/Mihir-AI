@@ -112,6 +112,14 @@ export const SCREENS = [
     },
   },
   {
+    // The CRMIT Fraud panel: every pair of stored photographs 90% or more alike.
+    // Its own nav section; the open photograph and the filters are in the query.
+    screen: "crmit",
+    path: "/crmit-fraud",
+    match: ["/crmit-fraud/*"],
+    nav: { group: "crmit", label: "Look-alike photos" },
+  },
+  {
     screen: "workflow",
     path: "/workflow",
     match: ["/workflow/:imageId", "/workflow/*"],

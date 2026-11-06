@@ -1438,3 +1438,17 @@ export function tryVerdictRules(base, ruleSet, limit = 500) {
     rules: ruleSet.rules, settings: ruleSet.settings, limit,
   }));
 }
+
+/**
+ * The CRMIT Fraud panel: pairs of stored photographs at or above `min_similarity`
+ * (0.90 by default), closest first, each side with its filing, names and findings.
+ * See `GET /lookalikes` and app/core/lookalikes.py.
+ */
+export function getLookalikes(base, params, signal) {
+  return send(v1(base, `/lookalikes${query(params)}`), { method: "GET", signal });
+}
+
+/** One photograph: every visit that filed it, and every stored photograph like it. */
+export function getLookalike(base, imageId, params, signal) {
+  return send(v1(base, `/lookalikes/${encodeURIComponent(imageId)}${query(params)}`), { method: "GET", signal });
+}
