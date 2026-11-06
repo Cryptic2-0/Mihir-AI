@@ -110,10 +110,21 @@ def _baseline_only(tmp_path):
 # --- the baseline ---------------------------------------------------------------
 
 
-def test_baseline_matches_the_schema_the_code_built(scratch):
+def test_baseline_matches_the_schema_the_code_built(scratch, tmp_path):
+    # The baseline alone: later steps add tables the code before migrations never built.
     db = scratch("fresh")
-    assert migrations.apply(db, RECORD_MIGRATIONS)[0] == "0001"
+    assert migrations.apply(db, _baseline_only(tmp_path)) == ["0001"]
     assert snapshot.diff(_expected(db), _described(db)) == []
+
+
+def test_every_step_applies_to_a_fresh_schema_and_adds_the_lookalike_tables(scratch):
+    db = scratch("all")
+    applied = migrations.apply(db, RECORD_MIGRATIONS)
+    assert applied[:2] == ["0001", "0002"]
+    tables = {row["table_name"] for row in db.select(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+    assert {"image_lookalikes", "image_lookalike_runs"} <= tables
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
 
 
 def test_baseline_on_an_existing_schema_changes_nothing(scratch, tmp_path):

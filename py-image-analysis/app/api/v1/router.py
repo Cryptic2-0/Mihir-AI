@@ -3,7 +3,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import main_api
 from app.api.v1.endpoints import (
-    area, auto, brands, compare, decoy, fraud, history, images, intake, match,
+    area, auto, brands, compare, decoy, fraud, history, images, intake, lookalikes, match,
     pipeline, progress, queues, review, rules, scenes, search, stage_detection, takeoff,
     verdict_rules, workflow,
 )
@@ -98,6 +98,9 @@ api_router.include_router(verdict_rules.router, prefix="/rules/verdict")
 # this photograph". Both subjects are looked up on an indexed column -- see
 # app/api/v1/endpoints/history.py for why nothing here is keyed by a URL.
 api_router.include_router(history.router, prefix="/history")
+# The CRMIT Fraud panel: every pair of stored photographs 90% or more alike, and
+# what was found about each side -- see app/core/lookalikes.py.
+api_router.include_router(lookalikes.router, prefix="/lookalikes")
 # One photograph's four stages, joined server-side. The screen used to do this
 # join in the browser and kept mixing rows from different photographs into one
 # plausible run -- see app/core/workflow_build.py.
