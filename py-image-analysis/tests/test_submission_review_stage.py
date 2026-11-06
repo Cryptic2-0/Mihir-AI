@@ -291,7 +291,28 @@ def test_a_photo_judged_on_a_visit_is_not_passed_again_as_a_legacy_filing(stores
     ComparisonRecordStore(stores.db).put({
         "left_url": "https://example.invalid/dh:11.jpg", "right_url": "https://example.invalid/other.jpg",
         "left_image_id": IMAGE, "right_image_id": "other-photo", "fraud": "no_evidence",
-        "verdict": "different", "compared_at": "2026-10-26T10:00:00"})
+        "verdict": "different", "compared_at": "2026-11-05T10:00:00"})
     assert [(one.image_id, one.subject) for one in floor_stage_source.candidates(db=stores.db)] == [(IMAGE, "dh:11")]
     assert floor_stage_source.candidates(db=stores.db, filing_keys=[(IMAGE, "")]) == []
     assert not refresh(stores)["passed"]
+
+
+def _comparison(stores, compared_at):
+    ComparisonRecordStore(stores.db).put({
+        "left_url": "https://example.invalid/upload.jpg", "right_url": "https://example.invalid/other.jpg",
+        "left_image_id": IMAGE, "right_image_id": "other-photo", "fraud": "no_evidence",
+        "verdict": "different", "compared_at": compared_at})
+
+
+def test_a_check_still_in_progress_is_not_passed_as_a_legacy_filing(stores):
+    """The fraud check saves its comparisons before the verdict step writes the
+    verdict, and a step that fails is retried with them already saved. In that
+    window the photo is not judged yet and must not be read for stage."""
+    _comparison(stores, "2026-11-05T10:00:00")
+    assert floor_stage_source.candidates(db=stores.db) == []
+    assert not refresh(stores)["passed"]
+
+
+def test_a_comparison_from_before_per_visit_verdicts_is_still_a_legacy_filing(stores):
+    _comparison(stores, "2026-10-20T10:00:00")
+    assert [(one.image_id, one.subject) for one in floor_stage_source.candidates(db=stores.db)] == [(IMAGE, "")]

@@ -19,7 +19,9 @@ successful verdict now writes its own row, zero candidates included.
 **Each filing answers for itself.** A review decided for one visit says nothing
 about another visit that reused the same bytes; that was the whole of finding 3.
 Rows from before the change carry `subject=''` and go through the old comparison
-gate (`GATE_SQL`, legacy scope only), which can never admit a scoped filing.
+gate (`GATE_SQL`, legacy scope only), which can never admit a scoped filing. It
+reads only comparisons written before `PER_VISIT_VERDICTS_FROM`: a later one was
+written by a per-visit check, and is that filing's evidence, not a filing.
 
 `fraud` and `suspected` stay out because a construction stage read off a reused
 photograph puts a fabricated timeline on a real site: the floor would be somebody
@@ -127,12 +129,20 @@ PASSED_FRAUD = ("no_evidence", "indeterminate")
 # because one upload has many comparisons and a join would return it once per
 # comparison; the fraud veto is applied per PHOTOGRAPH in `_fraudulent_images`,
 # for the same reason the disapproval veto is.
+# When verdicts became per filing (f34db7f, 2026-10-26). A comparison written
+# since then belongs to a per-visit check -- saved BEFORE that check's verdict, and
+# kept while a failed verdict step retries -- so it is never a filing of its own.
+# Without this bound every photo judged on a visit also passed here as a blank
+# filing: stage held two readings of 965 photos, 94 of them flagged and unreviewed.
+PER_VISIT_VERDICTS_FROM = "2026-10-26 00:00:00"
+
 _GATE_BASE_SQL = (
     "SELECT c.comparison_id, c.compared_at, c.left_image_id, c.left_url, c.left_dealer_id, "
     "       c.left_visit_date, c.fraud, c.verdict, a.approved, a.reviewer, a.decided_at "
     "FROM image_comparisons c "
     "LEFT JOIN image_approvals a ON a.comparison_id = c.comparison_id "
     "WHERE c.left_image_id <> '' "
+    f"  AND c.compared_at < TIMESTAMP '{PER_VISIT_VERDICTS_FROM}' "
     "  AND (a.approved = 1 OR a.approved IS NULL) "
 )
 
@@ -296,15 +306,7 @@ def candidates(limit=None, *, dealer_id=None, since=None, image_ids=None,
         if subject in (None, "") and (filing_keys is None or legacy_ids):
             legacy = _legacy_candidates(None, dealer_id=dealer_id, since=since,
                                         image_ids=legacy_ids, db=database, failures=errors)
-            # A photo with a verdict on ANY filing is judged per filing; the
-            # comparisons that check wrote are not a second, blank filing of it.
-            # Asked of every subject, because the read above is narrowed to the
-            # filings the caller named.
-            judged = {str(row["image_id"]) for row in database.select(
-                "SELECT DISTINCT image_id FROM submission_verdicts WHERE image_id = ANY(%s)",
-                ([one.image_id for one in legacy],))} if legacy else set()
-            found.extend(one for one in legacy
-                         if (one.image_id, "") not in durable and one.image_id not in judged)
+            found.extend(one for one in legacy if (one.image_id, "") not in durable)
         if errors:
             return []
         found.sort(key=lambda one: str(one.compared_at or ""), reverse=True)
