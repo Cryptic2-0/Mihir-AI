@@ -9,7 +9,7 @@ photo, and how much of each detail is actually on file. See
 Pure: nothing here opens a database. The route reads the rows and hands them in.
 """
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.core.near_copy import hamming
 
@@ -27,6 +27,7 @@ __all__ = [
     "plain_reason",
     "remarks_text",
     "time_filed",
+    "WRONG_PLACE",
 ]
 
 FILE_IDENTICAL = "identical_file"
@@ -55,15 +56,28 @@ _CONSOLE_WORDS = ("candidate", "gemini", "model", "overruled", "similarity", "po
 _SCORE = re.compile(r"\d\.\d|%")
 _CODE_TOKEN = re.compile(r"\b\w+_\w+\b")
 
+WRONG_PLACE = "wrong_place"
+
 # What the check concluded, in one fixed plain sentence, when no stored sentence is plain.
 _KIND_SENTENCE = {
     "reused_photograph": "This photograph matches one filed before.",
-    "wrong_place": "The photograph shows a different place from the IHB it was filed for.",
+    WRONG_PLACE: "The photograph shows a different place from the IHB it was filed for.",
 }
+
+# `pair_reason` is the judge's reason for its answer, whichever way it went: for a pair it
+# cleared it says why the pair is NOT fraud. Only these two answers make it a reason to flag.
+_FLAGGING_ANSWERS = ("fraud", "suspected")
 
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _items(value: Any) -> List[str]:
+    """A stored cell as its non-empty items: a list-kind column arrives as a list, a prose one as a string."""
+    if isinstance(value, (list, tuple)):
+        return [one for one in (_text(item) for item in value) if one]
+    return [one for one in (_text(value),) if one]
 
 
 def file_check(
@@ -82,8 +96,14 @@ def file_check(
     return FILE_EDITED if hamming(int(left_phash), int(right_phash)) <= EDITED_COPY_BITS else FILE_NEW
 
 
-def headline(same_ihb: Optional[bool], file_kind: Optional[str]) -> str:
-    """One sentence for the top of a case. "The same photograph" only for one file."""
+def headline(same_ihb: Optional[bool], file_kind: Optional[str], fraud_kind: Optional[str] = None) -> str:
+    """One sentence for the top of a case. "The same photograph" only for one file.
+
+    A `wrong_place` finding is the opposite claim: the photograph is unlike every earlier
+    photograph of its IHB, so it never says "the same place", whichever IHB the stored pair is on.
+    """
+    if _text(fraud_kind) == WRONG_PLACE:
+        return "The photo does not match this IHB's earlier photos"
     if file_kind == FILE_IDENTICAL:
         return "The same photograph was filed twice"
     if same_ihb is False:
@@ -139,15 +159,21 @@ def _is_plain(sentence: str) -> bool:
 def plain_reason(row: Dict[str, Any]) -> Optional[str]:
     """Why the pair was flagged, in a sentence the business can read.
 
-    The first sentence of `fraud_reasons`, then of `pair_reason`, that carries no
-    console wording or score; else the fixed sentence for the check's `fraud_kind`;
-    else None. `summary` is not a source: its first sentence is the scene reading,
-    not a reason.
+    The first sentence of each item of `fraud_reasons` (a list as stored, or a string),
+    in order, then of `pair_reason`, that carries no console wording or score; else the
+    fixed sentence for the check's `fraud_kind`; else None. `pair_reason` counts only
+    when the judge's answer was `fraud` or `suspected`: on a pair it cleared it is the
+    reason it is NOT fraud. `summary` is not a source: its first sentence is the scene
+    reading, not a reason.
     """
-    for field in ("fraud_reasons", "pair_reason"):
-        first = _SENTENCE_BREAK.split(_text(row.get(field)), maxsplit=1)[0].strip()
-        if _is_plain(first):
-            return first
+    sources = [row.get("fraud_reasons")]
+    if _text(row.get("fraud")).lower() in _FLAGGING_ANSWERS:
+        sources.append(row.get("pair_reason"))
+    for source in sources:
+        for item in _items(source):
+            first = _SENTENCE_BREAK.split(item, maxsplit=1)[0].strip()
+            if _is_plain(first):
+                return first
     return _KIND_SENTENCE.get(_text(row.get("fraud_kind")))
 
 
@@ -157,8 +183,13 @@ def note_is_default(note: Any) -> bool:
 
 
 def differences_text(raw: Any) -> Optional[str]:
-    """`people_activity; lighting_condition` as "People activity, lighting condition"."""
-    parts = [one.strip().replace("_", " ") for one in re.split(r"[;,]", _text(raw)) if one.strip()]
+    """`people_activity; lighting_condition`, or the list `["people_activity", "lighting_condition"]`
+    the store hands back, as "People activity, lighting condition"."""
+    if isinstance(raw, (list, tuple)):
+        pieces = _items(raw)
+    else:
+        pieces = re.split(r"[;,]", _text(raw))
+    parts = [one.strip().replace("_", " ") for one in pieces if one.strip()]
     joined = ", ".join(parts)
     return joined[:1].upper() + joined[1:] if joined else None
 
@@ -203,13 +234,18 @@ def _case(item, *, emp_id, comparisons, files, prints, scenes, turns, visits, pl
     matched_emp = _text(row.get("right_post_user"))
     same_employee = (matched_emp == emp_id) if matched_emp else None
     kind = file_check(files.get(left_id), files.get(right_id), prints.get(left_id), prints.get(right_id))
+    fraud_kind = _text(row.get("fraud_kind")) or None
+    # A wrong-place finding says the photo is unlike the IHB's earlier ones. A match
+    # percentage and "a fresh photograph of the same place" would claim the opposite.
+    wrong_place = fraud_kind == WRONG_PLACE
     visit = visits.get(item.get("dh_id")) or {}
     similarity = _number(row.get("similarity"))
     days_apart = row.get("days_apart")
     return {
         "dh_id": item.get("dh_id"),
         "comparison_id": item.get("comparison_id"),
-        "headline": headline(same_ihb, kind),
+        "fraud_kind": fraud_kind,
+        "headline": headline(same_ihb, kind, fraud_kind),
         "filed": {
             "url": item.get("photo_url"),
             "turn": turns.get(left_id),
@@ -233,10 +269,11 @@ def _case(item, *, emp_id, comparisons, files, prints, scenes, turns, visits, pl
         },
         "same_employee": same_employee,
         "same_ihb": same_ihb,
-        "similarity_pct": None if similarity is None else round(similarity * 100),
+        "similarity_pct": None if similarity is None or wrong_place else round(similarity * 100),
         "days_apart": None if days_apart is None else int(days_apart),
-        "distance_m": _number(row.get("distance_m")),
-        "file_check": kind,
+        # One IHB has one stored point: both sides carry it, so "0 m apart" is not evidence.
+        "distance_m": None if same_ihb is True else _number(row.get("distance_m")),
+        "file_check": None if wrong_place else kind,
         "reason": plain_reason(row),
         "differs": differences_text(row.get("scene_differences")),
         "shows": _text((scenes.get(left_id) or {}).get("summary")) or None,

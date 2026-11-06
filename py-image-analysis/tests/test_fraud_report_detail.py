@@ -29,6 +29,17 @@ def test_headline_never_says_same_photograph_unless_identical():
     assert headline(None, None) == "A photo of the same place was filed twice"
 
 
+def test_headline_for_a_wrong_place_says_the_photo_does_not_match_the_ihb():
+    # The stored pair is usually against the SAME IHB: "the same place" would be the opposite claim.
+    expected = "The photo does not match this IHB's earlier photos"
+    assert headline(True, "new_photograph", "wrong_place") == expected
+    assert headline(False, None, "wrong_place") == expected
+    assert headline(None, None, "wrong_place") == expected
+    assert headline(True, "identical_file", "wrong_place") == expected        # wrong_place is checked first
+    assert headline(True, "edited_copy", "reused_photograph") == (
+        "A photo of the same place was filed again for the same IHB")         # other kinds are unchanged
+
+
 def test_crm_review_words_and_an_approval_is_not_hidden():
     rejected = crm_review(2, "Rahul Das", "2026-04-18", "Not a site photo")
     assert rejected["words"] == "Rejected in the CRM"
@@ -63,8 +74,34 @@ def test_plain_reason_skips_console_wording_scores_and_cut_off_sentences():
     candidate = "Candidate 1 is this same photograph, edited: 503 points line up under a turn, zoom or crop."
     scored = "The two photographs are 98% alike."
     cut = "Gemini set it beside this account's photos and says it shows a different building: The first image…"
-    row = {"fraud_reasons": candidate, "pair_reason": scored, "summary": cut, "fraud_kind": "reused_photograph"}
+    row = {"fraud": "fraud", "fraud_reasons": candidate, "pair_reason": scored, "summary": cut,
+           "fraud_kind": "reused_photograph"}
     assert plain_reason(row) == "This photograph matches one filed before."   # the fixed sentence for its kind
+
+
+def test_plain_reason_reads_a_stored_list_item_by_item():
+    # `comparison_record.normalise` hands `fraud_reasons` back as a list, never a string.
+    console = "Candidate 2 has a similarity of 0.9768."
+    first_plain = "It lines up with a photo of the same view filed on another account. Candidate 2 is edited."
+    row = {"fraud": "fraud", "fraud_reasons": [console, first_plain, "Another plain sentence."]}
+    assert plain_reason(row) == "It lines up with a photo of the same view filed on another account."
+    assert plain_reason({"fraud": "fraud", "fraud_reasons": [console], "fraud_kind": "wrong_place"}) == (
+        "The photograph shows a different place from the IHB it was filed for.")
+    assert plain_reason({"fraud": "fraud", "fraud_reasons": []}) is None
+    assert plain_reason({"fraud": "fraud", "fraud_reasons": [""]}) is None
+
+
+def test_plain_reason_never_prints_the_judges_not_fraud_sentence():
+    # verdict_model writes `pair_reason` for every pair but empties `fraud_reasons` when the judge cleared it.
+    cleared = "The two photographs show different buildings."
+    for verdict in ("no_evidence", "indeterminate", "", None):
+        row = {"fraud": verdict, "pair_reason": cleared, "fraud_reasons": []}
+        assert plain_reason(row) is None, verdict
+    assert plain_reason({"fraud": "no_evidence", "pair_reason": cleared, "fraud_kind": "wrong_place"}) == (
+        "The photograph shows a different place from the IHB it was filed for.")
+    # The same row, with the judge's own ruling being fraud or suspected, may use it.
+    for verdict in ("fraud", "suspected", " Fraud "):
+        assert plain_reason({"fraud": verdict, "pair_reason": cleared, "fraud_reasons": []}) == cleared
 
 
 def test_plain_reason_falls_back_by_kind_and_has_no_other_source():

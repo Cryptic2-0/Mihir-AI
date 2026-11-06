@@ -207,15 +207,22 @@ def test_activity_counts_photographs_not_rows_and_the_visits_we_index(record_tab
 PAIR = "k" * 64
 
 
+PLAIN_REASON = "It lines up with a photo of the same view filed on another account."
+
+
 def _store_pair(db):
+    """The row as the store writes it: a list-kind cell is its items joined by `LIST_SEPARATOR`."""
+    from app.core.comparison_record import LIST_SEPARATOR
+
     db.execute("DELETE FROM image_comparisons")
     db.execute(
         "INSERT INTO image_comparisons (comparison_id, left_url, right_url, left_image_id, right_image_id, "
         "similarity, days_apart, distance_m, left_dealer_id, right_dealer_id, left_post_user, right_post_user, "
-        "right_visit_date, fraud_reasons, fraud_kind) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "right_visit_date, fraud, fraud_reasons, fraud_kind, scene_differences) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (PAIR, "https://x/a.png", "https://x/b.png", "L1", "R1", 0.97, 12, 14000, "233", "999", "4666",
-         "4666", "2026-04-03", "It lines up with a photo of the same view filed on another account.",
-         "reused_photograph"))
+         "4666", "2026-04-03", "fraud", PLAIN_REASON, "reused_photograph",
+         LIST_SEPARATOR.join(["people_activity", "lighting_condition"])))
 
 
 def test_the_detail_route_returns_a_case_with_its_pair_and_crm_review(wired, record_tables):
@@ -229,6 +236,10 @@ def test_the_detail_route_returns_a_case_with_its_pair_and_crm_review(wired, rec
     assert case["headline"] == "A photo of the same place was filed for two different IHBs"
     assert (case["similarity_pct"], case["days_apart"], case["same_ihb"]) == (97, 12, False)
     assert case["matched"]["employee_name"] == "Ruhul Amin Sheikh"
+    # `fraud_reasons` and `scene_differences` come back from the store as lists, not strings.
+    assert case["reason"] == PLAIN_REASON
+    assert case["differs"] == "People activity, lighting condition"
+    assert case["fraud_kind"] == "reused_photograph"
     assert case["crm_review"]["words"] == "Rejected in the CRM"
     assert case["crm_review"]["by"] == "Ruhul Amin Sheikh"
     assert case["filed"]["area"] == "Kalyani" and case["steel"] == {"projects": 1, "required_kg": 40000.0}

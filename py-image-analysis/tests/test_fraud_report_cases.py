@@ -61,6 +61,49 @@ def test_differences_text_is_plain_words():
     assert differences_text("") is None
 
 
+def test_differences_text_reads_a_stored_list():
+    # `comparison_record.normalise` hands `scene_differences` back as a list, never a string.
+    assert differences_text(["people_activity", "lighting_condition"]) == "People activity, lighting condition"
+    assert differences_text(["lighting_condition"]) == "Lighting condition"
+    assert differences_text([]) is None
+    assert differences_text(["", " "]) is None
+    assert differences_text(None) is None
+
+
+def test_a_wrong_place_case_claims_no_match_and_no_file_check():
+    wrong = pair(fraud_kind="wrong_place", left_dealer_id="233120949", right_dealer_id="233120949")
+    case = detail(person_of(item()), comparisons={"c1": wrong})["frauds"][0]
+
+    assert case["headline"] == "The photo does not match this IHB's earlier photos"
+    assert case["fraud_kind"] == "wrong_place"
+    assert case["similarity_pct"] is None and case["file_check"] is None
+    assert case["same_ihb"] is True
+
+
+def test_a_reused_photograph_case_keeps_its_match_and_file_check():
+    case = detail(person_of(item()))["frauds"][0]
+    assert case["fraud_kind"] == "reused_photograph"
+    assert (case["similarity_pct"], case["file_check"]) == (97, "new_photograph")
+    assert case["headline"] == "A photo of the same place was filed for two different IHBs"
+
+
+def test_a_case_without_a_pair_has_no_fraud_kind():
+    assert detail(person_of(item()), comparisons={})["frauds"][0]["fraud_kind"] is None
+
+
+def test_the_distance_between_ihbs_is_dropped_when_it_is_one_ihb():
+    # Both sides of a same-IHB pair carry the one stored account point: "0 m apart" is not evidence.
+    same = pair(right_dealer_id="233120949", distance_m=0.0)
+    case = detail(person_of(item()), comparisons={"c1": same})["frauds"][0]
+    assert case["same_ihb"] is True and case["distance_m"] is None
+
+    different = detail(person_of(item()), comparisons={"c1": pair(distance_m=0.0)})["frauds"][0]
+    assert different["same_ihb"] is False and different["distance_m"] == 0.0     # two IHBs at one stored point
+
+    unknown = detail(person_of(item(matched_ihb_id=None)), comparisons={"c1": pair(right_dealer_id="")})["frauds"][0]
+    assert unknown["same_ihb"] is None and unknown["distance_m"] == 14000.0
+
+
 def test_a_case_carries_pair_crm_and_ruling_facts():
     case = detail(person_of(item()))["frauds"][0]
 

@@ -5240,6 +5240,8 @@ class FraudCase(BaseModel):
 
     dh_id: Optional[int] = None
     comparison_id: Optional[str] = None
+    fraud_kind: Optional[str] = Field(
+        default=None, description="What the check found: `reused_photograph` or `wrong_place`.")
     headline: str
     filed: FraudSide
     matched: FraudSide
@@ -5248,7 +5250,9 @@ class FraudCase(BaseModel):
     similarity_pct: Optional[int] = None
     days_apart: Optional[int] = None
     distance_m: Optional[float] = Field(
-        default=None, description="Between the two IHBs' stored points, not where a photograph was taken.")
+        default=None,
+        description="Between the two IHBs' stored points, not where a photograph was taken. "
+                    "None when both photographs are of the same IHB.")
     file_check: Optional[str] = Field(
         default=None, description="`identical_file`, `edited_copy` or `new_photograph`.")
     reason: Optional[str] = None
