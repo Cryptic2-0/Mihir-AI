@@ -278,3 +278,20 @@ def test_stage_gate_exact_filing_keys_do_not_expand_sibling_scopes(stores):
     assert [(one.image_id, one.subject) for one in floor_stage_source.candidates(
         db=stores.db, filing_keys=[(IMAGE, "")])] == [(IMAGE, "")]
     assert floor_stage_source.candidates(db=stores.db, filing_keys=[]) == []
+
+
+def test_a_photo_judged_on_a_visit_is_not_passed_again_as_a_legacy_filing(stores):
+    """The comparisons a per-visit check writes are not a second, blank filing.
+
+    On stage (2026-11-05) every photo cleared under `dh:N` also passed the old
+    comparison gate under subject '', so the catch-up loop wrote it a second
+    reading and Stage detection listed the one photo twice.
+    """
+    verdict(stores, "dh:11", "cleared")
+    ComparisonRecordStore(stores.db).put({
+        "left_url": "https://example.invalid/dh:11.jpg", "right_url": "https://example.invalid/other.jpg",
+        "left_image_id": IMAGE, "right_image_id": "other-photo", "fraud": "no_evidence",
+        "verdict": "different", "compared_at": "2026-10-26T10:00:00"})
+    assert [(one.image_id, one.subject) for one in floor_stage_source.candidates(db=stores.db)] == [(IMAGE, "dh:11")]
+    assert floor_stage_source.candidates(db=stores.db, filing_keys=[(IMAGE, "")]) == []
+    assert not refresh(stores)["passed"]

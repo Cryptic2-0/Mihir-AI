@@ -296,7 +296,15 @@ def candidates(limit=None, *, dealer_id=None, since=None, image_ids=None,
         if subject in (None, "") and (filing_keys is None or legacy_ids):
             legacy = _legacy_candidates(None, dealer_id=dealer_id, since=since,
                                         image_ids=legacy_ids, db=database, failures=errors)
-            found.extend(one for one in legacy if (one.image_id, "") not in durable)
+            # A photo with a verdict on ANY filing is judged per filing; the
+            # comparisons that check wrote are not a second, blank filing of it.
+            # Asked of every subject, because the read above is narrowed to the
+            # filings the caller named.
+            judged = {str(row["image_id"]) for row in database.select(
+                "SELECT DISTINCT image_id FROM submission_verdicts WHERE image_id = ANY(%s)",
+                ([one.image_id for one in legacy],))} if legacy else set()
+            found.extend(one for one in legacy
+                         if (one.image_id, "") not in durable and one.image_id not in judged)
         if errors:
             return []
         found.sort(key=lambda one: str(one.compared_at or ""), reverse=True)
