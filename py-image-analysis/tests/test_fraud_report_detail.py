@@ -33,11 +33,19 @@ def test_headline_for_a_wrong_place_says_the_photo_does_not_match_the_ihb():
     # The stored pair is usually against the SAME IHB: "the same place" would be the opposite claim.
     expected = "The photo does not match this IHB's earlier photos"
     assert headline(True, "new_photograph", "wrong_place") == expected
-    assert headline(False, None, "wrong_place") == expected
     assert headline(None, None, "wrong_place") == expected
     assert headline(True, "identical_file", "wrong_place") == expected        # wrong_place is checked first
     assert headline(True, "edited_copy", "reused_photograph") == (
         "A photo of the same place was filed again for the same IHB")         # other kinds are unchanged
+
+
+def test_a_wrong_place_across_two_ihbs_keeps_the_ordinary_headline():
+    # The `shared_between_accounts` rule stores "the same view filed on another account" as
+    # `wrong_place` too (about 30 of 114 upheld rulings): that pair is against ANOTHER IHB, so
+    # "does not match this IHB's earlier photos" would contradict the reason printed beneath it.
+    ordinary = "A photo of the same place was filed for two different IHBs"
+    assert headline(False, "new_photograph", "wrong_place") == ordinary
+    assert headline(False, None, "wrong_place") == ordinary
 
 
 def test_crm_review_words_and_an_approval_is_not_hidden():

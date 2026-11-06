@@ -99,10 +99,13 @@ def file_check(
 def headline(same_ihb: Optional[bool], file_kind: Optional[str], fraud_kind: Optional[str] = None) -> str:
     """One sentence for the top of a case. "The same photograph" only for one file.
 
-    A `wrong_place` finding is the opposite claim: the photograph is unlike every earlier
-    photograph of its IHB, so it never says "the same place", whichever IHB the stored pair is on.
+    A `wrong_place` finding against the IHB's OWN photographs (the stored pair is on the same
+    IHB, or on none we can tell) is the opposite claim: the photograph is unlike them, so it
+    never says "the same place". A `wrong_place` whose pair is on ANOTHER IHB is the
+    `shared_between_accounts` rule ("the same view filed on another account") and keeps the
+    ordinary headline, which is what its reason says.
     """
-    if _text(fraud_kind) == WRONG_PLACE:
+    if _text(fraud_kind) == WRONG_PLACE and same_ihb is not False:
         return "The photo does not match this IHB's earlier photos"
     if file_kind == FILE_IDENTICAL:
         return "The same photograph was filed twice"
@@ -235,9 +238,10 @@ def _case(item, *, emp_id, comparisons, files, prints, scenes, turns, visits, pl
     same_employee = (matched_emp == emp_id) if matched_emp else None
     kind = file_check(files.get(left_id), files.get(right_id), prints.get(left_id), prints.get(right_id))
     fraud_kind = _text(row.get("fraud_kind")) or None
-    # A wrong-place finding says the photo is unlike the IHB's earlier ones. A match
-    # percentage and "a fresh photograph of the same place" would claim the opposite.
-    wrong_place = fraud_kind == WRONG_PLACE
+    # A wrong-place finding against the IHB's own photographs says the photo is unlike them. A
+    # match percentage and "a fresh photograph of the same place" would claim the opposite.
+    # (Across two IHBs it is "the same view filed on another account": see `headline`.)
+    wrong_place = fraud_kind == WRONG_PLACE and same_ihb is not False
     visit = visits.get(item.get("dh_id")) or {}
     similarity = _number(row.get("similarity"))
     days_apart = row.get("days_apart")

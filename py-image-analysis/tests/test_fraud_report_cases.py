@@ -80,6 +80,16 @@ def test_a_wrong_place_case_claims_no_match_and_no_file_check():
     assert case["same_ihb"] is True
 
 
+def test_a_wrong_place_across_two_ihbs_keeps_its_match_headline_and_file_check():
+    # "The same view filed on another account" is stored as wrong_place but IS a pair across two IHBs.
+    across = pair(fraud_kind="wrong_place")                       # default pair: two different IHBs
+    case = detail(person_of(item()), comparisons={"c1": across})["frauds"][0]
+
+    assert case["headline"] == "A photo of the same place was filed for two different IHBs"
+    assert (case["similarity_pct"], case["file_check"], case["same_ihb"]) == (97, "new_photograph", False)
+    assert case["fraud_kind"] == "wrong_place"
+
+
 def test_a_reused_photograph_case_keeps_its_match_and_file_check():
     case = detail(person_of(item()))["frauds"][0]
     assert case["fraud_kind"] == "reused_photograph"
