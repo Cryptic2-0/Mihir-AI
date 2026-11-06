@@ -5178,6 +5178,8 @@ class FraudItem(BaseModel):
     note: Optional[str] = Field(default=None, description="Head office's sentence.")
     reviewer: Optional[str] = None
     decided_at: Optional[str] = None
+    comparison_id: Optional[str] = Field(default=None, description="The stored pair behind a fraud, when it has one.")
+    intake_id: Optional[str] = Field(default=None, description="The intake check behind a refusal or objection.")
 
 
 class FraudEmployee(BaseModel):

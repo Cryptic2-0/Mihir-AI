@@ -61,6 +61,9 @@ def test_the_filer_falls_back_to_the_pair_then_the_intake_check():
     assert (fraud["finding"], fraud["detail"]) == ("Same photograph", "Filed on two IHBs")
     assert (fraud["matched_url"], fraud["matched_ihb_id"]) == ("https://x/m.png", "999")
     assert by_id["5555"]["items"][0]["why_refused"] == "The building is not in the frame"
+    # The keys the per-employee report reads its pair and intake check back by.
+    assert fraud["comparison_id"] == "c1"
+    assert by_id["5555"]["items"][0]["intake_id"] == "i2"
     # A ruling nobody can be tied to is counted, not dropped silently.
     assert report["untied"] == 1
 

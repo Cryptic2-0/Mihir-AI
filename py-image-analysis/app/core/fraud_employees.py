@@ -100,6 +100,9 @@ def build_report(
             "note": _text(ruling.get("note")) or None,
             "reviewer": reviewer,
             "decided_at": _text(ruling.get("decided_at")) or None,
+            # What the per-employee report reads its stored pair and intake check back by.
+            "comparison_id": _text(ruling.get("comparison_id")) or None,
+            "intake_id": _text(ruling.get("intake_id")) or None,
         }
         person = people.setdefault(emp_id, {"emp_id": emp_id, "frauds": 0, "refusals_upheld": 0,
                                             "last_ruling_at": None, "items": []})
