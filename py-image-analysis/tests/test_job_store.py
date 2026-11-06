@@ -818,3 +818,15 @@ def test_concurrent_claims_never_pair_one_ihb(record_tables, clock):
             assert sum(1 for job in claimed if job is None) == 1
     finally:
         db.close()
+
+
+def test_stage_settled_names_the_filings_a_finished_stage_run_had_nothing_to_write_for(store):
+    for subject, image_id, outcome in (("dh:1", "img-1", "cleared"), ("dh:2", "img-2", "staged"),
+                                       ("dh:3", "img-3", "cleared")):
+        store.add("stage", subject=subject, image_id=image_id)
+        job = store.claim("stage")
+        store.finish(job["job_id"], outcome=outcome)
+    store.add("stage", subject="dh:4", image_id="img-4")  # still waiting
+    asked = [("img-1", "dh:1"), ("img-2", "dh:2"), ("img-4", "dh:4"), ("img-3", "dh:9")]
+    assert store.stage_settled(asked) == {("img-1", "dh:1")}
+    assert store.stage_settled([]) == set()

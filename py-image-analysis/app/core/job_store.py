@@ -31,7 +31,7 @@ Its cost is added all the same, unfenced, because the money was spent.
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from app.core.record_db import RecordDatabaseError, get_record_db
 
@@ -723,6 +723,18 @@ class JobStore:
             if link and (job.get("meta") or {}).get("released_by") != "challenge":
                 photos[link] = job["image_id"] or photos.get(link, "")
         return list(photos.items())
+
+    def stage_settled(self, keys: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
+        """Of these `(image_id, subject)` filings, the ones a stage run already
+        finished with nothing to write (`outcome = 'cleared'`). One query."""
+        wanted = {(str(image_id), str(subject)) for image_id, subject in keys if image_id}
+        if not wanted:
+            return set()
+        rows = self.db.select(
+            f"SELECT DISTINCT image_id, subject FROM {TABLE} WHERE step = 'stage' "
+            f"AND state = '{STATE_DONE}' AND outcome = %s AND image_id = ANY(%s)",
+            ("cleared", sorted({image_id for image_id, _ in wanted})))
+        return {(row["image_id"], row["subject"]) for row in rows} & wanted
 
     def latest_links(self, step: str, subjects: List[str]) -> Dict[str, str]:
         """Each subject's newest job of this step, in any state, as its link.

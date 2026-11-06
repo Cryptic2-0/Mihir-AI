@@ -691,6 +691,11 @@ class FakeJobs:
         self.added.append((step, subject, fields))
         return job
 
+    settled = set()
+
+    def stage_settled(self, keys):
+        return {key for key in keys if key in self.settled}
+
 
 class FakePipeline:
     def __init__(self, rows):
@@ -787,6 +792,23 @@ def test_the_safety_net_queues_a_photo_once_per_process():
     assert first["queued"] == 1
     assert (second["queued"], second["skipped"]) == (0, 1)
     assert len(jobs.added) == 1
+
+
+def test_a_filing_whose_stage_run_wrote_nothing_is_not_queued_again_after_a_restart():
+    """Seen on stage: a cleared photo with no building work had ~30 stage jobs,
+    one per restart. Its finished run is the answer; the verdict step and a
+    review decision queue their own stage job when the gate's answer changes."""
+    from app.core import floor_stage_source
+
+    db = gate_db([_row("img-1", "comp-1"), _row("img-2", "comp-2")])
+    jobs = FakeJobs()
+    jobs.settled = {("img-1", "url:https://example.com/img-1.jpg")}
+    floor_stage_source._QUEUED.clear()  # a fresh process
+
+    out = _queue_missing(db, reconcile_store(), jobs, FakePipeline({}))
+
+    assert [fields["image_id"] for _, _, fields in jobs.added] == ["img-2"]
+    assert (out["queued"], out["skipped"]) == (1, 1)
 
 
 def test_the_hourly_loop_runs_the_safety_net_not_the_reconcile(monkeypatch):

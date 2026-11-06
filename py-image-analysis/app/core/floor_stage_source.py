@@ -1103,7 +1103,8 @@ def queue_missing(
     The visit comes off the photo's pipeline row (one read for all of them), so the
     subject is the one the verdict step queued under and `add`, idempotent per
     pending subject, adds nothing twice. A photo is queued once per process, like
-    `reconcile`'s memo: one that never yields a reading is not re-queued every hour.
+    `reconcile`'s memo, and never again once a stage run of that filing finished
+    with nothing to write (`JobStore.stage_settled`), so a restart does not re-queue it.
     The visits behind the links are read once, in batches, before any job is added
     (`_read_visits_ahead`), so N jobs never mean N scans of the CRM.
     """
@@ -1137,12 +1138,35 @@ def queue_missing(
         logger.warning("Pipeline rows could not be read for the stage safety net: %s", exc)
         rows = {}
 
+    store = jobs or get_job_store()
+
+    def subject_of(one):
+        row = rows.get(one.image_id) or {}
+        return one.subject or visit_subject(row.get("dh_id"), one.source_url or str(row.get("source_url") or ""), one.image_id)
+
+    # A filing whose stage run already finished with nothing to write has its
+    # answer: the verdict step and a review decision queue their own stage job
+    # when the gate's answer changes. `_QUEUED` alone forgot it on every restart.
+    settled_of = getattr(store, "stage_settled", None)
+    settled = set()
+    if settled_of is not None:
+        try:
+            settled = settled_of([(one.image_id, subject_of(one)) for one in fresh]) or set()
+        except Exception as exc:  # noqa: BLE001 -- queuing again is the safe side
+            logger.warning("Finished stage runs could not be read for the safety net: %s", exc)
+    if settled:
+        kept = [one for one in fresh if (one.image_id, subject_of(one)) not in settled]
+        out["skipped"] += len(fresh) - len(kept)
+        fresh = kept
+        if not fresh:
+            out["message"] = "Each already has a finished stage run with nothing to write."
+            return out
+
     links = [one.source_url or str((rows.get(one.image_id) or {}).get("source_url") or "")
              for one in fresh]
     # Before the jobs exist, so the first job the stage worker claims is a cache hit.
     _read_visits_ahead(links, visit_db)
 
-    store = jobs or get_job_store()
     for one in fresh:
         row = rows.get(one.image_id) or {}
         link = one.source_url or str(row.get("source_url") or "")
@@ -1150,7 +1174,7 @@ def queue_missing(
         try:
             store.add(
                 "stage",
-                subject=one.subject or visit_subject(dh_id, link, one.image_id),
+                subject=subject_of(one),
                 image_id=one.image_id,
                 dh_id=dh_id,
                 source_url=link,
