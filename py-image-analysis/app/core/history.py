@@ -28,7 +28,7 @@ from app.core.record_db import RecordDatabaseError, get_record_db, record_db_ena
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Coverage", "coverage_for", "outcomes_for_urls"]
+__all__ = ["Coverage", "activity_for", "coverage_for", "outcomes_for_urls"]
 
 # What counts as a finding, as SQL. The verdict column holds the judge's own
 # word; `fraud` and `suspected` are the two that mean "somebody should look",
@@ -78,6 +78,7 @@ def coverage_for(
     dealer_id: Optional[str] = None,
     visits: int = 0,
     urls: Optional[list] = None,
+    db=None,
 ) -> Coverage:
     """The four counts for one subject. Four indexed-ish counts, nothing spent.
 
@@ -117,7 +118,7 @@ def coverage_for(
     placeholders = ", ".join(["%s"] * len(_FLAGGED))
     listed = [str(one) for one in (urls or []) if str(one or "").strip()]
     try:
-        db = get_record_db()
+        db = db if db is not None else get_record_db()
         if urls is not None:
             # Counted over the subject's OWN photographs, as the CRM says they
             # are. An empty list is an answer, not a missing filter: a dealer
@@ -198,6 +199,28 @@ def coverage_for(
         verdicts=int(verdicts.get("verdicts") or 0),
         flagged=int(verdicts.get("flagged") or 0),
     )
+
+
+def activity_for(db, emp_id: str) -> Dict[str, Optional[int]]:
+    """What this service has done with one employee's filing, for the fraud report.
+
+    The History page's own counts (`coverage_for`: distinct PHOTOGRAPHS examined and
+    flagged by the check) and the visits we index for them. Each value is None when
+    its read fails -- the report omits a detail it cannot read, it does not fail.
+    """
+    emp = str(emp_id or "").strip()
+    try:
+        found = coverage_for(post_user=emp, db=db)
+        checked, flagged = (found.examined, found.flagged) if found.known else (None, None)
+    except Exception as exc:  # noqa: BLE001 -- a detail must not fail the report
+        logger.warning("Could not count the photographs examined for %s: %s", emp, exc)
+        checked = flagged = None
+    try:
+        visits = int(db.scalar("SELECT COUNT(*) FROM visit_points WHERE post_user = %s", (emp,)) or 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not count the visits indexed for %s: %s", emp, exc)
+        visits = None
+    return {"photos_checked": checked, "photos_flagged": flagged, "visits_filed": visits}
 
 
 def outcomes_for_urls(urls) -> Dict[str, str]:

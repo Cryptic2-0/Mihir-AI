@@ -43,7 +43,7 @@ import json
 import logging
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.record_db import get_record_db
 from app.core.url_record import url_key
@@ -536,6 +536,16 @@ class ComparisonRecordStore:
             f"SELECT * FROM {TABLE} WHERE comparison_id = %s", (key,)
         )
         return normalise(row) if row is not None else None
+
+    def get_many(self, keys: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+        """Several stored pairs in one query, keyed by `comparison_id`. A key with no
+        row is simply absent."""
+        wanted = sorted({str(one or "").strip() for one in keys} - {""})
+        if not wanted:
+            return {}
+        marks = ", ".join(["%s"] * len(wanted))
+        rows = self.db.select(f"SELECT * FROM {TABLE} WHERE comparison_id IN ({marks})", wanted)
+        return {str(row["comparison_id"]).strip(): normalise(row) for row in rows}
 
     def for_pair(self, left_url: str, right_url: str) -> Optional[Dict[str, Any]]:
         """Whatever is already saved about these two, whichever way round."""

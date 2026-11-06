@@ -137,3 +137,40 @@ def test_the_route_lists_each_employee_with_their_rulings(wired):
     assert person["items"][0]["ihb_name"] == "Raju Hussain"
     assert body["untied"] == 0
     assert body["excluded_reviewers"] == ["smoke-test"]
+
+
+# --- the reads the per-employee report adds ------------------------------------------
+
+
+def test_get_many_reads_stored_comparisons_by_id_in_one_query(record_tables):
+    from app.core.comparison_record import ComparisonRecordStore
+
+    record_tables.execute("DELETE FROM image_comparisons")  # not in the fixture's clean-up list
+    keys = ["a" * 64, "b" * 64]
+    for key in keys:
+        record_tables.execute(
+            "INSERT INTO image_comparisons (comparison_id, left_url, right_url, similarity) "
+            "VALUES (%s, %s, %s, %s)", (key, f"https://x/{key[0]}.png", "https://x/m.png", 0.9))
+    store = ComparisonRecordStore(record_tables)
+
+    found = store.get_many([keys[0], keys[1], "c" * 64, "", None])
+
+    assert set(found) == set(keys)
+    assert found[keys[0]]["left_url"] == "https://x/a.png"
+    assert store.get_many([]) == {}
+
+
+def test_activity_counts_photographs_not_rows_and_the_visits_we_index(record_tables):
+    from app.core.history import activity_for
+
+    record_tables.execute("DELETE FROM image_comparisons")  # neither table is in the fixture's clean-up list
+    record_tables.execute("DELETE FROM visit_points")
+    for n, (url, fraud) in enumerate([("u1", "fraud"), ("u1", "fraud"), ("u2", "no_fraud")]):
+        record_tables.execute(
+            "INSERT INTO image_comparisons (comparison_id, left_url, right_url, left_post_user, fraud) "
+            "VALUES (%s, %s, %s, %s, %s)", (f"{n}" * 64, url, "m", "3453", fraud))
+    record_tables.execute(
+        "INSERT INTO visit_points (dh_id, latitude, longitude, post_user) VALUES (1, 0, 0, '3453')")
+
+    assert activity_for(record_tables, "3453") == {"photos_checked": 2, "photos_flagged": 1, "visits_filed": 1}
+    assert activity_for(record_tables, "9999") == {"photos_checked": 0, "photos_flagged": 0, "visits_filed": 0}
