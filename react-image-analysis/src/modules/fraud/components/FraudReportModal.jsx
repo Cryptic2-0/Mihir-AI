@@ -66,11 +66,26 @@ function range(from, to) {
   );
 }
 
+const LABEL = "text-[10px] font-semibold uppercase tracking-wider text-muted-foreground";
+
+/** One headline figure: the label above it, the figure set large and bold. */
 function Stat({ value, label, tone }) {
+  const bad = tone === "bad";
   return (
-    <div className="flex-1 min-w-32 rounded-xl border border-border px-3 py-2">
-      <b className={`block text-lg font-semibold tabular-nums ${tone === "bad" ? "text-destructive" : ""}`}>{value}</b>
-      <span className="text-[11px] text-muted-foreground">{label}</span>
+    <div data-stat
+      className={`flex-1 min-w-36 flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 px-4 py-3 ${bad ? "border-l-4 border-l-destructive" : ""}`}>
+      <span className={`${LABEL} leading-snug`}>{label}</span>
+      <b data-stat-value className={`block text-xl font-bold leading-tight tabular-nums ${bad ? "text-destructive" : "text-foreground"}`}>{value}</b>
+    </div>
+  );
+}
+
+/** One labelled field of the header, e.g. EMPLOYEE CODE over "rajiv". */
+function Field({ label, value }) {
+  return (
+    <div data-field className="flex flex-col gap-0.5 min-w-28">
+      <dt className={LABEL}>{label}</dt>
+      <dd className="m-0 text-sm font-semibold text-foreground">{value}</dd>
     </div>
   );
 }
@@ -80,39 +95,37 @@ function Report({ person, detail, ticks }) {
   const frauds = detail.frauds || [];
   const refusals = detail.refusals || [];
   const { employee, activity, summary } = detail;
-  const who = [];
+  // Label and value pairs for the header, in reading order; a pair with no value is left out.
+  const fields = [["Employee ID", person.emp_id]];
   if (ticks.emp && employee) {
-    if (employee.code) who.push(`code ${employee.code}`);
-    if (employee.active != null) who.push(employee.active ? "active" : "no longer active");
+    fields.push(["Employee code", employee.code]);
+    if (employee.active != null) fields.push(["Status", employee.active ? "Active" : "No longer active"]);
   }
-  const more = ticks.empmore && employee
-    ? [employee.manager && `reports to ${employee.manager}`, employee.state, employee.joined && `joined ${employee.joined}`]
-      .filter(Boolean).join(" · ")
-    : "";
-  const worked = ticks.activity && activity
-    ? [
-        activity.photos_checked != null && `${count(activity.photos_checked)} photos checked`,
-        activity.photos_flagged != null && `${count(activity.photos_flagged)} flagged by the check`,
-        activity.visits_filed != null && `${count(activity.visits_filed)} visits on file`,
-      ].filter(Boolean).join(" · ")
-    : "";
+  if (ticks.empmore && employee) {
+    fields.push(["Reports to", employee.manager], ["State", employee.state],
+      ["Joined", employee.joined && day(employee.joined)]);
+  }
+  if (ticks.activity && activity) {
+    fields.push(
+      ["Photos checked", activity.photos_checked != null && count(activity.photos_checked)],
+      ["Flagged by the check", activity.photos_flagged != null && count(activity.photos_flagged)],
+      ["Visits on file", activity.visits_filed != null && count(activity.visits_filed)],
+    );
+  }
+  fields.push(["Report date", day(today())]);
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-0.5">
-        <p className="m-0 text-xs text-muted-foreground">
-          Employee {person.emp_id} · head office's confirmed rulings · printed {today()}
-          {who.length ? ` · ${who.join(" · ")}` : ""}
-        </p>
-        {more && <p className="m-0 text-xs text-muted-foreground">{more}</p>}
-        {worked && <p className="m-0 text-xs text-muted-foreground">{worked}</p>}
-      </div>
+      <dl data-report-header className="m-0 flex flex-wrap gap-x-8 gap-y-3 border-b border-border pb-4">
+        {fields.filter(([, value]) => value != null && value !== false && value !== "")
+          .map(([label, value]) => <Field key={label} label={label} value={value} />)}
+      </dl>
 
       {ticks.summary && summary && (
         <div className="flex flex-wrap gap-3">
-          <Stat value={summary.frauds} label="confirmed frauds" tone="bad" />
-          <Stat value={summary.different_ihb} label="matched a photo filed for a different IHB" />
-          <Stat value={range(summary.first_filed, summary.last_filed)} label="visits filed" />
-          <Stat value={range(summary.first_ruled, summary.last_ruled)} label="ruled by head office" />
+          <Stat value={summary.frauds} label="Confirmed frauds" tone="bad" />
+          <Stat value={summary.different_ihb} label="Matched a photo filed for a different IHB" />
+          <Stat value={range(summary.first_filed, summary.last_filed)} label="Visits filed" />
+          <Stat value={range(summary.first_ruled, summary.last_ruled)} label="Ruled by head office" />
         </div>
       )}
 

@@ -135,8 +135,20 @@ describe("Fraud employees", () => {
     const report = await openReport();
     await within(report).findByText(HEADLINE);
 
-    expect(within(report).getByText("matched a photo filed for a different IHB")).toBeTruthy();
+    expect(within(report).getByText("Matched a photo filed for a different IHB")).toBeTruthy();
     expect(within(report).queryByText(/first came from/)).toBeNull();
+  });
+
+  it("sets out who the employee is as labelled fields, not one run-on line", async () => {
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    await within(report).findByText(HEADLINE);
+
+    const field = (label) => within(report).getByText(label).closest("[data-field]").querySelector("dd").textContent;
+    expect(field("Employee ID")).toBe("3453");
+    expect(field("Employee code")).toBe("EKR-3453");
+    expect(field("Status")).toBe("Active");
+    expect(report.querySelector("[data-report-header]").textContent).not.toContain("·");
   });
 
   it("shows a date range in its tile without breaking a date across lines", async () => {
@@ -146,9 +158,10 @@ describe("Fraud employees", () => {
     const report = await openReport();
     await within(report).findByText(HEADLINE);
 
-    const filed = within(report).getByText("visits filed").previousSibling;
+    const tile = (label) => within(report).getByText(label).closest("[data-stat]").querySelector("[data-stat-value]");
+    const filed = tile("Visits filed");
     expect(filed.textContent).toBe("15 Apr – 24 Sep 2026");
-    const ruled = within(report).getByText("ruled by head office").previousSibling;
+    const ruled = tile("Ruled by head office");
     expect(ruled.textContent).toBe("30 Dec 2025 – 2 Jan 2026");
     for (const tile of [filed, ruled]) {
       const dates = tile.querySelectorAll(".whitespace-nowrap");
