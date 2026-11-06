@@ -3,11 +3,14 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import { getFraudEmployees } from "../api.js";
+import { getFraudEmployee, getFraudEmployees } from "../api.js";
+import { DETAIL_GROUPS } from "../lib/reportDetails.js";
 import FraudEmployees from "./FraudEmployees.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
-vi.mock("../api.js", async (importOriginal) => ({ ...await importOriginal(), getFraudEmployees: vi.fn() }));
+vi.mock("../api.js", async (importOriginal) => ({
+  ...await importOriginal(), getFraudEmployees: vi.fn(), getFraudEmployee: vi.fn(),
+}));
 
 const FRAUDSTER = {
   emp_id: "3453", name: "Ekramul Haque", frauds: 1, refusals_upheld: 1, last_ruling_at: "2026-10-29 14:23:28",
@@ -26,8 +29,50 @@ const REUPLOADER = {
   items: [],
 };
 
+const HEADLINE = "A photo of the same place was filed for two different IHBs";
+const REASON = "It lines up with a photo of the same view filed on another account.";
+
+const KEYS = DETAIL_GROUPS.flatMap((group) => group.rows.map((row) => row.key));
+const coverage = (over = {}) => ({
+  ...Object.fromEntries(KEYS.map((key) => [key, { have: 1, of: 1 }])), ...over,
+});
+
+const CASE = {
+  dh_id: 1, comparison_id: "c1", headline: HEADLINE,
+  filed: { url: "https://x/a.png", turn: 90, date: "2026-04-24", ihb_id: "233120949", ihb_name: "ADEEB ANJUM",
+           area: "Kalyani", pin_no: "741235", visit_time: "11:42" },
+  matched: { url: "https://x/b.png", turn: null, date: "2026-04-03", ihb_id: "233120950",
+             ihb_name: "TAUSIK PAK ISMAIL", area: null, pin_no: null, employee_id: "3453",
+             employee_name: "Ekramul Haque" },
+  same_employee: true, same_ihb: false, similarity_pct: 97, days_apart: 12, distance_m: 14000,
+  file_check: "new_photograph", reason: REASON, differs: "Lighting condition", shows: "A slab being shuttered.",
+  steel: { projects: 1, required_kg: 40000 },
+  crm_review: { status: 2, words: "Rejected in the CRM", by: "Rahul Das", on: "2026-04-26", remark: "Not a site photo" },
+  remarks: "Discussion: follow up",
+  ruling: { reviewer: "soumya", decided_at: "2026-10-29 14:23:28", note: "Fraud", note_is_default: true },
+  objection: null,
+};
+const DETAIL = {
+  emp_id: "3453", name: "Ekramul Haque",
+  employee: { code: "EKR-3453", active: true, state: "West Bengal", manager: "R. Sen", joined: "2021-06-01" },
+  activity: { photos_checked: 92, photos_flagged: 71, visits_filed: 233 },
+  summary: { frauds: 1, different_ihb: 1, same_ihb: 0, first_filed: "2026-04-24", last_filed: "2026-04-24",
+             first_ruled: "2026-10-29", last_ruled: "2026-10-29" },
+  frauds: [CASE],
+  refusals: FRAUDSTER.items.filter((one) => one.kind === "refusal"),
+  coverage: coverage(),
+  sources: { crm: "ok" },
+};
+
+async function openReport(name = "Ekramul Haque") {
+  fireEvent.click(await screen.findByText(name));
+  return screen.getByRole("dialog");
+}
+
 beforeEach(() => {
+  window.localStorage.clear();
   getFraudEmployees.mockResolvedValue({ employees: [FRAUDSTER, REUPLOADER], untied: 0, excluded_reviewers: [] });
+  getFraudEmployee.mockResolvedValue(DETAIL);
 });
 
 afterEach(() => {
@@ -47,19 +92,77 @@ describe("Fraud employees", () => {
     expect(screen.getByText("Ekramul Haque")).toBeTruthy();
   });
 
-  it("opens an employee's report, and prints it as a PDF", async () => {
+  it("opens an employee's report with each fraud as a case, and prints it as a PDF", async () => {
     const print = vi.spyOn(window, "print").mockImplementation(() => {});
     render(<FraudEmployees baseUrl="/api" live revision={0} />);
-    fireEvent.click(await screen.findByText("Ekramul Haque"));
+    const report = await openReport();
 
-    const report = screen.getByRole("dialog");
+    expect(await within(report).findByText(HEADLINE)).toBeTruthy();
     expect(within(report).getByText("Confirmed frauds (1)")).toBeTruthy();
+    expect(within(report).getByText(REASON)).toBeTruthy();
+    expect(within(report).getByText("Rejected in the CRM")).toBeTruthy();
+    expect(within(report).getByText("97%")).toBeTruthy();
     expect(within(report).getByText("Refusals upheld (1)")).toBeTruthy();
-    expect(within(report).getByText("Candidate 6 is this same photograph.")).toBeTruthy();
     expect(within(report).getByText("The building is not in the frame")).toBeTruthy();
+    expect(getFraudEmployee).toHaveBeenCalledWith("/api", "3453", expect.anything());
 
     fireEvent.click(within(report).getByRole("button", { name: "Download PDF" }));
     expect(print).toHaveBeenCalled();
+  });
+
+  it("lets the Details popup change what each case shows, and remembers it", async () => {
+    const view = render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    await within(report).findByText(HEADLINE);
+    expect(within(report).queryByText(/Lighting condition/)).toBeNull();      // off by default
+
+    fireEvent.click(within(report).getByRole("button", { name: /Details/ }));
+    fireEvent.click(screen.getByLabelText(/What differs between the photos/));
+    expect(within(report).getByText(/Lighting condition/)).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(/How closely the photos match/));
+    expect(within(report).queryByText("97%")).toBeNull();
+
+    view.unmount();
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const again = await openReport();
+    await within(again).findByText(HEADLINE);
+    expect(within(again).getByText(/Lighting condition/)).toBeTruthy();       // remembered
+    expect(within(again).queryByText("97%")).toBeNull();
+  });
+
+  it("will not offer what is not on file, or the CRM when it could not be read", async () => {
+    getFraudEmployee.mockResolvedValue({
+      ...DETAIL, coverage: coverage({ differs: { have: 0, of: 1 } }), sources: { crm: "unavailable" },
+      frauds: [{ ...CASE, crm_review: null, differs: null }],
+    });
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    await within(report).findByText(HEADLINE);
+
+    expect(within(report).queryByText("Rejected in the CRM")).toBeNull();
+    expect(within(report).getByText(REASON)).toBeTruthy();                    // what Postgres holds is still there
+    fireEvent.click(within(report).getByRole("button", { name: /Details/ }));
+    expect(screen.getByLabelText(/What differs between the photos/).disabled).toBe(true);
+    expect(screen.getByLabelText(/CRM's own photo review/).disabled).toBe(true);
+    expect(screen.getByLabelText(/How closely the photos match/).disabled).toBe(false);
+  });
+
+  it("says so when an employee has only refusals, and when the report cannot be loaded", async () => {
+    getFraudEmployee.mockResolvedValueOnce({
+      ...DETAIL, emp_id: "4112", name: "Pritam Dev", frauds: [], summary: { ...DETAIL.summary, frauds: 0 },
+      coverage: coverage(Object.fromEntries(KEYS.map((key) => [key, { have: 0, of: 0 }]))),
+    });
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport("Pritam Dev");
+    expect(await within(report).findByText("Confirmed frauds (0)")).toBeTruthy();
+    expect(within(report).getByText("None.")).toBeTruthy();
+    cleanup();
+
+    getFraudEmployee.mockRejectedValueOnce(new Error("The report could not be read"));
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const failed = await openReport();
+    expect(await within(failed).findByText("The report could not be read")).toBeTruthy();
   });
 
   it("exports the list as shown to a CSV", async () => {
