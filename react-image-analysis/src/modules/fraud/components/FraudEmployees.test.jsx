@@ -139,6 +139,23 @@ describe("Fraud employees", () => {
     expect(within(report).queryByText(/first came from/)).toBeNull();
   });
 
+  it("shows a date range in its tile without breaking a date across lines", async () => {
+    getFraudEmployee.mockResolvedValue({ ...DETAIL, summary: { ...DETAIL.summary,
+      first_filed: "2026-04-15", last_filed: "2026-09-24", first_ruled: "2025-12-30", last_ruled: "2026-01-02" } });
+    render(<FraudEmployees baseUrl="/api" live revision={0} />);
+    const report = await openReport();
+    await within(report).findByText(HEADLINE);
+
+    const filed = within(report).getByText("visits filed").previousSibling;
+    expect(filed.textContent).toBe("15 Apr – 24 Sep 2026");
+    const ruled = within(report).getByText("ruled by head office").previousSibling;
+    expect(ruled.textContent).toBe("30 Dec 2025 – 2 Jan 2026");
+    for (const tile of [filed, ruled]) {
+      const dates = tile.querySelectorAll(".whitespace-nowrap");
+      expect(dates).toHaveLength(2);
+    }
+  });
+
   it("lets the Details popup change what each case shows, and remembers it", async () => {
     const view = render(<FraudEmployees baseUrl="/api" live revision={0} />);
     const report = await openReport();

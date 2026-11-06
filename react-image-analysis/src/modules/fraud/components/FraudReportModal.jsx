@@ -42,9 +42,28 @@ export function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-04-15" as "15 Apr 2026", or "15 Apr" when the year is said once for the range. */
+function day(iso, withYear = true) {
+  const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return String(iso);
+  return `${d} ${MONTHS[m - 1]}${withYear ? ` ${y}` : ""}`;
+}
+
+/** A date range for a stat tile. Each date is kept on one line, so a narrow tile
+ *  wraps at the dash and never inside a date. */
 function range(from, to) {
   if (!from) return "—";
-  return to && to !== from ? `${from} – ${to}` : from;
+  if (!to || to === from) return <span className="whitespace-nowrap">{day(from)}</span>;
+  const sameYear = String(from).slice(0, 4) === String(to).slice(0, 4);
+  return (
+    <>
+      <span className="whitespace-nowrap">{day(from, !sameYear)}</span>
+      {" – "}
+      <span className="whitespace-nowrap">{day(to)}</span>
+    </>
+  );
 }
 
 function Stat({ value, label, tone }) {
