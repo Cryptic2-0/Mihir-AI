@@ -5341,6 +5341,25 @@ class HistoryResponse(BaseModel):
     message: str = ""
 
 
+class EmployeeProfile(BaseModel):
+    """What the CRM holds about one field employee, for the head of their history page.
+
+    Every field but `emp_id` is optional because each one can be missing on its own: an
+    employee row with no manager, a state the lookup table does not name. `known` is
+    false only when the CRM could not be read at all -- then every field is null because
+    it was not asked, not because the employee has none, and the screen says so.
+    """
+
+    emp_id: str
+    name: Optional[str] = None
+    code: Optional[str] = None
+    active: Optional[bool] = None
+    state: Optional[str] = None
+    manager: Optional[str] = Field(default=None, description="The immediate senior's NAME.")
+    joined: Optional[str] = Field(default=None, description="`YYYY-MM-DD`.")
+    known: bool = True
+
+
 class BreakdownRow(BaseModel):
     """One counterpart on the rail: who, how much, and what we found there.
 
@@ -5400,8 +5419,11 @@ class BreakdownResponse(BaseModel):
     counterpart_total: int = Field(
         default=0, description="How many counterparts there are, including those not listed."
     )
+    offset: int = Field(
+        default=0, description="How many counterparts were skipped before `counterparts` began."
+    )
     rest_visits: int = Field(
-        default=0, description="Visits filed against the counterparts NOT listed."
+        default=0, description="Visits filed against the counterparts AFTER the ones listed."
     )
     months: List[BreakdownMonth] = Field(default_factory=list)
     visits: int = Field(default=0, description="Visits in the window, all counterparts.")

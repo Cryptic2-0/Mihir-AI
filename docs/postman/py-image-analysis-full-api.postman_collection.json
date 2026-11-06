@@ -4832,6 +4832,49 @@
           "response": []
         },
         {
+          "name": "Field employee profile",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/history/users/:emp_id/profile",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "history",
+                "users",
+                ":emp_id",
+                "profile"
+              ],
+              "variable": [
+                {
+                  "key": "emp_id",
+                  "value": "{{post_user}}",
+                  "description": "Required. A field employee id (`dealerhistory.post_user`)."
+                }
+              ]
+            },
+            "description": "**Read-only.** Code, state, manager's name and joining date of one field employee, read from the CRM -- the facts at the head of an employee's history page. Answers for EVERY employee, unlike the fraud report, which carries the same facts but is a 404 for anybody without an upheld ruling. A detail the CRM has no value for is null; `known` is false (and every detail null) when the CRM could not be read at all -- never an error, because the page must still draw without it."
+          },
+          "response": []
+        },
+        {
           "name": "Find field users",
           "event": [
             {
@@ -5232,6 +5275,12 @@
                   "disabled": true
                 },
                 {
+                  "key": "offset",
+                  "value": "0",
+                  "description": "Optional (default 0). How many counterparts to skip, in the chosen order -- what pages the \"See all\" list.",
+                  "disabled": true
+                },
+                {
                   "key": "counterpart",
                   "value": "",
                   "description": "Optional. Narrow the MONTH STRIP to one counterpart -- the dealer, or the field employee, whose row is selected on the rail. **The rail itself is not narrowed**: a list that shrank to the one row that was clicked could not be clicked out of again.",
@@ -5304,6 +5353,12 @@
                   "key": "limit",
                   "value": "12",
                   "description": "Optional (default 12). How many counterparts to list.",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "description": "Optional (default 0). How many counterparts to skip, in the chosen order -- what pages the \"See all\" list.",
                   "disabled": true
                 },
                 {

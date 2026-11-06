@@ -46,6 +46,7 @@ from app.models.schemas import (
     BreakdownRow,
     CoverageModel,
     DealerOption,
+    EmployeeProfile,
     FieldUserModel,
     FieldUsersResponse,
     FraudEmployeeDetail,
@@ -567,10 +568,57 @@ async def dealer_history(
     )
 
 
+def _employee_profile(emp_id: int) -> dict:
+    """The CRM's profile of one employee, or what could be said without it.
+
+    Two optional reads, each on its own: the profile row, then the manager's name. A
+    CRM that cannot be read at all is `known: false`; an employee the CRM has no row
+    for is `known: true` and empty, because nothing went wrong -- there is just nothing
+    on file.
+    """
+    wanted = str(emp_id)
+    try:
+        profile = get_visit_db().employee_profile(wanted)
+    except Exception as exc:  # noqa: BLE001 -- the page is worth showing without these facts
+        logger.warning("Employee %s: could not read the CRM profile: %s", wanted, exc)
+        return {"emp_id": wanted, "known": False}
+    if profile is None:
+        return {"emp_id": wanted}
+    manager = None
+    manager_id = str(profile.get("manager_id") or "").strip()
+    if manager_id:
+        try:
+            manager = get_crm_directory().user_names([manager_id]).get(manager_id) or None
+        except Exception as exc:  # noqa: BLE001 -- a manager's id is not a name worth printing
+            logger.warning("Employee %s: could not name the manager: %s", wanted, exc)
+    return {
+        "emp_id": wanted,
+        "name": profile.get("name"),
+        "code": profile.get("code"),
+        "active": profile.get("active"),
+        "state": profile.get("state"),
+        "manager": manager,
+        "joined": str(profile.get("joined") or "")[:10] or None,
+    }
+
+
+@router.get("/users/{emp_id}/profile", response_model=EmployeeProfile, tags=[TAG])
+async def field_user_profile(emp_id: int) -> EmployeeProfile:
+    """Code, state, manager and joining date of one field employee, read from the CRM.
+
+    Never an error for a missing detail: the history page asks for this beside the
+    visits and must still draw without it. `known` is false when the CRM could not be
+    read. Unlike `/fraud-employees/{emp_id}`, which carries the same facts but answers
+    404 for anybody without an upheld ruling, this answers for every employee.
+    """
+    return EmployeeProfile(**await _in_threadpool(_employee_profile, emp_id))
+
+
 @router.get("/users/{emp_id}/breakdown", response_model=BreakdownResponse, tags=[TAG])
 async def field_user_breakdown(
     emp_id: int,
     limit: int = Query(12, ge=1, le=200, description="How many counterparts to list."),
+    offset: int = Query(0, ge=0, description="How many counterparts to skip, in the chosen order."),
     counterpart: Optional[str] = Query(
         None,
         description="Narrow the MONTH STRIP to one counterpart -- the dealer, or the field "
@@ -596,7 +644,7 @@ async def field_user_breakdown(
     """
     checked_dates(date_from, date_to)
     return await _breakdown(
-        "user", emp_id=emp_id, listed=limit, order=sort, counterpart=counterpart,
+        "user", emp_id=emp_id, listed=limit, start=offset, order=sort, counterpart=counterpart,
         date_from=date_from, date_to=date_to,
     )
 
@@ -605,6 +653,7 @@ async def field_user_breakdown(
 async def dealer_breakdown(
     dealer_id: str,
     limit: int = Query(12, ge=1, le=200, description="How many counterparts to list."),
+    offset: int = Query(0, ge=0, description="How many counterparts to skip, in the chosen order."),
     counterpart: Optional[str] = Query(
         None,
         description="Narrow the MONTH STRIP to one counterpart -- the dealer, or the field "
@@ -629,8 +678,8 @@ async def dealer_breakdown(
     """
     checked_dates(date_from, date_to)
     return await _breakdown(
-        "dealer", dealer_id=dealer_id, listed=limit, order=sort, counterpart=counterpart,
-        date_from=date_from, date_to=date_to,
+        "dealer", dealer_id=dealer_id, listed=limit, start=offset, order=sort,
+        counterpart=counterpart, date_from=date_from, date_to=date_to,
     )
 
 
@@ -650,6 +699,7 @@ async def _breakdown(
     emp_id: Optional[int] = None,
     dealer_id: Optional[str] = None,
     listed: int = 12,
+    start: int = 0,
     order: str = "visits",
     counterpart: Optional[str] = None,
     date_from: Optional[str] = None,
@@ -733,7 +783,10 @@ async def _breakdown(
             reverse=True,
         )
     cut = max(1, int(listed))
-    shown, rest = ordered[:cut], ordered[cut:]
+    skip = max(0, int(start))
+    # `rest` is what comes AFTER the page, so the rail's "35 more dealers" line is the
+    # same at offset 0 and a paged list can say how much is left.
+    shown, rest = ordered[skip:skip + cut], ordered[skip + cut:]
     ids = [one for one, _ in shown]
     names: dict = {}
     if ids:
@@ -765,6 +818,7 @@ async def _breakdown(
         subject_id=str(emp_id if emp_id is not None else dealer_id or ""),
         counterparts=counterparts,
         counterpart_total=len(ranked),
+        offset=skip,
         rest_visits=sum(filed for _, filed in rest),
         months=_months(monthly, by_month),
         visits=sum(filed for _, filed in ranked),
