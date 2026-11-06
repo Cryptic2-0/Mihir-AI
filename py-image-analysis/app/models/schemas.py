@@ -5200,6 +5200,111 @@ class FraudEmployeesResponse(BaseModel):
         default_factory=list, description="Reviewers whose rulings were left out as tests.")
 
 
+class FraudSide(BaseModel):
+    """One half of a confirmed fraud's pair: the filed photograph or the one it matched."""
+
+    url: Optional[str] = None
+    turn: Optional[int] = Field(default=None, description="Degrees clockwise to stand the photograph upright.")
+    date: Optional[str] = None
+    ihb_id: Optional[str] = None
+    ihb_name: Optional[str] = None
+    area: Optional[str] = None
+    pin_no: Optional[str] = None
+    visit_time: Optional[str] = Field(default=None, description="HH:MM filed, filed side only, when trustworthy.")
+    employee_id: Optional[str] = Field(default=None, description="Matched side only.")
+    employee_name: Optional[str] = Field(default=None, description="Matched side only.")
+
+
+class FraudCrmReview(BaseModel):
+    status: int = Field(description="The CRM reviewer's `selfie_status`: 1 approved, 2 rejected, 0 pending.")
+    words: str
+    by: Optional[str] = None
+    on: Optional[str] = None
+    remark: Optional[str] = None
+
+
+class FraudSteel(BaseModel):
+    projects: int = 0
+    required_kg: Optional[float] = None
+
+
+class FraudRulingNote(BaseModel):
+    reviewer: Optional[str] = None
+    decided_at: Optional[str] = None
+    note: Optional[str] = None
+    note_is_default: bool = True
+
+
+class FraudCase(BaseModel):
+    """One confirmed fraud, in the words the business reads. Every detail is None when not on file."""
+
+    dh_id: Optional[int] = None
+    comparison_id: Optional[str] = None
+    headline: str
+    filed: FraudSide
+    matched: FraudSide
+    same_employee: Optional[bool] = None
+    same_ihb: Optional[bool] = None
+    similarity_pct: Optional[int] = None
+    days_apart: Optional[int] = None
+    distance_m: Optional[float] = Field(
+        default=None, description="Between the two IHBs' stored points, not where a photograph was taken.")
+    file_check: Optional[str] = Field(
+        default=None, description="`identical_file`, `edited_copy` or `new_photograph`.")
+    reason: Optional[str] = None
+    differs: Optional[str] = None
+    shows: Optional[str] = None
+    steel: Optional[FraudSteel] = None
+    crm_review: Optional[FraudCrmReview] = None
+    remarks: Optional[str] = None
+    ruling: FraudRulingNote
+    objection: Optional[str] = None
+
+
+class FraudEmployeeInfo(BaseModel):
+    code: Optional[str] = None
+    active: Optional[bool] = None
+    state: Optional[str] = None
+    manager: Optional[str] = None
+    joined: Optional[str] = None
+
+
+class FraudActivity(BaseModel):
+    photos_checked: Optional[int] = None
+    photos_flagged: Optional[int] = None
+    visits_filed: Optional[int] = None
+
+
+class FraudSummary(BaseModel):
+    frauds: int = 0
+    different_ihb: int = 0
+    same_ihb: int = 0
+    first_filed: Optional[str] = None
+    last_filed: Optional[str] = None
+    first_ruled: Optional[str] = None
+    last_ruled: Optional[str] = None
+
+
+class FraudCoverage(BaseModel):
+    have: int = 0
+    of: int = 0
+
+
+class FraudEmployeeDetail(BaseModel):
+    """One employee's fraud report: each confirmed fraud as a case, and how much of each detail is on file."""
+
+    emp_id: str
+    name: Optional[str] = None
+    employee: Optional[FraudEmployeeInfo] = None
+    activity: Optional[FraudActivity] = None
+    summary: FraudSummary
+    frauds: List[FraudCase] = Field(default_factory=list)
+    refusals: List[FraudItem] = Field(default_factory=list)
+    coverage: Dict[str, FraudCoverage] = Field(default_factory=dict)
+    sources: Dict[str, str] = Field(
+        default_factory=dict, description="`crm`: `ok`, or `unavailable` when the CRM could not be read.")
+
+
 class HistoryResponse(BaseModel):
     """One subject's history: who they are, what we examined, and the visits."""
 

@@ -28,12 +28,17 @@ from app.api.errors import checked_dates, visit_db_unavailable
 from app.config import get_settings
 from app.core.comparison_record import get_comparison_record_store
 from app.core.fraud_employees import build_report
-from app.core.history import coverage_for, outcomes_for_urls
+from app.core.fraud_report_detail import build_detail
+from app.core.history import activity_for, coverage_for, outcomes_for_urls
 from app.core.crm_directory import get_crm_directory
+from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_model import REUPLOAD_RULES
 from app.core.intake_record import get_intake_record_store
-from app.core.record_db import RecordDatabaseError
+from app.core.print_record import get_print_record_store
+from app.core.record_db import RecordDatabaseError, get_record_db
 from app.core.review_record import get_review_store
+from app.core.scene_record import get_scene_record_store
+from app.core.url_record import get_url_record_store
 from app.core.visit_db import FieldUser, VisitDatabaseError, get_visit_db
 from app.models.schemas import (
     BreakdownMonth,
@@ -43,6 +48,7 @@ from app.models.schemas import (
     DealerOption,
     FieldUserModel,
     FieldUsersResponse,
+    FraudEmployeeDetail,
     FraudEmployeesResponse,
     HistoryResponse,
     VisitRow,
@@ -127,6 +133,87 @@ async def fraud_employees() -> FraudEmployeesResponse:
     """
     report = await _in_threadpool(_fraud_report)
     return FraudEmployeesResponse(**report)
+
+
+def _fraud_detail(emp_id: str):
+    """One employee's report with every detail the cases carry, or None.
+
+    Which rulings count, and who the employee is, are the list's own (`_fraud_report`),
+    so the two screens cannot disagree. Postgres is read first and its errors propagate
+    (the app answers 502); the CRM is read once, by primary key, inside one `try`: if it
+    fails the report comes back without the CRM details and says so in `sources`.
+    """
+    from app.api.v1.endpoints.compare import _orientations
+
+    wanted = str(emp_id).strip()
+    person = next((one for one in _fraud_report()["employees"] if str(one["emp_id"]) == wanted), None)
+    if person is None:
+        return None
+    frauds = [one for one in person["items"] if one.get("kind") == "fraud"]
+
+    comparisons = get_comparison_record_store().get_many(one.get("comparison_id") for one in frauds)
+    rows = list(comparisons.values())
+    image_ids = sorted({str(row.get(side) or "").strip() for row in rows
+                        for side in ("left_image_id", "right_image_id")} - {""})
+    files = {}
+    for image_id, found in get_url_record_store().for_images(image_ids).items():
+        sha = next((str(one.get("content_sha256") or "").strip() for one in found
+                    if str(one.get("content_sha256") or "").strip()), "")
+        if sha:
+            files[image_id] = sha
+    prints = {image_id: int(found.phash) for image_id, found in get_print_record_store().get_many(image_ids).items()}
+    scenes = get_scene_record_store().get_many(image_ids)
+    turns = {image_id: one.get("turn") for image_id, one in _orientations(rows).items()}
+    intake_ids = sorted({str(one.get("intake_id") or "").strip() for one in frauds} - {""})
+    challenges = ({key: str(one.get("reason") or "")
+                   for key, one in get_intake_challenge_store().for_ids(intake_ids).items()}
+                  if intake_ids else {})
+    activity = activity_for(get_record_db(), wanted)
+
+    filed_ihbs = {str(one.get("ihb_id") or "").strip() for one in frauds} | {
+        str(row.get("left_dealer_id") or "").strip() for row in rows}
+    all_ihbs = (filed_ihbs | {str(one.get("matched_ihb_id") or "").strip() for one in frauds}
+                | {str(row.get("right_dealer_id") or "").strip() for row in rows}) - {""}
+    crm_ok, visits, places, steel, employee = True, {}, {}, {}, None
+    try:
+        visit_db = get_visit_db()
+        visits = visit_db.visit_reviews([one.get("dh_id") for one in frauds])
+        employee = visit_db.employee_profile(wanted)
+        places = visit_db.dealer_places(all_ihbs)
+        steel = visit_db.dealer_steel(filed_ihbs - {""})
+    except Exception as exc:  # noqa: BLE001 -- the report still has everything Postgres holds
+        logger.warning("Fraud report for %s: could not read the CRM details: %s", wanted, exc)
+        crm_ok, visits, places, steel, employee = False, {}, {}, {}, None
+
+    people = ({wanted} | {str(row.get("right_post_user") or "").strip() for row in rows}
+              | {str(one.get("approve_by") or "").strip() for one in visits.values()}
+              | {str((employee or {}).get("manager_id") or "").strip()}) - {""}
+    try:
+        names = get_crm_directory().user_names(sorted(people))
+    except Exception as exc:  # noqa: BLE001 -- the ids are on the rows either way
+        logger.warning("Fraud report for %s: could not read names: %s", wanted, exc)
+        names = {}
+    return build_detail(
+        person, comparisons=comparisons, files=files, prints=prints, scenes=scenes, turns=turns,
+        visits=visits, places=places, steel=steel, names=names, challenges=challenges,
+        employee=employee, activity=activity, crm_ok=crm_ok,
+    )
+
+
+@router.get("/fraud-employees/{emp_id}", response_model=FraudEmployeeDetail, tags=[TAG])
+async def fraud_employee(emp_id: str) -> FraudEmployeeDetail:
+    """One employee's fraud report: each confirmed fraud as a case the business can read.
+
+    Both photographs upright, why the pair was flagged, what ties the two together, what
+    the CRM's own reviewer did with the photo, and head office's ruling, each only when it
+    is on file; `coverage` says how many cases carry each detail. Reads our Postgres and,
+    once, the CRM by primary key; a CRM that cannot be read leaves those details out and
+    says so in `sources`. 404 when the employee has no upheld ruling.
+    """
+    found = await _in_threadpool(_fraud_detail, emp_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"No upheld ruling for employee {emp_id}.")
+    return FraudEmployeeDetail(**found)
 
 
 def _user_model(found) -> FieldUserModel:

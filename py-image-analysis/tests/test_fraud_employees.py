@@ -89,6 +89,21 @@ class _Visits:
     def filers_of(self, dh_ids):
         return {int(one): {"post_user": "4666", "dealer_id": "233"} for one in dh_ids}
 
+    def visit_reviews(self, dh_ids):
+        return {int(one): {"visit_date": "2026-10-01", "entry_timestamp": None, "selfie_status": 2,
+                           "approve_by": "77", "action_date": "2026-10-03", "action_remarks": "Not a site photo",
+                           "remarks": None} for one in dh_ids}
+
+    def employee_profile(self, emp_id):
+        return {"emp_id": str(emp_id), "name": "Ruhul Amin Sheikh", "code": "RAS-4666", "active": True,
+                "state_id": 5, "state": "Bihar", "manager_id": "9", "joined": "2021-06-01"}
+
+    def dealer_places(self, dealer_ids):
+        return {str(one): {"area": "Kalyani", "pin_no": "741235"} for one in dealer_ids}
+
+    def dealer_steel(self, dealer_ids):
+        return {str(one): {"projects": 1, "required_kg": 40000.0} for one in dealer_ids}
+
 
 class _Directory:
     def user_names(self, emp_ids):
@@ -102,10 +117,20 @@ class _Directory:
 def wired(client, record_tables, monkeypatch):
     import app.api.v1.endpoints.history as module
     from app.core.comparison_record import ComparisonRecordStore
+    from app.core.intake_challenge import IntakeChallengeStore
     from app.core.intake_record import IntakeRecordStore
+    from app.core.print_record import PrintRecordStore
     from app.core.review_record import ReviewStore
+    from app.core.scene_record import SceneRecordStore
+    from app.core.url_record import UrlRecordStore
 
+    record_tables.execute("DELETE FROM image_reviews")  # not in the fixture's clean-up list; a decided row is not reopened
     reviews = ReviewStore(record_tables)
+    monkeypatch.setattr(module, "get_url_record_store", lambda: UrlRecordStore(record_tables))
+    monkeypatch.setattr(module, "get_print_record_store", lambda: PrintRecordStore(record_tables))
+    monkeypatch.setattr(module, "get_scene_record_store", lambda: SceneRecordStore(record_tables))
+    monkeypatch.setattr(module, "get_intake_challenge_store", lambda: IntakeChallengeStore(record_tables))
+    monkeypatch.setattr(module, "get_record_db", lambda: record_tables)
     monkeypatch.setattr(module, "get_review_store", lambda: reviews)
     monkeypatch.setattr(module, "get_comparison_record_store", lambda: ComparisonRecordStore(record_tables))
     monkeypatch.setattr(module, "get_intake_record_store", lambda: IntakeRecordStore(record_tables))
@@ -114,9 +139,10 @@ def wired(client, record_tables, monkeypatch):
     return client, reviews
 
 
-def _upheld(reviews, dh_id, reason="fraud", reviewer="soumya"):
+def _upheld(reviews, dh_id, reason="fraud", reviewer="soumya", comparison_id=""):
     subject = f"dh:{dh_id}"
     reviews.open({"image_id": f"img-{dh_id}", "subject": subject, "dh_id": dh_id, "reason": reason,
+                  "comparison_id": comparison_id,
                   "source_url": f"https://ssilcrmimage.s3.invalid/image/SELFI_{dh_id}.png",
                   "dealer_id": "233", "visit_date": "2026-10-01"})
     reviews.decide(f"img-{dh_id}", approved=False, subject=subject, reviewer=reviewer, note="same photo twice")
@@ -174,3 +200,65 @@ def test_activity_counts_photographs_not_rows_and_the_visits_we_index(record_tab
 
     assert activity_for(record_tables, "3453") == {"photos_checked": 2, "photos_flagged": 1, "visits_filed": 1}
     assert activity_for(record_tables, "9999") == {"photos_checked": 0, "photos_flagged": 0, "visits_filed": 0}
+
+
+# --- the per-employee route ---------------------------------------------------------
+
+PAIR = "k" * 64
+
+
+def _store_pair(db):
+    db.execute("DELETE FROM image_comparisons")
+    db.execute(
+        "INSERT INTO image_comparisons (comparison_id, left_url, right_url, left_image_id, right_image_id, "
+        "similarity, days_apart, distance_m, left_dealer_id, right_dealer_id, left_post_user, right_post_user, "
+        "right_visit_date, fraud_reasons, fraud_kind) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (PAIR, "https://x/a.png", "https://x/b.png", "L1", "R1", 0.97, 12, 14000, "233", "999", "4666",
+         "4666", "2026-04-03", "It lines up with a photo of the same view filed on another account.",
+         "reused_photograph"))
+
+
+def test_the_detail_route_returns_a_case_with_its_pair_and_crm_review(wired, record_tables):
+    client, reviews = wired
+    _store_pair(record_tables)
+    _upheld(reviews, 1, comparison_id=PAIR)
+
+    body = client.get("/api/v1/history/fraud-employees/4666").json()
+
+    case = body["frauds"][0]
+    assert case["headline"] == "A photo of the same place was filed for two different IHBs"
+    assert (case["similarity_pct"], case["days_apart"], case["same_ihb"]) == (97, 12, False)
+    assert case["matched"]["employee_name"] == "Ruhul Amin Sheikh"
+    assert case["crm_review"]["words"] == "Rejected in the CRM"
+    assert case["crm_review"]["by"] == "Ruhul Amin Sheikh"
+    assert case["filed"]["area"] == "Kalyani" and case["steel"] == {"projects": 1, "required_kg": 40000.0}
+    assert body["name"] == "Ruhul Amin Sheikh" and body["summary"]["frauds"] == 1
+    assert body["employee"]["state"] == "Bihar" and body["employee"]["manager"] == "Ruhul Amin Sheikh"
+    assert body["coverage"]["strength"] == {"have": 1, "of": 1}
+    assert body["sources"] == {"crm": "ok"}
+
+
+def test_the_detail_route_survives_a_crm_failure(wired, record_tables, monkeypatch):
+    import app.api.v1.endpoints.history as module
+
+    class Down(_Visits):
+        def visit_reviews(self, dh_ids):
+            raise RuntimeError("the CRM is down")
+
+    client, reviews = wired
+    _store_pair(record_tables)
+    _upheld(reviews, 1, comparison_id=PAIR)
+    monkeypatch.setattr(module, "get_visit_db", lambda: Down())
+
+    response = client.get("/api/v1/history/fraud-employees/4666")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["sources"] == {"crm": "unavailable"}
+    assert body["frauds"][0]["similarity_pct"] == 97          # what Postgres holds is still there
+    assert body["frauds"][0]["crm_review"] is None and body["employee"] is None
+
+
+def test_an_employee_with_no_upheld_ruling_is_a_404(wired):
+    client, _ = wired
+    assert client.get("/api/v1/history/fraud-employees/9999").status_code == 404
