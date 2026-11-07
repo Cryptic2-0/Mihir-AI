@@ -18,7 +18,7 @@
  * head office looks for first, so it has a tile of its own.
  *
  * The filters, the page and the open picture are in the address
- * (`?across=1&min=0.98&open=img-…`) so a link lands where it was sent.
+ * (`?ihbs=different&employees=same&min=0.98&open=img-…`) so a link lands where it was sent.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -36,6 +36,15 @@ import { EMPTY, count, dayOnly } from "../lib/format.js";
 const PAGE = 50;
 // Duplicate thumbnails shown on a row; the rest are counted.
 const STRIP = 5;
+
+// How a picture and its duplicates were filed: all for one IHB (or by one
+// employee), or for more than one. The two combine.
+const SPREAD = [
+  { value: "", label: "All" },
+  { value: "same", label: "Same" },
+  { value: "different", label: "Different" },
+];
+const spreadOf = (value) => (SPREAD.some((one) => one.value === value) ? value : "");
 
 const BARS = [
   { value: "0.95", label: "95%+" },
@@ -120,7 +129,8 @@ function runLine(run) {
 
 export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) {
   const [params, setParams] = useSearchParams();
-  const across = params.get("across") === "1";
+  const ihbs = spreadOf(params.get("ihbs") || "");
+  const employees = spreadOf(params.get("employees") || "");
   const min = BARS.some((one) => one.value === params.get("min")) ? params.get("min") : "0.95";
   const ihb = params.get("ihb") || "";
   const employee = params.get("employee") || "";
@@ -164,7 +174,7 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
     const controller = new AbortController();
     setLoading(true);
     getLookalikes(baseUrl,
-      { min_similarity: min, across_ihbs: across || undefined, ihb, employee, offset, limit: PAGE },
+      { min_similarity: min, ihbs, employees, ihb, employee, offset, limit: PAGE },
       controller.signal)
       .then((body) => {
         setData(body);
@@ -179,7 +189,7 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [baseUrl, live, revision, reload, min, across, ihb, employee, offset]);
+  }, [baseUrl, live, revision, reload, min, ihbs, employees, ihb, employee, offset]);
 
   const rows = useMemo(
     () => (data?.pictures || []).map((row, at) => ({
@@ -210,7 +220,7 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
 
   const counts = data?.counts;
   const total = data?.total ?? 0;
-  const filtered = Boolean(ihb || employee || across);
+  const filtered = Boolean(ihb || employee || ihbs || employees);
 
   return (
     <div className="flex flex-col gap-5">
@@ -218,9 +228,20 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
 
       <StatRow min="170px">
         <Stat label="Pictures with duplicates" value={counts ? count(counts.pictures) : "…"}
-          note={`${percent(min)} alike or more`} onClick={() => write({ across: false })} active={!across} />
-        <Stat label="Across IHBs" value={counts ? count(counts.across_ihbs) : "…"} tone="danger"
-          note="a duplicate filed for another IHB" onClick={() => write({ across: true })} active={across} />
+          note={`${percent(min)} alike or more`} onClick={() => write({ ihbs: "", employees: "" })}
+          active={!ihbs && !employees} />
+        <Stat label="Different IHBs" value={counts ? count(counts.different_ihbs) : "…"}
+          note="filed for more than one IHB" onClick={() => write({ ihbs: "different", employees: "" })}
+          active={ihbs === "different" && !employees} />
+        <Stat label="Same IHB" value={counts ? count(counts.same_ihb) : "…"}
+          note="all filed for one IHB" onClick={() => write({ ihbs: "same", employees: "" })}
+          active={ihbs === "same" && !employees} />
+        <Stat label="Same employee" value={counts ? count(counts.same_employee) : "…"}
+          note="all filed by one employee" onClick={() => write({ ihbs: "", employees: "same" })}
+          active={employees === "same" && !ihbs} />
+        <Stat label="Different employees" value={counts ? count(counts.different_employees) : "…"}
+          note="filed by more than one employee" onClick={() => write({ ihbs: "", employees: "different" })}
+          active={employees === "different" && !ihbs} />
         <Stat label="Photographs involved" value={counts ? count(counts.photos) : "…"}
           note="a picture or a duplicate of one" />
       </StatRow>
@@ -235,6 +256,14 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
         )}
         aside={(
           <span className="flex items-center gap-2 flex-wrap">
+            <span role="group" aria-label="IHB" className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+              IHB
+              <Segmented options={SPREAD} value={ihbs} onChange={(next) => write({ ihbs: next })} />
+            </span>
+            <span role="group" aria-label="Employee" className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+              Employee
+              <Segmented options={SPREAD} value={employees} onChange={(next) => write({ employees: next })} />
+            </span>
             <Segmented options={BARS} value={min} onChange={(next) => write({ min: next })} />
             <SearchInput value={ihbText} onChange={setIhbText} placeholder="IHB number" className="w-36" />
             <SearchInput value={employeeText} onChange={setEmployeeText} placeholder="Employee id"

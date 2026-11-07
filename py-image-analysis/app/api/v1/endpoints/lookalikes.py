@@ -101,9 +101,9 @@ def _run(db):
             ("min_similarity", "neighbours", "photos", "pairs", "started_at", "finished_at")}
 
 
-def _list(min_similarity, across_ihbs, ihb, employee, offset, limit):
+def _list(min_similarity, ihbs, employees, ihb, employee, offset, limit):
     db = _db()
-    page = lookalikes.list_pictures(db, min_similarity=min_similarity, across_ihbs=across_ihbs,
+    page = lookalikes.list_pictures(db, min_similarity=min_similarity, ihbs=ihbs, employees=employees,
                                     ihb=ihb, employee=employee, offset=offset, limit=limit)
     # Names and findings for each picture; its duplicates' thumbnails need names only.
     _decorate([row["image"] for row in page["pictures"]])
@@ -129,15 +129,21 @@ def _one(image_id, min_similarity):
 @router.get("", tags=["CRMIT Fraud"])
 async def list_lookalikes(
     min_similarity: float = Query(lookalikes.MIN_SIMILARITY, ge=0.5, le=1.0),
-    across_ihbs: bool = Query(False, description="Only pictures with a duplicate filed for another IHB"),
+    ihbs: str = Query("", description="same: all filed for one IHB; different: for more than one"),
+    employees: str = Query("", description="same: all filed by one field employee; different: by more"),
     ihb: str = Query("", description="Only pictures with this IHB among them and their duplicates"),
     employee: str = Query("", description="Only pictures with this field employee among them"),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ):
     """Pictures with duplicates at or above `min_similarity`: most duplicates first, each once."""
+    for name, value in (("ihbs", ihbs), ("employees", employees)):
+        if value and value not in lookalikes.SPREADS:
+            raise HTTPException(status_code=400,
+                                detail=f"{name} must be one of {', '.join(lookalikes.SPREADS)}")
     try:
-        return await run_in_threadpool(_list, min_similarity, across_ihbs, ihb, employee, offset, limit)
+        return await run_in_threadpool(_list, min_similarity, ihbs, employees, ihb, employee,
+                                       offset, limit)
     except RecordDatabaseError as exc:
         logger.warning("Look-alike list failed: %s", exc)
         raise HTTPException(status_code=503, detail=_DOWN) from None

@@ -46,12 +46,12 @@ def test_each_picture_is_named_says_what_was_found_and_names_its_duplicates(clie
         seen.update(kwargs)
         return {"pictures": [{"image": dict(PAIR["a"]), "count": 1, "closest": 0.96, "ihbs": 2,
                               "employees": 1, "duplicates": [{**PAIR["b"], "similarity": 0.96}]}],
-                "total": 1, "counts": {"pictures": 1, "photos": 2, "across_ihbs": 1}}
+                "total": 1, "counts": {"pictures": 1, "photos": 2, "different_ihbs": 1}}
 
     monkeypatch.setattr(lookalikes, "list_pictures", pictures)
-    body = client.get("/lookalikes", params={"across_ihbs": "true", "min_similarity": 0.98}).json()
+    body = client.get("/lookalikes", params={"ihbs": "different", "employees": "same", "min_similarity": 0.98}).json()
 
-    assert seen["across_ihbs"] is True and seen["min_similarity"] == 0.98
+    assert (seen["ihbs"], seen["employees"], seen["min_similarity"]) == ("different", "same", 0.98)
     row = body["pictures"][0]
     assert (row["image"]["dealer_name"], row["image"]["user_name"]) == ("ADEEB ANJUM", "Ruhul Amin Sheikh")
     assert row["image"]["findings"]["stage"] == "examined"
@@ -65,7 +65,7 @@ def test_a_picture_nothing_is_on_file_about_says_so(client, monkeypatch):
     monkeypatch.setattr(lookalikes, "list_pictures", lambda db, **kwargs: {
         "pictures": [{"image": dict(PAIR["b"]), "count": 1, "closest": 0.96, "ihbs": 1,
                       "employees": 1, "duplicates": []}],
-        "total": 1, "counts": {"pictures": 1, "photos": 2, "across_ihbs": 0}})
+        "total": 1, "counts": {"pictures": 1, "photos": 2, "different_ihbs": 0}})
 
     row = client.get("/lookalikes").json()["pictures"][0]
 
@@ -98,6 +98,11 @@ def test_a_photograph_nobody_has_is_a_404(client, monkeypatch):
     monkeypatch.setattr(lookalikes, "lookalikes_of", lambda db, image_id, min_similarity: [])
 
     assert client.get("/lookalikes/img-nobody").status_code == 404
+
+
+def test_a_filter_it_does_not_know_is_a_400(client):
+    assert client.get("/lookalikes", params={"ihbs": "nonsense"}).status_code == 400
+    assert client.get("/lookalikes", params={"employees": "both"}).status_code == 400
 
 
 def test_a_database_that_cannot_answer_is_a_503(client, monkeypatch):

@@ -364,20 +364,38 @@ def _ranked(db, min_similarity: float) -> Dict[str, Any]:
     return ranked
 
 
+# How a picture and its duplicates were filed: all for one IHB (or by one field
+# employee), or for more than one. A picture none of whose filings is on the
+# visit index is neither.
+SPREADS = ("same", "different")
+
+
+def _spread(known: int, wanted: str) -> bool:
+    if not wanted:
+        return True
+    return known == 1 if wanted == "same" else known > 1
+
+
 def list_pictures(db, *, min_similarity: float = MIN_SIMILARITY, ihb: str = "", employee: str = "",
-                  across_ihbs: bool = False, offset: int = 0, limit: int = 50,
+                  ihbs: str = "", employees: str = "", offset: int = 0, limit: int = 50,
                   preview: int = 6) -> Dict[str, Any]:
     """One page of pictures with duplicates, most duplicates first, each picture once.
 
-    `across_ihbs`: only pictures whose duplicates were filed for another IHB.
+    `ihbs`: "same" -- the picture and all its duplicates were filed for one IHB;
+    "different" -- for more than one. `employees` likewise, by field employee.
+    The two combine: `ihbs="different", employees="same"` is one employee's
+    picture filed for several IHBs.
     `ihb`, `employee`: only pictures with that IHB or field employee among
     the picture and its duplicates. Each row carries its first `preview`
     duplicates; the whole list is `lookalikes_of`.
     """
+    for name, value in (("ihbs", ihbs), ("employees", employees)):
+        if value and value not in SPREADS:
+            raise ValueError(f"{name} must be one of {', '.join(SPREADS)}")
     ranked = _ranked(db, min_similarity)
     rows = ranked["rows"]
     shown = [row for row in rows
-             if (not across_ihbs or row["ihbs"] > 1)
+             if _spread(row["ihbs"], ihbs) and _spread(row["employees"], employees)
              and (not ihb.strip() or ihb.strip() in row["_ihb_ids"])
              and (not employee.strip() or employee.strip() in row["_employee_ids"])]
     start = max(0, int(offset))
@@ -389,7 +407,10 @@ def list_pictures(db, *, min_similarity: float = MIN_SIMILARITY, ihb: str = "", 
                      for row in page],
         "total": len(shown),
         "counts": {"pictures": len(rows), "photos": ranked["photos"],
-                   "across_ihbs": sum(1 for row in rows if row["ihbs"] > 1)},
+                   "different_ihbs": sum(1 for row in rows if row["ihbs"] > 1),
+                   "same_ihb": sum(1 for row in rows if row["ihbs"] == 1),
+                   "same_employee": sum(1 for row in rows if row["employees"] == 1),
+                   "different_employees": sum(1 for row in rows if row["employees"] > 1)},
     }
 
 

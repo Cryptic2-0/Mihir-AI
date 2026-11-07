@@ -91,11 +91,19 @@ def test_the_list_is_one_row_per_picture_most_duplicates_first(db):
     assert first["count"] == 2
     assert [one["image_id"] for one in first["duplicates"]] == ["img-b", "img-e"]
     assert first["ihbs"] == 3 and first["employees"] == 1
-    assert page["counts"] == {"pictures": 2, "photos": 5, "across_ihbs": 1}
+    assert page["counts"] == {"pictures": 2, "photos": 5, "different_ihbs": 1, "same_ihb": 1,
+                              "same_employee": 2, "different_employees": 0}
     assert page["total"] == 2
 
-    assert [row["image"]["image_id"] for row in
-            lookalikes.list_pictures(db, min_similarity=0.95, across_ihbs=True)["pictures"]] == ["img-a"]
+    def shown(**filters):
+        return [row["image"]["image_id"]
+                for row in lookalikes.list_pictures(db, min_similarity=0.95, **filters)["pictures"]]
+
+    assert shown(ihbs="different") == ["img-a"]
+    assert shown(ihbs="same") == ["img-c"]
+    assert shown(employees="same") == ["img-a", "img-c"]
+    assert shown(employees="different") == []
+    assert shown(ihbs="different", employees="same") == ["img-a"]   # one employee, several IHBs
     assert lookalikes.list_pictures(db, min_similarity=0.95, ihb="300")["total"] == 1
     assert lookalikes.list_pictures(db, min_similarity=0.95, employee="2")["total"] == 1
 
@@ -138,6 +146,11 @@ def test_a_picture_listed_as_a_duplicate_never_gets_a_row_of_its_own():
     assert [one for one, _ in rows[0]["duplicates"]] == ["b", "c", "d"]
     # e is not a duplicate of a, so it still gets its row; b is shown under it but not listed again.
     assert rows[1]["duplicates"] == [("b", 0.98)]
+
+
+def test_a_filter_it_does_not_know_is_refused():
+    with pytest.raises(ValueError):
+        lookalikes.list_pictures(None, ihbs="nonsense")
 
 
 def test_ties_go_to_the_picture_with_the_closest_duplicate():

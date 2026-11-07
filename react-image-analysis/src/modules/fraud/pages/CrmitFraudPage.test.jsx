@@ -36,7 +36,7 @@ const SECOND = { image: side("img-x", "300", "9"), count: 1, closest: 0.96, ihbs
   duplicates: [dup("img-y", "300", 0.96)] };
 const PAGE = {
   pictures: [PICTURE, SECOND], total: 2,
-  counts: { pictures: 120, photos: 300, across_ihbs: 7 },
+  counts: { pictures: 120, photos: 300, different_ihbs: 7, same_ihb: 113, same_employee: 90, different_employees: 30 },
   run: { min_similarity: 0.95, photos: 123035, pairs: 120, finished_at: "2026-11-06 18:00:00" },
 };
 
@@ -94,15 +94,37 @@ describe("CRMIT Fraud panel", () => {
       expect.objectContaining({ min_similarity: "0.95", offset: 0 }), expect.anything());
   });
 
-  it("narrows to pictures with a duplicate filed for another IHB, and keeps it in the address", async () => {
+  it("filters by IHB and by employee together, and keeps both in the address", async () => {
     open();
     await screen.findByRole("table");
 
-    fireEvent.click(screen.getByRole("button", { name: /Across IHBs.*7/ }));
+    fireEvent.click(within(screen.getByRole("group", { name: "IHB" })).getByRole("button", { name: "Different" }));
+    await waitFor(() => expect(url()).toContain("ihbs=different"));
+    fireEvent.click(within(screen.getByRole("group", { name: "Employee" })).getByRole("button", { name: "Same" }));
+    await waitFor(() => expect(url()).toContain("employees=same"));
 
-    await waitFor(() => expect(url()).toContain("across=1"));
+    expect(url()).toContain("ihbs=different");
     expect(getLookalikes).toHaveBeenLastCalledWith("/api",
-      expect.objectContaining({ across_ihbs: true }), expect.anything());
+      expect.objectContaining({ ihbs: "different", employees: "same" }), expect.anything());
+  });
+
+  it("narrows from a tile, and the tile says which filter is on", async () => {
+    open();
+    await screen.findByRole("table");
+
+    const tile = screen.getByRole("button", { name: /Same employee.*90/ });
+    fireEvent.click(tile);
+
+    await waitFor(() => expect(url()).toContain("employees=same"));
+    expect(screen.getByRole("button", { name: /Same employee.*90/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(getLookalikes).toHaveBeenLastCalledWith("/api",
+      expect.objectContaining({ ihbs: "", employees: "same" }), expect.anything());
+  });
+
+  it("ignores a filter value it does not know", async () => {
+    open("/crmit-fraud?ihbs=nonsense");
+    await screen.findByRole("table");
+    expect(getLookalikes).toHaveBeenCalledWith("/api", expect.objectContaining({ ihbs: "" }), expect.anything());
   });
 
   it("opens a photograph with every visit that filed it and every look-alike's findings", async () => {
@@ -127,7 +149,7 @@ describe("CRMIT Fraud panel", () => {
   });
 
   it("says when the search has never been run, rather than showing an empty list as clean", async () => {
-    getLookalikes.mockResolvedValue({ pictures: [], total: 0, counts: { pictures: 0, photos: 0, across_ihbs: 0 }, run: null });
+    getLookalikes.mockResolvedValue({ pictures: [], total: 0, counts: { pictures: 0, photos: 0, different_ihbs: 0, same_ihb: 0, same_employee: 0, different_employees: 0 }, run: null });
     open();
 
     // In the card's line and in the empty table both.
