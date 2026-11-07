@@ -26,10 +26,18 @@ const PAIR = {
   b: side("img-b", "234", "4666", { findings: found("not_examined") }),
   same_ihb: false, same_employee: true,
 };
+const dup = (image_id, dealer, similarity) => ({ ...side(image_id, dealer, "4666"), similarity });
+const PICTURE = {
+  image: side("img-a", "233", "4666"), count: 7, closest: 0.9812, ihbs: 3, employees: 1,
+  duplicates: [dup("img-b", "234", 0.9812), dup("img-c", "235", 0.97), dup("img-d", "233", 0.96),
+    dup("img-e", "233", 0.96), dup("img-f", "233", 0.955), dup("img-g", "233", 0.951)],
+};
+const SECOND = { image: side("img-x", "300", "9"), count: 1, closest: 0.96, ihbs: 1, employees: 1,
+  duplicates: [dup("img-y", "300", 0.96)] };
 const PAGE = {
-  pairs: [PAIR], total: 1,
-  counts: { pairs: 120, photos: 180, different_ihb: 7, same_ihb: 100 },
-  run: { min_similarity: 0.9, photos: 123035, pairs: 120, finished_at: "2026-11-06 18:00:00" },
+  pictures: [PICTURE, SECOND], total: 2,
+  counts: { pictures: 120, photos: 300, across_ihbs: 7 },
+  run: { min_similarity: 0.95, photos: 123035, pairs: 120, finished_at: "2026-11-06 18:00:00" },
 };
 
 function Where() {
@@ -66,30 +74,35 @@ afterEach(() => {
 });
 
 describe("CRMIT Fraud panel", () => {
-  it("lists each pair with both filings, what was found, and how they are linked", async () => {
+  it("lists one row per picture, most duplicates first, with its duplicates as thumbnails", async () => {
     open();
     const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
 
-    expect(within(table).getByText("96%")).toBeTruthy();
-    expect(within(table).getByText("IHB 233 name")).toBeTruthy();
-    expect(within(table).getByText("IHB 234 name")).toBeTruthy();
-    expect(within(table).getByText("Looked at")).toBeTruthy();
-    expect(within(table).getByText("Not looked at")).toBeTruthy();
-    expect(within(table).getByText("Different IHB, same employee")).toBeTruthy();
-    expect(screen.getByText(/Searched 123,035 photographs at 90%/)).toBeTruthy();
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText("7")).toBeTruthy();                    // duplicates found
+    expect(within(rows[0]).getByText("IHB 233 name")).toBeTruthy();
+    expect(within(rows[0]).getByText("Looked at")).toBeTruthy();
+    expect(within(rows[0]).getByText("3 IHBs")).toBeTruthy();
+    expect(within(rows[0]).getByText("98%")).toBeTruthy();                  // the closest
+    // Five duplicates drawn, the other two counted.
+    expect(rows[0].querySelectorAll("img")).toHaveLength(1 + 5);
+    expect(within(rows[0]).getByText("+2")).toBeTruthy();
+    expect(within(rows[1]).getByText("1 IHB")).toBeTruthy();
+    expect(screen.getByText(/Searched 123,035 photographs at 95%/)).toBeTruthy();
     expect(getLookalikes).toHaveBeenCalledWith("/api",
-      expect.objectContaining({ min_similarity: "0.9", scope: "all", offset: 0 }), expect.anything());
+      expect.objectContaining({ min_similarity: "0.95", offset: 0 }), expect.anything());
   });
 
-  it("narrows to different IHBs from the tile, and keeps it in the address", async () => {
+  it("narrows to pictures with a duplicate filed for another IHB, and keeps it in the address", async () => {
     open();
     await screen.findByRole("table");
 
-    fireEvent.click(screen.getByRole("button", { name: /Different IHB\s*7/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Across IHBs.*7/ }));
 
-    await waitFor(() => expect(url()).toContain("scope=different_ihb"));
+    await waitFor(() => expect(url()).toContain("across=1"));
     expect(getLookalikes).toHaveBeenLastCalledWith("/api",
-      expect.objectContaining({ scope: "different_ihb" }), expect.anything());
+      expect.objectContaining({ across_ihbs: true }), expect.anything());
   });
 
   it("opens a photograph with every visit that filed it and every look-alike's findings", async () => {
@@ -103,29 +116,29 @@ describe("CRMIT Fraud panel", () => {
     expect(await within(dialog).findByText("The comparison came back fraud.")).toBeTruthy();
     expect(within(dialog).getByText("Filed 2 times")).toBeTruthy();
     expect(within(dialog).getByText(/filed on more than one visit/)).toBeTruthy();
-    expect(within(dialog).getByText("1 look-alike, closest first")).toBeTruthy();
+    expect(within(dialog).getByText("1 duplicate, closest first")).toBeTruthy();
     expect(within(dialog).getByText("Not looked at")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Workflow" }));
     expect(onNavigate).toHaveBeenCalledWith("workflow", { subject: { image_id: "img-b" } });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Its look-alikes" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Its duplicates" }));
     await waitFor(() => expect(url()).toContain("open=img-b"));
   });
 
   it("says when the search has never been run, rather than showing an empty list as clean", async () => {
-    getLookalikes.mockResolvedValue({ pairs: [], total: 0, counts: { pairs: 0, photos: 0, different_ihb: 0, same_ihb: 0 }, run: null });
+    getLookalikes.mockResolvedValue({ pictures: [], total: 0, counts: { pictures: 0, photos: 0, across_ihbs: 0 }, run: null });
     open();
 
     // In the card's line and in the empty table both.
     await waitFor(() =>
-      expect(screen.getAllByText("The look-alike search has not been run yet.")).toHaveLength(2));
+      expect(screen.getAllByText("The duplicate search has not been run yet.")).toHaveLength(2));
   });
 });
 
 describe("the words", () => {
-  it("floors the percentage, so 89.99% never reads as 90%", () => {
-    expect(percent(0.8999)).toBe("89%");
+  it("floors the percentage, so 94.99% never reads as 95%", () => {
+    expect(percent(0.9499)).toBe("94%");
     expect(percent(0.96)).toBe("96%");
   });
 

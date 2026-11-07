@@ -1,7 +1,8 @@
-"""The CRMIT Fraud panel: photographs 90% or more alike, and what was found about each.
+"""The CRMIT Fraud panel: pictures with duplicates, and what was found about each.
 
 Reads `image_lookalikes` (filled by `scripts/fill_lookalikes.py`, see
-app/core/lookalikes.py) and adds what a reviewer needs beside each photograph:
+app/core/lookalikes.py) as one row per picture, the most duplicates first and no
+picture twice (`lookalikes.rank`), and adds what a reviewer needs beside it:
 the IHB's and field employee's names from the CRM directory, and where the
 photograph got to in this service -- the same one-word answer and reason the
 History screen gives a visit (`_stage_of`), so the two screens never disagree.
@@ -72,14 +73,20 @@ def _findings(urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _decorate(sides: List[Dict[str, Any]]) -> None:
-    """Names and findings onto each side, in place, from two lookups for the lot."""
+def _name(sides: List[Dict[str, Any]]) -> None:
+    """IHB and employee names onto each side, in place, from one lookup."""
     dealers, users = _names((one.get("dealer_id") for one in sides),
                             (one.get("post_user") for one in sides))
-    found = _findings(one.get("url") for one in sides)
     for one in sides:
         one["dealer_name"] = dealers.get(str(one.get("dealer_id") or "")) or None
         one["user_name"] = users.get(str(one.get("post_user") or "")) or None
+
+
+def _decorate(sides: List[Dict[str, Any]]) -> None:
+    """Names and findings onto each side, in place, from two lookups for the lot."""
+    _name(sides)
+    found = _findings(one.get("url") for one in sides)
+    for one in sides:
         one["findings"] = found.get(one.get("url") or "") or {
             "stage": "not_examined" if one.get("url") else "no_photo",
             "detail": "", "fraud": None, "verdict": None, "state": None, "comparison_id": None,
@@ -94,11 +101,13 @@ def _run(db):
             ("min_similarity", "neighbours", "photos", "pairs", "started_at", "finished_at")}
 
 
-def _list(min_similarity, scope, ihb, employee, offset, limit):
+def _list(min_similarity, across_ihbs, ihb, employee, offset, limit):
     db = _db()
-    page = lookalikes.list_pairs(db, min_similarity=min_similarity, scope=scope, ihb=ihb,
-                                 employee=employee, offset=offset, limit=limit)
-    _decorate([side for pair in page["pairs"] for side in (pair["a"], pair["b"])])
+    page = lookalikes.list_pictures(db, min_similarity=min_similarity, across_ihbs=across_ihbs,
+                                    ihb=ihb, employee=employee, offset=offset, limit=limit)
+    # Names and findings for each picture; its duplicates' thumbnails need names only.
+    _decorate([row["image"] for row in page["pictures"]])
+    _name([one for row in page["pictures"] for one in row["duplicates"]])
     page["run"] = _run(db)
     return page
 
@@ -120,17 +129,15 @@ def _one(image_id, min_similarity):
 @router.get("", tags=["CRMIT Fraud"])
 async def list_lookalikes(
     min_similarity: float = Query(lookalikes.MIN_SIMILARITY, ge=0.5, le=1.0),
-    scope: str = Query("all", description="all, different_ihb or same_ihb"),
-    ihb: str = Query("", description="Only pairs with this IHB number on either side"),
-    employee: str = Query("", description="Only pairs with this field employee on either side"),
+    across_ihbs: bool = Query(False, description="Only pictures with a duplicate filed for another IHB"),
+    ihb: str = Query("", description="Only pictures with this IHB among them and their duplicates"),
+    employee: str = Query("", description="Only pictures with this field employee among them"),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ):
-    """Pairs of stored photographs at or above `min_similarity`, closest first."""
-    if scope not in lookalikes.SCOPES:
-        raise HTTPException(status_code=400, detail=f"scope must be one of {', '.join(lookalikes.SCOPES)}")
+    """Pictures with duplicates at or above `min_similarity`: most duplicates first, each once."""
     try:
-        return await run_in_threadpool(_list, min_similarity, scope, ihb, employee, offset, limit)
+        return await run_in_threadpool(_list, min_similarity, across_ihbs, ihb, employee, offset, limit)
     except RecordDatabaseError as exc:
         logger.warning("Look-alike list failed: %s", exc)
         raise HTTPException(status_code=503, detail=_DOWN) from None

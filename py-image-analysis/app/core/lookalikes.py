@@ -1,4 +1,4 @@
-"""Look-alikes: every pair of stored photographs 90% or more alike.
+"""Look-alikes: every pair of stored photographs 95% or more alike (the bar is a setting).
 
 The vectors are already here: every photograph since 1 April is embedded in
 `image_vectors`, and the fraud check only ever asks "what is close to THIS
@@ -44,15 +44,20 @@ RUNS = "image_lookalike_runs"
 VECTORS = "image_vectors"
 RUN_NAME = "corpus"
 
-MIN_SIMILARITY = 0.90
-NEIGHBOURS = 50
+# What counts as a duplicate. 90% was tried on 500 photographs (2026-11-07): the
+# band from 90% to 95% was mostly one employee's face at two different sites.
+MIN_SIMILARITY = 0.95
+# Nearest photographs read per photograph. At 95% a photograph has 0.7 duplicates
+# on average; 30 keeps the walk short on a stage index that is mostly read from disk.
+NEIGHBOURS = 30
+# The neighbour query only: the record database's statement timeout (120 s) is
+# for screens, and a batch that meets a cold part of the index can pass it.
+QUERY_TIMEOUT_S = 900
 BATCH = 500
 # pgvector's HNSW returns at most `hnsw.ef_search` rows per walk; asked for
 # `neighbours`, the walk keeps twice that many candidates for recall.
 _EF_FLOOR = 40
 _EF_CEILING = 1000
-
-SCOPES = ("all", "different_ihb", "same_ihb")
 
 _SIDE_COLUMNS = ("dh_id", "dealer_id", "post_user", "visit_date", "url")
 _COLUMNS = (
@@ -69,6 +74,7 @@ class FillResult:
     batches: int = 0
     scanned_to: Optional[datetime] = None
     seconds: float = 0.0
+    last_id: str = ""
     errors: List[str] = field(default_factory=list)
 
 
@@ -161,14 +167,16 @@ def _upsert(db, pairs: Dict[Tuple[str, str], float]) -> int:
 def fill(db, *, namespace: str = "", dimension: int = 1536,
          min_similarity: float = MIN_SIMILARITY, neighbours: int = NEIGHBOURS,
          batch: int = BATCH, since: Optional[datetime] = None, limit: Optional[int] = None,
-         pause_s: float = 0.0, on_batch: Optional[Callable[[FillResult], None]] = None
-         ) -> FillResult:
+         pause_s: float = 0.0, on_batch: Optional[Callable[[FillResult], None]] = None,
+         after: str = "", query_timeout_s: float = QUERY_TIMEOUT_S) -> FillResult:
     """Find and store every pair at or above `min_similarity`.
 
     `since`: only photographs whose vector was written after it (incremental).
     `limit`: stop after this many photographs (a trial run).
     `pause_s`: rest between batches, so a long fill does not hold the shared
     database's CPU.
+    `after`: start after this photograph id -- to resume a run that stopped
+    (`FillResult.last_id`, printed by the script after every batch).
     """
     schema = _vector_schema(db)
     if not schema:
@@ -182,7 +190,7 @@ def fill(db, *, namespace: str = "", dimension: int = 1536,
         "SELECT count(*) FROM pg_settings WHERE name = 'hnsw.iterative_scan'", (), 0))
     near_sql = _near_sql(schema)
     since_sql = " AND updated_at > %s" if since else ""
-    cursor = ""
+    cursor = after or ""
     _start_run(db, min_similarity, k)
     while True:
         params: List[Any] = [namespace, dimension, cursor]
@@ -202,6 +210,8 @@ def fill(db, *, namespace: str = "", dimension: int = 1536,
         ids = [row["doc_id"] for row in source]
         with db.transaction() as cur:
             cur.execute(_PLAN_SQL, (ef,))
+            cur.execute("SELECT set_config('statement_timeout', %s, true)",
+                        (str(int(query_timeout_s * 1000)),))
             if iterative:
                 cur.execute(_ITERATIVE_SQL)
             cur.execute(near_sql, {"ns": namespace, "dim": dimension, "ids": ids, "k": k,
@@ -220,6 +230,7 @@ def fill(db, *, namespace: str = "", dimension: int = 1536,
         if newest and (result.scanned_to is None or newest > result.scanned_to):
             result.scanned_to = newest
         cursor = ids[-1]
+        result.last_id = cursor
         _progress_run(db, result)
         if on_batch:
             on_batch(result)
@@ -266,22 +277,6 @@ def last_run(db) -> Optional[Dict[str, Any]]:
 # --- reading ------------------------------------------------------------------
 
 
-def _where(min_similarity: float, scope: str, ihb: str, employee: str) -> Tuple[str, List[Any]]:
-    clauses = ["similarity >= %s"]
-    params: List[Any] = [float(min_similarity)]
-    if scope == "different_ihb":
-        clauses.append("a_dealer_id <> '' AND b_dealer_id <> '' AND a_dealer_id <> b_dealer_id")
-    elif scope == "same_ihb":
-        clauses.append("a_dealer_id <> '' AND a_dealer_id = b_dealer_id")
-    if ihb:
-        clauses.append("(a_dealer_id = %s OR b_dealer_id = %s)")
-        params += [ihb, ihb]
-    if employee:
-        clauses.append("(a_post_user = %s OR b_post_user = %s)")
-        params += [employee, employee]
-    return " AND ".join(clauses), params
-
-
 def _side(row: Dict[str, Any], prefix: str) -> Dict[str, Any]:
     image = row["image_a"] if prefix == "a" else row["image_b"]
     return {"image_id": image, **{one: row[f"{prefix}_{one}"] for one in _SIDE_COLUMNS}}
@@ -299,38 +294,102 @@ def _pair(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def list_pairs(db, *, min_similarity: float = MIN_SIMILARITY, scope: str = "all",
-               ihb: str = "", employee: str = "", offset: int = 0, limit: int = 50
-               ) -> Dict[str, Any]:
-    """One page of pairs, closest first, with the counts the panel's tiles show."""
-    if scope not in SCOPES:
-        raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
-    where, params = _where(min_similarity, scope, ihb.strip(), employee.strip())
-    rows = db.select(
-        f"SELECT * FROM {TABLE} WHERE {where} "
-        "ORDER BY similarity DESC, image_a, image_b OFFSET %s LIMIT %s",
-        [*params, max(0, int(offset)), max(1, min(200, int(limit)))],
-    )
-    total = int(db.scalar(f"SELECT count(*) FROM {TABLE} WHERE {where}", params, 0) or 0)
-    # The tiles: every pair at the bar, before the scope and the search narrow it.
-    base, base_params = _where(min_similarity, "all", ihb.strip(), employee.strip())
-    counts = db.select(
-        "SELECT count(*) AS pairs, "
-        "count(*) FILTER (WHERE a_dealer_id <> '' AND b_dealer_id <> '' "
-        "                 AND a_dealer_id <> b_dealer_id) AS different_ihb, "
-        "count(*) FILTER (WHERE a_dealer_id <> '' AND a_dealer_id = b_dealer_id) AS same_ihb "
-        f"FROM {TABLE} WHERE {base}",
-        base_params,
-    )[0]
-    photos = int(db.scalar(
-        f"SELECT count(*) FROM (SELECT image_a FROM {TABLE} WHERE {base} "
-        f"UNION SELECT image_b FROM {TABLE} WHERE {base}) AS one", base_params + base_params, 0) or 0)
+def rank(pairs: Iterable[Tuple[str, str, float]]) -> List[Dict[str, Any]]:
+    """One row per picture, the one with the most duplicates first, nobody twice.
+
+    `pairs` is (image, image, similarity). Pictures are taken in order of how
+    many duplicates each has (ties: the closer best duplicate first, then the
+    id). Each picture taken becomes a row and claims its duplicates; a claimed
+    picture never gets a row of its own, so a set of copies of one photograph is
+    one row under the copy with the most matches, not one row per copy. A
+    picture no earlier row claimed still gets its row, even when one of its
+    duplicates was claimed already -- it is not a copy of that row's picture.
+    """
+    neighbours: Dict[str, Dict[str, float]] = {}
+    for one, other, similarity in pairs:
+        neighbours.setdefault(one, {})[other] = float(similarity)
+        neighbours.setdefault(other, {})[one] = float(similarity)
+    order = sorted(neighbours, key=lambda image: (-len(neighbours[image]),
+                                                  -max(neighbours[image].values()), image))
+    claimed = set()
+    rows = []
+    for image in order:
+        if image in claimed:
+            continue
+        mine = neighbours[image]
+        duplicates = sorted(mine.items(), key=lambda item: (-item[1], item[0]))
+        rows.append({"image_id": image, "duplicates": duplicates})
+        claimed.add(image)
+        claimed.update(mine)
+    return rows
+
+
+# The ranking over every pair at a bar, kept until the table changes: building it
+# reads every pair, and the panel asks for it on every page turn and filter.
+_RANKED: Dict[float, Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+
+
+def _ranked(db, min_similarity: float) -> Dict[str, Any]:
+    bar = round(float(min_similarity), 4)
+    mark = db.select(f"SELECT count(*) AS n, max(found_at) AS at FROM {TABLE} WHERE similarity >= %s",
+                     (bar,))[0]
+    key = (int(mark["n"] or 0), mark["at"])
+    held = _RANKED.get(bar)
+    if held and held[0] == key:
+        return held[1]
+    sides: Dict[str, Dict[str, Any]] = {}
+    pairs = []
+    for row in db.select(f"SELECT * FROM {TABLE} WHERE similarity >= %s", (bar,)):
+        a, b = _side(row, "a"), _side(row, "b")
+        sides[a["image_id"]], sides[b["image_id"]] = a, b
+        pairs.append((a["image_id"], b["image_id"], float(row["similarity"])))
+    rows = []
+    for row in rank(pairs):
+        group = [sides[row["image_id"]], *(sides[one] for one, _ in row["duplicates"])]
+        ihbs = {one["dealer_id"] for one in group if one["dealer_id"]}
+        employees = {one["post_user"] for one in group if one["post_user"]}
+        rows.append({
+            "image": sides[row["image_id"]],
+            "count": len(row["duplicates"]),
+            "closest": row["duplicates"][0][1],
+            "duplicates": [{**sides[one], "similarity": similarity}
+                           for one, similarity in row["duplicates"]],
+            "ihbs": len(ihbs),
+            "employees": len(employees),
+            "_ihb_ids": ihbs,
+            "_employee_ids": employees,
+        })
+    ranked = {"rows": rows, "photos": len(sides)}
+    _RANKED[bar] = (key, ranked)
+    return ranked
+
+
+def list_pictures(db, *, min_similarity: float = MIN_SIMILARITY, ihb: str = "", employee: str = "",
+                  across_ihbs: bool = False, offset: int = 0, limit: int = 50,
+                  preview: int = 6) -> Dict[str, Any]:
+    """One page of pictures with duplicates, most duplicates first, each picture once.
+
+    `across_ihbs`: only pictures whose duplicates were filed for another IHB.
+    `ihb`, `employee`: only pictures with that IHB or field employee among
+    the picture and its duplicates. Each row carries its first `preview`
+    duplicates; the whole list is `lookalikes_of`.
+    """
+    ranked = _ranked(db, min_similarity)
+    rows = ranked["rows"]
+    shown = [row for row in rows
+             if (not across_ihbs or row["ihbs"] > 1)
+             and (not ihb.strip() or ihb.strip() in row["_ihb_ids"])
+             and (not employee.strip() or employee.strip() in row["_employee_ids"])]
+    start = max(0, int(offset))
+    page = shown[start:start + max(1, min(200, int(limit)))]
     return {
-        "pairs": [_pair(row) for row in rows],
-        "total": total,
-        "counts": {"pairs": int(counts["pairs"] or 0), "photos": photos,
-                   "different_ihb": int(counts["different_ihb"] or 0),
-                   "same_ihb": int(counts["same_ihb"] or 0)},
+        "pictures": [{**{key: value for key, value in row.items() if not key.startswith("_")},
+                      "image": dict(row["image"]),
+                      "duplicates": [dict(one) for one in row["duplicates"][:max(0, preview)]]}
+                     for row in page],
+        "total": len(shown),
+        "counts": {"pictures": len(rows), "photos": ranked["photos"],
+                   "across_ihbs": sum(1 for row in rows if row["ihbs"] > 1)},
     }
 
 

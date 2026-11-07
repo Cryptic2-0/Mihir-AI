@@ -1,22 +1,24 @@
 /**
- * CRMIT Fraud panel: photographs that look alike, matched across the whole corpus.
+ * CRMIT Fraud panel: pictures that have duplicates, the most duplicated first.
  *
  * Every stored photograph has a vector. `scripts/fill_lookalikes.py` walks the
- * pgvector index from each one and keeps every pair 90% or more alike in
- * `image_lookalikes`; this screen lists those pairs, closest first, and opens any
- * photograph to show every visit that filed it and every photograph like it,
- * each with what this service found about it.
+ * pgvector index from each one and keeps every pair 95% or more alike in
+ * `image_lookalikes`. This screen lists PICTURES, not pairs: one row per picture,
+ * sorted by how many duplicates were found for it, and a picture already shown as
+ * another row's duplicate never gets a row of its own (`lookalikes.rank`), so a
+ * photograph filed ten times is one row with ten duplicates, not ten rows.
  *
- * **A pair is not a finding.** Two visits to one site a week apart are 95% alike
- * because the site is the same; the same picture filed for two IHBs is what head
- * office is looking for. So each pair says which it is (different IHB, same IHB,
- * same employee), the list opens on every pair, and the Different IHB tile narrows
- * it to the ones that matter most. What each photograph's own check concluded sits
- * beside it, in History's words ("Looked at", "Flagged", "Not looked at"), and
- * "Not looked at" is never a pass.
+ * Each row shows the picture, where it was filed and what this service found
+ * about it, and its duplicates as thumbnails; opening it shows every duplicate
+ * with its own filing and findings. "Not looked at" is never a pass.
  *
- * The filters, the page and the open photograph are in the address
- * (`?scope=different_ihb&min=0.95&open=img-…`) so a link lands where it was sent.
+ * **Why 95%.** Tried at 90% on 500 photographs (2026-11-07): the band from 90% to
+ * 95% was mostly one employee's face at two different sites, which is no
+ * duplicate. A picture whose duplicates were filed for another IHB is the case
+ * head office looks for first, so it has a tile of its own.
+ *
+ * The filters, the page and the open picture are in the address
+ * (`?across=1&min=0.98&open=img-…`) so a link lands where it was sent.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -32,25 +34,20 @@ import { getLookalike, getLookalikes } from "../api.js";
 import { EMPTY, count, dayOnly } from "../lib/format.js";
 
 const PAGE = 50;
-
-const SCOPES = [
-  { value: "all", label: "All pairs" },
-  { value: "different_ihb", label: "Different IHB" },
-  { value: "same_ihb", label: "Same IHB" },
-];
+// Duplicate thumbnails shown on a row; the rest are counted.
+const STRIP = 5;
 
 const BARS = [
-  { value: "0.9", label: "90%+" },
   { value: "0.95", label: "95%+" },
   { value: "0.98", label: "98%+" },
 ];
 
-/** "96%" from 0.9612. Floored, so 0.8999 never reads as the 90% it did not reach. */
+/** "96%" from 0.9612. Floored, so 0.9499 never reads as the 95% it did not reach. */
 export function percent(similarity) {
   return similarity == null ? EMPTY : `${Math.floor(Number(similarity) * 100)}%`;
 }
 
-/** How two filings are related: the thing that decides whether a pair matters. */
+/** How two filings are related: the thing that decides whether a duplicate matters. */
 export function relation(pair) {
   if (pair.a?.dealer_id && pair.b?.dealer_id && pair.a.dealer_id !== pair.b.dealer_id) {
     return pair.same_employee ? "Different IHB, same employee" : "Different IHB";
@@ -65,7 +62,7 @@ function relationTone(pair) {
     : "none";
 }
 
-/** One side's filing in a line: date, IHB, employee. */
+/** One filing in a line: IHB over date and employee. */
 function Filed({ side }) {
   if (!side) return EMPTY;
   const ihb = side.dealer_name || (side.dealer_id ? `IHB ${side.dealer_id}` : "");
@@ -96,8 +93,24 @@ function Found({ findings, detail = false }) {
   );
 }
 
+/** A row's duplicates as small thumbnails, the closest first, the rest counted. */
+function Strip({ row }) {
+  const shown = (row.duplicates || []).slice(0, STRIP);
+  const more = row.count - shown.length;
+  return (
+    <span className="flex items-center gap-1.5">
+      {shown.map((one) => (
+        <span key={one.image_id} title={`${percent(one.similarity)} · ${one.dealer_name || one.dealer_id || ""}`}>
+          <Thumb row={{ source_url: one.url }} height={36} />
+        </span>
+      ))}
+      {more > 0 && <span className="text-[11px] font-semibold text-muted-foreground">+{count(more)}</span>}
+    </span>
+  );
+}
+
 function runLine(run) {
-  if (!run) return "The look-alike search has not been run yet.";
+  if (!run) return "The duplicate search has not been run yet.";
   const bar = run.min_similarity ? ` at ${percent(run.min_similarity)}` : "";
   if (!run.finished_at) {
     return `Search running${bar}: ${count(run.photos || 0)} photographs read so far.`;
@@ -107,8 +120,8 @@ function runLine(run) {
 
 export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) {
   const [params, setParams] = useSearchParams();
-  const scope = SCOPES.some((one) => one.value === params.get("scope")) ? params.get("scope") : "all";
-  const min = BARS.some((one) => one.value === params.get("min")) ? params.get("min") : "0.9";
+  const across = params.get("across") === "1";
+  const min = BARS.some((one) => one.value === params.get("min")) ? params.get("min") : "0.95";
   const ihb = params.get("ihb") || "";
   const employee = params.get("employee") || "";
   const offset = Math.max(0, Number(params.get("offset")) || 0);
@@ -118,8 +131,8 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
     setParams((current) => {
       const next = new URLSearchParams(current);
       for (const [key, value] of Object.entries(changes)) {
-        if (value === "" || value === null || value === undefined) next.delete(key);
-        else next.set(key, String(value));
+        if (value === "" || value === null || value === undefined || value === false) next.delete(key);
+        else next.set(key, value === true ? "1" : String(value));
       }
       // A narrower list starts on its first page.
       if (!("offset" in changes) && !("open" in changes)) next.delete("offset");
@@ -150,7 +163,8 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
     if (!live) return undefined;
     const controller = new AbortController();
     setLoading(true);
-    getLookalikes(baseUrl, { min_similarity: min, scope, ihb, employee, offset, limit: PAGE },
+    getLookalikes(baseUrl,
+      { min_similarity: min, across_ihbs: across || undefined, ihb, employee, offset, limit: PAGE },
       controller.signal)
       .then((body) => {
         setData(body);
@@ -158,34 +172,36 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
       })
       .catch((caught) => {
         if (caught?.name !== "AbortError" && !controller.signal.aborted) {
-          setError(caught?.message || "The look-alikes could not be read.");
+          setError(caught?.message || "The duplicates could not be read.");
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [baseUrl, live, revision, reload, min, scope, ihb, employee, offset]);
+  }, [baseUrl, live, revision, reload, min, across, ihb, employee, offset]);
 
   const rows = useMemo(
-    () => (data?.pairs || []).map((pair) => ({
-      ...pair,
-      key: `${pair.a.image_id}-${pair.b.image_id}`,
-      alike: pair.similarity,
-      link: relation(pair),
+    () => (data?.pictures || []).map((row, at) => ({
+      ...row,
+      rank: offset + at + 1,
+      found: row.image.findings?.stage,
     })),
-    [data],
+    [data, offset],
   );
 
   const columns = useMemo(() => [
-    ["alike", "num", "Alike", (row) => <b className="text-foreground">{percent(row.similarity)}</b>],
-    ["a_photo", "id", "Photo", (row) => <Thumb row={{ source_url: row.a.url }} height={36} />],
-    ["a_filed", "text", "Filed", (row) => <Filed side={row.a} />],
-    ["a_found", "badge", "Found", (row) => <Found findings={row.a.findings} />],
-    ["b_photo", "id", "Look-alike", (row) => <Thumb row={{ source_url: row.b.url }} height={36} />],
-    ["b_filed", "text", "Filed", (row) => <Filed side={row.b} />],
-    ["b_found", "badge", "Found", (row) => <Found findings={row.b.findings} />],
-    ["link", "badge", "Link", (row) => <Badge word={relationTone(row)}>{row.link}</Badge>],
+    ["rank", "rank", "#"],
+    ["count", "num", "Duplicates", (row) => <b className="text-base text-foreground">{count(row.count)}</b>],
+    ["photo", "id", "Picture", (row) => <Thumb row={{ source_url: row.image.url }} height={48} />],
+    ["filed", "text", "Filed", (row) => <Filed side={row.image} />],
+    ["found", "badge", "Found", (row) => <Found findings={row.image.findings} />],
+    ["strip", "id", "Its duplicates", (row) => <Strip row={row} />],
+    ["ihbs", "num", "IHBs", (row) => (row.ihbs > 1
+      ? <Badge word="flagged">{count(row.ihbs)} IHBs</Badge>
+      : <span className="text-muted-foreground">{row.ihbs ? "1 IHB" : EMPTY}</span>)],
+    ["employees", "num", "Employees", (row) => count(row.employees)],
+    ["closest", "num", "Closest", (row) => percent(row.closest)],
   ], []);
 
   if (!live) {
@@ -194,34 +210,31 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
 
   const counts = data?.counts;
   const total = data?.total ?? 0;
-  const filtered = Boolean(ihb || employee || scope !== "all");
+  const filtered = Boolean(ihb || employee || across);
 
   return (
     <div className="flex flex-col gap-5">
       {error && <Notice tone="bad">{error}</Notice>}
 
       <StatRow min="170px">
-        <Stat label="Pairs" value={counts ? count(counts.pairs) : "…"} note={`${percent(min)} alike or more`}
-          onClick={() => write({ scope: "all" })} active={scope === "all"} />
-        <Stat label="Different IHB" value={counts ? count(counts.different_ihb) : "…"} tone="danger"
-          note="one picture, two accounts" onClick={() => write({ scope: "different_ihb" })}
-          active={scope === "different_ihb"} />
-        <Stat label="Same IHB" value={counts ? count(counts.same_ihb) : "…"} note="often a repeat visit"
-          onClick={() => write({ scope: "same_ihb" })} active={scope === "same_ihb"} />
-        <Stat label="Photographs" value={counts ? count(counts.photos) : "…"} note="in at least one pair" />
+        <Stat label="Pictures with duplicates" value={counts ? count(counts.pictures) : "…"}
+          note={`${percent(min)} alike or more`} onClick={() => write({ across: false })} active={!across} />
+        <Stat label="Across IHBs" value={counts ? count(counts.across_ihbs) : "…"} tone="danger"
+          note="a duplicate filed for another IHB" onClick={() => write({ across: true })} active={across} />
+        <Stat label="Photographs involved" value={counts ? count(counts.photos) : "…"}
+          note="a picture or a duplicate of one" />
       </StatRow>
 
       <Section
         bodyless
         title={(
           <span className="flex flex-col min-w-0">
-            <h2 className="m-0 text-sm font-bold text-foreground">Look-alike photographs</h2>
+            <h2 className="m-0 text-sm font-bold text-foreground">Pictures with duplicates</h2>
             <span className="text-[11px] text-muted-foreground">{runLine(data?.run)}</span>
           </span>
         )}
         aside={(
           <span className="flex items-center gap-2 flex-wrap">
-            <Segmented options={SCOPES} value={scope} onChange={(next) => write({ scope: next })} />
             <Segmented options={BARS} value={min} onChange={(next) => write({ min: next })} />
             <SearchInput value={ihbText} onChange={setIhbText} placeholder="IHB number" className="w-36" />
             <SearchInput value={employeeText} onChange={setEmployeeText} placeholder="Employee id"
@@ -237,19 +250,20 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
             plain
             columns={columns}
             rows={rows}
-            onSelectRow={(row) => write({ open: row.a.image_id })}
-            rowKey={(row) => row.key}
+            onSelectRow={(row) => write({ open: row.image.image_id })}
+            rowKey={(row) => row.image.image_id}
             maxHeight="none"
             emptyMessage={
-              !data ? "Reading the look-alikes…"
-                : filtered ? "No pairs match these filters."
-                  : data.run ? "No photographs are this alike." : runLine(null)
+              !data ? "Reading the duplicates…"
+                : filtered ? "No pictures match these filters."
+                  : data.run ? "No picture has a duplicate this alike." : runLine(null)
             }
           />
         </div>
         <div className="px-5 py-3 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
           <span className="text-[11px] text-muted-foreground">
-            Click a pair to see the photograph, every photograph like it, and what was found about each.
+            Most duplicates first; a picture shown as another&apos;s duplicate is not listed again.
+            Click a row for every duplicate and what was found about each.
           </span>
           {total > PAGE && (
             <Pager total={total} limit={PAGE} offset={offset} onOffset={(next) => write({ offset: next })} />
@@ -297,7 +311,7 @@ function LookalikeDetail({ baseUrl, imageId, min, onOpen, onClose, onNavigate })
       open
       onClose={onClose}
       maxWidth="1100px"
-      title="Photograph and its look-alikes"
+      title="Picture and its duplicates"
       toolbar={<span className="font-mono text-[11px] text-muted-foreground truncate">{imageId}</span>}
       aside={<GhostButton size="sm" onClick={() => workflow(imageId)}>Open workflow</GhostButton>}
     >
@@ -342,7 +356,7 @@ function LookalikeDetail({ baseUrl, imageId, min, onOpen, onClose, onNavigate })
             <Eyebrow>
               {others.length === 0
                 ? `No stored photograph is ${percent(min)} alike or more`
-                : `${count(others.length)} look-alike${others.length === 1 ? "" : "s"}, closest first`}
+                : `${count(others.length)} duplicate${others.length === 1 ? "" : "s"}, closest first`}
             </Eyebrow>
             <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">
               {others.map((one) => {
@@ -361,7 +375,7 @@ function LookalikeDetail({ baseUrl, imageId, min, onOpen, onClose, onNavigate })
                     <Filed side={one} />
                     <Found findings={one.findings} detail />
                     <span className="flex gap-2 pt-1">
-                      <GhostButton size="sm" onClick={() => onOpen(one.image_id)}>Its look-alikes</GhostButton>
+                      <GhostButton size="sm" onClick={() => onOpen(one.image_id)}>Its duplicates</GhostButton>
                       <GhostButton size="sm" onClick={() => workflow(one.image_id)}>Workflow</GhostButton>
                     </span>
                   </div>

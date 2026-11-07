@@ -39,25 +39,38 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-def test_each_side_of_a_pair_is_named_and_says_what_was_found(client, monkeypatch):
+def test_each_picture_is_named_says_what_was_found_and_names_its_duplicates(client, monkeypatch):
     seen = {}
 
-    def pairs(db, **kwargs):
+    def pictures(db, **kwargs):
         seen.update(kwargs)
-        return {"pairs": [{**PAIR, "a": dict(PAIR["a"]), "b": dict(PAIR["b"])}], "total": 1,
-                "counts": {"pairs": 1, "photos": 2, "different_ihb": 1, "same_ihb": 0}}
+        return {"pictures": [{"image": dict(PAIR["a"]), "count": 1, "closest": 0.96, "ihbs": 2,
+                              "employees": 1, "duplicates": [{**PAIR["b"], "similarity": 0.96}]}],
+                "total": 1, "counts": {"pictures": 1, "photos": 2, "across_ihbs": 1}}
 
-    monkeypatch.setattr(lookalikes, "list_pairs", pairs)
-    body = client.get("/lookalikes", params={"scope": "different_ihb", "min_similarity": 0.95}).json()
+    monkeypatch.setattr(lookalikes, "list_pictures", pictures)
+    body = client.get("/lookalikes", params={"across_ihbs": "true", "min_similarity": 0.98}).json()
 
-    assert seen["scope"] == "different_ihb" and seen["min_similarity"] == 0.95
-    a, b = body["pairs"][0]["a"], body["pairs"][0]["b"]
-    assert (a["dealer_name"], a["user_name"]) == ("ADEEB ANJUM", "Ruhul Amin Sheikh")
-    assert a["findings"]["stage"] == "examined" and a["findings"]["fraud"] == "no_evidence"
-    # Nothing on file about b: said so, never read as a pass.
-    assert b["findings"]["stage"] == "not_examined"
+    assert seen["across_ihbs"] is True and seen["min_similarity"] == 0.98
+    row = body["pictures"][0]
+    assert (row["image"]["dealer_name"], row["image"]["user_name"]) == ("ADEEB ANJUM", "Ruhul Amin Sheikh")
+    assert row["image"]["findings"]["stage"] == "examined"
+    assert row["image"]["findings"]["fraud"] == "no_evidence"
+    assert row["duplicates"][0]["dealer_name"] == "TAUSIK"
     assert body["run"] == {"pairs": 1, "photos": 2, "min_similarity": None, "neighbours": None,
                            "started_at": None, "finished_at": None}
+
+
+def test_a_picture_nothing_is_on_file_about_says_so(client, monkeypatch):
+    monkeypatch.setattr(lookalikes, "list_pictures", lambda db, **kwargs: {
+        "pictures": [{"image": dict(PAIR["b"]), "count": 1, "closest": 0.96, "ihbs": 1,
+                      "employees": 1, "duplicates": []}],
+        "total": 1, "counts": {"pictures": 1, "photos": 2, "across_ihbs": 0}})
+
+    row = client.get("/lookalikes").json()["pictures"][0]
+
+    # Never read as a pass.
+    assert row["image"]["findings"]["stage"] == "not_examined"
 
 
 def test_a_photograph_lists_its_filings_and_its_lookalikes(client, monkeypatch):
@@ -87,13 +100,9 @@ def test_a_photograph_nobody_has_is_a_404(client, monkeypatch):
     assert client.get("/lookalikes/img-nobody").status_code == 404
 
 
-def test_a_scope_it_does_not_know_is_a_400(client):
-    assert client.get("/lookalikes", params={"scope": "nonsense"}).status_code == 400
-
-
 def test_a_database_that_cannot_answer_is_a_503(client, monkeypatch):
     def down(db, **kwargs):
         raise RecordDatabaseError("gone")
 
-    monkeypatch.setattr(lookalikes, "list_pairs", down)
+    monkeypatch.setattr(lookalikes, "list_pictures", down)
     assert client.get("/lookalikes").status_code == 503
