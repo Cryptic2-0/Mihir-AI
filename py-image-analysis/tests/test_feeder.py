@@ -18,9 +18,10 @@ def run(coro):
 class FakeCrm:
     """A stand-in CRM: rows in dh_id order, and a dealer-to-account-type map."""
 
-    def __init__(self, rows, allowed=("D1",)):
+    def __init__(self, rows, allowed=("D1",), office=()):
         self.rows = rows
         self.allowed = set(allowed)
+        self.office = set(office)
 
     def latest_dh_id(self):
         return max((r.dh_id for r in self.rows), default=None)
@@ -34,6 +35,9 @@ class FakeCrm:
 
     def dealers_of_kind(self, dealer_ids, account_type_id):
         return {d for d in dealer_ids if d in self.allowed}
+
+    def office_visits(self, rows):
+        return {r.dh_id for r in rows if r.dh_id in self.office}
 
 
 def visit(dh_id, dealer="D1", url=None):
@@ -61,17 +65,19 @@ def stores(record_tables):
 HOLDS = SimpleNamespace(holds=lambda: True)
 
 
-def settings(batch=10, kind=10, lookback=500):
+def settings(batch=10, kind=10, lookback=500, skip_office=True):
     return SimpleNamespace(auto_watcher_batch=batch, auto_watcher_poll_interval_s=5.0,
                            auto_watcher_account_type_id=0, account_type_id=kind,
-                           auto_watcher_lookback=lookback)
+                           auto_watcher_lookback=lookback,
+                           pipeline_skip_office_visits=skip_office)
 
 
-def feeder(stores, crm=None, batch=10, lookback=500):
+def feeder(stores, crm=None, batch=10, lookback=500, skip_office=True):
     sources = {"decoy": lambda: stores.decoys}
     if crm is not None:
         sources["crm"] = lambda: crm
-    return Feeder(store=stores.feed, jobs=stores.jobs, settings=settings(batch, lookback=lookback),
+    return Feeder(store=stores.feed, jobs=stores.jobs,
+                  settings=settings(batch, lookback=lookback, skip_office=skip_office),
                   sources=sources, lease=HOLDS)
 
 
@@ -444,3 +450,50 @@ def test_standby_is_unknown_before_the_lease_is_asked(stores):
     assert f.status()["crm"]["standby"] is None
     assert f._lease_holds() is True
     assert f.status()["crm"]["standby"] is False
+
+
+# --- office visits are left out of the pipeline ------------------------------------
+
+
+def test_an_office_visit_advances_without_a_job(stores):
+    crm = FakeCrm([visit(1)], office={2})
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(2), visit(3)]
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [3]
+    assert stores.feed.position("crm") == 3
+
+
+def test_office_visits_are_fed_when_the_switch_is_off(stores):
+    crm = FakeCrm([visit(1)], office={2})
+    f = feeder(stores, crm, skip_office=False)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(2)]
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [2]
+
+
+def test_a_failed_office_lookup_keeps_the_visit(stores):
+    crm = FakeCrm([visit(1)], office={2})
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+
+    def broken(rows):
+        raise RuntimeError("geotag table unreachable")
+
+    crm.office_visits = broken
+    crm.rows += [visit(2)]
+    assert run(f.poll_once("crm")) == 1
+    assert pending(stores) == [2]
+
+
+def test_the_look_back_leaves_out_office_visits(stores):
+    crm = late_crm(office={101})
+    f = feeder(stores, crm)
+    run(f.poll_once("crm"))
+    crm.rows += [visit(101, url=""), visit(102)]
+    run(f.poll_once("crm"))
+    crm.rows[1] = visit(101)
+    assert run(f.poll_once("crm")) == 0
+    assert pending(stores) == [102]

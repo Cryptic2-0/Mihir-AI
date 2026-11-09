@@ -18,8 +18,9 @@ newest `dh_id` it has dealt with. On its first run for a source it starts from
 `latest_dh_id()` -- "from now", or 0 when the table is empty -- and adds nothing.
 After that it reads
 `new_since(position)` in batches, and per visit, in `dh_id` order: adds the job,
-then moves the position. A visit of another account type, or without a link,
-moves the position without a job. When an add fails the batch stops there and the
+then moves the position. A visit of another account type, an office
+visit (`pipeline_skip_office_visits`), or one without a link, moves the position
+without a job. When an add fails the batch stops there and the
 position stays, so the visit is tried again on the next poll.
 
 **A photograph can arrive after its visit.** The CRM files the visit row first
@@ -358,6 +359,13 @@ class Feeder:
                 return 0
             keep = ({v.dh_id for v in late} if allowed is None
                     else {v.dh_id for v in late if v.dealer_id and v.dealer_id in allowed})
+            try:
+                keep -= self._office(db, [v for v in late if v.dh_id in keep])
+            except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
+                logger.warning("Feeder: the look-back could not read which of %d visit(s) "
+                               "of %s were office visits, so it waits for the next poll: %s",
+                               len(late), source, exc)
+                return 0
         added = 0
         for v in late:
             if v.dh_id in keep and (v.source_url or "").strip():
@@ -371,7 +379,18 @@ class Feeder:
         if source == "decoy":
             return {row.dh_id for row in rows}
         keep, _dropped = visits_of_kind(db, rows, self._account_kind())
-        return keep
+        try:
+            return keep - self._office(db, [row for row in rows if row.dh_id in keep])
+        except Exception as exc:  # noqa: BLE001 -- as `visits_of_kind`: keep, don't stop
+            logger.warning("Feeder: could not read which visits were office visits, "
+                           "so none was left out: %s", exc)
+            return keep
+
+    def _office(self, db, rows) -> Set[int]:
+        """The office visits among these, when they are left out (the default)."""
+        if not rows or not getattr(self.settings, "pipeline_skip_office_visits", True):
+            return set()
+        return db.office_visits(rows)
 
     def _add(self, source: str, v) -> None:
         queue_visit(self.jobs, source, v)

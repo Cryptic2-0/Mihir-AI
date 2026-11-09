@@ -698,6 +698,14 @@ def _saved_visit(dh_id: int, settings):
     if kind > 0 and (not visit.dealer_id
                      or visit.dealer_id not in db.dealers_of_kind([visit.dealer_id], kind)):
         return None, (422, f"Visit {dh_id} is not on an IHB account, so it is not checked.")
+    if settings.pipeline_skip_office_visits:
+        try:
+            office = visit.dh_id in db.office_visits([visit])
+        except Exception as exc:  # noqa: BLE001 -- as the feeder: check it rather than drop it
+            logger.warning("Could not read whether visit %s is an office visit: %s", dh_id, exc)
+            office = False
+        if office:
+            return None, (422, f"Visit {dh_id} is an office visit, so it is not checked.")
     return visit, None
 
 

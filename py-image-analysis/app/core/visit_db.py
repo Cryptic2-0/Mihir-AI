@@ -2317,6 +2317,42 @@ class VisitDatabase:
             )
         return profiles
 
+    def office_visits(self, visits: Iterable["VisitDetail"]) -> set:
+        """Which of these visits the app marked as an Office visit. Returns `dh_id`s.
+
+        The pick lives in `account_priority_geotag_transactions`
+        (`marked_prefer_location_as`: Home, Office, Site, Other), which carries no
+        visit id, so a visit is matched on its IHB, employee and date. The rows
+        the visit itself wrote (`posted_from = 'Visit'`) outweigh later edits; a
+        day with two different picks is not called an office visit. One `IN (...)`
+        on the indexed `account_id` for the whole batch. Raises on a failed read.
+        """
+        keys = {}
+        for v in visits:
+            key = (str(v.dealer_id or "").strip(), str(v.post_user or "").strip(),
+                   str(v.visit_date or "").strip()[:10])
+            if all(key):
+                keys.setdefault(key, []).append(v.dh_id)
+        if not keys:
+            return set()
+        accounts = sorted({key[0] for key in keys})
+        placeholders = ", ".join(["%s"] * len(accounts))
+        rows = self._select(
+            "SELECT `account_id`, `post_user`, `date`, `marked_prefer_location_as`, "
+            "`posted_from` FROM `account_priority_geotag_transactions` "
+            f"WHERE `account_id` IN ({placeholders})", tuple(accounts))
+        picks: Dict[tuple, List[tuple]] = {}
+        for account, user, day, place, source in rows:
+            key = (_to_text(account), _to_text(user), (_to_text(day) or "")[:10])
+            if key in keys:
+                picks.setdefault(key, []).append((_to_text(place) or "", _to_text(source) or ""))
+        office = set()
+        for key, found in picks.items():
+            own = [place for place, source in found if source == "Visit"] or [p for p, _ in found]
+            if set(own) == {"Office"}:
+                office.update(keys[key])
+        return office
+
     def dealers_of_kind(self, dealer_ids: Iterable[str], account_type_id: int) -> set:
         """Which of these accounts are of one kind. Returns the numbers that are.
 

@@ -1070,3 +1070,49 @@ def test_links_of_asks_nothing_for_no_visits():
     db, statements, _ = db_with_rows([])
     assert db.links_of([None, "x"]) == {}
     assert statements == []
+
+
+# --- office visits, which the pipeline leaves out ----------------------------------
+
+
+def _visit(dh_id, dealer="233", user="4398", day="2026-10-27"):
+    from app.core.visit_db import VisitDetail
+
+    return VisitDetail(source_url=f"https://x/{dh_id}.jpg", dh_id=dh_id, dealer_id=dealer,
+                       post_user=user, visit_date=day)
+
+
+def test_office_visits_are_the_ones_the_app_marked_office():
+    db, statements, _ = db_with_rows([
+        ("233", "4398", date(2026, 10, 27), "Office", "Visit"),
+        ("234", "4398", date(2026, 10, 27), "Site", "Visit"),
+    ])
+    found = db.office_visits([_visit(1), _visit(2, dealer="234"), _visit(3, dealer="235")])
+
+    assert found == {1}
+    sql, params = statements[0]
+    assert "`account_priority_geotag_transactions`" in sql
+    assert set(params) == {"233", "234", "235"}
+
+
+def test_a_day_with_two_different_picks_is_not_an_office_visit():
+    db, _, _ = db_with_rows([
+        ("233", "4398", "2026-10-27", "Office", "Visit"),
+        ("233", "4398", "2026-10-27", "Site", "Visit"),
+    ])
+    assert db.office_visits([_visit(1)]) == set()
+
+
+def test_the_visits_own_pick_outweighs_a_later_edit():
+    db, _, _ = db_with_rows([
+        ("233", "4398", "2026-10-27", "Office", "Edit"),
+        ("233", "4398", "2026-10-27", "Home", "Visit"),
+    ])
+    assert db.office_visits([_visit(1)]) == set()
+
+
+def test_office_visits_asks_nothing_for_no_visits():
+    db, statements, _ = db_with_rows([])
+    assert db.office_visits([]) == set()
+    assert db.office_visits([_visit(1, dealer="")]) == set()
+    assert statements == []

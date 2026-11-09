@@ -1493,6 +1493,12 @@ class Settings(BaseSettings):
     # moment later. Never further back than where this process started or
     # "Start from now" moved it. 0 turns the look-back off.
     auto_watcher_lookback: int = 500
+    # Visits the app marked as an Office visit (`account_priority_geotag_transactions.
+    # marked_prefer_location_as`) are left out of the pipeline: the feeder passes
+    # them without a job and the app's call answers 422. An office photo is not a
+    # site photo, so the door would send it back as a selfie or "not
+    # construction" (Soumya, 2026-11-09). False brings them back.
+    pipeline_skip_office_visits: bool = True
     # How long `POST /api/v1/intake/visit/{dh_id}` -- the Retail CRM app saying a
     # visit's photograph is saved -- waits for the entry check before answering
     # `checking` and letting it finish behind: the wait for a free slot, for a

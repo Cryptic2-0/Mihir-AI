@@ -250,6 +250,11 @@ class Crm:
     def dealers_of_kind(self, dealer_ids, account_type_id):
         return {d for d in dealer_ids if d in self.allowed}
 
+    office = False
+
+    def office_visits(self, rows):
+        return {r.dh_id for r in rows} if self.office else set()
+
 
 @pytest.fixture
 def app_call(wired, record_tables, monkeypatch):
@@ -443,6 +448,15 @@ def test_the_app_call_for_another_kind_of_account_is_422(app_call):
     client, jobs, crm, ran = app_call
     crm.allowed = set()
     assert saved(client).status_code == 422
+    assert ran == [] and jobs.latest_for_dh("intake", 77) is None
+
+
+def test_the_app_call_for_an_office_visit_is_422(app_call):
+    client, jobs, crm, ran = app_call
+    crm.office = True
+    answer = saved(client)
+    assert answer.status_code == 422
+    assert "office visit" in answer.json()["detail"]
     assert ran == [] and jobs.latest_for_dh("intake", 77) is None
 
 
