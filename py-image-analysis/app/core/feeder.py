@@ -388,7 +388,7 @@ class Feeder:
 
     def _office(self, db, rows) -> Set[int]:
         """The office visits among these, when they are left out (the default)."""
-        if not rows or not getattr(self.settings, "pipeline_skip_office_visits", True):
+        if not rows or not self.settings.pipeline_skip_office_visits:
             return set()
         return db.office_visits(rows)
 
