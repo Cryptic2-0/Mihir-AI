@@ -116,6 +116,8 @@ class MemoryIndex(VisitIndex):
         super().__init__(db=object(), crm=crm, redis=redis, settings=Settings(**base))
         self.rows = {}
         self.saved = None
+        # What each `_replace_range` removed and wrote.
+        self.writes = []
 
     def _load_state(self):
         return dict(self.saved) if self.saved else None
@@ -123,14 +125,16 @@ class MemoryIndex(VisitIndex):
     def _save_state(self, state):
         self.saved = dict(state)
 
-    def _ids_between(self, after, upto):
-        return [key for key in self.rows if after < key <= upto]
-
     def _replace_range(self, after, upto, visits):
-        for key in self._ids_between(after, upto):
+        wanted = {one.dh_id: one for one in visits}
+        removed = [key for key in self.rows if after < key <= upto and key not in wanted]
+        for key in removed:
             del self.rows[key]
-        for one in visits:
-            self.rows[one.dh_id] = one
+        written = [key for key, one in wanted.items() if self.rows.get(key) != one]
+        for key in written:
+            self.rows[key] = wanted[key]
+        self.writes.append((removed, written))
+        return removed, written
 
     def _drop_upto(self, dh_id):
         for key in [key for key in self.rows if key <= dh_id]:
@@ -307,6 +311,74 @@ def test_a_sync_keeps_the_mirror_in_step(crm):
     index.sync()
     assert sorted(redis.points) == ["101", "102", "103", "300"]
     assert index.mirror_ready() is True
+
+
+def test_a_sync_with_nothing_new_writes_nothing_to_the_mirror(crm):
+    """The tail is re-read every 30 s and is almost always unchanged: re-adding
+    it each time was 575 geo writes a sync into an append-only-file Redis."""
+    redis = FakeRedis()
+    index = MemoryIndex(crm, redis=redis)
+    index.build()
+    added = []
+    real = redis.geoadd
+    redis.geoadd = lambda name, values: added.append(values) or real(name, values)
+    index.sync()
+    assert added == []
+    assert index.mirror_ready() is True
+
+
+def test_a_sync_mirrors_only_the_visit_that_changed(crm):
+    redis = FakeRedis()
+    index = MemoryIndex(crm, redis=redis)
+    index.build()
+    crm.visits[250] = visit(250, *FAR, dealer="d2")
+    index.sync()
+    assert index.writes[-1] == ([], [250])
+    assert redis.points["250"] == (FAR[1], FAR[0])
+
+
+# --- the SQL, against the test schema -------------------------------------------
+
+
+def _stored(db):
+    """Each row's physical version: it moves whenever the row is rewritten."""
+    return {row["dh_id"]: (row["ctid"], row["xmin"]) for row in db.select(
+        f"SELECT dh_id, ctid::text AS ctid, xmin::text AS xmin FROM {visit_index.TABLE}")}
+
+
+def test_replacing_a_range_writes_only_the_rows_that_differ(record_tables):
+    """Delete-then-insert rewrote every row of the tail on every sync: 2,300 row
+    writes in two minutes on an idle stage, 3.7 GB of write-ahead log a day."""
+    db = record_tables
+    db.execute(f"DELETE FROM {visit_index.TABLE}")
+    index = VisitIndex(db=db, crm=FakeCrm([]), redis=FakeRedis(),
+                       settings=Settings(record_db_host="db.example.com"))
+    first = [visit(101, *HERE), visit(102, *NEAR), visit(103, *FAR)]
+
+    assert index._replace_range(100, 200, first) == ([], [101, 102, 103])
+    before = _stored(db)
+
+    assert index._replace_range(100, 200, first) == ([], [])
+    assert _stored(db) == before, "an unchanged row is not rewritten"
+
+    moved = [visit(101, *HERE), visit(102, *FAR)]
+    assert index._replace_range(100, 200, moved) == ([103], [102])
+    after = _stored(db)
+    assert sorted(after) == [101, 102]
+    assert after[101] == before[101]
+    assert after[102] != before[102]
+    row = db.select_one(f"SELECT latitude, longitude FROM {visit_index.TABLE} WHERE dh_id = 102")
+    assert (row["latitude"], row["longitude"]) == FAR
+
+
+def test_replacing_a_range_leaves_the_rows_outside_it(record_tables):
+    db = record_tables
+    db.execute(f"DELETE FROM {visit_index.TABLE}")
+    index = VisitIndex(db=db, crm=FakeCrm([]), redis=FakeRedis(),
+                       settings=Settings(record_db_host="db.example.com"))
+    index._replace_range(0, 500, [visit(101, *HERE), visit(250, *NEAR)])
+    assert index._replace_range(200, 300, []) == ([250], [])
+    assert sorted(_stored(db)) == [101]
 
 
 def test_heal_rebuilds_a_mirror_that_was_lost(crm):

@@ -157,25 +157,35 @@ class VisitIndex:
              state["min_date"], state["rows"]),
         )
 
-    def _ids_between(self, after: int, upto: int) -> List[int]:
-        rows = self.db.select(
-            f"SELECT dh_id FROM {TABLE} WHERE dh_id > %s AND dh_id <= %s", (after, upto)
-        )
-        return [int(row["dh_id"]) for row in rows]
-
-    def _replace_range(self, after: int, upto: int, visits: List[VisitDetail]) -> None:
+    def _replace_range(self, after: int, upto: int,
+                       visits: List[VisitDetail]) -> Tuple[List[int], List[int]]:
         """Make the table hold exactly `visits` for `after < dh_id <= upto`.
 
-        Delete-then-insert in one transaction, so a visit that stopped being
-        eligible leaves with the chunk that no longer returns it. The insert is
-        one statement over arrays: a row at a time took 2 ms each against stage,
-        which is ten minutes for a build.
+        Returns `(removed, written)`: the ids that left, and the ids that are new
+        or whose row changed. **A row that already says the same thing is not
+        touched.** This used to delete the range and insert it again, and a sync
+        re-reads the newest `VISIT_INDEX_TAIL` ids every 30 s, nearly all of them
+        unchanged: 2,300 row writes in two minutes on an idle stage, 3.7 GB of
+        write-ahead log a day (measured 2026-11-10). The unchanged rows are left
+        out by the join, before the insert, so they are not even locked.
+
+        One transaction, so a visit that stopped being eligible leaves with the
+        chunk that no longer returns it. The insert is one statement over
+        arrays: a row at a time took 2 ms each against stage, which is ten
+        minutes for a build.
         """
+        ids = [int(one.dh_id) for one in visits]
         with self.db.transaction() as cursor:
-            cursor.execute(f"DELETE FROM {TABLE} WHERE dh_id > %s AND dh_id <= %s", (after, upto))
+            cursor.execute(
+                f"DELETE FROM {TABLE} WHERE dh_id > %s AND dh_id <= %s "
+                "AND NOT (dh_id = ANY(%s::bigint[])) RETURNING dh_id",
+                (after, upto, ids),
+            )
+            removed = sorted(int(row["dh_id"]) for row in cursor.fetchall())
+            written: List[int] = []
             if visits:
                 arrays = [
-                    [one.dh_id for one in visits],
+                    ids,
                     [one.source_url or "" for one in visits],
                     [one.visit_date for one in visits],
                     [one.entry_timestamp for one in visits],
@@ -186,10 +196,20 @@ class VisitIndex:
                     [one.location for one in visits],
                 ]
                 unnest = ", ".join(f"%s::{kind}[]" for kind in _ARRAY_TYPES)
+                rest = COLUMNS[1:]
                 cursor.execute(
-                    f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) SELECT * FROM unnest({unnest})",
+                    f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) "
+                    f"SELECT i.* FROM unnest({unnest}) AS i({', '.join(COLUMNS)}) "
+                    f"LEFT JOIN {TABLE} p ON p.dh_id = i.dh_id "
+                    f"WHERE p.dh_id IS NULL OR ({', '.join(f'p.{name}' for name in rest)}) "
+                    f"IS DISTINCT FROM ({', '.join(f'i.{name}' for name in rest)}) "
+                    "ON CONFLICT (dh_id) DO UPDATE SET "
+                    + ", ".join(f"{name} = EXCLUDED.{name}" for name in rest)
+                    + " RETURNING dh_id",
                     arrays,
                 )
+                written = sorted(int(row["dh_id"]) for row in cursor.fetchall())
+        return removed, written
 
     def _drop_upto(self, dh_id: int) -> None:
         self.db.execute(f"DELETE FROM {TABLE} WHERE dh_id <= %s", (dh_id,))
@@ -286,9 +306,11 @@ class VisitIndex:
         while start < upto:
             end = min(start + size, upto)
             visits = self.crm.eligible_between(start, end)
-            before = set(self._ids_between(start, end))
-            self._replace_range(start, end, visits)
-            self._mirror_apply(before - {one.dh_id for one in visits}, visits)
+            removed, written = self._replace_range(start, end, visits)
+            if removed or written:
+                # Only what changed: the geo set is written to an append-only file.
+                changed = set(written)
+                self._mirror_apply(removed, [one for one in visits if one.dh_id in changed])
             copied += len(visits)
             if progress is not None:
                 progress(end, upto, copied)
