@@ -263,6 +263,71 @@ def test_baseline_drops_and_retypes_nothing():
                in code for table in ("image_reviews", "floor_readings"))
 
 
+# --- 0003: one copy of each vector, in pgvector ----------------------------------
+
+
+PGVECTOR_ONLY = RECORD_MIGRATIONS / "0003_pgvector_only.py"
+
+
+def _before_pgvector_only(tmp_path):
+    folder = tmp_path / "record"
+    folder.mkdir()
+    for step in sorted(RECORD_MIGRATIONS.iterdir()):
+        if step.name[:4].isdigit() and step.name[:4] < "0003":
+            (folder / step.name).write_bytes(step.read_bytes())
+    return folder
+
+
+def test_pgvector_only_fills_the_column_from_the_bytes_and_frees_them(scratch, tmp_path):
+    """A row written as bytes alone, by code from before pgvector, keeps its vector."""
+    import struct
+
+    db = scratch("vec")
+    migrations.apply(db, _before_pgvector_only(tmp_path))
+    with db.connection() as connection:
+        if not snapshot.has_pgvector(connection):
+            pytest.skip("this server has no pgvector")
+    values = [0.0] * 1536
+    values[0], values[7] = 0.6, -0.8
+    db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
+               "VALUES ('', 'old', 1536, %s)", (struct.pack("<1536f", *values),))
+    db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
+               "VALUES ('', 'short', 1536, %s)", (b"\x00\x00\x80?",))
+
+    assert "0003" in migrations.apply(db, RECORD_MIGRATIONS)
+
+    filled = db.select_one("SELECT (embedding_v::real[])[1] AS first, (embedding_v::real[])[8] AS eighth, "
+                           "embedding IS NOT NULL AS kept FROM image_vectors WHERE doc_id = 'old'")
+    assert filled["first"] == pytest.approx(0.6) and filled["eighth"] == pytest.approx(-0.8)
+    assert filled["kept"], "the bytes are left where they are; dropping them is a later step"
+    assert db.scalar("SELECT embedding_v IS NULL FROM image_vectors WHERE doc_id = 'short'") is True
+    # And a row can now be written with no bytes at all.
+    db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension) VALUES ('', 'new', 1536)")
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+
+
+def test_pgvector_only_refuses_a_database_without_the_extension():
+    """There is no second form to keep a vector in, so start-up says what to run."""
+    spec = importlib.util.spec_from_file_location("pgvector_only", PGVECTOR_ONLY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class NoExtension:
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, sql, params=None):
+            self.statements.append(sql)
+
+        def fetchone(self):
+            return None
+
+    cursor = NoExtension()
+    with pytest.raises(RuntimeError, match="CREATE EXTENSION vector"):
+        module.up(cursor)
+    assert len(cursor.statements) == 1 and "pg_extension" in cursor.statements[0]
+
+
 # --- the runner -----------------------------------------------------------------
 
 

@@ -1,10 +1,10 @@
-"""The vector store: the bytes, the filter language, and the scan.
+"""The vector store: the filter language, the scan, and the pgvector column.
 
-The table tests run against a real PostgreSQL and skip without one, because the
-parts worth testing here are the parts a fake would not have: that a float32
-round trip through a `BYTEA` column returns the same numbers, that the keyset
-scan sees every row exactly once, and that two namespaces in one table stay
-apart. The pure-encoding tests above them need no database and always run.
+The table tests run against a real PostgreSQL with pgvector and skip without
+one, because the parts worth testing here are the parts a fake would not have:
+that a vector written to the pgvector column comes back as the same numbers,
+that the keyset scan sees every row exactly once, and that two namespaces in one
+table stay apart. The pure tests above them need no database and always run.
 
 There was a third section here, over `DualVectorStore` and the `VECTOR_BACKEND`
 that chose between this table and Pinecone. Both are gone with Pinecone, and so
@@ -19,38 +19,33 @@ from app.core.vector_store import VectorStoreError
 from app.core.vector_store_pg import (
     TABLE as VECTOR_TABLE,
     PgVectorStore,
-    decode_vector,
-    encode_vector,
+    decode_sent,
     matches_filter,
 )
 
 
-# --- the bytes ----------------------------------------------------------------
+# --- a vector read back ---------------------------------------------------------
 
 
-def test_a_vector_survives_the_round_trip():
+def _sent(values):
+    """A vector as pgvector's `vector_send` writes it."""
+    import struct
+
+    return struct.pack(f">HH{len(values)}f", len(values), 0, *values)
+
+
+def test_a_sent_vector_decodes_to_its_values():
     values = [0.1, -0.25, 0.0, 1.0, -1.0]
-    assert decode_vector(encode_vector(values)) == pytest.approx(values, abs=1e-7)
-
-
-def test_the_encoding_is_four_bytes_a_value():
-    """1,536 dimensions is 6,144 bytes a row, which is what the sizing assumes."""
-    assert len(encode_vector([0.0] * 1536)) == 6144
-
-
-def test_the_encoding_is_little_endian_whatever_the_machine_is():
-    """A database file copied between machines has to decode to the same numbers."""
-    assert encode_vector([1.0]) == b"\x00\x00\x80\x3f"
+    assert decode_sent(_sent(values)) == pytest.approx(values, abs=1e-7)
 
 
 def test_a_memoryview_decodes_like_bytes():
     """psycopg's binary path hands one back rather than `bytes`."""
-    blob = encode_vector([0.5, 0.25])
-    assert decode_vector(memoryview(blob)) == pytest.approx([0.5, 0.25])
+    assert decode_sent(memoryview(_sent([0.5, 0.25]))) == pytest.approx([0.5, 0.25])
 
 
 def test_no_bytes_at_all_is_an_empty_vector_not_a_crash():
-    assert decode_vector(None) == []
+    assert decode_sent(None) == []
 
 
 # --- metadata filters ---------------------------------------------------------
@@ -125,7 +120,7 @@ def index_column_four_wide(record_db):
 
     The baseline migration makes `embedding_v vector(1536)`, the shipped
     `embedding_dimension`, and the store only reads the schema now. These tests
-    store four-dimensional vectors (and one eight-wide store that must scan), so
+    store four-dimensional vectors (and one eight-wide store that is refused), so
     the suite's own test schema is given a four-wide column and its HNSW index for
     the length of the module -- the shape a deployment of width 4 would have.
     """
@@ -135,7 +130,7 @@ def index_column_four_wide(record_db):
     found = record_db.select("SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n "
                              "ON n.oid = e.extnamespace WHERE e.extname = 'vector'")
     if not found:
-        yield   # no pgvector here: the indexed tests skip themselves
+        yield   # no pgvector here: the table tests skip themselves
         return
     home = found[0]["schema"]
 
@@ -158,12 +153,12 @@ def store(request, record_tables):
     """A `PgVectorStore` over the real `image_vectors` table. Skips with no server.
 
     Every search test runs twice: once by the exact scan, once through the
-    pgvector index (skipped where the server has no pgvector), so the two answer
-    the same questions the same way.
+    pgvector index, so the two answer the same questions the same way. Both keep
+    the vector in the pgvector column, so both skip where the server has none.
 
     This used to run over a throwaway SQLite file, which is why it ran anywhere.
     That backend is gone, so it needs the container -- and the statements it
-    exercises (the `ON CONFLICT` upsert, the keyset scan, `BYTEA` round-tripping
+    exercises (the `ON CONFLICT` upsert, the keyset scan, a vector round-tripping
     to the same floats) are exactly the ones a translation layer could never
     have proved anyway.
 
@@ -181,8 +176,10 @@ def store(request, record_tables):
     store = PgVectorStore(namespace="", database=record_tables, settings=settings,
                           use_pgvector=indexed)
     record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
-    if indexed and not store.indexed:
+    store.db
+    if store._index is None:
         pytest.skip("this server has no pgvector")
+    assert store.indexed is indexed
     yield store
     record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
 
@@ -206,37 +203,75 @@ def indexed(record_tables):
     record_tables.execute(f"DELETE FROM {VECTOR_TABLE}")
 
 
-def test_a_written_vector_is_in_the_index_too(indexed, record_tables):
+def test_a_vector_is_written_once_in_the_pgvector_column(indexed, record_tables):
+    """It was written twice, as bytes and as a vector: 6 KB each way a photograph."""
     indexed.upsert(["a"], [unit(1, 0, 0, 0)])
-    assert record_tables.scalar(
-        f"SELECT count(*) FROM {VECTOR_TABLE} WHERE embedding_v IS NOT NULL", (), 0) == 1
+    row = record_tables.select_one(
+        f"SELECT embedding_v IS NOT NULL AS in_pgvector, embedding IS NULL AS no_bytes "
+        f"FROM {VECTOR_TABLE} WHERE doc_id = 'a'")
+    assert row == {"in_pgvector": True, "no_bytes": True}
 
 
-def _write_without_the_column(record_tables, doc_id, vector):
-    """A row as code from before pgvector writes it."""
-    record_tables.execute(
-        f"INSERT INTO {VECTOR_TABLE} (namespace, doc_id, dimension, embedding) "
-        "VALUES ('', %s, 4, %s)", (doc_id, encode_vector(vector)))
+def _watch(record_tables, monkeypatch):
+    """Every statement the store sends, in order."""
+    from contextlib import contextmanager
+
+    statements = []
+
+    class Noting:
+        def __init__(self, cursor):
+            self._cursor = cursor
+
+        def execute(self, sql, *args, **kwargs):
+            statements.append(sql)
+            return self._cursor.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    for name in ("select", "scalar"):
+        real = getattr(record_tables, name)
+        monkeypatch.setattr(record_tables, name,
+                            lambda sql, *args, _real=real, **kwargs:
+                            statements.append(sql) or _real(sql, *args, **kwargs))
+    real_transaction = record_tables.transaction
+
+    @contextmanager
+    def noting():
+        with real_transaction() as cursor:
+            yield Noting(cursor)
+
+    monkeypatch.setattr(record_tables, "transaction", noting)
+    return statements
 
 
-def test_a_vector_written_without_the_index_is_found_by_the_next_process(indexed, record_tables):
-    """Rows from code that predates pgvector must not be invisible to an indexed search."""
-    _write_without_the_column(record_tables, "old", unit(1, 0, 0, 0))
+def test_no_search_reads_a_stored_vector(store, record_tables, monkeypatch):
+    """Every score is worked out in the database. Scoring them here moved 6 KB a
+    row: 12 MB for the 2,000 a filtered search may match."""
+    _spread(store)
+    statements = _watch(record_tables, monkeypatch)
 
-    record_tables.forget_schema()   # what a new process knows
-    later = _indexed_store(record_tables)
-    assert later.indexed
-    assert [doc_id for doc_id, _score, _meta in later.search(unit(1, 0, 0, 0), top_k=1)] == ["old"]
+    store.search(unit(1, 0, 0, 0), top_k=3)
+    store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"user": "ravi"})
+    store.search(unit(1, 0, 0, 0), top_k=3, filter_metadata={"tags": ["x"]})   # the scan
+    store.search_filtered_exact(unit(1, 0, 0, 0), 3, {"user": "ravi"})
+    store.nearest_among(unit(1, 0, 0, 0), ["p00", "p03"], top_k=1)
+
+    searches = [sql for sql in statements if VECTOR_TABLE in sql]
+    assert len(searches) >= 5
+    for sql in searches:
+        chosen = sql.split("FROM")[0]
+        assert "vector_send" not in sql and "embedding_v" not in chosen.replace(
+            "embedding_v OPERATOR", ""), sql
 
 
-def test_a_vector_an_older_task_wrote_meanwhile_is_found_at_the_next_refill(indexed, record_tables):
-    """Through a deploy the old task finishes the job it was in, and writes that
-    vector without the column after this process has filled it."""
-    indexed.upsert(["near"], [unit(1, 1, 0, 0)])
-    _write_without_the_column(record_tables, "old", unit(1, 0, 0, 0))
-
-    indexed.refill_s = 0
-    assert [doc_id for doc_id, _score, _meta in indexed.search(unit(1, 0, 0, 0), top_k=1)] == ["old"]
+def test_a_stored_vector_of_no_length_scores_last_not_as_an_error(indexed):
+    """Its distance from anything is not a number; it has no direction to compare."""
+    exact = PgVectorStore(namespace="", database=indexed.db, settings=indexed.settings,
+                          use_pgvector=False)
+    exact.upsert(["nothing", "same"], [[0.0, 0.0, 0.0, 0.0], unit(1, 0, 0, 0)])
+    assert [(doc_id, score) for doc_id, score, _meta in exact.search(unit(1, 0, 0, 0), top_k=2)] == [
+        ("same", pytest.approx(1.0, abs=1e-6)), ("nothing", 0.0)]
 
 
 def test_a_second_store_sets_nothing_up_again(indexed, record_tables, monkeypatch):
@@ -311,12 +346,30 @@ def test_an_indexed_search_goes_through_the_index_where_the_planner_would_scan(
     assert plans and f"{VECTOR_TABLE}_idx_embedding_v" in plans[-1], plans
 
 
-def test_a_store_wider_than_the_index_column_searches_by_scan(indexed, record_tables):
-    """The column is fixed at one width; a store of another width must still answer."""
+def test_a_store_of_another_width_than_the_column_is_refused_with_the_reason(indexed, record_tables):
+    """The column is fixed at one width and there is no second form to fall back
+    on, so a store of another width says so instead of answering from nothing."""
     wide = _indexed_store(record_tables, dimension=8)
     assert wide.indexed is False
-    wide.upsert(["w"], [unit(1, 0, 0, 0, 0, 0, 0, 0)])
-    assert [doc_id for doc_id, _score, _meta in wide.search(unit(1, 0, 0, 0, 0, 0, 0, 0))] == ["w"]
+    with pytest.raises(VectorStoreError, match="holds 4 dimensions and EMBEDDING_DIMENSION is 8"):
+        wide.upsert(["w"], [unit(1, 0, 0, 0, 0, 0, 0, 0)])
+    with pytest.raises(VectorStoreError, match="holds 4 dimensions"):
+        wide.search(unit(1, 0, 0, 0, 0, 0, 0, 0))
+    with pytest.raises(VectorStoreError, match="holds 4 dimensions"):
+        wide.get_vectors(["w"])
+    assert wide.count() == 0, "nothing about the metadata needs the column"
+
+
+def test_a_database_without_pgvector_is_refused_with_what_to_run(record_tables, monkeypatch):
+    store = _indexed_store(record_tables)
+    monkeypatch.setattr(record_tables, "ensure_once", lambda key, setup: setup())
+    real = record_tables.select
+    monkeypatch.setattr(record_tables, "select",
+                        lambda sql, *args, **kw: [] if "pg_extension" in sql else real(sql, *args, **kw))
+    with pytest.raises(VectorStoreError, match="CREATE EXTENSION vector"):
+        store.upsert(["a"], [unit(1, 0, 0, 0)])
+    with pytest.raises(VectorStoreError, match="CREATE EXTENSION vector"):
+        store.search(unit(1, 0, 0, 0))
 
 
 def unit(*values):
@@ -498,13 +551,13 @@ def test_clearing_one_namespace_leaves_the_other(store):
 
 
 def test_a_vector_of_another_dimension_is_skipped_by_the_scan(store):
-    """A leftover from before EMBEDDING_DIMENSION changed cannot be compared,
-    and including it would fail the reshape for its whole batch."""
+    """A leftover from before EMBEDDING_DIMENSION changed cannot be compared: it
+    has no vector in a column of this width."""
     store.upsert(["good"], [unit(1, 0, 0, 0)])
     store.db.execute(
-        "INSERT INTO image_vectors (namespace, doc_id, dimension, embedding, metadata_json, updated_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        ["", "stale", 8, encode_vector([0.35] * 8), json.dumps({}), "2026-01-01 00:00:00"],
+        "INSERT INTO image_vectors (namespace, doc_id, dimension, metadata_json, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        ["", "stale", 8, json.dumps({}), "2026-01-01 00:00:00"],
     )
     hits = store.search(unit(1, 0, 0, 0), top_k=5)
     assert [doc_id for doc_id, _score, _metadata in hits] == ["good"]

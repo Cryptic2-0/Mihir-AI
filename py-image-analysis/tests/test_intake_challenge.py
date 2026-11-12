@@ -519,8 +519,8 @@ def test_a_released_link_is_pointed_back_at_its_photo(wired, record_tables, monk
     urls.put({"source_url": link, "image_id": "", "status": "refused"})
     record_tables.execute("DELETE FROM image_vectors WHERE doc_id = %s", ("img-challenge-1",))
     record_tables.execute(
-        "INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
-        "VALUES ('', %s, 1, %s)", ("img-challenge-1", b"\x00\x00\x80?"))
+        "INSERT INTO image_vectors (namespace, doc_id, dimension) "
+        "VALUES ('', %s, 1)", ("img-challenge-1",))
     try:
         answer = client.post(f"/api/v1/intake/{intake_id}/challenge",
                              data={"reason": "The plot is in the frame", "challenger": "ravi.k"})

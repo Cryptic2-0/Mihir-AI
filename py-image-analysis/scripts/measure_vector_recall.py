@@ -215,10 +215,7 @@ def sample_ids(store: PgVectorStore, count: int, seed: str) -> List[str]:
 
 def corpus_batches(store: PgVectorStore):
     """The namespace in batches as `(ids, matrix)`."""
-    from app.core.vector_store_pg import _as_matrix
-
-    for rows in store._scan():
-        yield [r["doc_id"] for r in rows], _as_matrix((r["embedding"] for r in rows), store.dimension)
+    yield from store.vector_batches()
 
 
 def unit(vector: Sequence[float]):

@@ -15,50 +15,54 @@ requirement of a server, which is why `RECORD_DB_HOST` is checked at startup in
 ingest already holds a borrowed connection to write `image_urls`, and opening a
 second pool beside it to write a vector would double the handshakes for no gain.
 
-**The bytes.** `BYTEA`, holding the vector as little-endian float32:
-`EMBEDDING_DIMENSION` is 1536, so a row is 6,144 bytes and 59,000 images are
-about 350 MiB per namespace. float32 rather than float64 because the API returns
-about seven significant figures and storing sixteen doubles the disk to record
-noise; explicitly little-endian rather than native so a database file copied
-between machines still decodes.
+**One copy of each vector, in pgvector.** `embedding_v`, a `vector(1536)` column
+with an HNSW index on it, made by the migrations (`migrations/record/`). The
+table began as a copy of a Pinecone index and kept the vector as bytes
+(`embedding`, little-endian float32); pgvector was added beside that on
+2026-10-26 and every vector was then stored twice, 6 KB each way. Since
+2026-11-10 the store reads and writes `embedding_v` alone. The `embedding`
+column is still there, optional and no longer written, until a later migration
+drops it. pgvector holds the same 32-bit floats, so nothing is rounded.
 
-**Searching: through pgvector where the server has it, else a scan.** Where
-the `vector` extension is installed (stage, since 2026-10-26), the baseline
-migration (`migrations/record/0001_baseline.sql`) adds an `embedding_v
-vector(1536)` column beside the bytes and an HNSW index on it, and the store
-fills the column for any row written without it. An unfiltered search
-is then one `ORDER BY embedding_v <=> query LIMIT k` -- a few milliseconds and
-a few kilobytes, where the scan pulled every vector across the VPN (about 700 MB
-an upload at the 113,000 photos since 1 April). The index is approximate (HNSW);
-a reused photograph sits far closer to its original than anything else does,
-which is the case such an index gets right.
+**pgvector is required.** There is no second form to fall back on: a database
+without the extension, or whose column is another width than
+`EMBEDDING_DIMENSION`, cannot store or search a vector, and the store says so
+(`VectorStoreError`) instead of answering from nothing. Migration 0003 refuses
+start-up without the extension.
+
+**Every score is worked out in the database.** A search sends one query vector
+and reads back ids, metadata and distances; no stored vector crosses the wire
+unless a caller asks for the vector itself (`get_vectors`). Scoring 2,000
+vectors here used to move 12 MB to do it.
+
+An unfiltered search is one `ORDER BY embedding_v <=> query LIMIT k` through
+the index -- a few milliseconds. The index is approximate (HNSW); a reused
+photograph sits far closer to its original than anything else does, which is
+the case such an index gets right.
 
 The store looks the column up once per process (`RecordDatabase.ensure_once`),
-because every /compare builds a store; it changes no schema. Rows written
-without the column -- by the old task finishing its job through a deploy -- are
-filled by the next search once `REFILL_S` has passed.
+because every /compare builds a store; it changes no schema.
 
 A search with a metadata filter is answered in the database too, because
-filtering after an index `LIMIT` would silently drop matches and reading the whole
-namespace to filter it here moves the corpus for a handful of rows. The filter is
+filtering after an index `LIMIT` would silently drop matches. The filter is
 translated to SQL over the metadata as jsonb (`build_filter_sql`, held to
-`matches_filter` row for row by tests) and only the rows that pass are read back:
-up to `VECTOR_FILTER_EXACT_MAX` of them are scored exactly here -- which is what
-the fraud stages' own filters (one user, one area) always are. A looser filter
-walks the index with the filter applied (pgvector 0.8's iterative scan) and, if
-that comes back with fewer than `top_k`, reads the matching rows in batches and
-scores them exactly, so a short answer is never given for a filter that has
-`top_k` matches. `scripts/measure_vector_recall.py` measures what the index misses.
+`matches_filter` row for row by tests) and only the rows that pass are scored:
+up to `VECTOR_FILTER_EXACT_MAX` of them exactly -- which is what the fraud
+stages' own filters (one user, one area) always are. A looser filter walks the
+index with the filter applied (pgvector 0.8's iterative scan) and, if that comes
+back with fewer than `top_k`, scores the matching rows exactly in batches, so a
+short answer is never given for a filter that has `top_k` matches.
+`scripts/measure_vector_recall.py` measures what the index misses.
 
-The scan answers when the extension is missing or the column is another width,
-when a filter has no exact SQL form (a boolean or null operand, a list value, an
-ordered comparison on a string), and when the SQL filter fails -- one row whose
-metadata is not JSON fails the cast for the statement, and the SQL filter is then
-not tried again for `FILTER_RETRY_S`. The scan reads the namespace in
-batches of `VECTOR_SCAN_BATCH` and takes the dot product of each against the
-query in numpy. Every stored vector is unit length (`_l2_normalize` in
-app/core/gemini_client.py), so that dot product IS the cosine similarity, and
-the answer is exact.
+The exact scan answers when a store is told not to use the index, when the
+index is missing, when a filter has no exact SQL form (a boolean or null
+operand, a list value, an ordered comparison on a string), and when the SQL
+filter fails -- one row whose metadata is not JSON fails the cast for the
+statement, and the SQL filter is then not tried again for `FILTER_RETRY_S`. The
+scan scores the namespace in batches of `VECTOR_SCAN_BATCH`, in the database,
+and checks each row against the filter here. Every stored vector is unit length
+(`_l2_normalize` in app/core/gemini_client.py) and the distance is the cosine
+distance, so one minus it IS the cosine similarity, and the answer is exact.
 """
 import json
 import logging
@@ -76,8 +80,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PgVectorStore",
     "TABLE",
-    "encode_vector",
-    "decode_vector",
+    "decode_sent",
     "matches_filter",
     "validate_filter",
     "build_filter_sql",
@@ -85,10 +88,12 @@ __all__ = [
 
 TABLE = "image_vectors"
 
-# Little-endian float32. Fixed rather than native so a dump restored on another
-# machine decodes to the same numbers.
+# What a query vector is held as here, and what pgvector stores: 32-bit floats.
 _DTYPE = "<f4"
-_BYTES_PER_VALUE = 4
+# pgvector's own binary form (`vector_send`): two 16-bit headers, the dimension
+# and an unused one, then the values as big-endian float32.
+_SENT_DTYPE = ">f4"
+_SENT_HEADER = 4
 
 # Inherited from Pinecone, which these columns were sized against while it was
 # the primary. Kept because the ids and namespaces in use are far below them
@@ -109,31 +114,19 @@ MAX_NAMESPACE_LENGTH = 64
 # `doc_id` is indexed on its own for the cross-namespace question ("everything
 # stored about this image"), which the composite key cannot answer with the
 # namespace unknown.
+# `{vector}` is the extension's schema-qualified type: the test schema's search
+# path does not include `public`.
 _INSERT_SQL = f"""\
-INSERT INTO {TABLE} (namespace, doc_id, dimension, embedding, metadata_json, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s)
+INSERT INTO {TABLE} (namespace, doc_id, dimension, embedding_v, metadata_json, updated_at)
+VALUES (%s, %s, %s, %s::{{vector}}, %s, %s)
 ON CONFLICT (namespace, doc_id) DO UPDATE SET
   dimension = EXCLUDED.dimension,
-  embedding = EXCLUDED.embedding,
-  metadata_json = EXCLUDED.metadata_json,
-  updated_at = EXCLUDED.updated_at
-"""
-
-# The same, writing the pgvector column too. `{vector}` is the extension's
-# schema-qualified type: the test schema's search path does not include `public`.
-_INSERT_INDEXED_SQL = f"""\
-INSERT INTO {TABLE} (namespace, doc_id, dimension, embedding, embedding_v, metadata_json, updated_at)
-VALUES (%s, %s, %s, %s, %s::{{vector}}, %s, %s)
-ON CONFLICT (namespace, doc_id) DO UPDATE SET
-  dimension = EXCLUDED.dimension,
-  embedding = EXCLUDED.embedding,
   embedding_v = EXCLUDED.embedding_v,
   metadata_json = EXCLUDED.metadata_json,
   updated_at = EXCLUDED.updated_at
 """
 
-# The pgvector column and its index, made by the baseline migration only where the
-# extension is installed, so a server without it still has a working table.
+# The pgvector column and its index, made by the migrations.
 INDEX_COLUMN = "embedding_v"
 _INDEX_NAME = f"{TABLE}_idx_{INDEX_COLUMN}"
 # pgvector's HNSW search returns at most `hnsw.ef_search` rows (40 by default);
@@ -160,9 +153,6 @@ _MAX_SCAN_SQL = ", set_config('hnsw.max_scan_tuples', %s, true)"
 # (which skips such a row) and do not try the SQL filter again for this long.
 FILTER_RETRY_S = 300.0
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
-# How long a process searches before it looks again for rows written without the
-# column. One query that finds nothing, the rest of the time.
-REFILL_S = 300.0
 
 
 def vector_literal(values: Sequence[float]) -> str:
@@ -171,36 +161,27 @@ def vector_literal(values: Sequence[float]) -> str:
 
 
 class _Index:
-    """pgvector as one process set it up: the extension's schema, whether it can
-    scan iteratively (0.8 on), and when the column was last filled for rows
-    written without it (never, at first)."""
+    """pgvector as one process found it: the extension's schema, whether the HNSW
+    index is there, and whether it can be scanned iteratively (0.8 on)."""
 
-    def __init__(self, schema: str, iterative: bool = False):
+    def __init__(self, schema: str, iterative: bool = False, has_index: bool = True):
         self.schema = schema
         self.iterative = iterative
-        self.filled_at = float("-inf")
+        self.has_index = has_index
 
 
 def _version(text) -> Tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", str(text or ""))[:2])
 
 
-# --- the bytes ----------------------------------------------------------------
+# --- a stored vector, read back -------------------------------------------------
 
 
-def encode_vector(values: Sequence[float]) -> bytes:
-    """A vector as the bytes that go in the column."""
-    import numpy
+def decode_sent(blob: Any) -> List[float]:
+    """What `vector_send(embedding_v)` returned, as a list of floats.
 
-    return numpy.asarray(values, dtype=_DTYPE).tobytes()
-
-
-def decode_vector(blob: Any) -> List[float]:
-    """The column's bytes back as a list of floats.
-
-    psycopg hands `BYTEA` back as `bytes`, SQLite hands a `BLOB` back as `bytes`
-    too, but a `memoryview` arrives from psycopg's binary path and from
-    `sqlite3`'s blob API, so both are accepted.
+    psycopg hands `BYTEA` back as `bytes`, and as a `memoryview` on its binary
+    path, so both are accepted.
     """
     import numpy
 
@@ -208,23 +189,29 @@ def decode_vector(blob: Any) -> List[float]:
         return []
     if isinstance(blob, memoryview):
         blob = blob.tobytes()
-    return [float(value) for value in numpy.frombuffer(blob, dtype=_DTYPE)]
+    return [float(value) for value in
+            numpy.frombuffer(blob, dtype=_SENT_DTYPE, offset=_SENT_HEADER)]
 
 
 def _as_matrix(blobs: Iterable[Any], dimension: int):
-    """Many rows' bytes as one (n, dimension) float32 array.
-
-    Concatenated and reshaped in one go rather than stacked row by row: the
-    whole point of scanning in batches is that the arithmetic happens on a
-    matrix, and building that matrix a row at a time gives most of the saving
-    back.
-    """
+    """Many rows' `vector_send` bytes as one (n, dimension) float32 array."""
     import numpy
 
-    joined = b"".join(
-        blob.tobytes() if isinstance(blob, memoryview) else bytes(blob) for blob in blobs
-    )
-    return numpy.frombuffer(joined, dtype=_DTYPE).reshape(-1, dimension)
+    rows = [numpy.frombuffer(blob.tobytes() if isinstance(blob, memoryview) else bytes(blob),
+                             dtype=_SENT_DTYPE, offset=_SENT_HEADER) for blob in blobs]
+    if not rows:
+        return numpy.zeros((0, dimension), dtype=_DTYPE)
+    return numpy.stack(rows).astype(_DTYPE).reshape(-1, dimension)
+
+
+def _similarity(distance: Any) -> float:
+    """A cosine distance as the similarity the thresholds are written against,
+    clamped to [0, 1]. A stored vector of no length has no direction and its
+    distance is not a number; it scores 0, last, where it belongs."""
+    value = float(distance) if distance is not None else float("nan")
+    if value != value:
+        return 0.0
+    return max(0.0, min(1.0, 1.0 - value))
 
 
 # --- metadata filters ---------------------------------------------------------
@@ -488,11 +475,13 @@ class PgVectorStore(VectorStore):
         self.batch_size = max(1, int(self.settings.vector_scan_batch))
         self._db = database
         self._looked = False
-        # None: pgvector wherever the server has it. False: always scan.
+        # None: unfiltered searches go through the HNSW index. False: every search
+        # is the exact scan, which is what the index's answers are measured against.
         self._use_pgvector = use_pgvector
-        # The process's pgvector setup on this table, or None to scan.
+        # pgvector as this process found it on the table; None when it cannot be
+        # used, and `_unusable` then says why.
         self._index: Optional[_Index] = None
-        self.refill_s = REFILL_S
+        self._unusable = "it has not been looked for"
         # Monotonic time before which the SQL filter is not tried (it failed).
         self._filter_blocked_until = float("-inf")
 
@@ -509,82 +498,70 @@ class PgVectorStore(VectorStore):
             self._db = get_record_db()
         if not self._looked:
             self._looked = True
-            if self._use_pgvector is not False:
-                try:
-                    self._index = self._db.ensure_once(
-                        f"{TABLE}.{INDEX_COLUMN}.{self.dimension}",
-                        lambda: self._find_index(self._db))
-                except Exception as exc:  # noqa: BLE001 -- a scan is slower, never wrong
-                    # Not kept: the next store looks again.
-                    logger.warning("Could not look for pgvector on %s; searching by scan: %s",
-                                   TABLE, exc)
+            try:
+                found = self._db.ensure_once(
+                    f"{TABLE}.{INDEX_COLUMN}.{self.dimension}",
+                    lambda: self._find_index(self._db))
+            except Exception as exc:  # noqa: BLE001 -- said when a vector is asked for
+                # Not kept: this store, and the next, look again.
+                self._looked = False
+                self._unusable = f"pgvector could not be looked for ({exc})"
+                logger.warning("Could not look for pgvector on %s: %s", TABLE, exc)
+            else:
+                if isinstance(found, _Index):
+                    self._index = found
+                else:
+                    self._unusable = str(found)
         return self._db
+
+    def _pgvector(self) -> _Index:
+        """pgvector on this table, or the error that says why there is none."""
+        self.db
+        if self._index is None:
+            raise VectorStoreError(
+                f"{TABLE} cannot hold or search vectors in this database: {self._unusable}")
+        return self._index
 
     @property
     def indexed(self) -> bool:
         """Whether unfiltered searches go through the pgvector index."""
         self.db
-        return self._index is not None
+        return (self._index is not None and self._index.has_index
+                and self._use_pgvector is not False)
 
-    def _find_index(self, db) -> Optional[_Index]:
-        """The pgvector column and its index, as the migrations left them. None to
-        search by scan: no extension, no column, a column of another width, or no
-        index. Reads the catalogue only; the schema is the migrations' to change."""
+    def _find_index(self, db):
+        """pgvector as the migrations left it on this table: an `_Index`, or the
+        reason there is none to use, as a sentence. Reads the catalogue only; the
+        schema is the migrations' to change."""
         found = db.select(
             "SELECT n.nspname AS schema, e.extversion AS version FROM pg_extension e "
             "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'", ())
         schema, version = (found[0]["schema"], found[0]["version"]) if found else (None, None)
         if not schema:
-            return None
+            return ("the pgvector extension is not installed (a superuser runs "
+                    "`CREATE EXTENSION vector;`, then the service is started again)")
         if not _SCHEMA_NAME.match(str(schema)):
-            logger.warning("pgvector lives in schema %r, which is not quoted here; "
-                           "searching by scan", schema)
-            return None
+            return f"pgvector lives in schema {schema!r}, a name this service does not quote"
         width_sql = ("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass "
                      "AND attname = %s AND NOT attisdropped")
         width = db.scalar(width_sql, (TABLE, INDEX_COLUMN), None)
-        if width is None or int(width) != self.dimension:
-            logger.warning("The %s column holds %s dimensions and this store %s; "
-                           "searching by scan", INDEX_COLUMN, width, self.dimension)
-            return None
-        if not db.scalar("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-                         "WHERE i.indrelid = %s::regclass AND c.relname = %s",
-                         (TABLE, _INDEX_NAME), 0):
-            logger.warning("%s has no %s index; searching by scan", TABLE, _INDEX_NAME)
-            return None
-        return _Index(str(schema), iterative=_version(version) >= (0, 8))
+        if width is None:
+            return f"the table has no {INDEX_COLUMN} column (the migrations make it)"
+        if int(width) != self.dimension:
+            return (f"the {INDEX_COLUMN} column holds {int(width)} dimensions and "
+                    f"EMBEDDING_DIMENSION is {self.dimension}")
+        has_index = bool(db.scalar(
+            "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE i.indrelid = %s::regclass AND c.relname = %s", (TABLE, _INDEX_NAME), 0))
+        if not has_index:
+            logger.warning("%s has no %s index; every search is an exact scan", TABLE, _INDEX_NAME)
+        return _Index(str(schema), iterative=_version(version) >= (0, 8), has_index=has_index)
 
-    def _refill_if_due(self) -> None:
-        """Fill the column for rows written without it, at most every `refill_s`.
-        A failure is reported and the search goes on: those rows wait for the next."""
-        index = self._index
-        if time.monotonic() - index.filled_at < self.refill_s:
-            return
-        index.filled_at = time.monotonic()  # first, so a concurrent search skips it
-        try:
-            self._backfill(self.db, index.schema)
-        except Exception as exc:  # noqa: BLE001 -- see the docstring
-            logger.warning("Could not fill %s for rows written without it: %s", INDEX_COLUMN, exc)
-
-    def _backfill(self, db, schema: str) -> None:
-        """Fill the column for rows written without it: by code from before
-        pgvector, by the old task through a deploy, or by a store that was scanning."""
-        select = (f"SELECT namespace, doc_id, embedding FROM {TABLE} "
-                  f"WHERE {INDEX_COLUMN} IS NULL AND dimension = %s LIMIT %s")
-        update = (f"UPDATE {TABLE} SET {INDEX_COLUMN} = %s::{schema}.vector "
-                  "WHERE namespace = %s AND doc_id = %s")
-        filled = 0
-        while True:
-            rows = db.select(select, (self.dimension, self.batch_size))
-            if not rows:
-                break
-            db.execute_many(update, [(vector_literal(decode_vector(row["embedding"])),
-                                      row["namespace"], row["doc_id"]) for row in rows])
-            filled += len(rows)
-            if len(rows) < self.batch_size:
-                break
-        if filled:
-            logger.info("Filled %s for %d vector(s) written without it", INDEX_COLUMN, filled)
+    def _distance(self, prefix: str = "") -> str:
+        """The cosine distance of a row from one bound query vector, as SQL. The
+        operator is schema-qualified, as the type is."""
+        schema = self._pgvector().schema
+        return f"{prefix}{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
 
     # --- writing -------------------------------------------------------------
 
@@ -597,8 +574,6 @@ class PgVectorStore(VectorStore):
             )
         metadatas = list(metadatas) if metadatas is not None else [{} for _ in ids]
 
-        db = self.db  # first: it decides whether the index column is written
-        schema = self._index.schema if self._index else None
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         rows: List[Tuple[Any, ...]] = []
         for doc_id, embedding, metadata in zip(ids, embeddings, metadatas):
@@ -613,20 +588,19 @@ class PgVectorStore(VectorStore):
                 raise VectorStoreError(
                     f"Vector id '{doc_id}' is longer than {MAX_ID_LENGTH} characters"
                 )
-            indexed = (vector_literal(values),) if schema else ()
             rows.append(
                 (
                     self.namespace,
                     str(doc_id),
                     self.dimension,
-                    encode_vector(values),
-                    *indexed,
+                    vector_literal(values),
                     json.dumps(dict(metadata or {}), ensure_ascii=False, default=str),
                     now,
                 )
             )
-        sql = _INSERT_INDEXED_SQL.format(vector=f"{schema}.vector") if schema else _INSERT_SQL
-        db.execute_many(sql, rows)
+        # After the checks above, so a vector of the wrong width is refused as that.
+        schema = self._pgvector().schema
+        self.db.execute_many(_INSERT_SQL.format(vector=f"{schema}.vector"), rows)
 
     def delete(self, ids):
         ids = [str(doc_id) for doc_id in ids]
@@ -678,11 +652,7 @@ class PgVectorStore(VectorStore):
         path reads them in bulk through `get_vectors` -- so the `VectorStore`
         interface does not carry it. It stays as the one-id form of that call.
         """
-        row = self.db.select_one(
-            f"SELECT embedding FROM {TABLE} WHERE namespace = %s AND doc_id = %s",
-            [self.namespace, str(doc_id)],
-        )
-        return None if row is None else decode_vector(row.get("embedding"))
+        return self.get_vectors([doc_id]).get(str(doc_id).strip())
 
     def get_vectors(self, doc_ids: Iterable[Any]) -> Dict[str, List[float]]:
         """Many stored vectors at once, keyed by id. Not part of `VectorStore`.
@@ -713,23 +683,27 @@ class PgVectorStore(VectorStore):
         if not wanted:
             return {}
 
+        # The vector in pgvector's own binary form: 6 KB a row, where its text
+        # form is three times that and a thousand and a half floats to parse.
+        schema = self._pgvector().schema
         found: Dict[str, List[float]] = {}
         chunk = max(1, self.batch_size)
         for start in range(0, len(wanted), chunk):
             batch = wanted[start:start + chunk]
             placeholders = ", ".join(["%s"] * len(batch))
             rows = self.db.select(
-                f"SELECT doc_id, embedding FROM {TABLE} "
-                f"WHERE namespace = %s AND dimension = %s AND doc_id IN ({placeholders})",
+                f"SELECT doc_id, {schema}.vector_send({INDEX_COLUMN}) AS sent FROM {TABLE} "
+                f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+                f"AND doc_id IN ({placeholders})",
                 [self.namespace, self.dimension, *batch],
             )
             for row in rows:
-                found[str(row["doc_id"])] = decode_vector(row.get("embedding"))
+                found[str(row["doc_id"])] = decode_sent(row.get("sent"))
         return found
 
     def search(self, query_embedding, top_k=5, filter_metadata=None):
-        """Nearest neighbours: through the pgvector index when unfiltered and
-        available; with a filter, in SQL -- exact up to `vector_filter_exact_max`
+        """Nearest neighbours: through the pgvector index when unfiltered; with a
+        filter, in SQL -- exact up to `vector_filter_exact_max`
         matches, approximate past it (the index walked with the filter applied,
         as unfiltered searches are approximate) -- else by scanning the namespace
         (see the module docstring and `_search_filtered`).
@@ -757,6 +731,7 @@ class PgVectorStore(VectorStore):
         if top_k == 0:
             return []
         validate_filter(filter_metadata)
+        self._pgvector()   # no pgvector: said here, not answered from nothing
         if not filter_metadata and self.indexed:
             return self._search_indexed([float(value) for value in query], top_k)
         if filter_metadata:
@@ -768,52 +743,38 @@ class PgVectorStore(VectorStore):
 
     def _search_scan_only(self, query, top_k: int,
                           filter_metadata: Optional[Dict[str, Any]]) -> List[SearchHit]:
-        """The exact answer: every row of the namespace read and scored here. The
-        definition the indexed and the SQL-filtered searches are held to."""
+        """The exact answer: every row of the namespace scored in the database and
+        checked against the filter here. The definition the indexed and the
+        SQL-filtered searches are held to."""
         import numpy
 
         query = numpy.asarray(list(query), dtype=_DTYPE)
         norm = float(numpy.linalg.norm(query))
         query = query / norm if norm else query
+        literal = vector_literal([float(value) for value in query])
         best: List[SearchHit] = []
-        for batch in self._scan():
-            best = self._rank_rows(batch, query, top_k, filter_metadata, best)
+        for batch in self._scan(literal):
+            best = self._rank_rows(batch, top_k, filter_metadata, best)
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
 
-    def _rank_rows(self, rows: List[Dict[str, Any]], query, top_k: int,
+    def _rank_rows(self, rows: List[Dict[str, Any]], top_k: int,
                    filter_metadata: Optional[Dict[str, Any]],
                    best: List[SearchHit]) -> List[SearchHit]:
-        """Score one batch of rows against the query and merge its best into `best`.
+        """Merge one batch of scored rows (`doc_id`, `metadata_json`, `distance`)
+        into `best`.
 
         Rows are checked against the filter here too, whether or not SQL already
         applied it: the check is cheap, and it is what makes the scan's answer the
         definition the SQL filter is held to.
         """
-        import numpy
-
-        kept = [row for row in rows if matches_filter(_metadata_of(row), filter_metadata)]
-        if not kept:
-            return best
-        matrix = _as_matrix((row["embedding"] for row in kept), self.dimension)
-        # Stored vectors are already unit length, but a norm of zero would
-        # divide to NaN and a NaN sorts unpredictably, so guard rather than
-        # trust. `where=` leaves the zero rows at zero, which scores them
-        # last, which is where a vector of no direction belongs.
-        norms = numpy.linalg.norm(matrix, axis=1)
-        scores = matrix @ query
-        scores = numpy.divide(scores, norms, out=numpy.zeros_like(scores), where=norms > 0)
-
-        # Only this batch's own best `top_k` can survive the merge, so the
-        # partition keeps the sort off the other 1,990 rows.
-        if scores.size > top_k:
-            candidates = numpy.argpartition(-scores, top_k - 1)[:top_k]
-        else:
-            candidates = range(scores.size)
-        for position in candidates:
-            row = kept[int(position)]
-            score = max(0.0, min(1.0, float(scores[int(position)])))
-            best.append((row["doc_id"], score, _metadata_of(row)))
-
+        kept = []
+        for row in rows:
+            metadata = _metadata_of(row)
+            if matches_filter(metadata, filter_metadata):
+                kept.append((row["doc_id"], _similarity(row.get("distance")), metadata))
+        # Only this batch's own best `top_k` can survive the merge.
+        kept.sort(key=lambda hit: -hit[1])
+        best.extend(kept[:top_k])
         if len(best) > top_k * 4:
             best = sorted(best, key=lambda hit: -hit[1])[:top_k]
         return best
@@ -822,14 +783,14 @@ class PgVectorStore(VectorStore):
                          filter_metadata: Dict[str, Any]) -> Optional[List[SearchHit]]:
         """A filtered search answered in the database, or None to scan instead.
 
-        The filter runs in SQL, so only the rows that pass cross the wire. Their
-        ids are counted first -- no embeddings -- and up to
-        `vector_filter_exact_max` of them are then read and scored exactly. Past
+        The filter runs in SQL, so only the rows that pass are scored. Their ids
+        are counted first and up to `vector_filter_exact_max` of them are then
+        scored exactly, in the database. Past
         that the filter is loose enough that the index is the faster way: it is
         walked with the filter applied (an iterative scan, pgvector 0.8 on). That
         answer is APPROXIMATE, as an unfiltered indexed search is: the index can
         pass over a true neighbour. If the walk returns fewer than `top_k`, or
-        fails, the matching rows are read in batches and scored exactly, so a
+        fails, the matching rows are scored exactly in batches, so a
         short answer is never returned for a filter that has `top_k` matches.
 
         None, leaving the scan to answer, when the filter has no exact SQL form
@@ -843,10 +804,11 @@ class PgVectorStore(VectorStore):
             return None
         where, params = compiled
         cap = max(1, int(self.settings.vector_filter_exact_max))
+        literal = vector_literal([float(value) for value in query])
         try:
             ids = self._filtered_ids(where, params, limit=cap + 1)
             if len(ids) <= cap:
-                return self._best_of(self._rows_by_id(ids), query, top_k, filter_metadata)
+                return self._best_of(self._rows_by_id(ids, literal), top_k, filter_metadata)
             if self.indexed and self._index.iterative:
                 try:
                     hits = self._search_indexed_filtered(
@@ -873,7 +835,7 @@ class PgVectorStore(VectorStore):
 
     def search_filtered_exact(self, query, top_k: int,
                               filter_metadata: Dict[str, Any]) -> List[SearchHit]:
-        """Every row that passes the SQL filter, read in batches and scored exactly.
+        """Every row that passes the SQL filter, scored exactly in batches.
 
         The answer the index walk is measured against (`scripts/measure_vector_recall.py`)
         and what a walk that came back short is finished with. `query` is a unit
@@ -884,49 +846,57 @@ class PgVectorStore(VectorStore):
         if compiled is None:
             raise VectorStoreError("This filter has no exact SQL form; use search()")
         where, params = compiled
+        literal = vector_literal([float(value) for value in query])
         best: List[SearchHit] = []
         cursor = ""
         while True:
-            batch = self._filtered_rows(where, params, cursor=cursor, limit=self.batch_size)
-            best = self._rank_rows(batch, query, top_k, filter_metadata, best)
+            batch = self._filtered_rows(where, params, cursor=cursor, limit=self.batch_size,
+                                        literal=literal)
+            best = self._rank_rows(batch, top_k, filter_metadata, best)
             if len(batch) < self.batch_size:
                 return sorted(best, key=lambda hit: -hit[1])[:top_k]
             cursor = batch[-1]["doc_id"]
 
-    def _best_of(self, rows: List[Dict[str, Any]], query, top_k: int,
+    def _best_of(self, rows: List[Dict[str, Any]], top_k: int,
                  filter_metadata: Optional[Dict[str, Any]]) -> List[SearchHit]:
-        best = self._rank_rows(rows, query, top_k, filter_metadata, [])
+        best = self._rank_rows(rows, top_k, filter_metadata, [])
         return sorted(best, key=lambda hit: -hit[1])[:top_k]
 
     def _filtered_ids(self, where: str, params: List[Any], *, limit: int) -> List[str]:
         """Up to `limit` ids that satisfy the compiled filter: what tells a narrow
-        filter from a loose one, without reading a single embedding."""
+        filter from a loose one, without scoring a single vector."""
         rows = self.db.select(
             f"SELECT t.doc_id FROM {TABLE} t, "
             "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
-            f"WHERE t.namespace = %s AND t.dimension = %s AND {where} LIMIT %s",
+            f"WHERE t.namespace = %s AND t.dimension = %s AND t.{INDEX_COLUMN} IS NOT NULL "
+            f"AND {where} LIMIT %s",
             [self.namespace, self.dimension, *params, limit],
         )
         return [row["doc_id"] for row in rows]
 
-    def _rows_by_id(self, ids: List[str]) -> List[Dict[str, Any]]:
+    def _rows_by_id(self, ids: List[str], literal: str) -> List[Dict[str, Any]]:
+        """These rows, each with its distance from the query."""
         if not ids:
             return []
         return self.db.select(
-            f"SELECT doc_id, embedding, metadata_json FROM {TABLE} "
-            "WHERE namespace = %s AND dimension = %s AND doc_id = ANY(%s)",
-            [self.namespace, self.dimension, list(ids)],
+            f"SELECT doc_id, metadata_json, {self._distance()} AS distance FROM {TABLE} "
+            f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+            "AND doc_id = ANY(%s)",
+            [literal, self.namespace, self.dimension, list(ids)],
         )
 
     def _filtered_rows(self, where: str, params: List[Any], *, cursor: str,
-                       limit: int) -> List[Dict[str, Any]]:
-        """Up to `limit` rows after `cursor` (by `doc_id`) that satisfy the compiled filter."""
+                       limit: int, literal: str) -> List[Dict[str, Any]]:
+        """Up to `limit` rows after `cursor` (by `doc_id`) that satisfy the compiled
+        filter, each with its distance from the query."""
         return self.db.select(
-            f"SELECT t.doc_id, t.embedding, t.metadata_json FROM {TABLE} t, "
+            f"SELECT t.doc_id, t.metadata_json, {self._distance('t.')} AS distance "
+            f"FROM {TABLE} t, "
             "LATERAL (SELECT NULLIF(t.metadata_json, '')::jsonb AS m OFFSET 0) j "
-            f"WHERE t.namespace = %s AND t.dimension = %s AND t.doc_id > %s AND {where} "
+            f"WHERE t.namespace = %s AND t.dimension = %s AND t.{INDEX_COLUMN} IS NOT NULL "
+            f"AND t.doc_id > %s AND {where} "
             "ORDER BY t.doc_id LIMIT %s",
-            [self.namespace, self.dimension, cursor, *params, limit],
+            [literal, self.namespace, self.dimension, cursor, *params, limit],
         )
 
     def _search_indexed_filtered(self, query: List[float], top_k: int, where: str,
@@ -938,9 +908,7 @@ class PgVectorStore(VectorStore):
         the scan hands up; the iterative scan keeps handing them up until `top_k`
         have passed or `hnsw.max_scan_tuples` entries have been visited.
         """
-        self._refill_if_due()
-        schema = self._index.schema
-        distance = f"t.{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
+        distance = self._distance("t.")
         literal = vector_literal(query)
         plan = _PLAN_SQL + _ITERATIVE_SQL + _MAX_SCAN_SQL
         with self.db.transaction() as cursor:
@@ -954,8 +922,7 @@ class PgVectorStore(VectorStore):
                 (literal, self.namespace, self.dimension, *params, literal, top_k),
             )
             rows = cursor.fetchall()
-        hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
-                 _metadata_of(row)) for row in rows]
+        hits = [(row["doc_id"], _similarity(row["distance"]), _metadata_of(row)) for row in rows]
         return sorted(hits, key=lambda hit: -hit[1])
 
     def nearest_among(self, query_embedding, doc_ids: Iterable[Any], top_k: int = 3) -> List[SearchHit]:
@@ -964,9 +931,8 @@ class PgVectorStore(VectorStore):
         For the verdict's `same_user` bucket: one field employee's photos, scored
         against an upload. Not through the corpus-wide index -- asked to order the
         whole corpus and keep the ones in a set, an approximate index can come
-        back short -- but over the set alone: in the database through the pgvector
-        column, so a few thousand vectors are never moved, and from the stored
-        vectors for any row the column has not been filled for yet.
+        back short -- but over the set alone, in the database, so a few thousand
+        vectors are never moved.
         """
         import numpy
 
@@ -978,41 +944,22 @@ class PgVectorStore(VectorStore):
             return []
         query = query / norm
 
-        hits: List[SearchHit] = []
-        unscored = wanted
-        if self.indexed:
-            self._refill_if_due()
-            schema = self._index.schema
-            distance = f"{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
-            # OFFSET 0 keeps the inner query from being folded into the outer
-            # one, so the ORDER BY cannot be planned onto the HNSW index.
-            rows = self.db.select(
-                f"SELECT doc_id, metadata_json, distance FROM ("
-                f"SELECT doc_id, metadata_json, {distance} AS distance FROM {TABLE} "
-                f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
-                f"AND doc_id = ANY(%s) OFFSET 0) AS one_set ORDER BY distance LIMIT %s",
-                (vector_literal([float(value) for value in query]), self.namespace,
-                 self.dimension, wanted, top_k),
-            )
-            hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
-                     _metadata_of(row)) for row in rows]
-            filled = {str(row["doc_id"]) for row in self.db.select(
-                f"SELECT doc_id FROM {TABLE} WHERE namespace = %s AND dimension = %s "
-                f"AND {INDEX_COLUMN} IS NOT NULL AND doc_id = ANY(%s)",
-                (self.namespace, self.dimension, wanted))}
-            unscored = [one for one in wanted if one not in filled]
-        for doc_id, vector in self.get_vectors(unscored).items():
-            row = numpy.asarray(vector, dtype=_DTYPE)
-            size = float(numpy.linalg.norm(row))
-            if row.size == self.dimension and size > 0.0:
-                hits.append((doc_id, max(0.0, min(1.0, float(row @ query) / size)), {}))
+        # OFFSET 0 keeps the inner query from being folded into the outer one, so
+        # the ORDER BY cannot be planned onto the HNSW index.
+        rows = self.db.select(
+            f"SELECT doc_id, metadata_json, distance FROM ("
+            f"SELECT doc_id, metadata_json, {self._distance()} AS distance FROM {TABLE} "
+            f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+            f"AND doc_id = ANY(%s) OFFSET 0) AS one_set ORDER BY distance LIMIT %s",
+            (vector_literal([float(value) for value in query]), self.namespace,
+             self.dimension, wanted, top_k),
+        )
+        hits = [(row["doc_id"], _similarity(row["distance"]), _metadata_of(row)) for row in rows]
         return sorted(hits, key=lambda hit: -hit[1])[:top_k]
 
     def _search_indexed(self, query: List[float], top_k: int) -> List[SearchHit]:
-        """One indexed query. The operator is schema-qualified, as the type is."""
-        self._refill_if_due()
-        schema = self._index.schema
-        distance = f"{INDEX_COLUMN} OPERATOR({schema}.<=>) %s::{schema}.vector"
+        """One indexed query."""
+        distance = self._distance()
         literal = vector_literal(query)
         plan = _PLAN_SQL + (_ITERATIVE_SQL if self._index.iterative else "")
         with self.db.transaction() as cursor:
@@ -1024,12 +971,12 @@ class PgVectorStore(VectorStore):
                 (literal, self.namespace, self.dimension, literal, top_k),
             )
             rows = cursor.fetchall()
-        hits = [(row["doc_id"], max(0.0, min(1.0, 1.0 - float(row["distance"]))),
-                 _metadata_of(row)) for row in rows]
+        hits = [(row["doc_id"], _similarity(row["distance"]), _metadata_of(row)) for row in rows]
         return sorted(hits, key=lambda hit: -hit[1])
 
-    def _scan(self) -> Iterator[List[Dict[str, Any]]]:
-        """The namespace in batches, oldest key first.
+    def _scan(self, literal: str) -> Iterator[List[Dict[str, Any]]]:
+        """The namespace in batches, oldest key first, each row with its distance
+        from the query.
 
         Keyset pagination on `doc_id` rather than `OFFSET`: the offset form
         re-reads and discards every earlier row on each page, which turns one
@@ -1039,21 +986,45 @@ class PgVectorStore(VectorStore):
         moment a search is most likely to be running beside it.
 
         Only vectors of the configured width are read. A row of a different
-        `dimension` is a leftover from before an `EMBEDDING_DIMENSION` change
-        and cannot be compared with the query at all; including it would fail
-        the reshape for the whole batch.
+        `dimension` is a leftover from before an `EMBEDDING_DIMENSION` change:
+        it has no vector in a column of this width and cannot be compared with
+        the query at all.
         """
         sql = (
-            f"SELECT doc_id, embedding, metadata_json FROM {TABLE} "
-            "WHERE namespace = %s AND dimension = %s AND doc_id > %s "
-            "ORDER BY doc_id LIMIT %s"
+            f"SELECT doc_id, metadata_json, {self._distance()} AS distance FROM {TABLE} "
+            f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+            "AND doc_id > %s ORDER BY doc_id LIMIT %s"
+        )
+        cursor = ""
+        while True:
+            rows = self.db.select(
+                sql, [literal, self.namespace, self.dimension, cursor, self.batch_size])
+            if not rows:
+                return
+            yield rows
+            cursor = rows[-1]["doc_id"]
+            if len(rows) < self.batch_size:
+                return
+
+    def vector_batches(self) -> Iterator[Tuple[List[str], Any]]:
+        """The namespace's vectors themselves, in batches, as `(ids, matrix)`.
+
+        The one read that moves the corpus: for `scripts/measure_vector_recall.py`,
+        which scores it here to have an answer the database did not work out.
+        """
+        schema = self._pgvector().schema
+        sql = (
+            f"SELECT doc_id, {schema}.vector_send({INDEX_COLUMN}) AS sent FROM {TABLE} "
+            f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "
+            "AND doc_id > %s ORDER BY doc_id LIMIT %s"
         )
         cursor = ""
         while True:
             rows = self.db.select(sql, [self.namespace, self.dimension, cursor, self.batch_size])
             if not rows:
                 return
-            yield rows
+            yield ([row["doc_id"] for row in rows],
+                   _as_matrix((row["sent"] for row in rows), self.dimension))
             cursor = rows[-1]["doc_id"]
             if len(rows) < self.batch_size:
                 return

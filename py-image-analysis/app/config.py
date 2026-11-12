@@ -1706,16 +1706,16 @@ class Settings(BaseSettings):
     # primary key anyway, because the retired `scene` namespace still holds rows
     # under the same ids until `scripts/drop_scene_vectors.py` is run.
     vector_namespace: str = ""
-    # Rows per batch when a search scans a namespace. The batch is what bounds
-    # memory: 2,000 x 1,536 float32 is 12 MiB, so a 1M-vector namespace is
-    # searched without ever holding 6 GiB.
+    # Rows per batch when a search scans a namespace, and when stored vectors are
+    # read by id. A scan's rows are scored in the database and come back as an
+    # id, the metadata and a distance; a read of the vectors themselves is what
+    # the batch bounds: 2,000 x 1,536 float32 is 12 MiB.
     vector_scan_batch: int = 2000
     # A filtered search (a visit's area, a user, a dealer) is answered in the
-    # database: the filter runs in SQL and only the rows that pass are read back.
-    # When at most this many pass, they are scored exactly. More than that, the
-    # pgvector index is walked with the filter applied (pgvector 0.8's iterative
-    # scan), and the exact path takes over if that comes back short. 2,000 x 1,536
-    # float32 is 12 MiB, the same bound `vector_scan_batch` puts on a batch.
+    # database: the filter runs in SQL and only the rows that pass are scored,
+    # there. When at most this many pass, they are scored exactly. More than that,
+    # the pgvector index is walked with the filter applied (pgvector 0.8's
+    # iterative scan), and the exact path takes over if that comes back short.
     vector_filter_exact_max: int = 2000
     # How many index entries a filtered index walk may visit before it gives up
     # (pgvector's `hnsw.max_scan_tuples`, 20,000 by default).
