@@ -21,7 +21,7 @@ deriveJobParams()
 // from here. Point this Jenkins job's script path at
 // react-image-analysis/Jenkinsfile.
 ENV_SERVICE_NAME = 'react-image-analysis'
-ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
+ENV_GIT_URL      = 'git@ssh.bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
 PROJECT_DIR      = 'react-image-analysis'
 
 frontendJenkinsBuildPipeline(ENV_SERVICE_NAME, ENV_GIT_URL,

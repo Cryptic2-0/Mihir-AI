@@ -4,7 +4,7 @@ fastapiDeriveJobParams()
 
 // ─── Per-service configuration (the only lines to change for a new service) ──
 ENV_SERVICE_NAME = 'py-image-analysis'
-ENV_GIT_URL      = 'git@bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
+ENV_GIT_URL      = 'git@ssh.bitbucket.org:ssmlcrm-admin/uzi-image-analysis.git'
 ECR_REPO_NAME    = 'uzi-py-image-analysis'
 
 // The FastAPI service is not at the repo root: this monorepo also carries the
