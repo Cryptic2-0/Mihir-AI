@@ -75,6 +75,7 @@ The upload path still exists on the older, finer-grained routes
 import asyncio
 import json
 import logging
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -190,17 +191,7 @@ def ingest_record(metadata: Optional[Dict[str, Any]]) -> Optional[IngestRecord]:
 
 def _as_usage(report: Optional[UsageReport]) -> Usage:
     """A reported usage back as a `Usage`, so it can be added to another one."""
-    if report is None:
-        return Usage(estimated=False)
-    return Usage(
-        vision_input_tokens=report.vision_input_tokens,
-        vision_output_tokens=report.vision_output_tokens,
-        vision_thought_tokens=report.vision_thought_tokens,
-        image_embed_tokens=report.image_embed_tokens,
-        claude_input_tokens=report.claude_input_tokens,
-        claude_output_tokens=report.claude_output_tokens,
-        estimated=report.estimated,
-    )
+    return Usage.from_report(report)
 
 
 def _batch_usage(results: List[Any]) -> UsageReport:
@@ -1851,7 +1842,10 @@ def _window(
         post_user=(post_user or "").strip() or None,
         scene=with_scene,
         expected_cost_usd=round(per_image * selected, 6),
-        worst_case_cost_usd=round(budget.worst_case_image * selected, 6),
+        # Rounded UP, never to nearest: a ceiling set from this quote must still
+        # admit the images it was quoted for, and a quote that rounds down below
+        # one image's real worst case admits none.
+        worst_case_cost_usd=math.ceil(budget.worst_case_image * selected * 1_000_000) / 1_000_000,
         cost_per_image_usd=round(per_image, 8),
     )
 

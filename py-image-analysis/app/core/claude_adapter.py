@@ -60,7 +60,16 @@ MEDIA_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "
 # What a Gemini caller gets for a call that says nothing about the output length.
 DEFAULT_MAX_OUTPUT_TOKENS = 4096
 MIN_MAX_TOKENS = 256
-MAX_TOKENS_SCALE = 1.5
+# What the request is allowed to write, against the cap the caller asked for.
+# Claude spends more tokens than Gemini on the same JSON, so the cap a caller
+# sized for Gemini is widened. The ceilings reserve against this same figure
+# (`max_tokens_for`), so what they hold back is what a call can be billed.
+OUTPUT_CAP_FACTOR = 1.5
+
+
+def max_tokens_for(wanted: int) -> int:
+    """The `max_tokens` a request for `wanted` output tokens is sent with."""
+    return max(MIN_MAX_TOKENS, int(wanted * OUTPUT_CAP_FACTOR))
 
 
 def is_claude(model: str) -> bool:
@@ -199,7 +208,7 @@ def build_request(model: str, payload: dict, settings) -> dict:
     request: Dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "max_tokens": max(MIN_MAX_TOKENS, int(wanted * MAX_TOKENS_SCALE)),
+        "max_tokens": max_tokens_for(wanted),
         "thinking": {"type": "disabled"},
         "output_config": output_config,
     }

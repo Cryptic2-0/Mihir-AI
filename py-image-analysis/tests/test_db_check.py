@@ -525,14 +525,8 @@ def test_a_dry_run_prices_the_window_and_calls_nothing(client, visit_db, fake_fe
 
 
 def test_the_ceiling_stops_the_run_and_says_how_many_it_did_not_attempt(
-    client, visit_db, served, monkeypatch
+    client, visit_db, served
 ):
-    from app.config import get_settings
-
-    # Pinned to a Gemini vision model. The ceiling is the quoted worst case rounded
-    # to six places, and at the default Claude prices that rounds DOWN, below one
-    # image's real worst case, so nothing is admitted at all.
-    monkeypatch.setattr(get_settings(), "gemini_vision_model", "gemini-2.5-flash")
     # Priced with `index=true`, which is how the run itself is priced: a check that
     # also indexes reads each image twice, and a ceiling set from a one-reading
     # price would admit nothing at all.
@@ -546,6 +540,27 @@ def test_the_ceiling_stops_the_run_and_says_how_many_it_did_not_attempt(
     assert body["total_checked"] == 1
     assert "ceiling stopped the run" in body["message"]
     assert len(served.requested) == 1
+
+
+def test_the_quoted_worst_case_rounds_up_so_a_ceiling_set_from_it_admits_the_images():
+    """At the default (Claude) settings, where rounding to nearest quotes below the truth."""
+    from app.api.v1.main_api import _window
+    from app.config import get_settings
+    from app.core.budget import Budget
+    from app.core.claude_adapter import is_claude
+
+    settings = get_settings()
+    assert is_claude(settings.gemini_vision_model)
+    per_image = Budget(0.0, settings, with_scene=True, readings=2).worst_case_image
+
+    for selected in (1, 2, 3, 7, 50):
+        quote = _window(None, None, None, selected, True, selected, settings, readings=2)
+        # Never below the true worst case, and no more than the last decimal above it.
+        assert quote.worst_case_cost_usd >= per_image * selected
+        assert quote.worst_case_cost_usd - per_image * selected < 1.5e-6
+        ceiling = Budget(quote.worst_case_cost_usd, settings, with_scene=True, readings=2)
+        assert ceiling.affordable(selected) == selected
+        assert ceiling.can_afford_one_more()
 
 
 def test_a_dead_link_is_one_error_row_not_a_failed_run(client, visit_db, fake_fetch):

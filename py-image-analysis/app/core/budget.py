@@ -12,7 +12,7 @@ case rather than the expectation is what gets claimed.
 from typing import Optional
 
 from app.config import get_settings
-from app.core.costing import IMAGE_EMBED_TOKENS, Usage, usage_for
+from app.core.costing import IMAGE_EMBED_TOKENS, Usage, reserved_output_tokens, usage_for
 
 __all__ = [
     "EST_VISION_INPUT_TOKENS",
@@ -122,10 +122,11 @@ class Budget:
         rungs = 1 + len(
             [t for t in (self.settings.scene_retry_temperatures or "").split(",") if t.strip()]
         )
+        model = self.settings.gemini_vision_model
         worst = usage_for(
-            self.settings.gemini_vision_model,
+            model,
             EST_VISION_INPUT_TOKENS * rungs,
-            int(self.settings.scene_max_output_tokens) * rungs,
+            reserved_output_tokens(model, self.settings.scene_max_output_tokens) * rungs,
             estimated=True,
         ) + Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
         return worst.cost_usd(self.settings) * self.readings

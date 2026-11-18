@@ -60,6 +60,28 @@ class Usage:
     # cannot happen while embedContent reports none.
     estimated: bool = True
 
+    @classmethod
+    def from_report(cls, report) -> "Usage":
+        """A reported usage (`UsageReport`) back as a `Usage`, so it can be summed.
+
+        The one place that copies a report field by field. Every line a `Usage`
+        carries is copied, so a line added later cannot be dropped by a caller
+        that kept its own copy and priced as zero what it never read.
+        """
+        if report is None:
+            return cls(estimated=False)
+        return cls(
+            vision_input_tokens=report.vision_input_tokens,
+            vision_output_tokens=report.vision_output_tokens,
+            vision_thought_tokens=report.vision_thought_tokens,
+            image_embed_tokens=report.image_embed_tokens,
+            tamper_input_tokens=report.tamper_input_tokens,
+            tamper_output_tokens=report.tamper_output_tokens,
+            claude_input_tokens=report.claude_input_tokens,
+            claude_output_tokens=report.claude_output_tokens,
+            estimated=report.estimated,
+        )
+
     @property
     def total_tokens(self) -> int:
         return (
@@ -153,6 +175,21 @@ def usage_for(model: str, prompt_tokens: int, output_tokens: int,
         vision_thought_tokens=int(thought_tokens or 0),
         estimated=estimated,
     )
+
+
+def reserved_output_tokens(model: str, cap: int) -> int:
+    """The most one call on `model` can be billed for, given the cap its caller set.
+
+    For the ceilings, which hold back the worst case before a call is sent. A
+    Gemini call stops at the cap. A Claude call is sent with the cap widened
+    (`claude_adapter.max_tokens_for`), so reserving the bare cap would hold back
+    about a third too little.
+    """
+    if _is_claude(model):
+        from app.core.claude_adapter import max_tokens_for
+
+        return max_tokens_for(int(cap))
+    return int(cap)
 
 
 def from_scene(scene) -> Usage:

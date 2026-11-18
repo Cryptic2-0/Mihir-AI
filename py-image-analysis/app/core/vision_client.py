@@ -323,7 +323,13 @@ def _sum_usage(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {}
     if len(reports) == 1:
         return reports[0]
-    return {key: sum(int(r.get(key) or 0) for r in reports) for key in USAGE_KEYS}
+    summed = {key: sum(int(r.get(key) or 0) for r in reports) for key in USAGE_KEYS}
+    # The mark that says which provider billed the counts. Without it a sum of
+    # Claude attempts reads as Gemini and is priced at Gemini's rates.
+    provider = reports[0].get("provider")
+    if provider and all(r.get("provider") == provider for r in reports):
+        summed["provider"] = provider
+    return summed
 
 
 def _thinking_config(setting: str) -> Optional[Dict[str, Any]]:

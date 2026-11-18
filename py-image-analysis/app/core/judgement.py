@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.candidates import Candidate, CandidateSet
-from app.core.costing import Usage, from_usage_metadata, usage_for
+from app.core.costing import Usage, from_usage_metadata, reserved_output_tokens, usage_for
 from app.core.gemini_client import GeminiAPIError, GeminiHTTPClient
 from app.core.image_fields import MODEL_FIELDS, salvage_json
 from app.core import verdict_facts, verdict_rules
@@ -1768,7 +1768,13 @@ def _sum_usage(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {}
     if len(blocks) == 1:
         return blocks[0]
-    return {key: sum(int(block.get(key) or 0) for block in blocks) for key in _USAGE_KEYS}
+    summed = {key: sum(int(block.get(key) or 0) for block in blocks) for key in _USAGE_KEYS}
+    # The mark that says which provider billed the counts. Without it a sum of
+    # Claude attempts reads as Gemini and is priced at Gemini's rates.
+    provider = blocks[0].get("provider")
+    if provider and all(block.get("provider") == provider for block in blocks):
+        summed["provider"] = provider
+    return summed
 
 
 def _ms(started: float) -> float:
@@ -1831,10 +1837,11 @@ def worst_case_cost(settings=None, candidates: int = 1) -> float:
     shown = min(max(0, int(settings.judge_images or 0)), max(0, int(candidates)))
     if shown:
         per_call_input += _TOKENS_PER_IMAGE * (1 + shown)
+    model = settings.judge_model or settings.gemini_vision_model
     return usage_for(
-        settings.judge_model or settings.gemini_vision_model,
+        model,
         per_call_input * rungs,
-        int(settings.judge_max_output_tokens) * rungs,
+        reserved_output_tokens(model, settings.judge_max_output_tokens) * rungs,
         estimated=True,
     ).cost_usd(settings)
 

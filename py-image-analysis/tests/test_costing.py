@@ -328,6 +328,37 @@ def test_claude_tokens_survive_the_round_trip_through_a_report():
         assert (back.vision_input_tokens, back.vision_output_tokens) == (10, 2)
 
 
+def test_a_report_round_trips_through_usage_from_report_on_every_line():
+    """One copy of the field list: a line it misses is spend that prices as zero."""
+    from app.api.v1.main_api import _as_usage
+    from app.services.embedding_service import _usage_from_report, usage_report
+
+    original = Usage(
+        vision_input_tokens=11, vision_output_tokens=12, vision_thought_tokens=13,
+        image_embed_tokens=14, tamper_input_tokens=15, tamper_output_tokens=16,
+        claude_input_tokens=17, claude_output_tokens=18, estimated=False,
+    )
+    report = usage_report(original, _priced())
+    assert Usage.from_report(report) == original
+    # The two callers that keep their own name for it go through the same copy.
+    assert _usage_from_report(report) == original
+    assert _as_usage(report) == original
+    assert Usage.from_report(report).cost_usd(_priced()) == pytest.approx(original.cost_usd(_priced()))
+
+
+def test_a_claude_only_report_keeps_its_cost_through_usage_from_report():
+    from app.models.schemas import UsageReport
+
+    report = costing.usage_for(HAIKU, 1_000_000, 1_000_000).to_dict(_priced())
+    back = Usage.from_report(UsageReport(**report))
+    assert (back.claude_input_tokens, back.claude_output_tokens) == (1_000_000, 1_000_000)
+    assert back.cost_usd(_priced()) == pytest.approx(0.60)
+
+
+def test_usage_from_report_of_nothing_is_zero_and_not_an_estimate():
+    assert Usage.from_report(None) == Usage(estimated=False)
+
+
 def test_the_batch_sums_carry_the_claude_fields():
     from app.api.v1.endpoints.images import _batch_usage as images_batch
     from app.api.v1.main_api import _batch_usage as main_batch
@@ -356,9 +387,10 @@ def test_the_worst_case_image_prices_the_vision_model():
     haiku = Budget(1.0, _step_settings(gemini_vision_model=HAIKU)).worst_case_image
     assert haiku < flash
     # Vision tokens at Claude's rates; the embedding stays at the embedding rate.
+    # The output reserved is the cap as Claude is sent it: 2000 widened by 1.5.
     settings = _step_settings(gemini_vision_model=HAIKU, scene_retry_temperatures="",
                               scene_max_output_tokens=2000)
-    expected = (2223 * 0.10 + 2000 * 0.50 + costing.IMAGE_EMBED_TOKENS * 0.45) / 1_000_000
+    expected = (2223 * 0.10 + 3000 * 0.50 + costing.IMAGE_EMBED_TOKENS * 0.45) / 1_000_000
     assert Budget(1.0, settings).worst_case_image == pytest.approx(expected)
 
 
@@ -390,6 +422,114 @@ def test_the_takeoff_ceiling_prices_the_takeoff_model():
     inherits = _worst_case_cost(_step_settings(takeoff_model="", gemini_vision_model=HAIKU))
     assert haiku < flash
     assert inherits == pytest.approx(haiku)
+
+
+def _output_only(**models):
+    """Prices that bill output at $1 per million tokens and nothing else.
+
+    So a ceiling's dollar figure, times a million, is the output tokens it reserved.
+    """
+    return _priced().model_copy(update={
+        "price_vision_input_per_m": 0.0, "price_vision_output_per_m": 1.0,
+        "price_claude_input_per_m": 0.0, "price_claude_output_per_m": 1.0,
+        "price_embed_per_m": 0.0, **models,
+    })
+
+
+def test_the_reserved_output_is_the_cap_as_the_adapter_sends_it():
+    from app.core import claude_adapter
+
+    assert costing.reserved_output_tokens(HAIKU, 2000) == claude_adapter.max_tokens_for(2000) == 3000
+    assert costing.reserved_output_tokens(HAIKU, 50) == claude_adapter.MIN_MAX_TOKENS
+    assert costing.reserved_output_tokens(FLASH, 2000) == 2000
+    assert claude_adapter.OUTPUT_CAP_FACTOR == 1.5
+
+
+def test_a_claude_worst_case_reserves_a_scaled_output_for_the_scene_probe():
+    from app.core.budget import Budget
+
+    for model, factor in ((HAIKU, 1.5), (FLASH, 1.0)):
+        settings = _output_only(gemini_vision_model=model, scene_retry_temperatures="0.5",
+                                scene_max_output_tokens=2000)
+        # Two rungs, each reserving the cap (Claude's widened by 1.5).
+        assert Budget(1.0, settings).worst_case_image * 1_000_000 == pytest.approx(2 * 2000 * factor)
+
+
+def test_a_claude_worst_case_reserves_a_scaled_output_for_the_judge():
+    from app.core.judgement import _ladder, worst_case_cost
+
+    for model, factor in ((HAIKU, 1.5), (FLASH, 1.0)):
+        settings = _output_only(judge_model=model, judge_max_output_tokens=2400)
+        rungs = 1 + len(_ladder(str(settings.judge_retry_temperatures)))
+        assert worst_case_cost(settings, candidates=2) * 1_000_000 == pytest.approx(
+            rungs * 2400 * factor
+        )
+
+
+def test_a_claude_worst_case_reserves_a_scaled_output_for_the_takeoff():
+    from app.api.v1.endpoints.takeoff import _worst_case_cost
+
+    for model, factor in ((HAIKU, 1.5), (FLASH, 1.0)):
+        settings = _output_only(takeoff_model=model, takeoff_max_output_tokens=3000,
+                                takeoff_retry_temperatures="0.5")
+        assert _worst_case_cost(settings) * 1_000_000 == pytest.approx(2 * 3000 * factor)
+
+
+def test_the_expected_image_is_not_scaled():
+    """The expectation is a measured mean, not a cap: only the ceiling widens."""
+    from app.core.budget import expected_image_usage
+
+    usage = expected_image_usage(True, _output_only(gemini_vision_model=HAIKU))
+    assert usage.claude_output_tokens == 632
+
+
+# --- a sum of attempts keeps the provider that billed them ------------------
+
+
+def _claude_block(**extra):
+    return {"promptTokenCount": 1000, "candidatesTokenCount": 200, "totalTokenCount": 1200,
+            "provider": "anthropic", **extra}
+
+
+def _sums():
+    from app.core import judgement, vision_client
+
+    return [judgement._sum_usage, vision_client._sum_usage]
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["judgement", "vision_client"])
+def test_two_claude_attempts_sum_to_claude_spend_at_claude_rates(which):
+    """A retried call is billed once per attempt, at the rates of the model that ran it."""
+    add = _sums()[which]
+    one = costing.from_usage_metadata(add([_claude_block()]))
+    two_blocks = add([_claude_block(), _claude_block()])
+    two = costing.from_usage_metadata(two_blocks)
+
+    assert two_blocks["provider"] == "anthropic"
+    assert (two.claude_input_tokens, two.claude_output_tokens) == (2000, 400)
+    assert (two.vision_input_tokens, two.vision_output_tokens) == (0, 0)
+    assert two.cost_usd(_priced()) == pytest.approx(2 * one.cost_usd(_priced()))
+    assert two.cost_usd(_priced()) == pytest.approx((2000 * 0.10 + 400 * 0.50) / 1_000_000)
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["judgement", "vision_client"])
+def test_attempts_that_disagree_on_the_provider_carry_none(which):
+    add = _sums()[which]
+    gemini = {"promptTokenCount": 10, "candidatesTokenCount": 2, "totalTokenCount": 12}
+    mixed = add([_claude_block(), gemini])
+    assert "provider" not in mixed
+    assert mixed["promptTokenCount"] == 1010
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["judgement", "vision_client"])
+def test_two_gemini_attempts_still_sum_as_gemini(which):
+    add = _sums()[which]
+    gemini = {"promptTokenCount": 10, "candidatesTokenCount": 2, "totalTokenCount": 12}
+    summed = add([gemini, gemini])
+    assert "provider" not in summed
+    usage = costing.from_usage_metadata(summed)
+    assert (usage.vision_input_tokens, usage.vision_output_tokens) == (20, 4)
+    assert usage.claude_input_tokens == 0
 
 
 # --- the constructors for real calls ------------------------------------------

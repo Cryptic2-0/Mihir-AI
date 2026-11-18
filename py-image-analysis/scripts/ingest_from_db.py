@@ -199,16 +199,7 @@ async def ingest_one(service, index: int, url: str, run_id: str) -> ImageCost:
 
 def _usage_from_result(result) -> Usage:
     """The result's UsageReport, back as a Usage so it can be summed."""
-    report = getattr(result, "usage", None)
-    if report is None:
-        return Usage(estimated=False)
-    return Usage(
-        vision_input_tokens=report.vision_input_tokens,
-        vision_output_tokens=report.vision_output_tokens,
-        vision_thought_tokens=report.vision_thought_tokens,
-        image_embed_tokens=report.image_embed_tokens,
-        estimated=report.estimated,
-    )
+    return Usage.from_report(getattr(result, "usage", None))
 
 
 def _dry_run(urls: List[str], budget: Budget, settings) -> int:

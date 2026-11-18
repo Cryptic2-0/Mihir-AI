@@ -110,19 +110,7 @@ def usage_report(usage: Usage, settings=None) -> UsageReport:
 
 def _usage_from_report(report: Optional[UsageReport]) -> Usage:
     """The inverse, so an ingest's usage can be added to a caller's running total."""
-    if report is None:
-        return Usage(estimated=False)
-    return Usage(
-        vision_input_tokens=report.vision_input_tokens,
-        vision_output_tokens=report.vision_output_tokens,
-        vision_thought_tokens=report.vision_thought_tokens,
-        image_embed_tokens=report.image_embed_tokens,
-        tamper_input_tokens=report.tamper_input_tokens,
-        tamper_output_tokens=report.tamper_output_tokens,
-        claude_input_tokens=report.claude_input_tokens,
-        claude_output_tokens=report.claude_output_tokens,
-        estimated=report.estimated,
-    )
+    return Usage.from_report(report)
 
 
 def scene_report_from_analysis(scene: SceneAnalysis) -> SceneReport:

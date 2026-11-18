@@ -292,6 +292,40 @@ def test_usage_from_a_result_without_one_is_zero_and_not_an_estimate():
     assert _usage_from_result(bare) == Usage(estimated=False)
 
 
+def test_usage_from_a_result_keeps_every_line_so_a_claude_run_is_not_free():
+    """The ceiling and the per-row cost read this, so a dropped line is spend that never trips it."""
+    settings = priced_settings(price_claude_input_per_m=0.10, price_claude_output_per_m=0.50,
+                               price_tamper_input_per_m=0.25, price_tamper_output_per_m=1.50)
+    report = UsageReport(
+        vision_input_tokens=1_000_000, vision_output_tokens=1_000_000,
+        image_embed_tokens=IMAGE_EMBED_TOKENS,
+        tamper_input_tokens=1_000_000, tamper_output_tokens=1_000_000,
+        claude_input_tokens=1_000_000, claude_output_tokens=1_000_000,
+        estimated=False,
+    )
+    usage = _usage_from_result(EmbedResult(image_id="img-1", status="success", usage=report))
+
+    assert (usage.claude_input_tokens, usage.claude_output_tokens) == (1_000_000, 1_000_000)
+    assert (usage.tamper_input_tokens, usage.tamper_output_tokens) == (1_000_000, 1_000_000)
+    assert usage.cost_usd(settings) == pytest.approx(
+        0.30 + 2.50 + 258 * 0.45 / 1_000_000 + 0.25 + 1.50 + 0.10 + 0.50
+    )
+
+
+def test_a_claude_only_result_trips_the_spend_ceiling():
+    settings = priced_settings(price_claude_input_per_m=0.10, price_claude_output_per_m=0.50)
+    report = UsageReport(claude_input_tokens=1_000_000, claude_output_tokens=1_000_000,
+                         estimated=False)
+    budget = Budget(0.50, settings)
+
+    assert budget.reserve() is True
+    budget.record(_usage_from_result(EmbedResult(image_id="img-1", status="success", usage=report)))
+
+    # $0.60 spent against a $0.50 ceiling: nothing more is admitted.
+    assert budget.spent == pytest.approx(0.60)
+    assert budget.can_afford_one_more() is False
+
+
 # --- the command line ------------------------------------------------------------
 
 
