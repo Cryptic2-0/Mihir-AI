@@ -28,6 +28,7 @@ What the translation has to get right was measured on the app's own prompts
 import base64
 import io
 import re
+import ssl
 import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List
@@ -35,7 +36,7 @@ from typing import Any, Dict, List
 import anthropic
 from PIL import Image, ImageFile
 
-from app.core.gemini_client import GeminiAPIError
+from app.core.gemini_client import GeminiAPIError, _tls_verification
 
 # Claude's limit on union-typed parameters (`anyOf`) in one structured-output schema.
 MAX_UNIONS = 16
@@ -244,12 +245,28 @@ _client = None
 _client_key = None
 
 
+def _verification(settings):
+    """The TLS verification the Gemini client uses, in the form the SDK's httpx takes.
+
+    `SSL_CA_BUNDLE` and `SSL_VERIFY=false` exist for a TLS-inspecting proxy, which
+    re-signs every HTTPS call: honouring them for Gemini and not for Claude would
+    fail each Claude call as if the API were down. httpx deprecates a bundle path
+    in favour of an SSL context, so the path is turned into one.
+    """
+    verify = _tls_verification(settings)
+    return ssl.create_default_context(cafile=verify) if isinstance(verify, str) else verify
+
+
 def get_client(settings) -> anthropic.AsyncAnthropic:
-    """The shared SDK client. Its retries and timeout are the Gemini client's own."""
+    """The shared SDK client. Its retries, timeout and TLS verification are the Gemini client's own."""
     global _client, _client_key
-    key = (settings.anthropic_api_key, settings.gemini_max_retries, settings.gemini_timeout_seconds)
+    key = (settings.anthropic_api_key, settings.gemini_max_retries, settings.gemini_timeout_seconds,
+           settings.ssl_verify, settings.ssl_ca_bundle)
     if _client is None or key != _client_key:
-        _client = anthropic.AsyncAnthropic(api_key=key[0], max_retries=key[1], timeout=key[2])
+        # The SDK's own httpx client, so its default limits and redirect rules stay.
+        http_client = anthropic.DefaultAsyncHttpxClient(verify=_verification(settings))
+        _client = anthropic.AsyncAnthropic(api_key=key[0], max_retries=key[1], timeout=key[2],
+                                           http_client=http_client)
         _client_key = key
     return _client
 

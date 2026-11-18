@@ -10,6 +10,7 @@ Gemini client's own. No network: `generate` gets a fake client whose
 """
 import base64
 import io
+import ssl
 from types import SimpleNamespace
 
 import anthropic
@@ -28,7 +29,8 @@ REQUEST = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
 
 def settings(**extra):
     fields = dict(anthropic_api_key=KEY, claude_image_max_px=1024,
-                  gemini_max_retries=3, gemini_timeout_seconds=60.0)
+                  gemini_max_retries=3, gemini_timeout_seconds=60.0,
+                  ssl_verify=True, ssl_ca_bundle=None)
     fields.update(extra)
     return SimpleNamespace(**fields)
 
@@ -371,6 +373,55 @@ def test_get_client_is_cached_and_follows_the_settings():
     assert one.timeout == 45.0
     assert adapter.get_client(settings(gemini_max_retries=2, gemini_timeout_seconds=45.0)) is one
     assert adapter.get_client(settings(gemini_max_retries=5, gemini_timeout_seconds=45.0)) is not one
+
+
+@pytest.fixture
+def built_verify(monkeypatch):
+    """Builds a client for the given settings and returns the `verify` it handed the httpx client."""
+    seen = []
+    real = anthropic.DefaultAsyncHttpxClient
+
+    def spy(**kwargs):
+        seen.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient", spy)
+
+    def build(**extra):
+        client = adapter.get_client(settings(**extra))
+        assert isinstance(client, anthropic.AsyncAnthropic)
+        return seen[-1]["verify"]
+
+    return build
+
+
+def test_client_verifies_tls_by_default(built_verify):
+    assert built_verify(gemini_timeout_seconds=61.0) is True
+
+
+def test_client_honours_ssl_verify_false(built_verify):
+    assert built_verify(gemini_timeout_seconds=62.0, ssl_verify=False) is False
+
+
+def test_client_honours_the_ca_bundle(built_verify, tmp_path):
+    import certifi
+
+    pem = open(certifi.where(), encoding="ascii").read()
+    end = "-----END CERTIFICATE-----"
+    one_cert = pem[: pem.index(end) + len(end)]
+    bundle = tmp_path / "proxy-ca.pem"
+    bundle.write_text(one_cert, encoding="ascii")
+    verify = built_verify(gemini_timeout_seconds=63.0, ssl_ca_bundle=str(bundle))
+    # A context holding only the bundle's one certificate, still verifying.
+    assert isinstance(verify, ssl.SSLContext)
+    assert verify.verify_mode == ssl.CERT_REQUIRED
+    assert verify.cert_store_stats()["x509_ca"] == 1
+
+
+def test_a_changed_ssl_setting_builds_a_new_client(built_verify):
+    first = adapter.get_client(settings(gemini_timeout_seconds=64.0))
+    assert adapter.get_client(settings(gemini_timeout_seconds=64.0)) is first
+    assert adapter.get_client(settings(gemini_timeout_seconds=64.0, ssl_verify=False)) is not first
 
 
 def test_is_claude():
