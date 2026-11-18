@@ -258,6 +258,63 @@ def test_truncated_jpeg_is_still_read():
     assert ImageFile.LOAD_TRUNCATED_IMAGES is False   # the allowance does not leak
 
 
+def _noise_file(fmt: str, size=(300, 200)) -> bytes:
+    """A small RGB photograph that does not compress to nothing, as filed bytes."""
+    buf = io.BytesIO()
+    Image.effect_noise(size, 90).convert("RGB").save(buf, fmt, **({"quality": 95} if fmt == "JPEG" else {}))
+    return buf.getvalue()
+
+
+def _assert_loads_whole(block: dict) -> Image.Image:
+    """The block's image decodes end to end with Pillow's truncation allowance off."""
+    from PIL import ImageFile
+    assert ImageFile.LOAD_TRUNCATED_IMAGES is False
+    out = decode(block)
+    out.load()   # raises OSError "image file is truncated" on a cut file
+    return out
+
+
+def test_truncated_small_jpeg_is_re_encoded_not_sent_as_filed():
+    whole = _noise_file("JPEG")
+    cut = whole[: len(whole) * 3 // 4]
+    cut_b64 = base64.b64encode(cut).decode("ascii")
+    block = adapter.image_block(inline(cut_b64, "image/jpeg"), 1024)
+    assert block["source"]["media_type"] == "image/jpeg"
+    assert block["source"]["data"] != cut_b64   # not the damaged file
+    out = _assert_loads_whole(block)
+    assert out.format == "JPEG" and out.mode == "RGB" and out.size == (300, 200)
+
+
+def test_truncated_small_png_is_re_encoded_not_sent_as_filed():
+    whole = _noise_file("PNG")
+    cut_b64 = base64.b64encode(whole[: len(whole) * 3 // 4]).decode("ascii")
+    block = adapter.image_block(inline(cut_b64, "image/png"), 1024)
+    assert block["source"]["media_type"] == "image/jpeg"
+    out = _assert_loads_whole(block)
+    assert out.format == "JPEG" and out.size == (300, 200)
+
+
+def test_small_jpeg_missing_only_its_end_marker_is_re_encoded():
+    whole = _noise_file("JPEG")
+    assert whole.endswith(b"\xff\xd9")
+    clipped_b64 = base64.b64encode(whole[:-2]).decode("ascii")
+    block = adapter.image_block(inline(clipped_b64, "image/jpeg"), 1024)
+    assert block["source"]["data"] != clipped_b64
+    assert _assert_loads_whole(block).format == "JPEG"
+
+
+def test_intact_small_jpeg_is_still_sent_as_filed():
+    whole = _noise_file("JPEG")
+    data = base64.b64encode(whole).decode("ascii")
+    block = adapter.image_block(inline(data, "image/jpeg"), 1024)
+    assert block["source"] == {"type": "base64", "media_type": "image/jpeg", "data": data}
+    # Zero padding after the end marker is still an intact file.
+    padded = base64.b64encode(whole + b"\x00\x00").decode("ascii")
+    assert adapter.image_block(inline(padded, "image/jpeg"), 1024)["source"]["data"] == padded
+    from PIL import ImageFile
+    assert ImageFile.LOAD_TRUNCATED_IMAGES is False   # the strict check puts the switch back
+
+
 def test_unreadable_image_is_a_gemini_api_error():
     junk = base64.b64encode(b"not an image at all").decode("ascii")
     with pytest.raises(GeminiAPIError) as caught:

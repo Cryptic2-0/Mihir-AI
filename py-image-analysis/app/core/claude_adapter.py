@@ -151,13 +151,32 @@ def _truncated_images_allowed():
             ImageFile.LOAD_TRUNCATED_IMAGES = previous
 
 
+def _decodes_whole(raw: bytes) -> bool:
+    """Whether Pillow reads the file to its last byte with truncation not tolerated.
+
+    `Image.open` is lazy, so a small RGB photograph that goes as filed is never
+    decoded -- and a cut-off one would reach Claude as a file it refuses. Call it
+    inside `_truncated_images_allowed()` (it holds the lock); it switches the
+    allowance off for the one decode and back on.
+    """
+    ImageFile.LOAD_TRUNCATED_IMAGES = False
+    try:
+        Image.open(io.BytesIO(raw)).load()
+        return True
+    except (OSError, SyntaxError, ValueError):
+        return False
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+
+
 def image_block(part: dict, max_px: int) -> dict:
     """A Gemini `inlineData` part as a Claude base64 image block.
 
     The media type is the bytes' own, never the part's label. The photograph is
     re-encoded as an RGB JPEG (quality 90) when its long edge is over `max_px`,
     when it is not a JPEG, PNG, WebP or GIF, when its mode is not RGB or L (CMYK,
-    palette, alpha) or when it carries transparency; otherwise it goes as filed.
+    palette, alpha), when it carries transparency or when the file is cut short
+    (Gemini read such a file, Claude rejects it); otherwise it goes as filed.
     """
     inline = part.get("inlineData") or part.get("inline_data") or {}
     try:
@@ -167,7 +186,8 @@ def image_block(part: dict, max_px: int) -> dict:
             media_type = MEDIA_TYPES.get(image.format)
             has_alpha = "A" in image.getbands() or "transparency" in image.info
             if (media_type is None or max(image.size) > max_px
-                    or image.mode not in ("RGB", "L") or has_alpha):
+                    or image.mode not in ("RGB", "L") or has_alpha
+                    or not _decodes_whole(raw)):
                 image = image.convert("RGB")
                 image.thumbnail((max_px, max_px), Image.LANCZOS)
                 out = io.BytesIO()
