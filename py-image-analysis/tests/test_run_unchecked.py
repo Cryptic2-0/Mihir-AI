@@ -1,6 +1,7 @@
 """scripts/run_unchecked.py: a capped run of intake jobs over unchecked IHB visits."""
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,29 @@ def test_fence():
     # Topped up as the queue drains: at or under half a batch, not above it.
     assert ru.fence_action(0, 3000, 100, 200) == "top_up"
     assert ru.fence_action(0, 3000, 101, 200) == "wait"
+
+
+def test_fence_counts_the_reserve_as_committed_money():
+    # committed = spent + reserve, against the same budget - 50 line.
+    assert ru.fence_action(2900, 3000, 0, 200, 49.99) == "top_up"
+    assert ru.fence_action(2900, 3000, 0, 200, 50) == "stop"
+    assert ru.fence_action(2900, 3000, 150, 200, 50) == "stop"
+    # A backlog the spend cannot see yet: stop, where the spend alone would wait.
+    assert ru.fence_action(2900, 3000, 150, 200) == "wait"
+    assert ru.fence_action(2900, 3000, 150, 200, reserve_inr=0.59 * 150) == "stop"
+    # The reserve never lifts a stop, and a zero reserve is the brief's fence.
+    assert ru.fence_action(3400, 3000, 500, 200, 0.0) == "stop"
+    assert ru.fence_action(100, 3000, 0, 200, 0.0) == "top_up"
+    assert ru.fence_action(100, 3000, 150, 200, 0.0) == "wait"
+
+
+def test_the_reserve_per_job():
+    # From the 2026-11-18 Haiku projection: 0.14 + 0.59 for an intake, 0.59 a verdict.
+    assert (ru.RESERVE_INTAKE_INR, ru.RESERVE_VERDICT_INR, ru.RESERVE_STAGE_INR) == (
+        0.73, 0.59, 0.0)
+    assert ru.run_reserve_inr({}) == 0.0
+    assert ru.run_reserve_inr({"intake": 2, "verdict": 3, "stage": 5}) == pytest.approx(
+        2 * 0.73 + 3 * 0.59)
 
 
 def test_inr_rate_is_the_workers():
@@ -108,6 +132,35 @@ def test_withdraw_deletes_only_the_runs_waiting_intake_jobs(db):
     assert ru.withdraw_waiting_intake(db, RUN) == 0
 
 
+def test_run_outstanding_counts_the_runs_waiting_and_running_jobs_of_every_step(db):
+    _job(db, RUN, "intake", "waiting", subject="dh:20")
+    _job(db, RUN, "intake", "waiting", subject="dh:21")
+    _job(db, RUN, "intake", "running", subject="dh:22")
+    _job(db, RUN, "verdict", "waiting", subject="dh:23")
+    _job(db, RUN, "verdict", "running", subject="dh:24")
+    _job(db, RUN, "stage", "waiting", subject="dh:25")
+    _job(db, RUN, "intake", "done", subject="dh:26")
+    _job(db, RUN, "verdict", "failed", subject="dh:27")
+    _job(db, "another-run", "verdict", "waiting", subject="dh:28")
+    _job(db, None, "intake", "waiting", subject="dh:29")
+    queries = []
+    real_select = db.select
+
+    def counting(sql, params=()):
+        queries.append(sql)
+        return real_select(sql, params)
+
+    db.select = counting
+    try:
+        outstanding = ru.run_outstanding(db, RUN)
+    finally:
+        del db.select
+    assert outstanding == {"intake": 3, "verdict": 2, "stage": 1}
+    assert len(queries) == 1
+    assert ru.run_reserve_inr(outstanding) == pytest.approx(3 * 0.73 + 2 * 0.59)
+    assert ru.run_outstanding(db, "never-ran") == {}
+
+
 # --- the walk and the loop, with a stand-in CRM ------------------------------
 
 
@@ -140,6 +193,14 @@ class FakeCrm:
         return [(min(found) if found else None,)]
 
 
+class DownCrm(FakeCrm):
+    """A CRM that cannot be read."""
+
+    def new_since(self, dh_id, limit=500):
+        self.reads += 1
+        raise ConnectionError("the CRM is down")
+
+
 def visit(dh_id, dealer="D1", date="2026-10-15", url=None):
     return VisitDetail(
         source_url=f"http://x/{dh_id}.jpg" if url is None else url,
@@ -166,8 +227,8 @@ class Harness:
     waiting job (what the stage server's workers do), at `cost` dollars an intake."""
 
     def __init__(self, db, crm, *, batch=200, budget=3000.0, skip_office=True,
-                 dry_run=False, cost=0.0, position=0, since="2026-10-01"):
-        self.db, self.crm, self.cost = db, crm, cost
+                 dry_run=False, cost=0.0, position=0, since="2026-10-01", per_poll=None):
+        self.db, self.crm, self.cost, self.per_poll = db, crm, cost, per_poll
         self.jobs = JobStore(db=db)
         self.said, self.sleeps = [], 0
         self.waiting_seen = []
@@ -179,13 +240,49 @@ class Harness:
         self.sleeps += 1
         assert self.sleeps < 50, "the loop did not end"
         self.waiting_seen.append(ru.run_waiting_intake(self.db, RUN))
+        self.tick()
+
+    def tick(self):
+        """What the queues get done in a minute: every waiting job, or only the
+        oldest `per_poll` of them (0 is a stuck queue)."""
+        limit = "" if self.per_poll is None else f" ORDER BY job_id LIMIT {int(self.per_poll)}"
         self.db.execute(
-            "UPDATE pipeline_jobs SET state = 'done', cost_usd = %s WHERE state = 'waiting'",
+            "UPDATE pipeline_jobs SET state = 'done', cost_usd = %s WHERE job_id IN "
+            f"(SELECT job_id FROM pipeline_jobs WHERE state = 'waiting'{limit})",
             (self.cost,))
 
     def go(self):
         return ru.run_loop(self.crm, self.db, self.jobs, sleep=self.sleep,
                            say=self.said.append, **self.kwargs)
+
+
+class Backlogged(Harness):
+    """The queues as the stage server runs them, with a verdict step that lags: a
+    minute finishes every waiting intake job (at `cost`) and queues its verdict job,
+    as the intake worker does, and finishes the verdict jobs only from poll
+    `verdicts_from` on (never, when None), at `verdict_cost` each."""
+
+    def __init__(self, *args, verdicts_from=None, verdict_cost=0.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.verdicts_from, self.verdict_cost = verdicts_from, verdict_cost
+        self.intakes_seen = []
+
+    def tick(self):
+        self.intakes_seen.append(
+            self.db.scalar("SELECT COUNT(*) FROM pipeline_jobs WHERE step = 'intake'"))
+        waiting = self.db.select(
+            "SELECT job_id, subject, dh_id, source_url, meta FROM pipeline_jobs "
+            "WHERE step = 'intake' AND state = 'waiting' ORDER BY job_id")
+        for row in waiting:
+            self.db.execute(
+                "UPDATE pipeline_jobs SET state = 'done', cost_usd = %s WHERE job_id = %s",
+                (self.cost, row["job_id"]))
+            self.jobs.add("verdict", subject=row["subject"], dh_id=row["dh_id"],
+                          source_url=row["source_url"], meta=json.loads(row["meta"]))
+        if self.verdicts_from is not None and self.sleeps >= self.verdicts_from:
+            self.db.execute(
+                "UPDATE pipeline_jobs SET state = 'done', cost_usd = %s "
+                "WHERE step = 'verdict' AND state = 'waiting'", (self.verdict_cost,))
 
 
 def _subjects(db):
@@ -275,16 +372,168 @@ def test_a_failed_read_is_tried_again_and_loses_no_visit(db, monkeypatch):
     assert any("blinked" in line for line in harness.said)
 
 
-def test_the_loop_gives_up_after_five_failures_in_a_row(db, monkeypatch):
-    crm = FakeCrm([visit(1)])
+COMMAND = ("python scripts/run_unchecked.py --since 2026-10-01 --run oct-2026-haiku "
+           "--budget-inr 3000 --batch 200")
 
-    def broken(database, links):
+
+def _stuck_run(db):
+    """A run mid-flight with a stuck queue: two waiting intake jobs of the run, a
+    waiting verdict of the run, and a waiting intake each of another run and the
+    feeder. Returns (the run's intake ids, everything that has to stay)."""
+    mine = {_job(db, RUN, "intake", "waiting", subject="dh:300"),
+            _job(db, RUN, "intake", "waiting", subject="dh:301")}
+    kept = {
+        _job(db, RUN, "verdict", "waiting", subject="dh:302"),
+        _job(db, "another-run", "intake", "waiting", subject="dh:303"),
+        _job(db, None, "intake", "waiting", subject="dh:304"),
+    }
+    return mine, kept
+
+
+def _job_ids(db):
+    return {r["job_id"] for r in db.select("SELECT job_id FROM pipeline_jobs")}
+
+
+def test_the_loop_gives_up_after_five_unreadable_spends_and_withdraws(db, monkeypatch):
+    mine, kept = _stuck_run(db)
+
+    def broken(database, run_id):
         raise RuntimeError("down")
 
-    monkeypatch.setattr(ru, "checked_lookups", broken)
+    monkeypatch.setattr(ru, "run_spend_inr", broken)
+    harness = Harness(db, FakeCrm([visit(1)]), per_poll=0)
     with pytest.raises(RuntimeError, match="down"):
-        Harness(db, crm).go()
-    assert _subjects(db) == []
+        harness.go()
+    # Five tries, a sleep between each pair of them.
+    assert harness.sleeps == 4
+    # Withdrawn: the run's waiting intake, nothing else.
+    assert _job_ids(db) == kept
+    said = "\n".join(harness.said)
+    assert "Giving up after 5 failed reads" in said
+    assert "Withdrew 2 waiting intake job(s)" in said
+    # The last thing printed is the exact command that puts the fence back.
+    assert harness.said[-1] == f"To put the fence back, run: {COMMAND}"
+    assert _subjects(db) == ["dh:302", "dh:303", "dh:304"]
+
+
+def test_giving_up_still_prints_the_command_when_the_withdrawal_fails_too(db, monkeypatch):
+    mine, kept = _stuck_run(db)
+
+    def broken(database, run_id):
+        raise RuntimeError("down")
+
+    def cannot_delete(database, run_id):
+        raise RuntimeError("still down")
+
+    monkeypatch.setattr(ru, "run_spend_inr", broken)
+    monkeypatch.setattr(ru, "withdraw_waiting_intake", cannot_delete)
+    harness = Harness(db, FakeCrm([visit(1)]), per_poll=0)
+    with pytest.raises(RuntimeError, match="down"):
+        harness.go()
+    assert _job_ids(db) == mine | kept
+    said = "\n".join(harness.said)
+    assert "Could NOT withdraw" in said and "still down" in said
+    assert harness.said[-1] == f"To put the fence back, run: {COMMAND}"
+
+
+def test_ctrl_c_withdraws_the_runs_waiting_intake_and_prints_the_command(db):
+    mine, kept = _stuck_run(db)
+    harness = Harness(db, FakeCrm([visit(n) for n in range(1, 4)]), per_poll=0)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    harness.sleep = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        harness.go()
+    # The first poll topped up three of its own; those and the two it found go.
+    assert _job_ids(db) == kept
+    assert ru.run_waiting_intake(db, RUN) == 0
+    said = "\n".join(harness.said)
+    assert "Interrupted" in said and "Withdrew 5 waiting intake job(s)" in said
+    assert harness.said[-1] == f"To put the fence back, run: {COMMAND}"
+
+
+def test_a_crm_failure_never_ends_the_fence_loop(db):
+    # Ten verdicts the queues are still working through, one finishing a minute at
+    # Rs 30. The CRM is down for every poll: the top-up is skipped each time, and
+    # the loop still reaches the fence (the line at Rs 250, after nine finish).
+    for n in range(10):
+        _job(db, RUN, "verdict", "waiting", subject=f"dh:{400 + n}")
+    crm = DownCrm([visit(1)])
+    harness = Harness(db, crm, batch=40, budget=300.0, cost=30.0 / 88.0, per_poll=1)
+    summary = harness.go()
+    assert summary["reason"] == "stop"
+    assert summary["spent_inr"] == pytest.approx(270.0)
+    # Nine polls failed to read the CRM, past the five that used to end the loop.
+    assert crm.reads == 9 and harness.sleeps == 9
+    assert sum("top-up skipped this minute" in line for line in harness.said) == 9
+    assert _subjects(db) == [f"dh:{400 + n}" for n in range(10)]
+
+
+def test_a_crm_failure_does_not_count_toward_giving_up_but_a_spend_failure_does(db, monkeypatch):
+    # CRM down for seven polls in a row, then the spend unreadable for five: only
+    # the five end the loop.
+    _job(db, RUN, "verdict", "waiting", subject="dh:500")
+    real = ru.run_spend_inr
+    polls = []
+
+    def spend(database, run_id):
+        polls.append(1)
+        if len(polls) > 7:
+            raise RuntimeError("the record database is gone")
+        return real(database, run_id)
+
+    monkeypatch.setattr(ru, "run_spend_inr", spend)
+    crm = DownCrm([visit(1)])
+    harness = Harness(db, crm, per_poll=0)
+    with pytest.raises(RuntimeError, match="record database is gone"):
+        harness.go()
+    assert len(polls) == 12 and crm.reads == 7
+    assert harness.said[-1] == f"To put the fence back, run: {COMMAND}"
+
+
+def test_a_verdict_backlog_stops_the_top_up(db):
+    # Every intake finishes into a waiting verdict, and the verdicts sit for two
+    # minutes. Counting only waiting intake jobs, the loop would see an empty queue
+    # and add a batch a minute; counting the verdicts it waits.
+    crm = FakeCrm([visit(n) for n in range(1, 13)])
+    harness = Backlogged(db, crm, batch=4, verdicts_from=3)
+    summary = harness.go()
+    # Polls 2 and 3 find four verdicts outstanding (more than half a batch): no
+    # intake is added; the verdicts finish; only then does it add the next four.
+    assert harness.intakes_seen[:4] == [4, 4, 4, 8]
+    assert summary["reason"] == "done" and summary["queued"] == 12
+    assert any("outstanding 4 (0 intake, 4 verdict, 0 stage); wait: +0" in line
+               for line in harness.said)
+
+
+def test_the_fence_stops_on_the_reserve_of_a_verdict_backlog_before_the_spend_gets_there(db):
+    # Budget Rs 60, so the line is Rs 10. Twenty intake jobs finish at no cost and
+    # leave twenty verdicts waiting: nothing spent, but 20 x Rs 0.59 = Rs 11.80 is
+    # committed, which is past the line.
+    crm = FakeCrm([visit(n) for n in range(1, 60)])
+    harness = Backlogged(db, crm, batch=20, budget=60.0)
+    summary = harness.go()
+    assert summary["reason"] == "stop"
+    assert summary["spent_inr"] == 0.0
+    assert summary["reserve_inr"] == pytest.approx(20 * 0.59)
+    assert summary["queued"] == 20 and harness.sleeps == 1
+    assert summary["withdrawn"] == 0 and summary["open_jobs"] == 20
+    assert any("Rs 11.80" in line and "Rs 10.00" in line for line in harness.said)
+
+
+def test_the_fence_counts_what_a_running_intake_may_still_cost(db):
+    # Spent Rs 2,900 and the line is Rs 2,950: nothing waiting, so the loop would
+    # carry on. With 70 intake jobs outstanding (70 x Rs 0.73 = Rs 51.10) it stops.
+    _job(db, RUN, "verdict", "done", 2900.0 / 88.0, subject="dh:600")
+    for n in range(70):
+        _job(db, RUN, "intake", "running" if n % 2 else "waiting", subject=f"dh:{700 + n}")
+    harness = Harness(db, FakeCrm([visit(1)]), per_poll=0)
+    summary = harness.go()
+    assert summary["reason"] == "stop" and harness.sleeps == 0
+    assert summary["withdrawn"] == 35 and summary["queued"] == 0
+    assert summary["reserve_inr"] == pytest.approx(70 * 0.73)
 
 
 def test_the_fence_withdraws_only_the_runs_waiting_intake_and_stops(db):
@@ -305,6 +554,8 @@ def test_the_fence_withdraws_only_the_runs_waiting_intake_and_stops(db):
     assert not any(s in _subjects(db) for s in ("dh:1", "dh:2", "dh:3"))
     assert summary["reason"] == "stop" and summary["withdrawn"] == 1
     assert summary["spent_inr"] == pytest.approx(2950.0)
+    # Held for the run's own outstanding jobs only: two intake and a verdict.
+    assert summary["reserve_inr"] == pytest.approx(2 * 0.73 + 0.59)
     assert any("2,950.00" in line for line in harness.said)
     assert harness.sleeps == 0
 

@@ -32,21 +32,30 @@ and `meta.source="run"`. An intake job hands its meta on to its verdict and stag
 jobs, so the tag follows a photo to the end and the run's spend is the sum of
 `cost_usd` over every job carrying it. Nothing else's spend is counted.
 
-**The fence.** Every --poll-s (60) seconds the loop reads the run's spend:
-  * `top_up` -- the run has half a batch or less waiting: add what brings it back
-    to --batch, so no more is ever waiting than the budget can pay for;
-  * `wait`   -- enough is waiting already;
-  * `stop`   -- the spend is within Rs 50 of the budget: delete only this run's
-    WAITING INTAKE jobs and exit. A photo already past intake finishes its
-    verdict, so none is left half-checked; the overshoot is those verdicts.
+**The fence.** Every --poll-s (60) seconds the loop reads the run's spend and its
+outstanding jobs (every step, waiting or running). A job costs nothing until it has
+run, so the fence works on COMMITTED money: the spend plus a reserve for each
+outstanding job (`RESERVE_INR`: intake Rs 0.73, verdict Rs 0.59, stage nothing).
+  * `top_up` -- the run has half a batch or less outstanding: add what brings it
+    back to --batch, so the backlog, verdicts included, stays about one batch;
+  * `wait`   -- enough is outstanding already;
+  * `stop`   -- committed money is within Rs 50 of the budget: delete only this
+    run's WAITING INTAKE jobs and exit. A photo already past intake finishes its
+    verdict, so none is left half-checked; those verdicts are held in the reserve.
 It also exits, with the final spend, once the visits are used up and none of the
 run's jobs is waiting or running. Run again with the same --run to resume: what
 was checked or queued is skipped, and the spend still counts from the tag.
+
+A CRM read that fails only skips that minute's top-up; the fence keeps being read.
+If the run's own spend cannot be read five times in a row, or on Ctrl-C, the run's
+waiting intake jobs are withdrawn (best effort) and the command that puts the fence
+back is printed: a queue is not left behind with nothing watching it.
 
 `--dry-run` walks the same range and counts. It adds and deletes nothing.
 """
 import argparse
 import os
+import shlex
 import sys
 import time
 from datetime import date, datetime
@@ -61,9 +70,21 @@ from app.core.pipeline_record import STATE_CORPUS  # noqa: E402
 from app.core.queue_worker import INR_PER_USD  # noqa: E402
 from app.core.url_record import UrlRecordStore  # noqa: E402
 
-# The spend at which the run stops: the budget less this. The verdicts of the photos
-# already past intake still have to be paid for, so the fence is not at the budget.
+# The line the run stops at: the budget less this, on COMMITTED money (the spend plus
+# the reserve below), not on the spend alone.
 FENCE_MARGIN_INR = 50.0
+# What each of the run's outstanding jobs (waiting or running) is expected to cost
+# before it is done, in rupees. A job costs nothing until it runs (`cost_usd` is
+# written on finish), so the spend alone cannot see the backlog the run has queued.
+# From the 2026-11-18 Haiku projection: an intake costs ~Rs 0.14 and the verdict of a
+# photo that passes it ~Rs 0.59. An intake job may go on to a verdict, so it holds the
+# two together (0.14 + 0.59 = 0.73); a verdict job holds its own 0.59; a stage job is
+# held at nothing.
+RESERVE_INTAKE_INR = 0.73
+RESERVE_VERDICT_INR = 0.59
+RESERVE_STAGE_INR = 0.0
+RESERVE_INR = {"intake": RESERVE_INTAKE_INR, "verdict": RESERVE_VERDICT_INR,
+               "stage": RESERVE_STAGE_INR}
 # How many `new_since` rows one CRM read takes.
 PAGE = 500
 POLL_S = 60.0
@@ -74,7 +95,8 @@ MAX_CONSECUTIVE_ERRORS = 5
 SOURCE = "run"
 
 __all__ = ["fence_action", "first_dh_id_since", "is_unchecked", "run_loop",
-           "run_spend_inr", "run_waiting_intake", "withdraw_waiting_intake"]
+           "run_outstanding", "run_reserve_inr", "run_spend_inr", "run_waiting_intake",
+           "withdraw_waiting_intake"]
 
 
 # --- the two rules the run turns on -----------------------------------------
@@ -98,15 +120,20 @@ def is_unchecked(link: str, intake_links: Set[str],
     return state is None or state == "" or state == STATE_CORPUS
 
 
-def fence_action(spent_inr: float, budget_inr: float, waiting: int, batch: int) -> str:
+def fence_action(spent_inr: float, budget_inr: float, waiting: int, batch: int,
+                 reserve_inr: float = 0.0) -> str:
     """What the loop does next: `stop`, `top_up` or `wait`.
 
-    `stop` once the run's spend is within FENCE_MARGIN_INR of the budget, whatever
-    is waiting. Otherwise `top_up` when the run has half a batch or less waiting
-    (the queues drain a batch in minutes, so waiting for empty would idle them
-    for up to a poll), and `wait` while more is.
+    `waiting` is the run's outstanding jobs: every step, waiting or running.
+    `reserve_inr` is what they are expected to cost (`run_reserve_inr`).
+
+    `stop` once the committed money, the spend plus the reserve, is within
+    FENCE_MARGIN_INR of the budget, whatever is outstanding. Otherwise `top_up`
+    when the run has half a batch or less outstanding (the queues drain a batch in
+    minutes, so waiting for empty would idle them for up to a poll), and `wait`
+    while more is.
     """
-    if spent_inr >= budget_inr - FENCE_MARGIN_INR:
+    if spent_inr + reserve_inr >= budget_inr - FENCE_MARGIN_INR:
         return "stop"
     if waiting * 2 <= batch:
         return "top_up"
@@ -133,6 +160,22 @@ def run_waiting_intake(db, run_id: str) -> int:
     return int(db.scalar(
         f"SELECT COUNT(*) FROM {JOBS_TABLE} WHERE step = 'intake' AND state = 'waiting' "
         f"AND {_RUN}", (run_id,), 0))
+
+
+def run_outstanding(db, run_id: str) -> Dict[str, int]:
+    """The run's outstanding jobs, waiting or running, counted by step: one query.
+
+    A step with none is absent from the result.
+    """
+    rows = db.select(
+        f"SELECT step, COUNT(*) AS n FROM {JOBS_TABLE} WHERE state IN ('waiting', 'running') "
+        f"AND {_RUN} GROUP BY step", (run_id,))
+    return {row["step"]: int(row["n"]) for row in rows}
+
+
+def run_reserve_inr(outstanding: Dict[str, int]) -> float:
+    """What the outstanding jobs are expected to cost, in rupees (`RESERVE_INR`)."""
+    return sum(RESERVE_INR.get(step, 0.0) * count for step, count in outstanding.items())
 
 
 def run_open_jobs(db, run_id: str) -> int:
@@ -314,6 +357,34 @@ def _inr(value: float) -> str:
     return f"Rs {value:,.2f}"
 
 
+def rerun_command(*, run_id: str, since: str, budget_inr: float, batch: int) -> str:
+    """The command that puts the fence back on this run."""
+    return (f"python scripts/run_unchecked.py --since {shlex.quote(str(since)[:10])} "
+            f"--run {shlex.quote(run_id)} --budget-inr {budget_inr:g} --batch {batch}")
+
+
+def stand_down(db, run_id: str, *, why: str, command: str,
+               say: Callable[[str], None]) -> Optional[int]:
+    """The script is about to stop watching the run: withdraw its waiting intake
+    jobs, best effort, and say what went and how to put the fence back.
+
+    Returns how many were withdrawn, or None when the withdrawal itself failed (the
+    record database being the likely reason the script is giving up). Jobs past
+    intake are not touched: a photo that has an intake behind it finishes.
+    """
+    try:
+        withdrawn: Optional[int] = withdraw_waiting_intake(db, run_id)
+    except Exception as exc:  # noqa: BLE001 -- best effort, there is nothing to fall back on
+        withdrawn = None
+        say(f"{why} Could NOT withdraw the run's waiting intake jobs "
+            f"({type(exc).__name__}: {exc}): they stay queued with nothing fencing them.")
+    else:
+        say(f"{why} Withdrew {withdrawn} waiting intake job(s) of the run; photos already "
+            f"past intake still finish their verdicts.")
+    say(f"To put the fence back, run: {command}")
+    return withdrawn
+
+
 def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: bool,
              budget_inr: float, batch: int, position: int, dry_run: bool = False,
              poll_s: float = POLL_S, page: int = PAGE,
@@ -323,6 +394,12 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
 
     `reason` is `dry_run` (counted, nothing written), `stop` (the fence) or `done`
     (the visits are used up and none of the run's jobs is open).
+
+    A failure reading the CRM or queueing a job only skips that minute's top-up: the
+    fence is still read. Only a failure to read the run's own spend or jobs counts
+    toward MAX_CONSECUTIVE_ERRORS, and then, like Ctrl-C, the loop withdraws the
+    run's waiting intake jobs (`stand_down`) and re-raises, so a queue is never left
+    behind with nothing watching it.
     """
     walker = Walker(crm, db, since=since, kind=kind, skip_office=skip_office,
                     position=position, page=page)
@@ -334,52 +411,76 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
         return {"reason": "dry_run", "queued": 0, "withdrawn": 0, **walker.stats}
 
     tagged = _Tagged(jobs, run_id)
+    command = rerun_command(run_id=run_id, since=since, budget_inr=budget_inr, batch=batch)
     carry: List[Any] = []
     queued = errors = 0
-    while True:
-        try:
-            spent = run_spend_inr(db, run_id)
-            waiting = run_waiting_intake(db, run_id)
-            action = fence_action(spent, budget_inr, waiting, batch)
-            if action == "stop":
-                withdrawn = withdraw_waiting_intake(db, run_id)
+    try:
+        while True:
+            try:
                 spent = run_spend_inr(db, run_id)
-                still = run_open_jobs(db, run_id)
-                say(f"stopped at the fence: withdrew {withdrawn} waiting intake job(s); "
-                    f"{still} of the run's jobs are still running or waiting past intake. "
-                    f"Spent {_inr(spent)} of {_inr(budget_inr)} ({queued} queued this "
-                    f"session).")
-                return {"reason": "stop", "queued": queued, "withdrawn": withdrawn,
-                        "spent_inr": spent, "open_jobs": still, **walker.stats}
-            added = 0
-            if action == "top_up":
-                want = max(0, batch - waiting)
-                while len(carry) < want and not walker.exhausted:
-                    carry += walker.read_page()
-                # One at a time off the front, so a job that fails to add leaves
-                # the rest where they are for the next minute.
-                while carry and added < want:
-                    queue_visit(tagged, SOURCE, carry[0])
-                    carry.pop(0)
-                    added += 1
-                    queued += 1
-            say(f"{datetime.now():%H:%M:%S} spent {_inr(spent)} of {_inr(budget_inr)}; "
-                f"{waiting} waiting; {action}: +{added}; at dh_id {walker.position}; "
-                f"{walker.stats['unchecked']} unchecked found")
-            if walker.exhausted and not carry and not added and run_open_jobs(db, run_id) == 0:
-                spent = run_spend_inr(db, run_id)
-                say(f"done: no unchecked visits left and none of the run's jobs is open. "
-                    f"Spent {_inr(spent)} of {_inr(budget_inr)}; {queued} queued this session.")
-                return {"reason": "done", "queued": queued, "withdrawn": 0,
-                        "spent_inr": spent, **walker.stats}
-            errors = 0
-        except Exception as exc:  # noqa: BLE001 -- a bad minute must not end the fence
-            errors += 1
-            say(f"{type(exc).__name__}: {exc} ({errors}/{MAX_CONSECUTIVE_ERRORS}); "
-                f"trying again in {poll_s:g} s")
-            if errors >= MAX_CONSECUTIVE_ERRORS:
-                raise
-        sleep(poll_s)
+                outstanding = run_outstanding(db, run_id)
+                open_jobs = sum(outstanding.values())
+                reserve = run_reserve_inr(outstanding)
+                action = fence_action(spent, budget_inr, open_jobs, batch, reserve)
+                if action == "stop":
+                    withdrawn = withdraw_waiting_intake(db, run_id)
+                    final = run_spend_inr(db, run_id)
+                    still = run_open_jobs(db, run_id)
+                    say(f"stopped at the fence: spent {_inr(spent)} plus {_inr(reserve)} "
+                        f"held for {open_jobs} outstanding job(s) is {_inr(spent + reserve)}, "
+                        f"at the line of {_inr(budget_inr - FENCE_MARGIN_INR)}; withdrew "
+                        f"{withdrawn} waiting intake job(s); {still} of the run's jobs are "
+                        f"still running or waiting past intake. Spent {_inr(final)} of "
+                        f"{_inr(budget_inr)} ({queued} queued this session).")
+                    return {"reason": "stop", "queued": queued, "withdrawn": withdrawn,
+                            "spent_inr": final, "reserve_inr": reserve, "open_jobs": still,
+                            **walker.stats}
+                added = 0
+                if action == "top_up":
+                    try:
+                        # Up to a batch outstanding in all, every step: a backlog of
+                        # verdicts is money already committed, and takes the room.
+                        want = max(0, batch - open_jobs)
+                        while len(carry) < want and not walker.exhausted:
+                            carry += walker.read_page()
+                        # One at a time off the front, so a job that fails to add
+                        # leaves the rest where they are for the next minute.
+                        while carry and added < want:
+                            queue_visit(tagged, SOURCE, carry[0])
+                            carry.pop(0)
+                            added += 1
+                            queued += 1
+                    except Exception as exc:  # noqa: BLE001 -- the fence outranks the walk
+                        say(f"top-up skipped this minute ({type(exc).__name__}: {exc}); "
+                            f"the fence is still being read")
+                say(f"{datetime.now():%H:%M:%S} spent {_inr(spent)} + {_inr(reserve)} held "
+                    f"of {_inr(budget_inr)}; outstanding {open_jobs} "
+                    f"({outstanding.get('intake', 0)} intake, {outstanding.get('verdict', 0)} "
+                    f"verdict, {outstanding.get('stage', 0)} stage); {action}: +{added}; at "
+                    f"dh_id {walker.position}; {walker.stats['unchecked']} unchecked found")
+                if (walker.exhausted and not carry and not added
+                        and run_open_jobs(db, run_id) == 0):
+                    spent = run_spend_inr(db, run_id)
+                    say(f"done: no unchecked visits left and none of the run's jobs is open. "
+                        f"Spent {_inr(spent)} of {_inr(budget_inr)}; {queued} queued this "
+                        f"session.")
+                    return {"reason": "done", "queued": queued, "withdrawn": 0,
+                            "spent_inr": spent, **walker.stats}
+                errors = 0
+            except Exception as exc:  # noqa: BLE001 -- a bad minute must not end the fence
+                errors += 1
+                say(f"{type(exc).__name__}: {exc} ({errors}/{MAX_CONSECUTIVE_ERRORS}); "
+                    f"trying again in {poll_s:g} s")
+                if errors >= MAX_CONSECUTIVE_ERRORS:
+                    stand_down(db, run_id, command=command, say=say,
+                               why=f"Giving up after {errors} failed reads of the run's "
+                                   f"spend; the fence is no longer watching.")
+                    raise
+            sleep(poll_s)
+    except KeyboardInterrupt:
+        stand_down(db, run_id, command=command, say=say,
+                   why="Interrupted; the fence is no longer watching.")
+        raise
 
 
 # --- the command line --------------------------------------------------------
@@ -430,8 +531,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             budget_inr=args.budget_inr, batch=args.batch, position=start - 1,
             dry_run=args.dry_run, poll_s=args.poll_s)
     except KeyboardInterrupt:
-        print("interrupted. Jobs already queued stay queued; run again with the same "
-              "--run to carry on.")
+        print("interrupted.")
         return 130
     s = summary
     if args.dry_run:
