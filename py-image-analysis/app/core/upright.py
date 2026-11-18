@@ -149,6 +149,15 @@ class UprightClient(GeminiHTTPClient):
             "generationConfig": {
                 "temperature": 0,
                 "responseMimeType": "application/json",
+                # Without a schema Claude answers in prose; with one it answers the
+                # letter. Gemini takes it harmlessly.
+                "responseSchema": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "upright": {"type": "STRING", "enum": ["A", "B", "C", "D"]},
+                    },
+                    "required": ["upright"],
+                },
                 "thinkingConfig": {"thinkingBudget": 0},
             },
         }

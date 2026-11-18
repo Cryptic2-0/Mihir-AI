@@ -89,6 +89,29 @@ def test_a_failed_call_is_no_turn_and_does_not_raise():
     assert "down" in found.error
 
 
+def test_payload_has_upright_schema():
+    """Claude answers the letter only when a schema asks for it; Gemini ignores it harmlessly."""
+    sent = []
+
+    class _Capture(_Fake):
+        async def post(self, method, payload):
+            sent.append(payload)
+            return await super().post(method, payload)
+
+    asyncio.run(_Capture({"upright": "A"}).find(_jpeg(_arrow())))
+    assert len(sent) == 1
+    config = sent[0]["generationConfig"]
+    assert config["responseSchema"] == {
+        "type": "OBJECT",
+        "properties": {"upright": {"type": "STRING", "enum": ["A", "B", "C", "D"]}},
+        "required": ["upright"],
+    }
+    # The Gemini settings stay; the Claude adapter drops them.
+    assert config["temperature"] == 0
+    assert config["responseMimeType"] == "application/json"
+    assert config["thinkingConfig"] == {"thinkingBudget": 0}
+
+
 def test_an_unreadable_file_is_no_turn_and_no_call():
     fake = _Fake({"upright": "A"})
     found = asyncio.run(fake.find(b"not an image"))
