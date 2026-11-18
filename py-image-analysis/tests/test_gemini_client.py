@@ -251,3 +251,98 @@ async def test_a_zero_vector_is_refused():
             await client.embed_image(PNG)
     finally:
         await client.close()
+
+
+# --- claude models -------------------------------------------------------------
+#
+# A `claude-*` model goes to the adapter, never to the Gemini REST endpoint.
+
+CLAUDE_BODY = {
+    "candidates": [{"content": {"role": "model", "parts": [{"text": "{}"}]}, "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "thoughtsTokenCount": 0,
+                      "totalTokenCount": 15, "provider": "anthropic"},
+}
+
+
+def build_claude_client(handler):
+    from app.core.gemini_client import GeminiHTTPClient
+
+    client = GeminiHTTPClient("claude-haiku-5-5")
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return client
+
+
+def never_called(request):
+    raise AssertionError("a claude model must not reach the Gemini REST endpoint")
+
+
+@pytest.mark.asyncio
+async def test_claude_model_goes_to_adapter(monkeypatch):
+    from app.core import claude_adapter, spend_meter
+
+    seen = {}
+    metered = []
+
+    async def fake_generate(model, payload, settings, client=None):
+        seen.update(model=model, payload=payload, settings=settings)
+        return CLAUDE_BODY
+
+    monkeypatch.setattr(claude_adapter, "generate", fake_generate)
+    monkeypatch.setattr(spend_meter, "record_call", lambda *args: metered.append(args))
+
+    client = build_claude_client(never_called)
+    payload = {"contents": [{"parts": [{"text": "hi"}]}]}
+    try:
+        body = await client.post("generateContent", payload)
+        assert body is CLAUDE_BODY
+        assert seen["model"] == "claude-haiku-5-5"
+        assert seen["payload"] is payload
+        assert seen["settings"] is client.settings
+        assert metered == [(client.settings, "claude-haiku-5-5", "generateContent", CLAUDE_BODY)]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_claude_embed_is_refused(monkeypatch):
+    """Embeddings never go to Claude: no adapter call, no HTTP call."""
+    from app.core import claude_adapter
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("an embed must not reach the Claude adapter")
+
+    monkeypatch.setattr(claude_adapter, "generate", must_not_run)
+
+    client = build_claude_client(never_called)
+    try:
+        with pytest.raises(GeminiAPIError, match="embedContent"):
+            await client.post("embedContent", {"content": {"parts": []}})
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_gemini_model_unchanged(monkeypatch):
+    """A Gemini model still goes over httpx, and never to the adapter."""
+    from app.core import claude_adapter
+    from app.core.gemini_client import GeminiHTTPClient
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("a Gemini model must not reach the Claude adapter")
+
+    monkeypatch.setattr(claude_adapter, "generate", must_not_run)
+
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"candidates": [], "usageMetadata": {}})
+
+    client = GeminiHTTPClient("gemini-2.5-flash")
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        body = await client.post("generateContent", {"contents": []})
+        assert body == {"candidates": [], "usageMetadata": {}}
+        assert seen["path"].endswith("/models/gemini-2.5-flash:generateContent")
+    finally:
+        await client.close()

@@ -33,6 +33,10 @@ def meter_path() -> Optional[Path]:
 
 def price_call(settings, model: str, method: str, usage: Dict[str, Any]) -> Dict[str, Any]:
     """Tokens and dollars for one call."""
+    # Imported here, not at the top: the adapter pulls in gemini_client, which
+    # imports this module, so a top-level import is a cycle.
+    from app.core.claude_adapter import is_claude
+
     if method == "embedContent":
         tokens_in, tokens_out = IMAGE_EMBED_TOKENS, 0
         usd = tokens_in * settings.price_embed_per_m / 1_000_000.0
@@ -40,7 +44,9 @@ def price_call(settings, model: str, method: str, usage: Dict[str, Any]) -> Dict
     tokens_in = int(usage.get("promptTokenCount") or 0)
     # Thought tokens bill at the output rate.
     tokens_out = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
-    if model == settings.gemini_tamper_model:
+    if is_claude(model):
+        rate_in, rate_out = settings.price_claude_input_per_m, settings.price_claude_output_per_m
+    elif model == settings.gemini_tamper_model:
         rate_in, rate_out = settings.price_tamper_input_per_m, settings.price_tamper_output_per_m
     else:
         rate_in, rate_out = settings.price_vision_input_per_m, settings.price_vision_output_per_m

@@ -116,7 +116,28 @@ class GeminiHTTPClient:
 
         Retries the transient statuses, honours Retry-After, and raises
         GeminiAPIError -- never httpx's own error text -- on anything else.
+
+        A `claude-*` model never reaches the Gemini endpoint: its payload goes
+        to the adapter and a Gemini-shaped body comes back, so every caller
+        reads it as it reads a Gemini one. The adapter's own retries and error
+        mapping apply there, not the ladder below.
         """
+        # Imported here, not at the top: the adapter imports this module's
+        # GeminiAPIError and _tls_verification, so a top-level import is a cycle.
+        from app.core import claude_adapter
+
+        if claude_adapter.is_claude(self.model):
+            if method != "generateContent":
+                # Claude has no embedding endpoint; refuse before anything is sent.
+                raise GeminiAPIError(
+                    f"Model '{self.model}' is a Claude model and takes generateContent only, "
+                    f"not '{method}'; embeddings come from Gemini"
+                )
+            body = await claude_adapter.generate(self.model, payload, self.settings)
+            # Billed whether or not the caller can use the answer.
+            spend_meter.record_call(self.settings, self.model, method, body)
+            return body
+
         url = f"{self.base_url}/models/{self.model}:{method}"
 
         for attempt in range(self.max_retries + 1):

@@ -23,6 +23,19 @@ from app.core.vision_client import (
 from tests.conftest import ingest, make_image
 
 
+def gemini_vision_client():
+    """A probe pinned to a Gemini model, whatever the configured default is.
+
+    These tests fake the Gemini REST transport to check the payload and the retry
+    ladder. The default vision model is a Claude one, and a Claude model is sent
+    to the Claude adapter, never to that transport, so a client built on the
+    default would bypass the fake and test nothing here.
+    """
+    client = GeminiVisionClient()
+    client.model = "gemini-2.5-flash"
+    return client
+
+
 def reconfigure(service, **overrides):
     """Run one service with different settings, without touching the global cache."""
     service.settings = service.settings.model_copy(update=overrides)
@@ -406,7 +419,7 @@ async def test_request_payload_matches_the_shape_verified_against_the_live_model
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json=_answer())
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.api_key = "SECRET-KEY-VALUE"
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -457,7 +470,7 @@ async def test_thinking_setting_maps_onto_the_right_field(setting, expected):
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json=_answer())
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.thinking = _thinking_config(setting)
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -491,7 +504,7 @@ async def test_a_truncated_answer_is_retried_hotter_and_the_waste_is_billed():
             "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 600},
         })
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         scene = await client.analyse_image(b"raw-png-bytes")
@@ -514,7 +527,7 @@ async def test_a_probe_that_fails_every_rung_still_reports_what_it_spent():
             "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 10000},
         })
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         with pytest.raises(GeminiAPIError) as exc:
@@ -544,7 +557,7 @@ async def test_an_answer_that_truncates_at_every_rung_is_salvaged_not_lost():
             "usageMetadata": {"promptTokenCount": 2400, "candidatesTokenCount": 2000},
         })
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         scene = await client.analyse_image(b"raw-png-bytes")
@@ -600,7 +613,7 @@ async def test_a_schema_the_model_rejects_is_retried_without_the_array_bound():
             return httpx.Response(400, json={"error": {"message": "Invalid JSON payload"}})
         return httpx.Response(200, json=_answer())
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.max_retries = 0
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -624,7 +637,7 @@ async def test_a_400_is_not_retried_hotter():
         calls.append(json.loads(request.content)["generationConfig"]["temperature"])
         return httpx.Response(400, json={"error": {"message": "invalid argument"}})
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.max_retries = 0
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -642,7 +655,7 @@ async def test_vision_errors_never_contain_the_api_key():
     def handler(request):
         return httpx.Response(429, json={"error": {"message": "rate limited"}})
 
-    client = GeminiVisionClient()
+    client = gemini_vision_client()
     client.api_key = "SECRET-KEY-VALUE"
     client.max_retries = 0
     client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))

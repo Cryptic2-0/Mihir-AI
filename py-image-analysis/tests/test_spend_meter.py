@@ -19,6 +19,7 @@ def settings():
         "price_vision_input_per_m": 0.30, "price_vision_output_per_m": 2.50,
         "price_embed_per_m": 0.45, "price_tamper_input_per_m": 0.25,
         "price_tamper_output_per_m": 1.50, "gemini_tamper_model": "tamper-model",
+        "price_claude_input_per_m": 0.10, "price_claude_output_per_m": 0.50,
     })
 
 
@@ -60,3 +61,26 @@ def test_an_unwritable_log_never_raises(tmp_path, monkeypatch, settings):
 def test_off_under_pytest_unless_a_path_is_named(monkeypatch, settings):
     monkeypatch.delenv(spend_meter.PATH_ENV, raising=False)
     assert spend_meter.meter_path() is None
+
+
+MILLION_EACH = {"promptTokenCount": 1_000_000, "candidatesTokenCount": 1_000_000}
+
+
+def test_price_call_claude(settings):
+    priced = spend_meter.price_call(settings, "claude-haiku-5-5", "generateContent", MILLION_EACH)
+    assert priced["usd"] == pytest.approx(0.60)
+    assert (priced["in"], priced["out"]) == (1_000_000, 1_000_000)
+
+
+def test_price_call_gemini_unchanged(settings):
+    priced = spend_meter.price_call(settings, "gemini-2.5-flash", "generateContent", MILLION_EACH)
+    assert priced["usd"] == pytest.approx(2.80)
+
+
+def test_a_claude_call_is_recorded_at_the_claude_rates(log, settings):
+    usage = {"promptTokenCount": 2000, "candidatesTokenCount": 300, "thoughtsTokenCount": 0,
+             "provider": "anthropic"}
+    spend_meter.record_call(settings, "claude-haiku-5-5", "generateContent", {"usageMetadata": usage})
+    (call,) = spend_meter.read_calls(log)
+    assert call["model"] == "claude-haiku-5-5"
+    assert call["usd"] == pytest.approx((2000 * 0.10 + 300 * 0.50) / 1e6)
