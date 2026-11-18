@@ -366,6 +366,7 @@ async def test_error_message_is_the_apis_own_words():
 
 
 # ------------------------------------------------------------------ client ----
+@pytest.mark.real_claude_client
 def test_get_client_is_cached_and_follows_the_settings():
     one = adapter.get_client(settings(gemini_max_retries=2, gemini_timeout_seconds=45.0))
     assert isinstance(one, anthropic.AsyncAnthropic)
@@ -395,14 +396,17 @@ def built_verify(monkeypatch):
     return build
 
 
+@pytest.mark.real_claude_client
 def test_client_verifies_tls_by_default(built_verify):
     assert built_verify(gemini_timeout_seconds=61.0) is True
 
 
+@pytest.mark.real_claude_client
 def test_client_honours_ssl_verify_false(built_verify):
     assert built_verify(gemini_timeout_seconds=62.0, ssl_verify=False) is False
 
 
+@pytest.mark.real_claude_client
 def test_client_honours_the_ca_bundle(built_verify, tmp_path):
     import certifi
 
@@ -418,10 +422,20 @@ def test_client_honours_the_ca_bundle(built_verify, tmp_path):
     assert verify.cert_store_stats()["x509_ca"] == 1
 
 
+@pytest.mark.real_claude_client
 def test_a_changed_ssl_setting_builds_a_new_client(built_verify):
     first = adapter.get_client(settings(gemini_timeout_seconds=64.0))
     assert adapter.get_client(settings(gemini_timeout_seconds=64.0)) is first
     assert adapter.get_client(settings(gemini_timeout_seconds=64.0, ssl_verify=False)) is not first
+
+
+async def test_the_suite_refuses_to_reach_the_real_claude_client():
+    """The autouse guard in conftest: no client, no call -- unless a test opts in."""
+    with pytest.raises(RuntimeError, match="real Claude API"):
+        adapter.get_client(settings())
+    # The path a default-model client takes when its Gemini transport is faked.
+    with pytest.raises(RuntimeError, match="real Claude API"):
+        await adapter.generate(HAIKU, payload(), settings())
 
 
 def test_is_claude():

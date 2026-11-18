@@ -635,6 +635,32 @@ def seed_stage_ladder(request):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude_client(request, monkeypatch):
+    """No test reaches the real Claude API.
+
+    The model calls default to `claude-haiku-5-5`, so a test that builds a client
+    and fakes only its Gemini transport still ends up in
+    `claude_adapter.get_client`, which would hand out a real SDK client -- a real
+    call, with a fake key, over the office network -- and then most often swallow
+    the failure, because the model steps are never-fatal by design. This makes the
+    one door they all use raise instead. Fake the call, hand `generate` a fake
+    `client=`, or pin a Gemini model on the settings the test means.
+
+    `@pytest.mark.real_claude_client` opts out, for the tests that are about
+    `get_client` itself: they build the SDK client and send nothing through it.
+    """
+    if request.node.get_closest_marker("real_claude_client"):
+        return
+
+    def refused(*_args, **_kwargs):
+        raise RuntimeError(
+            "test tried to reach the real Claude API; fake it or pin a Gemini model"
+        )
+
+    monkeypatch.setattr("app.core.claude_adapter.get_client", refused)
+
+
+@pytest.fixture(autouse=True)
 def no_live_clients(monkeypatch):
     """Stop a service built without fakes from reaching the real APIs.
 
