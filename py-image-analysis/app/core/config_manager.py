@@ -65,6 +65,10 @@ CONFIG_KEYS: Dict[str, str] = {
     # Gemini: embeddings and the vision probe. The one credential with no
     # default anywhere -- Settings refuses to construct without it.
     "GEMINI_API_KEY": "geminiApiKey",
+    # Anthropic: every model call (questionnaires, checks, the judge) when its
+    # model is a `claude-*` one, which is the default. Settings refuses to
+    # construct without it while any step is on Claude.
+    "ANTHROPIC_API_KEY": "anthropicApiKey",
     # The record database (PostgreSQL): URL log, match log, scene log, verdicts,
     # and the vectors themselves. Ours, written to.
     "RECORD_DB_HOST": "recordDbHost",

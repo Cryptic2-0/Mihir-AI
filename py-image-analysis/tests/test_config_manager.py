@@ -37,6 +37,10 @@ def store(responses, prefix="svc.v1"):
     return kv
 
 
+def test_anthropic_key_is_a_config_manager_key():
+    assert cm.CONFIG_KEYS["ANTHROPIC_API_KEY"] == "anthropicApiKey"
+
+
 def test_scoped_key_wins_over_global():
     kv = store({
         "svc.v1.dbHost": "scoped-host",

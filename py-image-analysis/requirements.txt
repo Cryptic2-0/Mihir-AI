@@ -4,6 +4,10 @@ pydantic==2.13.4
 pydantic-settings==2.14.2
 python-multipart==0.0.32
 httpx==0.28.1
+# Claude Haiku 5.5 runs every model call (questionnaires, checks, the judge);
+# the adapter in app/core/claude_adapter.py wraps it. 2.10.0 is the version the
+# bench ran.
+anthropic==2.10.0
 # The vector store packs and scores vectors with it -- see
 # app/core/vector_store_pg.py.
 numpy==2.5.1

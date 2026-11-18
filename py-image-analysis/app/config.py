@@ -16,6 +16,22 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_max_retries: int = 3
     gemini_timeout_seconds: float = 60.0
+    # --- Model provider -----------------------------------------------------
+    # The model calls (vision, intake, upright, judge, ...) go to Claude Haiku 5.5
+    # by default; embeddings stay on Gemini, so the key above is still required.
+    # Unlike that key this one is optional -- but only while every step's model is
+    # a Gemini one. Name a `claude-*` model on any step with this blank and
+    # Settings refuses to construct (`_anthropic_key_for_claude_models`): there is
+    # no quiet fall-back to Gemini. `.env` calls it ANTHROPIC_KEY; config-manager
+    # sets ANTHROPIC_API_KEY from `py-image-analysis.v1.anthropicApiKey`.
+    anthropic_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ANTHROPIC_KEY", "anthropic_api_key"),
+    )
+    # A photograph is shrunk so its longer side is at most this many pixels before
+    # it goes to Claude, which bills images by size where Gemini bills a flat 258
+    # tokens. See app/core/claude_adapter.py.
+    claude_image_max_px: int = 1024
     # Corporate TLS-inspecting proxies (Fortinet, Zscaler, Palo Alto) re-sign
     # HTTPS with their own CA. Point this at that CA's PEM bundle to keep
     # certificate verification on. SSL_VERIFY=false disables verification
@@ -44,7 +60,11 @@ class Settings(BaseSettings):
     # *know* about an image comes from a second call, to generateContent.
     # Disabled, ingestion behaves exactly as it did before this existed.
     scene_analysis_enabled: bool = True
-    gemini_vision_model: str = "gemini-2.5-flash"
+    # Claude Haiku 5.5 since 2026-11-18. The intake, judge, same-building,
+    # forecast, stage-prompt and take-off models are blank by default and follow
+    # this one. The setting keeps its GEMINI_ name -- it names a slot, not a
+    # provider, and renaming it touches far more than it gains.
+    gemini_vision_model: str = "claude-haiku-5-5"
     # Thought tokens bill at the output rate, and this probe does not need any.
     # A number is sent as Gemini 2.5's `thinkingBudget`, a word as Gemini 3.x's
     # `thinkingLevel` (3.x answers the old field with a 400), blank sends
@@ -486,7 +506,7 @@ class Settings(BaseSettings):
     # See app/core/upright.py. Only the bytes sent to the models are turned;
     # `image_id`, the door and the kept original all see the photograph as filed.
     upright_enabled: bool = True
-    gemini_upright_model: str = "gemini-2.5-flash"
+    gemini_upright_model: str = "claude-haiku-5-5"
 
     # --- The tamper check ----------------------------------------------------
     # One more call on a new photograph the front door has accepted: is this a
@@ -846,6 +866,11 @@ class Settings(BaseSettings):
     # rather than in code when Google republishes.
     price_vision_input_per_m: float = 0.30
     price_vision_output_per_m: float = 2.50
+    # Claude Haiku 5.5, which every model call is priced at when its model is a
+    # `claude-*` one (prompts up to 100k tokens). Keep them in step with the list
+    # price, as the Gemini rates above are.
+    price_claude_input_per_m: float = 0.10
+    price_claude_output_per_m: float = 0.50
     # 0.45, not the 0.15 this carried until now. 0.15 is the rate for the
     # retired text-only embedding-001; gemini-embedding-2, which is what both
     # embedContent calls actually go to, lists at 0.45. See
@@ -1733,6 +1758,52 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RECORD_DB_HOST is empty, but the vectors are stored in "
                 "`image_vectors` in the record database. Set it."
+            )
+        return self
+
+    def claude_models_in_use(self) -> list:
+        """The `claude-*` model of every step that sends `generateContent`.
+
+        Each step's blank model resolves the way that step's own client resolves
+        it (the fall-backs below mirror `vision_client`, `intake_client`,
+        `judgement`, `same_building`, `site_forecast`, `stage_prompt_writer`,
+        `takeoff_client` and `tamper_check`), so this lists what would actually
+        be called. A step on a Gemini model contributes nothing; the tamper check
+        contributes only while `tamper_check_enabled` is on. One entry per step,
+        so the same model can repeat.
+        """
+        vision = self.gemini_vision_model
+        judge = self.judge_model or vision
+        by_step = [
+            vision,
+            self.gemini_intake_model or vision,
+            self.gemini_upright_model,
+            judge,
+            self.same_building_model or judge,
+            self.forecast_model or judge,
+            self.stage_prompt_model or judge,
+            self.takeoff_model or vision,
+        ]
+        if self.tamper_check_enabled:
+            by_step.append(self.gemini_tamper_model or vision)
+        return [model for model in by_step if str(model).startswith("claude-")]
+
+    @model_validator(mode="after")
+    def _anthropic_key_for_claude_models(self):
+        """A `claude-*` model with no Anthropic key stops the server from starting.
+
+        The same contract as the Gemini key, and for the same reason: an install
+        that comes up cleanly and fails on its first photograph has already taken
+        the upload. No fallback to Gemini -- the operator named a Claude model, so
+        a missing key is a missing credential, not a cue to quietly pick another
+        provider and another bill.
+        """
+        if self.claude_models_in_use() and not (self.anthropic_api_key or "").strip():
+            raise ValueError(
+                "A model call is set to a Claude model (%s) but the Anthropic API "
+                "key is blank. Set the config-manager key "
+                "py-image-analysis.v1.anthropicApiKey (env ANTHROPIC_API_KEY)."
+                % ", ".join(sorted(set(self.claude_models_in_use())))
             )
         return self
 

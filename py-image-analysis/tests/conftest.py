@@ -29,6 +29,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key-not-real")
+# The model calls default to Claude Haiku, and `Settings` refuses to construct
+# with a Claude model and no Anthropic key. `.env` calls this ANTHROPIC_KEY, but
+# a checkout with no `.env` must still collect.
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-anthropic-key-not-real")
 # `Settings` refuses a blank RECORD_DB_HOST, because the vectors live in
 # `image_vectors` in that database and an install without one cannot store a
 # single one. A checkout with no `.env` would therefore fail at COLLECTION --

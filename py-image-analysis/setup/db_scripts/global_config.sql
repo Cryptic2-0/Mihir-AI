@@ -36,6 +36,13 @@ ON DUPLICATE KEY UPDATE updated_at = NOW();
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.geminiApiKey', @group_id, '', '', 'Google Gemini API Key (embeddings + vision probe)', 1, NOW(), NOW());
 
+-- ─── Anthropic ──────────────────────────────────────────────────────────────
+-- Every model call (questionnaires, checks, the judge) runs on Claude Haiku by
+-- default, so app/config.py refuses to start with this blank while any step's
+-- model is a `claude-*` one. Set it before deploying.
+INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
+VALUES ('py-image-analysis.v1.anthropicApiKey', @group_id, '', '', 'Anthropic API key (Claude Haiku: every questionnaire, check and judgement)', 1, NOW(), NOW());
+
 -- ─── Reupload policy (not secret, so the real values are seeded) ────────────
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.reuploadMaxAttempts', @group_id, '3', '3', 'Reuploads allowed per visit after a refusal', 1, NOW(), NOW());

@@ -138,12 +138,19 @@ def judge_enabled(settings=None) -> bool:
     a verdict and no spend -- which is what an install with no Gemini reachable
     needs. The response says which layer answered either way, so a screen never
     has to infer it.
+
+    "Reachable" is the key of the provider the judge's own model needs: the
+    Anthropic key for a `claude-*` model, the Gemini key otherwise. (The Gemini
+    key is always present in a running service -- embeddings need it -- so
+    checking it alone would say yes to a Claude judge with no Claude key.)
     """
     if settings is None:
         from app.config import get_settings
 
         settings = get_settings()
-    return bool(settings.judge_enabled) and bool(settings.gemini_api_key)
+    model = settings.judge_model or settings.gemini_vision_model
+    key = settings.anthropic_api_key if str(model).startswith("claude-") else settings.gemini_api_key
+    return bool(settings.judge_enabled) and bool(key)
 
 
 # --- the brief -------------------------------------------------------------------
