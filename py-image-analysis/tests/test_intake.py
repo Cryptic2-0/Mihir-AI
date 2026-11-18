@@ -547,6 +547,53 @@ async def test_a_local_refusal_records_the_measurements_and_no_tokens(intake_rec
     assert row["quality_blur"] is not None
 
 
+def test_a_claude_check_is_logged_with_its_raw_token_counts():
+    """The columns hold what the call spent; `intake_model` says how to price it.
+
+    A Claude call fills the Claude lines of its `Usage`, so a row built from the
+    vision lines alone logged a priced check as zero tokens.
+    """
+    from app.core.costing import Usage
+    from app.core.intake_gate import IntakeResult
+    from app.core.intake_record import to_row
+
+    settings = get_settings()
+    result = IntakeResult(
+        status="ok", verdict="accept", stage="model", fields=dict(GOOD),
+        model="claude-haiku-5-5",
+        usage=Usage(claude_input_tokens=1360, claude_output_tokens=80, estimated=False),
+    )
+    row = to_row(result, image_id="img-claude", settings=settings)
+
+    assert row["intake_model"] == "claude-haiku-5-5"
+    assert row["vision_input_tokens"] == 1360
+    assert row["vision_output_tokens"] == 80
+    assert row["vision_thought_tokens"] == 0
+    assert row["total_tokens"] == 1440
+    # The dollar column is the Claude price of those same counts.
+    assert row["cost_usd"] == pytest.approx(
+        (1360 * settings.price_claude_input_per_m + 80 * settings.price_claude_output_per_m)
+        / 1_000_000
+    )
+
+
+def test_a_gemini_check_is_logged_as_it_always_was():
+    from app.core.costing import Usage
+    from app.core.intake_gate import IntakeResult
+    from app.core.intake_record import to_row
+
+    result = IntakeResult(
+        status="ok", verdict="accept", stage="model", fields=dict(GOOD),
+        model="gemini-2.5-flash",
+        usage=Usage(vision_input_tokens=1360, vision_output_tokens=80,
+                    vision_thought_tokens=25, estimated=False),
+    )
+    row = to_row(result, image_id="img-gemini")
+
+    assert (row["vision_input_tokens"], row["vision_output_tokens"],
+            row["vision_thought_tokens"]) == (1360, 80, 25)
+
+
 def test_two_checks_of_one_photograph_are_two_rows(intake_records):
     """Append-only. A reupload is a sequence, and the sequence is the point."""
     from datetime import datetime

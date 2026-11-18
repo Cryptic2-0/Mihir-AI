@@ -108,6 +108,24 @@ class Usage:
             estimated=self.estimated or other.estimated,
         )
 
+    def recorded_tokens(self) -> Dict[str, int]:
+        """The three token columns a stored row carries, as the calls' raw counts.
+
+        `image_scenes`, `image_intake` and the vector's metadata keep these under
+        the `vision_*` names whichever model made the call; the model on the row
+        (`vision_model`, `intake_model`) is what says which rates price them. So a
+        Claude call's counts are written here too, not left as zeros -- the
+        screens that re-price the stored columns split them back apart by that
+        model. Claude output already includes any thought tokens (there are none),
+        so the thought column stays the Gemini thought count. The row's own
+        `cost_usd` is `cost_usd()` below and does not depend on this.
+        """
+        return {
+            "vision_input_tokens": self.vision_input_tokens + self.claude_input_tokens,
+            "vision_output_tokens": self.vision_output_tokens + self.claude_output_tokens,
+            "vision_thought_tokens": self.vision_thought_tokens,
+        }
+
     def cost_usd(self, settings=None) -> float:
         """Dollars, at the rates in settings.
 

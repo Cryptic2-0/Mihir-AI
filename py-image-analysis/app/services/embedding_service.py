@@ -1430,6 +1430,13 @@ class EmbeddingService:
         if not extra and not usage.total_tokens:
             return
         spent = usage.to_dict(self.settings)
+        # A Claude call's counts go into the vision columns the row keeps, as at
+        # ingest (`Usage.recorded_tokens`): the row has no Claude columns, so the
+        # Claude keys would be added to nothing and its token columns would stay
+        # put while its cost and total grew.
+        spent.update(usage.recorded_tokens())
+        spent.pop("claude_input_tokens", None)
+        spent.pop("claude_output_tokens", None)
 
         def updated(row):
             row = dict(row)
@@ -1690,9 +1697,7 @@ class EmbeddingService:
             {
                 "scene_status": report.status,
                 "scene_text": report.scene_text,
-                "vision_input_tokens": usage.vision_input_tokens,
-                "vision_output_tokens": usage.vision_output_tokens,
-                "vision_thought_tokens": usage.vision_thought_tokens,
+                **usage.recorded_tokens(),
                 "image_embed_tokens": usage.image_embed_tokens,
                 "total_tokens": usage.total_tokens,
                 "cost_usd": round(usage.cost_usd(self.settings), 8),
@@ -2019,9 +2024,7 @@ class EmbeddingService:
             "upright_turn": image_meta.get("upright_turn"),
             "answer_temperature": scene.answer_temperature,
             "scene_truncated": scene.truncated,
-            "vision_input_tokens": usage.vision_input_tokens,
-            "vision_output_tokens": usage.vision_output_tokens,
-            "vision_thought_tokens": usage.vision_thought_tokens,
+            **usage.recorded_tokens(),
             "image_embed_tokens": usage.image_embed_tokens,
             "total_tokens": usage.total_tokens,
             "cost_usd": round(usage.cost_usd(self.settings), 8),

@@ -220,6 +220,96 @@ def test_the_row_and_the_image_vector_share_the_image_id(client, scene_records, 
     assert record["scene"] == vector_metadata["scene"]
 
 
+def test_a_claude_made_row_stores_the_calls_raw_token_counts(
+    client, scene_records, fake_store, fake_vision
+):
+    """The columns hold what the call spent; `vision_model` says how to price it.
+
+    The row used to carry the vision line of the ingest's `Usage`, which a Claude
+    call never fills -- so every Claude row stored zero tokens and the Corpus
+    screen, which re-prices the columns, read a free corpus.
+    """
+    from dataclasses import replace
+
+    from app.config import get_settings
+
+    fake_vision.scene = replace(fake_vision.scene, model="claude-haiku-5-5")
+    ingest(client, make_image(), image_id="claude-1")
+
+    record = scene_records.get("claude-1")
+    assert record["vision_model"] == "claude-haiku-5-5"
+    assert record["vision_input_tokens"] == 803
+    assert record["vision_output_tokens"] == 107
+    assert record["vision_thought_tokens"] == 0
+    assert record["image_embed_tokens"] == 258
+    assert record["total_tokens"] == 803 + 107 + 258
+    # The dollar column is what the call cost at Claude's rates, and the stored
+    # counts re-price to it: the two cannot be allowed to disagree.
+    settings = get_settings()
+    expected = (803 * settings.price_claude_input_per_m
+                + 107 * settings.price_claude_output_per_m
+                + 258 * settings.price_embed_per_m) / 1_000_000
+    assert record["cost_usd"] == pytest.approx(expected)
+
+    # The vector's own metadata is the same record, so it says the same.
+    metadata = fake_store.get("claude-1")
+    assert metadata["vision_input_tokens"] == 803
+    assert metadata["vision_output_tokens"] == 107
+    assert metadata["cost_usd"] == pytest.approx(expected)
+
+
+def test_a_gemini_made_row_stores_its_tokens_as_it_always_did(
+    client, scene_records, fake_store, fake_vision
+):
+    from dataclasses import replace
+
+    from app.config import get_settings
+
+    fake_vision.scene = replace(fake_vision.scene, model="gemini-2.5-flash", thought_tokens=40)
+    ingest(client, make_image(), image_id="gemini-1")
+
+    record = scene_records.get("gemini-1")
+    assert record["vision_model"] == "gemini-2.5-flash"
+    assert record["vision_input_tokens"] == 803
+    assert record["vision_output_tokens"] == 107
+    # Thought tokens keep their own column for a Gemini call.
+    assert record["vision_thought_tokens"] == 40
+    settings = get_settings()
+    expected = (803 * settings.price_vision_input_per_m
+                + (107 + 40) * settings.price_vision_output_per_m
+                + 258 * settings.price_embed_per_m) / 1_000_000
+    assert record["cost_usd"] == pytest.approx(expected)
+
+    metadata = fake_store.get("gemini-1")
+    assert (metadata["vision_input_tokens"], metadata["vision_output_tokens"],
+            metadata["vision_thought_tokens"]) == (803, 107, 40)
+
+
+@pytest.mark.anyio
+async def test_a_claude_retry_adds_its_counts_to_the_stored_vision_columns(service):
+    """A later admission check on a held photograph adds its spend to the row.
+
+    That add walks `Usage.to_dict`, whose Claude counts live under Claude keys
+    the row has no column for -- so a Claude retry grew the row's cost and total
+    and left the token columns the Corpus screen prices exactly where they were.
+    """
+    from app.core.costing import Usage
+
+    service.records.put(row("retry-1", vision_model="claude-haiku-5-5", vision_input_tokens=1000,
+                            vision_output_tokens=200, total_tokens=1458, cost_usd=0.0002))
+    stored = service.records.get("retry-1")
+    spent = Usage(claude_input_tokens=300, claude_output_tokens=40, estimated=False)
+
+    await service._refresh_cached_intake("retry-1", {}, stored, spent, None)
+
+    after = service.records.get("retry-1")
+    assert after["vision_input_tokens"] == 1300
+    assert after["vision_output_tokens"] == 240
+    assert after["vision_thought_tokens"] == 0
+    assert after["total_tokens"] == 1458 + 340
+    assert after["cost_usd"] == pytest.approx(0.0002 + spent.cost_usd(service.settings))
+
+
 def test_a_failed_probe_writes_no_row(client, scene_records, fake_vision, gemini_error):
     """No answers to record. The image still embeds -- that is the whole point."""
     fake_vision.fail_with = gemini_error
