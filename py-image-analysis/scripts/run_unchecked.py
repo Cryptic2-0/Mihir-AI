@@ -236,53 +236,62 @@ class Walker:
                       "other_kind": 0, "office": 0, "checked": 0, "pending": 0,
                       "duplicate": 0, "unchecked": 0}
 
-    def _drop(self, rows: List[Any], label: str, test: Callable[[Any], bool]) -> List[Any]:
+    @staticmethod
+    def _drop(rows: List[Any], label: str, test: Callable[[Any], bool],
+              counts: Dict[str, int]) -> List[Any]:
         """The rows `test` keeps; the rest are counted under `label`."""
         kept = [row for row in rows if test(row)]
-        self.stats[label] += len(rows) - len(kept)
+        counts[label] = counts.get(label, 0) + len(rows) - len(kept)
         return kept
 
     def read_page(self) -> List[Any]:
+        """One page, filtered. The place, the counts and the links seen move only
+        when the whole page went through, so a read that fails halfway is read
+        again from the same place rather than dropping its visits."""
         rows = self.crm.new_since(self.position, self.page)
-        self.stats["pages"] += 1
-        self.stats["inspected"] += len(rows)
-        ids = [r.dh_id for r in rows if r.dh_id is not None]
-        if ids:
-            self.position = max(ids)
-        if len(rows) < self.page:
-            self.exhausted = True
+        counts: Dict[str, int] = {"pages": 1, "inspected": len(rows)}
+        end = max((r.dh_id for r in rows if r.dh_id is not None), default=self.position)
+        short = len(rows) < self.page
 
         rows = self._drop(rows, "no_link",
-                          lambda r: r.dh_id is not None and bool((r.source_url or "").strip()))
-        rows = self._drop(rows, "before_since", lambda r: (r.visit_date or "")[:10] >= self.since)
+                          lambda r: r.dh_id is not None and bool((r.source_url or "").strip()),
+                          counts)
+        rows = self._drop(rows, "before_since",
+                          lambda r: (r.visit_date or "")[:10] >= self.since, counts)
         if rows:
             allowed = self.crm.dealers_of_kind(
                 [r.dealer_id for r in rows if r.dealer_id], self.kind)
             rows = self._drop(rows, "other_kind",
-                              lambda r: bool(r.dealer_id) and r.dealer_id in allowed)
+                              lambda r: bool(r.dealer_id) and r.dealer_id in allowed, counts)
         if rows and self.skip_office:
             office = self.crm.office_visits(rows)
-            rows = self._drop(rows, "office", lambda r: r.dh_id not in office)
-        if not rows:
-            return []
-        intake_links, state = checked_lookups(self.db, [r.source_url for r in rows])
-        rows = self._drop(rows, "checked",
-                          lambda r: is_unchecked(r.source_url, intake_links, state))
-        pending = pending_subjects(
-            self.db, [visit_subject(r.dh_id, r.source_url) for r in rows])
-        rows = self._drop(rows, "pending",
-                          lambda r: visit_subject(r.dh_id, r.source_url) not in pending)
-        # The same file on two visits is one photograph to check: the first, the
-        # oldest, goes in; once it has an intake row the other is checked by link.
-        fresh = []
-        for r in rows:
-            link = r.source_url.strip()
-            if link in self.seen_links:
-                self.stats["duplicate"] += 1
-                continue
-            self.seen_links.add(link)
-            fresh.append(r)
-        self.stats["unchecked"] += len(fresh)
+            rows = self._drop(rows, "office", lambda r: r.dh_id not in office, counts)
+        fresh: List[Any] = []
+        if rows:
+            intake_links, state = checked_lookups(self.db, [r.source_url for r in rows])
+            rows = self._drop(rows, "checked",
+                              lambda r: is_unchecked(r.source_url, intake_links, state), counts)
+            pending = pending_subjects(
+                self.db, [visit_subject(r.dh_id, r.source_url) for r in rows])
+            rows = self._drop(rows, "pending",
+                              lambda r: visit_subject(r.dh_id, r.source_url) not in pending,
+                              counts)
+            # The same file on two visits is one photograph to check: the first, the
+            # oldest, goes in; once it has an intake row the other is checked by link.
+            seen = set(self.seen_links)
+            for r in rows:
+                link = r.source_url.strip()
+                if link in seen:
+                    counts["duplicate"] = counts.get("duplicate", 0) + 1
+                    continue
+                seen.add(link)
+                fresh.append(r)
+            self.seen_links = seen
+        counts["unchecked"] = len(fresh)
+        for key, value in counts.items():
+            self.stats[key] += value
+        self.position = end
+        self.exhausted = self.exhausted or short
         return fresh
 
 
@@ -347,11 +356,13 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
                 want = max(0, batch - waiting)
                 while len(carry) < want and not walker.exhausted:
                     carry += walker.read_page()
-                take, carry = carry[:want], carry[want:]
-                for v in take:
-                    queue_visit(tagged, SOURCE, v)
-                added = len(take)
-                queued += added
+                # One at a time off the front, so a job that fails to add leaves
+                # the rest where they are for the next minute.
+                while carry and added < want:
+                    queue_visit(tagged, SOURCE, carry[0])
+                    carry.pop(0)
+                    added += 1
+                    queued += 1
             say(f"{datetime.now():%H:%M:%S} spent {_inr(spent)} of {_inr(budget_inr)}; "
                 f"{waiting} waiting; {action}: +{added}; at dh_id {walker.position}; "
                 f"{walker.stats['unchecked']} unchecked found")

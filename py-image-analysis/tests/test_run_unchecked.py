@@ -257,6 +257,36 @@ def test_a_resumed_run_skips_what_an_earlier_session_queued(db):
     assert summary["queued"] == 2
 
 
+def test_a_failed_read_is_tried_again_and_loses_no_visit(db, monkeypatch):
+    crm = FakeCrm([visit(n) for n in range(1, 8)])
+    real, calls = ru.checked_lookups, []
+
+    def flaky(database, links):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("the record database blinked")
+        return real(database, links)
+
+    monkeypatch.setattr(ru, "checked_lookups", flaky)
+    harness = Harness(db, crm)
+    summary = harness.go()
+    assert _subjects(db) == [f"dh:{n}" for n in range(1, 8)]
+    assert summary["queued"] == 7 and summary["inspected"] == 7
+    assert any("blinked" in line for line in harness.said)
+
+
+def test_the_loop_gives_up_after_five_failures_in_a_row(db, monkeypatch):
+    crm = FakeCrm([visit(1)])
+
+    def broken(database, links):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(ru, "checked_lookups", broken)
+    with pytest.raises(RuntimeError, match="down"):
+        Harness(db, crm).go()
+    assert _subjects(db) == []
+
+
 def test_the_fence_withdraws_only_the_runs_waiting_intake_and_stops(db):
     # Spent so far: 2,950 rupees, on jobs tagged with the run.
     _job(db, RUN, "verdict", "done", 2950.0 / 88.0, subject="dh:100")
