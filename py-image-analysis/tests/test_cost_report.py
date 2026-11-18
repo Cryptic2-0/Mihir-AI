@@ -8,7 +8,7 @@ lines have to be labelled as counted rather than presented as billed.
 import pytest
 
 from app.config import get_settings
-from app.core.cost_report import CostReport, ImageCost, render_report, write_report
+from app.core.cost_report import CostReport, ImageCost, _stage_rows, render_report, write_report
 from app.core.costing import Usage
 
 
@@ -74,6 +74,62 @@ def test_the_three_stage_lines_add_up_to_the_reported_total():
         + total.image_embed_tokens * settings.price_embed_per_m
     ) / 1_000_000.0
     assert stage_sum == pytest.approx(total.cost_usd(settings))
+
+
+def test_stage_rows_price_claude_apart():
+    """A Claude token is billed at Claude's rate, on a line of its own.
+
+    The same million tokens costs three times as much as input on the vision
+    model as on Haiku; one line for both would price one of them wrongly.
+    """
+    settings = priced_settings(price_claude_input_per_m=0.10, price_claude_output_per_m=0.50)
+    usage = Usage(
+        claude_input_tokens=1_000_000, claude_output_tokens=2_000_000,
+        vision_input_tokens=1_000_000, estimated=False,
+    )
+    rows = {row["stage"].split(" (")[0]: row for row in _stage_rows(usage, settings)}
+
+    assert rows["Claude input"]["tokens"] == 1_000_000
+    assert rows["Claude input"]["rate"] == 0.10
+    assert rows["Claude input"]["usd"] == pytest.approx(0.10)
+    assert rows["Claude output"]["tokens"] == 2_000_000
+    assert rows["Claude output"]["usd"] == pytest.approx(1.00)
+    assert rows["Vision input"]["rate"] == 0.30
+    assert rows["Vision input"]["usd"] == pytest.approx(0.30)
+    # The lines are the whole bill: nothing priced twice, nothing left off.
+    assert sum(row["usd"] for row in rows.values()) == pytest.approx(usage.cost_usd(settings))
+
+
+def test_a_run_with_no_claude_tokens_shows_no_claude_lines():
+    """The report of a Gemini-only run is the report it always was."""
+    text = render_report(report_of([ok_row(1)]))
+    assert "Claude" not in text.split("## Rates used")[0]
+
+
+def test_the_report_of_a_claude_run_prices_its_tokens_and_adds_up():
+    row = ok_row(1, usage_overrides={
+        "vision_input_tokens": 0, "vision_output_tokens": 0,
+        "claude_input_tokens": 2000, "claude_output_tokens": 600,
+    })
+    report = report_of([row])
+    text = render_report(report)
+
+    claude_in = next(line for line in text.splitlines() if line.startswith("| Claude input"))
+    claude_out = next(line for line in text.splitlines() if line.startswith("| Claude output"))
+    assert "| 2,000 | $0.10 |" in claude_in
+    assert "| 600 | $0.50 |" in claude_out
+    # The stage lines still reproduce the run's total, Claude included.
+    total_usd = report.total_usage.cost_usd(report.settings)
+    stage_usd = sum(stage["usd"] for stage in _stage_rows(report.total_usage, report.settings))
+    assert stage_usd == pytest.approx(total_usd)
+    # And the per-image table does not show a Claude call as zero tokens.
+    assert "| 2,000 | 600 |" in text
+
+
+def test_the_claude_rates_are_written_down():
+    text = render_report(report_of([ok_row(1)]))
+    assert "`PRICE_CLAUDE_INPUT_PER_M` | $0.10" in text
+    assert "`PRICE_CLAUDE_OUTPUT_PER_M` | $0.50" in text
 
 
 def test_thought_tokens_are_folded_into_the_output_line_but_keep_their_column():

@@ -502,19 +502,40 @@ class SceneRecordStore:
         ]
 
     def usage_totals(self) -> Dict[str, int]:
-        """The four billable token lines, summed in the database."""
-        columns = (
-            "vision_input_tokens",
-            "vision_output_tokens",
-            "vision_thought_tokens",
-            "image_embed_tokens",
-        )
+        """The billable token lines, summed in the database and split by model.
+
+        The `vision_*` columns hold a call's raw counts whichever model made it,
+        and `vision_model` says which rates price them. A `claude-%` row is summed
+        into the two Claude keys (its thought tokens folded into the output, as
+        `costing.usage_for` does); every other row, including one that never
+        recorded its model, into the three Gemini keys. The embed is a Gemini call
+        whatever model read the photograph, so it is summed over every row.
+
+        `LIKE 'claude-%'` is a literal rather than a bound value: the statement
+        binds nothing, and `RecordDatabase.select` sends such text unparsed, so
+        the `%` is not mistaken for a placeholder.
+        """
+        claude = "vision_model LIKE 'claude-%'"
+        gemini = "(vision_model IS NULL OR vision_model NOT LIKE 'claude-%')"
+        gemini_columns = ("vision_input_tokens", "vision_output_tokens", "vision_thought_tokens")
         row = self.db.select_one(
             "SELECT "
-            + ", ".join(f"COALESCE(SUM({column}), 0) AS {column}" for column in columns)
+            + ", ".join(
+                f"COALESCE(SUM({column}) FILTER (WHERE {gemini}), 0) AS {column}"
+                for column in gemini_columns
+            )
+            + ", COALESCE(SUM(image_embed_tokens), 0) AS image_embed_tokens"
+            + f", COALESCE(SUM(vision_input_tokens) FILTER (WHERE {claude}), 0)"
+            + " AS claude_input_tokens"
+            + ", COALESCE(SUM(COALESCE(vision_output_tokens, 0) + COALESCE(vision_thought_tokens, 0))"
+            + f" FILTER (WHERE {claude}), 0) AS claude_output_tokens"
             + f", COUNT(*) AS images FROM {TABLE}"
         ) or {}
-        return {column: _as_int(row.get(column)) or 0 for column in (*columns, "images")}
+        keys = (
+            *gemini_columns, "image_embed_tokens",
+            "claude_input_tokens", "claude_output_tokens", "images",
+        )
+        return {key: _as_int(row.get(key)) or 0 for key in keys}
 
     def totals(self) -> Dict[str, Any]:
         """Tokens and dollars across every record held.

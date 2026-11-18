@@ -104,16 +104,24 @@ def _pct(part: float, whole: float) -> str:
     return f"{100.0 * part / whole:.1f}%"
 
 
+def _has_claude(usage: Usage) -> bool:
+    return bool(usage.claude_input_tokens or usage.claude_output_tokens)
+
+
 def _stage_rows(usage: Usage, settings) -> List[Dict[str, Any]]:
-    """The three billable lines, each with the rate that priced it.
+    """The billable lines, each with the rate that priced it.
 
     Thought tokens are folded into the vision output line because they bill at
     the output rate, but they keep their own column so an unbounded thinking
     budget -- the one setting that can silently triple this bill -- is visible
     rather than buried in the output figure.
+
+    Claude's tokens are billed at Claude's rates, so they are two lines of their
+    own after the vision ones -- present only when the run made a Claude call, so
+    the report of a run on Gemini alone is the one it always was.
     """
     output_tokens = usage.vision_output_tokens + usage.vision_thought_tokens
-    return [
+    rows = [
         {
             "stage": "Vision input (`generateContent`)",
             "tokens": usage.vision_input_tokens,
@@ -136,6 +144,24 @@ def _stage_rows(usage: Usage, settings) -> List[Dict[str, Any]]:
             "basis": "counted",
         },
     ]
+    if _has_claude(usage):
+        rows[2:2] = [
+            {
+                "stage": "Claude input",
+                "tokens": usage.claude_input_tokens,
+                "rate": settings.price_claude_input_per_m,
+                "usd": usage.claude_input_tokens * settings.price_claude_input_per_m / 1_000_000.0,
+                "basis": "measured",
+            },
+            {
+                "stage": "Claude output",
+                "tokens": usage.claude_output_tokens,
+                "rate": settings.price_claude_output_per_m,
+                "usd": usage.claude_output_tokens * settings.price_claude_output_per_m / 1_000_000.0,
+                "basis": "measured",
+            },
+        ]
+    return rows
 
 
 def render_report(report: CostReport) -> str:
@@ -200,7 +226,8 @@ def render_report(report: CostReport) -> str:
     )
     lines.append("")
     lines.append(
-        "*Measured* means Google reported the number in `usageMetadata`. *Counted* means "
+        "*Measured* means the model's provider reported the number (`usageMetadata` from "
+        "Google, `usage` from Anthropic). *Counted* means "
         "this service worked it out: `embedContent` returns a vector and no usage at all, so "
         "an image is charged at a flat 258 tokens -- measured once with `countTokens`, and flat "
         "because the image is resized onto a fixed grid. That line is therefore the only "
@@ -225,10 +252,16 @@ def render_report(report: CostReport) -> str:
     # --- per image -----------------------------------------------------------
     lines.append("## Per image")
     lines.append("")
+    # Two more columns only when some call in the run was Claude's: a Claude call
+    # fills neither vision column, so without them it would read as zero tokens
+    # beside a cost.
+    claude_run = any(_has_claude(row.usage) for row in report.rows)
     lines.append(
-        "| # | Image | Status | Vision in | Vision out | Thought | Img embed | Tokens | Cost | Sec |"
+        "| # | Image | Status | Vision in | Vision out | Thought | Img embed |"
+        + (" Claude in | Claude out |" if claude_run else "")
+        + " Tokens | Cost | Sec |"
     )
-    lines.append("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---:|---|---|---:|---:|---:|---:|" + ("---:|---:|" if claude_run else "") + "---:|---:|---:|")
     for row in report.rows:
         usage = row.usage
         name = row.image_id or os.path.basename(row.url.split("?", 1)[0]) or f"row-{row.index}"
@@ -236,10 +269,14 @@ def render_report(report: CostReport) -> str:
         # is empty rather than [""], so the first line has to be taken safely.
         detail = next(iter((row.message or "").splitlines()), "")[:60]
         note = f" -- {detail}" if row.status != "success" and detail else ""
+        claude_cells = (
+            f"{usage.claude_input_tokens:,} | {usage.claude_output_tokens:,} | " if claude_run else ""
+        )
         lines.append(
             f"| {row.index} | `{name}` | {row.status}{note} | "
             f"{usage.vision_input_tokens:,} | {usage.vision_output_tokens:,} | "
             f"{usage.vision_thought_tokens:,} | {usage.image_embed_tokens:,} | "
+            f"{claude_cells}"
             f"{usage.total_tokens:,} | "
             f"{_usd(usage.cost_usd(settings))} | {row.seconds:.1f} |"
         )
@@ -280,6 +317,8 @@ def render_report(report: CostReport) -> str:
     lines.append("|---|---:|")
     lines.append(f"| `PRICE_VISION_INPUT_PER_M` | ${settings.price_vision_input_per_m:.2f} |")
     lines.append(f"| `PRICE_VISION_OUTPUT_PER_M` | ${settings.price_vision_output_per_m:.2f} |")
+    lines.append(f"| `PRICE_CLAUDE_INPUT_PER_M` | ${settings.price_claude_input_per_m:.2f} |")
+    lines.append(f"| `PRICE_CLAUDE_OUTPUT_PER_M` | ${settings.price_claude_output_per_m:.2f} |")
     lines.append(f"| `PRICE_EMBED_PER_M` | ${settings.price_embed_per_m:.2f} |")
     lines.append("")
     lines.append(

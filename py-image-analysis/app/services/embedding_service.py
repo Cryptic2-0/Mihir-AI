@@ -2588,10 +2588,15 @@ class EmbeddingService:
             return []
 
     async def scene_usage_totals(self) -> Dict[str, int]:
-        """The four billable token lines, summed in the database."""
+        """The billable token lines, summed in the database.
+
+        Split by the model on each row: the Gemini keys count the rows that were
+        not read by a Claude model, the two Claude keys the rows that were.
+        """
         empty = {
             "vision_input_tokens": 0, "vision_output_tokens": 0,
             "vision_thought_tokens": 0, "image_embed_tokens": 0,
+            "claude_input_tokens": 0, "claude_output_tokens": 0,
             "images": 0,
         }
         if not self.settings.scene_log_enabled:

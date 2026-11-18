@@ -345,3 +345,38 @@ def test_corpus_counts_subjects_and_splits_the_bill(
     assert shares == sorted(shares, reverse=True)
     assert sum(shares) == pytest.approx(1.0)
     assert body["avg_cost_per_image_usd"] == pytest.approx(body["total_cost_usd"] / 4)
+
+
+def test_corpus_prices_claude_tokens_on_lines_of_their_own(client, service, monkeypatch):
+    """Claude's tokens are billed at Claude's rates, and the spend is the lines' sum.
+
+    Fake totals rather than an ingest: what is under test is the pricing of a
+    total that holds both families, which an ingest on one model cannot make.
+    """
+    async def totals():
+        return {
+            "vision_input_tokens": 1_000_000, "vision_output_tokens": 0,
+            "vision_thought_tokens": 0, "image_embed_tokens": 1_000_000,
+            "claude_input_tokens": 2_000_000, "claude_output_tokens": 1_000_000,
+            "images": 10,
+        }
+
+    monkeypatch.setattr(service, "scene_usage_totals", totals)
+    body = client.get(CORPUS).json()
+    lines = {line["key"]: line for line in body["cost_mix"]}
+
+    assert lines["claude_input_tokens"]["label"] == "Claude input"
+    assert lines["claude_input_tokens"]["count"] == 2_000_000
+    assert lines["claude_input_tokens"]["value"] == pytest.approx(0.20)
+    assert lines["claude_output_tokens"]["label"] == "Claude output"
+    assert lines["claude_output_tokens"]["count"] == 1_000_000
+    assert lines["claude_output_tokens"]["value"] == pytest.approx(0.50)
+    assert lines["vision_input_tokens"]["value"] == pytest.approx(0.30)
+
+    # The spend is the sum of the lines, the shares account for all of it, and
+    # the token total counts the Claude tokens too.
+    assert body["total_cost_usd"] == pytest.approx(sum(line["value"] for line in body["cost_mix"]))
+    assert body["total_cost_usd"] == pytest.approx(0.20 + 0.50 + 0.30 + 0.45)
+    assert sum(line["share"] for line in body["cost_mix"]) == pytest.approx(1.0)
+    assert body["total_tokens"] == 5_000_000
+    assert body["avg_cost_per_image_usd"] == pytest.approx(body["total_cost_usd"] / 10)

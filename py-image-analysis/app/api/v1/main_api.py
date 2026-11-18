@@ -2860,10 +2860,11 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
     """What the index holds, and what putting it there cost.
 
     Two questions the Corpus screen asks: what are these pictures *of*
-    (`primary_subject`, most common first) and where did the money go (the three
-    billable lines, largest first). Both are read off `image_scenes`, the
-    readable copy of every vector; the vectors themselves cannot answer
-    either without decoding all of them.
+    (`primary_subject`, most common first) and where did the money go (the
+    billable lines, largest first: vision, image embed and, for a corpus read by
+    Claude, Claude input and output at Claude's own rates). Both are read off
+    `image_scenes`, the readable copy of every vector; the vectors themselves
+    cannot answer either without decoding all of them.
 
     Both are SQL aggregates -- a `GROUP BY` and a row of `SUM`s -- not a read of
     every row folded in Python. This screen is opened often and the corpus is
@@ -2880,6 +2881,8 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
         vision_output_tokens=usage["vision_output_tokens"],
         vision_thought_tokens=usage["vision_thought_tokens"],
         image_embed_tokens=usage["image_embed_tokens"],
+        claude_input_tokens=usage["claude_input_tokens"],
+        claude_output_tokens=usage["claude_output_tokens"],
     )
 
     images = usage["images"]
@@ -2903,6 +2906,16 @@ async def corpus(service: EmbeddingService = Depends(get_embedding_service)):
         ("vision_input_tokens", "Vision input", totals.vision_input_tokens, settings.price_vision_input_per_m),
         ("image_embed_tokens", "Image embed", totals.image_embed_tokens, settings.price_embed_per_m),
     ]
+    # Claude's tokens are billed at Claude's rates, so they get lines of their own
+    # rather than being folded into the vision ones -- and only when there are
+    # any, so the screen of a corpus read wholly by Gemini is the one it always was.
+    if totals.claude_input_tokens or totals.claude_output_tokens:
+        lines += [
+            ("claude_output_tokens", "Claude output", totals.claude_output_tokens,
+             settings.price_claude_output_per_m),
+            ("claude_input_tokens", "Claude input", totals.claude_input_tokens,
+             settings.price_claude_input_per_m),
+        ]
     priced = [(key, label, tokens, tokens * rate / 1_000_000.0) for key, label, tokens, rate in lines]
     spend = sum(usd for _, _, _, usd in priced) or 0.0
     cost_mix = [

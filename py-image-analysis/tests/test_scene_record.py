@@ -159,6 +159,36 @@ def test_totals_add_up_tokens_and_cost(store):
     assert totals["avg_tokens_per_image"] == 1000.0
 
 
+def test_usage_totals_split_claude_rows_from_the_rest(store):
+    """The token columns hold raw counts; the model on the row says how to price them."""
+    store.put(row("img-1", vision_model="gemini-2.5-flash", vision_input_tokens=800,
+                  vision_output_tokens=100, vision_thought_tokens=30, image_embed_tokens=258))
+    store.put(row("img-2", vision_model="claude-haiku-5-5", vision_input_tokens=1000,
+                  vision_output_tokens=200, vision_thought_tokens=0, image_embed_tokens=258))
+    store.put(row("img-3", vision_model="claude-haiku-5-5", vision_input_tokens=500,
+                  vision_output_tokens=50, vision_thought_tokens=0, image_embed_tokens=258))
+    # A row that never recorded its model is not a Claude row.
+    store.put(row("img-4", vision_model=None, vision_input_tokens=7,
+                  vision_output_tokens=3, vision_thought_tokens=1, image_embed_tokens=258))
+
+    totals = store.usage_totals()
+    assert totals["vision_input_tokens"] == 807
+    assert totals["vision_output_tokens"] == 103
+    assert totals["vision_thought_tokens"] == 31
+    assert totals["claude_input_tokens"] == 1500
+    assert totals["claude_output_tokens"] == 250
+    # The embed is a Gemini call whatever model read the photograph.
+    assert totals["image_embed_tokens"] == 4 * 258
+    assert totals["images"] == 4
+
+
+def test_usage_totals_of_an_empty_table_are_all_zero(store):
+    totals = store.usage_totals()
+    assert totals["claude_input_tokens"] == 0
+    assert totals["claude_output_tokens"] == 0
+    assert totals["images"] == 0
+
+
 def test_get_many_is_the_join_and_skips_ids_with_no_row(store):
     store.put(row("img-1"))
     found = store.get_many(["img-1", "img-missing"])
