@@ -37,7 +37,7 @@ from typing import Optional
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
 from app.config import get_settings
-from app.core.costing import IMAGE_EMBED_TOKENS, Usage
+from app.core.costing import IMAGE_EMBED_TOKENS, usage_for
 from app.core.gemini_client import GeminiAPIError
 from app.core.takeoff import render_report, take_off
 from app.core.takeoff_client import read_drawing, takeoff_enabled
@@ -61,9 +61,10 @@ def _worst_case_cost(settings) -> float:
     rungs = 1 + len(
         [part for part in (settings.takeoff_retry_temperatures or "").split(",") if part.strip()]
     )
-    return Usage(
-        vision_input_tokens=(2000 + IMAGE_EMBED_TOKENS) * rungs,
-        vision_output_tokens=int(settings.takeoff_max_output_tokens) * rungs,
+    return usage_for(
+        settings.takeoff_model or settings.gemini_vision_model,
+        (2000 + IMAGE_EMBED_TOKENS) * rungs,
+        int(settings.takeoff_max_output_tokens) * rungs,
         estimated=True,
     ).cost_usd(settings)
 

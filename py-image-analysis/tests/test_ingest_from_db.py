@@ -32,6 +32,9 @@ from ingest_from_db import (  # noqa: E402
 
 def priced_settings(**overrides):
     base = {
+        # The prices below are Gemini's, so the vision model is pinned to a Gemini
+        # one: the default is Claude now, which is priced apart.
+        "gemini_vision_model": "gemini-2.5-flash",
         "price_vision_input_per_m": 0.30,
         "price_vision_output_per_m": 2.50,
         "price_embed_per_m": 0.45,

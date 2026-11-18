@@ -119,6 +119,8 @@ def _usage_from_report(report: Optional[UsageReport]) -> Usage:
         image_embed_tokens=report.image_embed_tokens,
         tamper_input_tokens=report.tamper_input_tokens,
         tamper_output_tokens=report.tamper_output_tokens,
+        claude_input_tokens=report.claude_input_tokens,
+        claude_output_tokens=report.claude_output_tokens,
         estimated=report.estimated,
     )
 

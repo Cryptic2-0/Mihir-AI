@@ -11,7 +11,8 @@ case rather than the expectation is what gets claimed.
 """
 from typing import Optional
 
-from app.core.costing import IMAGE_EMBED_TOKENS, Usage
+from app.config import get_settings
+from app.core.costing import IMAGE_EMBED_TOKENS, Usage, usage_for
 
 __all__ = [
     "EST_VISION_INPUT_TOKENS",
@@ -33,8 +34,12 @@ EST_VISION_INPUT_TOKENS = 2223
 EST_VISION_OUTPUT_TOKENS = 632
 
 
-def expected_image_usage(with_scene: bool = True) -> Usage:
+def expected_image_usage(with_scene: bool = True, settings=None) -> Usage:
     """What one image is expected to cost, from 100 measured images.
+
+    The vision tokens are priced as the vision model `settings` names (the
+    configured ones when none are passed): the same token counts at Claude's
+    rates or at Gemini's.
 
     `with_scene` false is the vector-only path: no vision call at all, so the
     only line left is the image embedding. That is the difference between
@@ -43,16 +48,15 @@ def expected_image_usage(with_scene: bool = True) -> Usage:
     """
     if not with_scene:
         return Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
-    return Usage(
-        vision_input_tokens=EST_VISION_INPUT_TOKENS,
-        vision_output_tokens=EST_VISION_OUTPUT_TOKENS,
-        image_embed_tokens=IMAGE_EMBED_TOKENS,
-    )
+    settings = settings or get_settings()
+    return usage_for(
+        settings.gemini_vision_model, EST_VISION_INPUT_TOKENS, EST_VISION_OUTPUT_TOKENS, estimated=True
+    ) + Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
 
 
 def expected_image_cost(settings, with_scene: bool = True) -> float:
     """`expected_image_usage`, priced."""
-    return expected_image_usage(with_scene).cost_usd(settings)
+    return expected_image_usage(with_scene, settings).cost_usd(settings)
 
 
 class Budget:
@@ -118,11 +122,12 @@ class Budget:
         rungs = 1 + len(
             [t for t in (self.settings.scene_retry_temperatures or "").split(",") if t.strip()]
         )
-        worst = Usage(
-            vision_input_tokens=EST_VISION_INPUT_TOKENS * rungs,
-            vision_output_tokens=int(self.settings.scene_max_output_tokens) * rungs,
-            image_embed_tokens=IMAGE_EMBED_TOKENS,
-        )
+        worst = usage_for(
+            self.settings.gemini_vision_model,
+            EST_VISION_INPUT_TOKENS * rungs,
+            int(self.settings.scene_max_output_tokens) * rungs,
+            estimated=True,
+        ) + Usage(image_embed_tokens=IMAGE_EMBED_TOKENS)
         return worst.cost_usd(self.settings) * self.readings
 
     @property

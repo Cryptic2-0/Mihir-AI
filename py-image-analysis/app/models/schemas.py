@@ -27,6 +27,12 @@ class UsageReport(BaseModel):
     tamper_output_tokens: int = Field(
         default=0, description="The tamper check's answer, thought tokens included"
     )
+    claude_input_tokens: int = Field(
+        default=0, description="Prompt and image tokens of the Claude calls, priced at Claude's rates"
+    )
+    claude_output_tokens: int = Field(
+        default=0, description="The Claude calls' answers, thought tokens included"
+    )
     total_tokens: int = 0
     cost_usd: float = 0.0
     estimated: bool = True

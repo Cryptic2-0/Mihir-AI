@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.candidates import Candidate, CandidateSet
-from app.core.costing import Usage, from_usage_metadata
+from app.core.costing import Usage, from_usage_metadata, usage_for
 from app.core.gemini_client import GeminiAPIError, GeminiHTTPClient
 from app.core.image_fields import MODEL_FIELDS, salvage_json
 from app.core import verdict_facts, verdict_rules
@@ -1831,9 +1831,10 @@ def worst_case_cost(settings=None, candidates: int = 1) -> float:
     shown = min(max(0, int(settings.judge_images or 0)), max(0, int(candidates)))
     if shown:
         per_call_input += _TOKENS_PER_IMAGE * (1 + shown)
-    return Usage(
-        vision_input_tokens=per_call_input * rungs,
-        vision_output_tokens=int(settings.judge_max_output_tokens) * rungs,
+    return usage_for(
+        settings.judge_model or settings.gemini_vision_model,
+        per_call_input * rungs,
+        int(settings.judge_max_output_tokens) * rungs,
         estimated=True,
     ).cost_usd(settings)
 

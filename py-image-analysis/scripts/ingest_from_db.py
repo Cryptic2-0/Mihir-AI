@@ -214,7 +214,7 @@ def _usage_from_result(result) -> Usage:
 def _dry_run(urls: List[str], budget: Budget, settings) -> int:
     # The measured mean over 100 images, not the cap: this line is the
     # expectation, and the worst case is printed next to it.
-    expected = expected_image_usage(with_scene=True).cost_usd(settings)
+    expected = expected_image_usage(with_scene=True, settings=settings).cost_usd(settings)
     print(f"\n{len(urls)} link(s) would be ingested:\n")
     for i, url in enumerate(urls, start=1):
         print(f"  {i:>3}. {url}")

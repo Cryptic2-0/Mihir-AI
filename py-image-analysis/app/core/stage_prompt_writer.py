@@ -205,19 +205,19 @@ class GeminiStagePromptClient(GeminiHTTPClient):
                 f"definitions are missing rather than deliberately omitted."
             ))
 
-        from app.core.costing import Usage
+        from app.core.costing import usage_for
 
-        spent = Usage(
-            vision_input_tokens=int(usage.get("promptTokenCount") or 0),
-            vision_output_tokens=int(usage.get("candidatesTokenCount") or 0),
-            vision_thought_tokens=int(usage.get("thoughtsTokenCount") or 0),
+        input_tokens = int(usage.get("promptTokenCount") or 0)
+        output_tokens = int(usage.get("candidatesTokenCount") or 0)
+        spent = usage_for(
+            self.model, input_tokens, output_tokens, int(usage.get("thoughtsTokenCount") or 0)
         )
         return Draft(
             body=drafted,
             problems=problems,
             model=self.model,
-            input_tokens=spent.vision_input_tokens,
-            output_tokens=spent.vision_output_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             cost_usd=spent.cost_usd(),
             seconds=time.perf_counter() - started,
         )

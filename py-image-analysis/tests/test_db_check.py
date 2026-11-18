@@ -524,7 +524,15 @@ def test_a_dry_run_prices_the_window_and_calls_nothing(client, visit_db, fake_fe
     assert "Nothing would be indexed" in body["message"]
 
 
-def test_the_ceiling_stops_the_run_and_says_how_many_it_did_not_attempt(client, visit_db, served):
+def test_the_ceiling_stops_the_run_and_says_how_many_it_did_not_attempt(
+    client, visit_db, served, monkeypatch
+):
+    from app.config import get_settings
+
+    # Pinned to a Gemini vision model. The ceiling is the quoted worst case rounded
+    # to six places, and at the default Claude prices that rounds DOWN, below one
+    # image's real worst case, so nothing is admitted at all.
+    monkeypatch.setattr(get_settings(), "gemini_vision_model", "gemini-2.5-flash")
     # Priced with `index=true`, which is how the run itself is priced: a check that
     # also indexes reads each image twice, and a ceiling set from a one-reading
     # price would admit nothing at all.

@@ -733,7 +733,7 @@ def test_the_plan_counts_what_is_missing_and_prices_it(world):
     assert report.estimated_cost_usd > 0
 
 
-def test_the_plan_prices_at_the_full_ingest_rate(world):
+def test_the_plan_prices_at_the_full_ingest_rate(world, monkeypatch):
     """The vision probe included, because `embed_missing` runs it.
 
     The cheap path would write a vector with no scene record behind it, and
@@ -743,10 +743,16 @@ def test_the_plan_prices_at_the_full_ingest_rate(world):
     visits, urls, vectors = world
     stray_lat, stray_lon = _shift(CENTRE_LAT, CENTRE_LON, east_m=100)
     visits.everything.append(visit("s3://stray.jpg", stray_lat, stray_lon, dealer="D6"))
+    # Pinned to a Gemini vision model: the twenty-four-fold gap is Gemini's. The
+    # default is Claude now, whose probe costs about a fifth as much.
+    import app.core.dealer_area as module
+
+    settings = Settings(gemini_vision_model="gemini-2.5-flash")
+    # The quote reads the configured settings itself, not the ones passed in.
+    monkeypatch.setattr(module, "get_settings", lambda: settings)
     report = plan_area(
-        "D1", 500, 5, visit_db=visits, url_store=urls, vector_store=vectors, settings=Settings()
+        "D1", 500, 5, visit_db=visits, url_store=urls, vector_store=vectors, settings=settings
     )
-    settings = Settings()
     per_image = report.estimated_cost_usd / report.need_embed
     assert per_image == pytest.approx(expected_image_cost(settings, with_scene=True), rel=1e-6)
     assert per_image > expected_image_cost(settings, with_scene=False) * 10

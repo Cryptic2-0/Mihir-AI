@@ -96,11 +96,10 @@ class SameBuilding:
     error: str = ""
 
     def usage(self):
-        """What the call spent, as the judgement's own usage counts it: vision tokens."""
-        from app.core.costing import Usage
+        """What the call spent, as the judgement's own usage counts it, at the rates of the model it ran on."""
+        from app.core.costing import usage_for
 
-        return Usage(vision_input_tokens=self.prompt_tokens, vision_output_tokens=self.output_tokens,
-                     vision_thought_tokens=self.thought_tokens, estimated=False)
+        return usage_for(self.model, self.prompt_tokens, self.output_tokens, self.thought_tokens)
 
     def cost_usd(self, settings=None) -> float:
         return self.usage().cost_usd(settings or _settings())

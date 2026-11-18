@@ -27,6 +27,9 @@ from typing import Any, Dict, Iterable, Optional
 # selfies. Same value scripts/cost_model.py prices the corpus with.
 IMAGE_EMBED_TOKENS = 258
 
+# What `claude_adapter.to_gemini_body` writes into `usageMetadata["provider"]`.
+ANTHROPIC_PROVIDER = "anthropic"
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -46,6 +49,13 @@ class Usage:
     # any thought tokens, which bill at the same rate.
     tamper_input_tokens: int = 0
     tamper_output_tokens: int = 0
+    # What the Claude calls spent. Kept apart from the vision lines because the
+    # two price differently and one job sums calls from both: a `Usage` does not
+    # know its model, so each call lands in the family it was made on (see
+    # `usage_for`). Output here already includes any thought tokens, which are
+    # always 0 for Claude.
+    claude_input_tokens: int = 0
+    claude_output_tokens: int = 0
     # False only if every component came from a reported usageMetadata, which
     # cannot happen while embedContent reports none.
     estimated: bool = True
@@ -59,6 +69,8 @@ class Usage:
             + self.image_embed_tokens
             + self.tamper_input_tokens
             + self.tamper_output_tokens
+            + self.claude_input_tokens
+            + self.claude_output_tokens
         )
 
     def __add__(self, other: "Usage") -> "Usage":
@@ -69,6 +81,8 @@ class Usage:
             image_embed_tokens=self.image_embed_tokens + other.image_embed_tokens,
             tamper_input_tokens=self.tamper_input_tokens + other.tamper_input_tokens,
             tamper_output_tokens=self.tamper_output_tokens + other.tamper_output_tokens,
+            claude_input_tokens=self.claude_input_tokens + other.claude_input_tokens,
+            claude_output_tokens=self.claude_output_tokens + other.claude_output_tokens,
             estimated=self.estimated or other.estimated,
         )
 
@@ -87,7 +101,9 @@ class Usage:
         embed = self.image_embed_tokens * settings.price_embed_per_m
         tamper = (self.tamper_input_tokens * settings.price_tamper_input_per_m
                   + self.tamper_output_tokens * settings.price_tamper_output_per_m)
-        return (vision_in + vision_out + embed + tamper) / 1_000_000.0
+        claude = (self.claude_input_tokens * settings.price_claude_input_per_m
+                  + self.claude_output_tokens * settings.price_claude_output_per_m)
+        return (vision_in + vision_out + embed + tamper + claude) / 1_000_000.0
 
     def to_dict(self, settings=None) -> Dict[str, Any]:
         return {
@@ -97,6 +113,8 @@ class Usage:
             "image_embed_tokens": self.image_embed_tokens,
             "tamper_input_tokens": self.tamper_input_tokens,
             "tamper_output_tokens": self.tamper_output_tokens,
+            "claude_input_tokens": self.claude_input_tokens,
+            "claude_output_tokens": self.claude_output_tokens,
             "total_tokens": self.total_tokens,
             "cost_usd": round(self.cost_usd(settings), 8),
             "estimated": self.estimated,
@@ -114,6 +132,29 @@ def total(usages: Iterable[Usage]) -> Usage:
     return running
 
 
+def usage_for(model: str, prompt_tokens: int, output_tokens: int,
+              thought_tokens: int = 0, estimated: bool = False) -> Usage:
+    """What one call on `model` spent, in the lines that price it at that model's rates.
+
+    A `claude-*` model fills the Claude lines, with thought tokens folded into
+    the output (there are none to report for Claude); any other model fills the
+    vision lines, as every call did before Claude. `estimated` is for a figure
+    that is a ceiling or a guess, not one a model reported.
+    """
+    if _is_claude(model):
+        return Usage(
+            claude_input_tokens=int(prompt_tokens or 0),
+            claude_output_tokens=int(output_tokens or 0) + int(thought_tokens or 0),
+            estimated=estimated,
+        )
+    return Usage(
+        vision_input_tokens=int(prompt_tokens or 0),
+        vision_output_tokens=int(output_tokens or 0),
+        vision_thought_tokens=int(thought_tokens or 0),
+        estimated=estimated,
+    )
+
+
 def from_scene(scene) -> Usage:
     """The vision half of the bill, read off the probe's reported usage.
 
@@ -122,11 +163,11 @@ def from_scene(scene) -> Usage:
     """
     if scene is None:
         return Usage(estimated=False)
-    return Usage(
-        vision_input_tokens=int(scene.prompt_tokens or 0),
-        vision_output_tokens=int(scene.output_tokens or 0),
-        vision_thought_tokens=int(scene.thought_tokens or 0),
-        estimated=False,
+    return usage_for(
+        getattr(scene, "model", ""),
+        int(scene.prompt_tokens or 0),
+        int(scene.output_tokens or 0),
+        int(scene.thought_tokens or 0),
     )
 
 
@@ -140,10 +181,18 @@ def from_usage_metadata(usage: Optional[Dict[str, Any]]) -> Usage:
     """
     if not usage:
         return Usage(estimated=False)
+    prompt = int(usage.get("promptTokenCount") or 0)
+    produced = int(usage.get("candidatesTokenCount") or 0)
+    thoughts = int(usage.get("thoughtsTokenCount") or 0)
+    # A body that came through the Claude adapter says so; nothing else can tell
+    # a Claude figure from a Gemini one once the model's name is out of reach.
+    if usage.get("provider") == ANTHROPIC_PROVIDER:
+        return Usage(claude_input_tokens=prompt, claude_output_tokens=produced + thoughts,
+                     estimated=False)
     return Usage(
-        vision_input_tokens=int(usage.get("promptTokenCount") or 0),
-        vision_output_tokens=int(usage.get("candidatesTokenCount") or 0),
-        vision_thought_tokens=int(usage.get("thoughtsTokenCount") or 0),
+        vision_input_tokens=prompt,
+        vision_output_tokens=produced,
+        vision_thought_tokens=thoughts,
         estimated=False,
     )
 
@@ -162,6 +211,14 @@ def from_tamper(finding) -> Usage:
         tamper_output_tokens=int(finding.output_tokens or 0) + int(finding.thought_tokens or 0),
         estimated=False,
     )
+
+
+def _is_claude(model) -> bool:
+    # Imported here, not at the top: the adapter pulls in gemini_client, which
+    # imports spend_meter, which imports this module.
+    from app.core.claude_adapter import is_claude
+
+    return is_claude(model or "")
 
 
 def _settings():

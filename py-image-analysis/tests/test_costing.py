@@ -218,3 +218,216 @@ def test_from_tamper_folds_thought_tokens_into_output():
     assert (usage.tamper_input_tokens, usage.tamper_output_tokens) == (1600, 57)
     assert usage.estimated is False
     assert costing.from_tamper(None).total_tokens == 0
+
+
+# --- each call is priced by the model that made it ----------------------------
+
+HAIKU = "claude-haiku-5-5"
+FLASH = "gemini-2.5-flash"
+
+
+def _priced():
+    """The rates this section computes by hand, whatever the defaults become."""
+    return get_settings().model_copy(update={
+        "price_vision_input_per_m": 0.30, "price_vision_output_per_m": 2.50,
+        "price_claude_input_per_m": 0.10, "price_claude_output_per_m": 0.50,
+        "price_embed_per_m": 0.45,
+    })
+
+
+def test_usage_for_claude():
+    usage = costing.usage_for(HAIKU, 1_000_000, 1_000_000)
+    assert usage.cost_usd(_priced()) == pytest.approx(0.60)
+    assert usage.vision_input_tokens == 0 and usage.vision_output_tokens == 0
+    assert (usage.claude_input_tokens, usage.claude_output_tokens) == (1_000_000, 1_000_000)
+
+
+def test_usage_for_gemini():
+    usage = costing.usage_for(FLASH, 1_000_000, 1_000_000)
+    assert usage.cost_usd(_priced()) == pytest.approx(2.80)
+    assert (usage.claude_input_tokens, usage.claude_output_tokens) == (0, 0)
+    assert (usage.vision_input_tokens, usage.vision_output_tokens) == (1_000_000, 1_000_000)
+
+
+def test_usage_for_keeps_thought_tokens_apart_for_gemini_and_folds_them_for_claude():
+    gemini = costing.usage_for(FLASH, 100, 20, thought_tokens=7)
+    assert (gemini.vision_output_tokens, gemini.vision_thought_tokens) == (20, 7)
+    # Claude has no separate thought line: its output already includes them.
+    claude = costing.usage_for(HAIKU, 100, 20, thought_tokens=7)
+    assert (claude.claude_output_tokens, claude.vision_thought_tokens) == (27, 0)
+
+
+def test_usage_for_is_estimated_only_when_told_to_be():
+    assert costing.usage_for(HAIKU, 1, 1).estimated is False
+    assert costing.usage_for(FLASH, 1, 1).estimated is False
+    assert costing.usage_for(HAIKU, 1, 1, estimated=True).estimated is True
+    assert costing.usage_for(FLASH, 1, 1, estimated=True).estimated is True
+
+
+def test_mixed_usage_prices_each_model():
+    """One job sums several calls; each keeps the rate of the model that made it."""
+    mixed = costing.usage_for(HAIKU, 1_000_000, 0) + costing.usage_for(FLASH, 1_000_000, 0)
+    assert mixed.cost_usd(_priced()) == pytest.approx(0.40)
+    assert (mixed.claude_input_tokens, mixed.vision_input_tokens) == (1_000_000, 1_000_000)
+    assert mixed.total_tokens == 2_000_000
+
+
+def test_claude_tokens_survive_total_and_add():
+    summed = costing.total([costing.usage_for(HAIKU, 10, 2), costing.usage_for(HAIKU, 5, 1)])
+    assert (summed.claude_input_tokens, summed.claude_output_tokens) == (15, 3)
+    assert summed.total_tokens == 18
+
+
+def test_from_usage_metadata_reads_provider():
+    usage = costing.from_usage_metadata(
+        {"promptTokenCount": 10, "candidatesTokenCount": 2, "provider": "anthropic"}
+    )
+    assert (usage.claude_input_tokens, usage.claude_output_tokens) == (10, 2)
+    assert usage.vision_input_tokens == 0 and usage.vision_output_tokens == 0
+    assert usage.estimated is False
+
+
+def test_from_usage_metadata_without_a_provider_is_still_gemini():
+    usage = costing.from_usage_metadata(
+        {"promptTokenCount": 10, "candidatesTokenCount": 2, "thoughtsTokenCount": 3}
+    )
+    assert (usage.vision_input_tokens, usage.vision_output_tokens, usage.vision_thought_tokens) == (10, 2, 3)
+    assert (usage.claude_input_tokens, usage.claude_output_tokens) == (0, 0)
+
+
+def test_from_scene_reads_model(fake_vision):
+    from dataclasses import replace
+
+    claude_scene = replace(fake_vision.scene, model=HAIKU)
+    usage = costing.from_scene(claude_scene)
+    assert usage.claude_input_tokens == claude_scene.prompt_tokens
+    assert usage.claude_output_tokens == claude_scene.output_tokens + (claude_scene.thought_tokens or 0)
+    assert usage.vision_input_tokens == 0
+
+    gemini = costing.from_scene(replace(fake_vision.scene, model=FLASH))
+    assert gemini.vision_input_tokens == fake_vision.scene.prompt_tokens
+    assert gemini.claude_input_tokens == 0
+
+
+def test_to_dict_has_claude_fields():
+    report = costing.usage_for(HAIKU, 1_000_000, 1_000_000).to_dict(_priced())
+    assert (report["claude_input_tokens"], report["claude_output_tokens"]) == (1_000_000, 1_000_000)
+    assert report["total_tokens"] == 2_000_000
+    assert report["cost_usd"] == pytest.approx(0.60)
+
+
+def test_claude_tokens_survive_the_round_trip_through_a_report():
+    from app.services.embedding_service import _usage_from_report, usage_report
+    from app.api.v1.main_api import _as_usage
+
+    original = costing.usage_for(HAIKU, 40, 6) + costing.usage_for(FLASH, 10, 2)
+    report = usage_report(original, _priced())
+    assert (report.claude_input_tokens, report.claude_output_tokens) == (40, 6)
+    for back in (_usage_from_report(report), _as_usage(report)):
+        assert (back.claude_input_tokens, back.claude_output_tokens) == (40, 6)
+        assert (back.vision_input_tokens, back.vision_output_tokens) == (10, 2)
+
+
+def test_the_batch_sums_carry_the_claude_fields():
+    from app.api.v1.endpoints.images import _batch_usage as images_batch
+    from app.api.v1.main_api import _batch_usage as main_batch
+    from app.models.schemas import EmbedResult
+    from app.services.embedding_service import usage_report
+
+    per = usage_report(costing.usage_for(HAIKU, 40, 6), _priced())
+    results = [EmbedResult(image_id="a", status="success", usage=per),
+               EmbedResult(image_id="b", status="success", usage=per)]
+    for batch in (images_batch, main_batch):
+        totals = batch(results)
+        assert (totals.claude_input_tokens, totals.claude_output_tokens) == (80, 12)
+
+
+# --- the estimates price with the step's own model ---------------------------
+
+
+def _step_settings(**models):
+    return _priced().model_copy(update=models)
+
+
+def test_the_worst_case_image_prices_the_vision_model():
+    from app.core.budget import Budget
+
+    flash = Budget(1.0, _step_settings(gemini_vision_model=FLASH)).worst_case_image
+    haiku = Budget(1.0, _step_settings(gemini_vision_model=HAIKU)).worst_case_image
+    assert haiku < flash
+    # Vision tokens at Claude's rates; the embedding stays at the embedding rate.
+    settings = _step_settings(gemini_vision_model=HAIKU, scene_retry_temperatures="",
+                              scene_max_output_tokens=2000)
+    expected = (2223 * 0.10 + 2000 * 0.50 + costing.IMAGE_EMBED_TOKENS * 0.45) / 1_000_000
+    assert Budget(1.0, settings).worst_case_image == pytest.approx(expected)
+
+
+def test_the_expected_image_prices_the_vision_model():
+    from app.core.budget import expected_image_cost
+
+    flash = expected_image_cost(_step_settings(gemini_vision_model=FLASH))
+    haiku = expected_image_cost(_step_settings(gemini_vision_model=HAIKU))
+    assert flash == pytest.approx((2223 * 0.30 + 632 * 2.50 + costing.IMAGE_EMBED_TOKENS * 0.45) / 1e6)
+    assert haiku == pytest.approx((2223 * 0.10 + 632 * 0.50 + costing.IMAGE_EMBED_TOKENS * 0.45) / 1e6)
+
+
+def test_the_judgement_ceiling_prices_the_resolved_judge_model():
+    from app.core.judgement import worst_case_cost
+
+    on_flash = worst_case_cost(_step_settings(judge_model="", gemini_vision_model=FLASH), candidates=3)
+    inherits = worst_case_cost(_step_settings(judge_model="", gemini_vision_model=HAIKU), candidates=3)
+    named = worst_case_cost(_step_settings(judge_model=HAIKU, gemini_vision_model=FLASH), candidates=3)
+    assert inherits < on_flash
+    # A named judge model wins over the vision model it would otherwise fall back to.
+    assert named == pytest.approx(inherits)
+
+
+def test_the_takeoff_ceiling_prices_the_takeoff_model():
+    from app.api.v1.endpoints.takeoff import _worst_case_cost
+
+    flash = _worst_case_cost(_step_settings(takeoff_model="", gemini_vision_model=FLASH))
+    haiku = _worst_case_cost(_step_settings(takeoff_model=HAIKU, gemini_vision_model=FLASH))
+    inherits = _worst_case_cost(_step_settings(takeoff_model="", gemini_vision_model=HAIKU))
+    assert haiku < flash
+    assert inherits == pytest.approx(haiku)
+
+
+# --- the constructors for real calls ------------------------------------------
+
+
+def test_the_intake_gate_prices_a_claude_failure_off_its_provider_mark():
+    from app.core.intake_gate import _usage_of
+
+    claude = _usage_of({"promptTokenCount": 900, "candidatesTokenCount": 40, "provider": "anthropic"})
+    assert (claude.claude_input_tokens, claude.claude_output_tokens) == (900, 40)
+    assert claude.vision_input_tokens == 0
+    gemini = _usage_of({"promptTokenCount": 900, "candidatesTokenCount": 40})
+    assert (gemini.vision_input_tokens, gemini.claude_input_tokens) == (900, 0)
+
+
+def test_a_building_check_is_billed_at_the_model_it_ran_on():
+    from app.core.same_building import SameBuilding
+
+    claude = SameBuilding(model=HAIKU, prompt_tokens=1_000_000, output_tokens=1_000_000)
+    gemini = SameBuilding(model=FLASH, prompt_tokens=1_000_000, output_tokens=1_000_000)
+    assert claude.cost_usd(_priced()) == pytest.approx(0.60)
+    assert gemini.cost_usd(_priced()) == pytest.approx(2.80)
+    # Not asked: no model, no tokens, no cost.
+    assert SameBuilding().cost_usd(_priced()) == 0.0
+
+
+async def test_a_stage_prompt_draft_is_billed_at_the_model_it_ran_on(monkeypatch):
+    from app.core import stage_prompt_writer as writer
+
+    async def post(self, method, payload):
+        return {
+            "candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1_000_000, "candidatesTokenCount": 1_000_000,
+                              "thoughtsTokenCount": 0},
+        }
+
+    monkeypatch.setattr(writer.GeminiStagePromptClient, "post", post)
+    settings = _step_settings(stage_prompt_model=HAIKU)
+    draft = await writer.GeminiStagePromptClient(settings).draft("rules", "current", ["plinth"])
+    assert (draft.input_tokens, draft.output_tokens) == (1_000_000, 1_000_000)
+    assert draft.cost_usd == pytest.approx(0.60)

@@ -99,7 +99,11 @@ def test_a_window_smaller_than_the_limit_prices_what_is_there(client, visit_db):
     assert body["selected"] == 12
 
 
-def test_turning_the_probe_off_is_a_fifteenth_of_the_cost(client, visit_db):
+def test_turning_the_probe_off_is_a_fifteenth_of_the_cost(client, visit_db, monkeypatch):
+    from app.config import get_settings
+
+    # The fifteenth is Gemini's: the default probe is Claude now, which costs less.
+    monkeypatch.setattr(get_settings(), "gemini_vision_model", "gemini-2.5-flash")
     visit_db.total = 100
     with_scene = client.get(LINKS, params={"limit": 100, "scene": True}).json()
     without = client.get(LINKS, params={"limit": 100, "scene": False}).json()

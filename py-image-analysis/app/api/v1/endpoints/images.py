@@ -41,6 +41,8 @@ def _batch_usage(results: List[EmbedResult]) -> UsageReport:
             vision_output_tokens=totals.vision_output_tokens + usage.vision_output_tokens,
             vision_thought_tokens=totals.vision_thought_tokens + usage.vision_thought_tokens,
             image_embed_tokens=totals.image_embed_tokens + usage.image_embed_tokens,
+            claude_input_tokens=totals.claude_input_tokens + usage.claude_input_tokens,
+            claude_output_tokens=totals.claude_output_tokens + usage.claude_output_tokens,
             total_tokens=totals.total_tokens + usage.total_tokens,
             cost_usd=round(totals.cost_usd + usage.cost_usd, 8),
             estimated=totals.estimated or usage.estimated,

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from app.config import get_settings
-from app.core.costing import Usage
+from app.core.costing import Usage, from_usage_metadata, usage_for
 from app.core.gemini_client import GeminiAPIError
 from app.core.image_quality import QualityCheck, inspect_image
 from app.core.intake_client import IntakeAnswer, get_intake_client
@@ -183,11 +183,11 @@ async def check_intake(image_bytes: bytes, mime_type: str = "image/jpeg",
         answer_temperature=answer.answer_temperature,
         truncated=answer.truncated,
         schema_problems=list(answer.schema_problems),
-        usage=Usage(
-            vision_input_tokens=int(answer.prompt_tokens or 0),
-            vision_output_tokens=int(answer.output_tokens or 0),
-            vision_thought_tokens=int(answer.thought_tokens or 0),
-            estimated=False,
+        usage=usage_for(
+            answer.model,
+            int(answer.prompt_tokens or 0),
+            int(answer.output_tokens or 0),
+            int(answer.thought_tokens or 0),
         ),
     )
 
@@ -214,11 +214,4 @@ def _local_check(image_bytes: bytes, settings) -> Optional[QualityCheck]:
 
 
 def _usage_of(raw: Optional[Dict[str, Any]]) -> Usage:
-    if not raw:
-        return Usage(estimated=False)
-    return Usage(
-        vision_input_tokens=int(raw.get("promptTokenCount") or 0),
-        vision_output_tokens=int(raw.get("candidatesTokenCount") or 0),
-        vision_thought_tokens=int(raw.get("thoughtsTokenCount") or 0),
-        estimated=False,
-    )
+    return from_usage_metadata(raw)
