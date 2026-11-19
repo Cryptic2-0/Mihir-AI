@@ -115,6 +115,36 @@ describe("the verdict list and its overlay", () => {
     for (const text of [call, detail, standing]) expect(before(readings, text)).toBe(true);
   });
 
+  // Stage, 2026-11-19: a fraud flag waiting on head office was told it had been
+  // "turned away at intake and somebody at the site objected" -- the sentence the
+  // queue had when it held only objections. The wording follows the reason now.
+  async function openWith(row) {
+    getVerdicts.mockResolvedValue({ verdicts: [row], total: 1 });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    render(
+      <MemoryRouter initialEntries={["/report/verdict"]}>
+        <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText(DETAIL));
+    return screen.getByRole("dialog");
+  }
+
+  it("says a fraud flag is a fraud flag, not an objection, while it waits", async () => {
+    const overlay = await openWith({ ...ROW, challenged: false, review_reason: ["fraud"] });
+    expect(within(overlay).getByText(/The fraud check flagged this photograph/)).toBeTruthy();
+    expect(within(overlay).getByText(/held out of a stage reading until head office rules/)).toBeTruthy();
+    expect(within(overlay).queryByText(/somebody at the site objected/)).toBeNull();
+  });
+
+  it("keeps the objection wording for a photograph that came through on an objection", async () => {
+    const overlay = await openWith({
+      ...ROW, challenged: true, review_reason: ["challenge"], challenger: "field officer",
+    });
+    expect(within(overlay).getByText(/somebody at the site objected/)).toBeTruthy();
+    expect(within(overlay).queryByText(/The fraud check flagged this photograph/)).toBeNull();
+  });
+
   it("names the IHB behind each photograph, and calls it an IHB", async () => {
     expect(await openOverlay()).toBeTruthy();
     const card = (side) =>

@@ -359,10 +359,13 @@ function ReviewStanding({ row, baseUrl }) {
       )}
 
       {waiting ? (
+        // Worded by why it waits: the queue held only objections when this was
+        // first written, and a fraud flag was told it had been objected through.
         <p className="m-0 text-xs text-foreground/80 leading-relaxed">
-          This photograph was turned away at intake and somebody at the site objected, so
-          it came through on their word. It is held out of a stage reading until head
-          office rules.
+          {row.challenged
+            ? "This photograph was turned away at intake and somebody at the site objected, so it came through on their word."
+            : "The fraud check flagged this photograph."}{" "}
+          It is held out of a stage reading until head office rules.
         </p>
       ) : (
         <span className="text-[11px] text-muted-foreground">
