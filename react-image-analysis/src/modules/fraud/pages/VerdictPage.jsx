@@ -47,6 +47,7 @@ import {
   areaClass,
 } from "../components/ui.jsx";
 import { decideReview, getReviewItem, getVerdicts } from "../api.js";
+import VerdictExport from "../components/VerdictExport.jsx";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
@@ -717,33 +718,33 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // What a load was for, so a list still showing the last filter's rows is not
   // read as this filter's (the open row would be dropped as missing).
   const listKey = [offset, show, reason, fraudType, dealerId, stateKey, pipelineState].join("|");
+  // The screen's filters as the list request sends them, shared with Export CSV
+  // so the file is always the list on screen, every page of it.
+  const listFilters = useMemo(
+    () => ({
+      pipeline_state: pipelineState || undefined,
+      // `needs_person`, not `flagged`: the default worklist is every row
+      // raising a reason OR waiting on a person. Omitted rather than false
+      // for `all` -- false asks for the rows that are neither.
+      needs_person: show === "flagged" ? true : undefined,
+      awaiting: show === "challenged" ? true : undefined,
+      decided: show === "decided" ? true : undefined,
+      flag: reason || undefined,
+      rule: fraudType || undefined,
+      dealer_id: dealerId.trim() || undefined,
+      // Repeated once per state by `query()`. Undefined rather than an empty
+      // array when nothing is chosen: `state=` would be a filter for the
+      // state whose id is blank, which is no rows.
+      state: stateKey ? stateKey.split(",").map(Number) : undefined,
+    }),
+    [pipelineState, show, reason, fraudType, dealerId, stateKey],
+  );
   const load = useCallback(
     (signal) => {
       if (!live) return;
       setLoading(true);
       setError("");
-      getVerdicts(
-        baseUrl,
-        {
-          limit: PAGE,
-          offset,
-          pipeline_state: pipelineState || undefined,
-          // `needs_person`, not `flagged`: the default worklist is every row
-          // raising a reason OR waiting on a person. Omitted rather than false
-          // for `all` -- false asks for the rows that are neither.
-          needs_person: show === "flagged" ? true : undefined,
-          awaiting: show === "challenged" ? true : undefined,
-          decided: show === "decided" ? true : undefined,
-          flag: reason || undefined,
-          rule: fraudType || undefined,
-          dealer_id: dealerId.trim() || undefined,
-          // Repeated once per state by `query()`. Undefined rather than an empty
-          // array when nothing is chosen: `state=` would be a filter for the
-          // state whose id is blank, which is no rows.
-          state: stateKey ? stateKey.split(",").map(Number) : undefined,
-        },
-        signal,
-      )
+      getVerdicts(baseUrl, { limit: PAGE, offset, ...listFilters }, signal)
         .then((body) => {
           setData({
             rows: (body.verdicts || []).map(toRow),
@@ -769,7 +770,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         })
         .finally(() => setLoading(false));
     },
-    [baseUrl, live, offset, show, reason, fraudType, dealerId, stateKey, pipelineState],
+    [baseUrl, live, offset, listFilters],
   );
 
   // At once when the screen opens; debounced after that, for the typing.
@@ -1171,8 +1172,14 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               </button>
             </span>
           )}
+          <span className="ml-auto">
+            <VerdictExport
+              baseUrl={baseUrl}
+              params={listFilters}
+              tag={`verdicts-${pipelineState || show || "all"}`}
+            />
+          </span>
           <Segmented
-            className="ml-auto"
             options={[
               { value: "list", label: <span title="List" aria-label="List">☰</span> },
               { value: "grid", label: <span title="Grid" aria-label="Grid">▦</span> },

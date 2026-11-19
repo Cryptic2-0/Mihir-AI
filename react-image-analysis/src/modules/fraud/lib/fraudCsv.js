@@ -27,7 +27,7 @@ export const FRAUD_CSV_COLUMNS = [
   { name: "matched_ihb_name", get: (p, i) => i.matched_ihb_name },
 ];
 
-function cell(value) {
+export function cell(value) {
   const text = value === null || value === undefined ? "" : String(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
