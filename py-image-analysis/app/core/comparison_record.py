@@ -305,20 +305,20 @@ def _review_sql(decision: str, one_per_photo: bool = True) -> str:
 # no verdict of this photograph names one of its pairs, its most similar pair (the
 # `lead_pairs` rule). Not the review's pair: a review raised by a copy rule names
 # none, and the most similar pair is then often not the copy.
-_PHOTO_ID_SQL = (
-    f"COALESCE(NULLIF({TABLE}.left_image_id, ''), (SELECT u.image_id FROM image_urls u "
-    f"WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '' LIMIT 1))"
-)
+#
+# One uncorrelated pass, picked once per upload link with DISTINCT ON, never a
+# subquery per row: the per-row form compared every pair with every other pair of
+# its photograph over unindexed columns and took 91 s on stage's 53k pairs where
+# the plain state filter takes 1.6 s (2026-11-19).
 _NAMED_PAIR_SQL = (
-    "(EXISTS (SELECT 1 FROM submission_verdicts s "
-    f"         WHERE s.comparison_id = {TABLE}.comparison_id AND s.image_id = {_PHOTO_ID_SQL})"
-    " OR (NOT EXISTS (SELECT 1 FROM submission_verdicts s "
-    f"                JOIN {TABLE} o ON o.comparison_id = s.comparison_id "
-    f"                WHERE o.left_url_sha256 = {TABLE}.left_url_sha256 AND s.image_id = {_PHOTO_ID_SQL})"
-    f"     AND NOT EXISTS (SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
-    f"       AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
-    f"            OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
-    f"                AND o.comparison_id < {TABLE}.comparison_id)))))"
+    f"{TABLE}.comparison_id IN ("
+    "SELECT DISTINCT ON (c.left_url_sha256) c.comparison_id "
+    f"FROM {TABLE} c LEFT JOIN submission_verdicts s ON s.comparison_id = c.comparison_id "
+    "  AND (s.image_id = NULLIF(c.left_image_id, '') OR (COALESCE(c.left_image_id, '') = '' "
+    "       AND s.image_id IN (SELECT u.image_id FROM image_urls u "
+    "                          WHERE u.url_sha256 = c.left_url_sha256 AND u.image_id <> ''))) "
+    "ORDER BY c.left_url_sha256, (s.comparison_id IS NULL), COALESCE(c.similarity, -2) DESC, "
+    "c.comparison_id)"
 )
 
 _AWAITING_SQL = _review_sql("r.decision IS NULL")
