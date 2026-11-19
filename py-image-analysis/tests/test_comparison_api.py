@@ -1545,6 +1545,33 @@ def test_a_pipeline_state_list_shows_each_photo_once_on_the_pair_its_verdict_nam
     assert [row["comparison_id"] for row in body["verdicts"]] == [likeliest["comparison_id"]]
 
 
+def test_the_list_takes_a_date_window_on_the_visit_or_the_check(client, record_tables):
+    """The Verdict screen's CSV export and filter: a window on the upload's visit
+    date by default, or on when the pair was checked, inclusive, the names History
+    uses. The total moves with the rows."""
+    october = save(client, LEFT, RIGHT)
+    november = save(client, THIRD, RIGHT)
+    for row, visit, checked in ((october, "2026-10-03", "2026-11-19 10:00:00"),
+                                (november, "2026-11-02", "2026-11-18 09:00:00")):
+        record_tables.execute(
+            "UPDATE image_comparisons SET left_visit_date = %s, compared_at = %s WHERE comparison_id = %s",
+            (visit, checked, row["comparison_id"]))
+
+    def ids(**params):
+        body = client.get("/api/v1/compare", params=params).json()
+        assert body["total"] == len(body["verdicts"])
+        return [one["comparison_id"] for one in body["verdicts"]]
+
+    assert ids(date_from="2026-10-01", date_to="2026-10-31") == [october["comparison_id"]]
+    assert ids(date_from="2026-11-01") == [november["comparison_id"]]
+    assert ids(date_to="2026-10-03") == [october["comparison_id"]]
+    assert ids(date_on="checked", date_from="2026-11-19", date_to="2026-11-19") == [october["comparison_id"]]
+    assert ids(date_on="checked", date_to="2026-11-18") == [november["comparison_id"]]
+    assert sorted(ids()) == sorted([october["comparison_id"], november["comparison_id"]])
+    assert client.get("/api/v1/compare", params={"date_from": "2026-13-01"}).status_code == 400
+    assert client.get("/api/v1/compare", params={"date_on": "filed"}).status_code == 422
+
+
 def _judged_by_rules(record_db, image_id, *rules):
     """A verdict log row for one photograph, with the rules that fired on it."""
     import json

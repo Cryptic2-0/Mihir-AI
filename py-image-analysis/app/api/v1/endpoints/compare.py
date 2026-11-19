@@ -61,6 +61,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
+from app.api.errors import checked_dates
 from app.config import get_settings
 from app.core import cache
 from app.core.approval_record import get_approval_record_store
@@ -816,6 +817,15 @@ async def list_verdicts(
                     "approved or upheld -- one row per photograph, on the pair the review "
                     "names. False is the rest.",
     ),
+    date_from: Optional[str] = Query(
+        None, description="First day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
+    date_to: Optional[str] = Query(
+        None, description="Last day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
+    date_on: str = Query(
+        "visit", pattern="^(visit|checked)$",
+        description="What the window is on: `visit`, the uploaded photograph's visit date "
+                    "(a row without one is outside any window), or `checked`, when the pair "
+                    "was compared."),
 ):
     """Every saved verdict, newest first.
 
@@ -851,6 +861,8 @@ async def list_verdicts(
             status_code=400,
             detail=f"{flag!r} is not one of the reasons. They are: {', '.join(FLAG_KEYS)}.",
         )
+    checked_dates(date_from, date_to)
+    window = {"date_from": date_from or None, "date_to": date_to or None, "date_on": date_on}
 
     settings = get_settings()
     if not record_db_enabled(settings):
@@ -905,15 +917,15 @@ async def list_verdicts(
             ids = in_states
 
     rows = await run_in_threadpool(
-        store.all, limit, offset, verdict, number, ids, fraud, flagged, flag,
-        awaiting, needs_person, pipeline_state, decided, rule,
+        lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
+                          awaiting, needs_person, pipeline_state, decided, rule, **window),
     )
     total = await run_in_threadpool(
         cache.cached,
-        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
+        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule, window])}",
         None,
         lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                            pipeline_state, decided, rule),
+                            pipeline_state, decided, rule, **window),
     )
     # The fraud types on offer: each verdict rule that has fired, and on how
     # many photographs. Its own cache entry, so a pickers block cached before
