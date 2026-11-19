@@ -23,34 +23,27 @@ function open(params = { needs_person: true, flag: "same_photo" }) {
 }
 
 describe("Export CSV on the Verdict screen", () => {
-  it("asks for every page with the screen's filters and the chosen dates, then saves", async () => {
+  it("asks for every page with the screen's filters, then saves", async () => {
     getVerdicts
       .mockResolvedValueOnce({ verdicts: [{ comparison_id: "a" }, { comparison_id: "b" }], total: 2 });
     open();
-    fireEvent.click(screen.getByRole("button", { name: "Checked date" }));
-    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
-    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-10-31" } });
     fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
 
     await waitFor(() => expect(screen.getByText("Saved 2 rows.")).toBeTruthy());
-    expect(getVerdicts.mock.calls[0][1]).toMatchObject({
+    expect(getVerdicts.mock.calls[0][1]).toEqual({
       needs_person: true, flag: "same_photo", offset: 0, limit: 200,
-      date_from: "2026-10-01", date_to: "2026-10-31", date_on: "checked",
     });
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
   });
 
-  it("sends no window when no date is set, and says so when nothing matches", async () => {
+  it("says so when nothing matches, and saves nothing", async () => {
     getVerdicts.mockResolvedValueOnce({ verdicts: [], total: 0 });
     open({ pipeline_state: "in_review" });
     fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
 
     await waitFor(() => expect(screen.getByText(/No rows match/)).toBeTruthy());
-    const sent = getVerdicts.mock.calls[0][1];
-    expect(sent.pipeline_state).toBe("in_review");
-    expect(sent.date_from).toBeUndefined();
-    expect(sent.date_on).toBeUndefined();
+    expect(getVerdicts.mock.calls[0][1].pipeline_state).toBe("in_review");
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });

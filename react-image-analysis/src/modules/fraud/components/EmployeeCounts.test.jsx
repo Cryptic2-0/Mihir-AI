@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 import EmployeeCounts, { employeesCsv } from "./EmployeeCounts.jsx";
 
@@ -32,16 +32,6 @@ describe("the Employees view", () => {
     expect(fetch.mock.calls[0][1]).toEqual({ verdict: "reupload" });
     expect(screen.getByText("user 4447")).toBeTruthy();
     expect(screen.getByText("Refused")).toBeTruthy();
-  });
-
-  it("narrows by a date window on the visit or the check", async () => {
-    const fetch = vi.fn(async () => BODY);
-    render(<EmployeeCounts baseUrl="/api" fetch={fetch} params={{}} />);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Checked date" }));
-    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
-    await waitFor(() => expect(fetch.mock.calls.at(-1)[1])
-      .toEqual({ date_from: "2026-10-01", date_to: undefined, date_on: "checked" }));
   });
 
   it("writes the summary as CSV, one line per employee", () => {

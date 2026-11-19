@@ -53,12 +53,12 @@ describe("collecting every row behind the page's filters", () => {
     const pages = { 0: [ROW, ROW], 2: [ROW] };
     const fetchPage = vi.fn(async (params) => ({ verdicts: pages[params.offset] || [], total: 3 }));
     const progress = vi.fn();
-    const rows = await collectVerdicts(fetchPage, { flag: "same_photo", date_from: "2026-10-01" },
+    const rows = await collectVerdicts(fetchPage, { flag: "same_photo", pipeline_state: "in_review" },
       { pageSize: 2, onProgress: progress });
     expect(rows).toHaveLength(3);
-    expect(fetchPage.mock.calls.map(([p]) => [p.offset, p.limit, p.flag, p.date_from])).toEqual([
-      [0, 2, "same_photo", "2026-10-01"],
-      [2, 2, "same_photo", "2026-10-01"],
+    expect(fetchPage.mock.calls.map(([p]) => [p.offset, p.limit, p.flag, p.pipeline_state])).toEqual([
+      [0, 2, "same_photo", "in_review"],
+      [2, 2, "same_photo", "in_review"],
     ]);
     expect(progress).toHaveBeenLastCalledWith(3, 3);
   });
