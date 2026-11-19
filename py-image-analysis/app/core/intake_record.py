@@ -388,6 +388,9 @@ class IntakeRecordStore:
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
         challenged: Optional[bool] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        date_on: str = "visit",
     ):
         """The filter shared by `all` and `matching`, so the two cannot disagree.
 
@@ -457,6 +460,26 @@ class IntakeRecordStore:
         if since:
             clauses.append("checked_at >= %s")
             params.append(str(since).strip())
+        if date_from or date_to:
+            # A window, inclusive, in History's names: on the visit's own date by
+            # default -- TEXT, whose blank is "unknown" and so outside any window --
+            # or on when the front door checked it. Dates arrive checked as
+            # YYYY-MM-DD (`checked_dates`).
+            if date_on == "checked":
+                if date_from:
+                    clauses.append("checked_at >= %s::date")
+                    params.append(date_from)
+                if date_to:
+                    clauses.append("checked_at < (%s::date + 1)")
+                    params.append(date_to)
+            else:
+                clauses.append("COALESCE(visit_date, '') <> ''")
+                if date_from:
+                    clauses.append("LEFT(visit_date, 10) >= %s")
+                    params.append(date_from)
+                if date_to:
+                    clauses.append("LEFT(visit_date, 10) <= %s")
+                    params.append(date_to)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -476,6 +499,9 @@ class IntakeRecordStore:
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
         challenged: Optional[bool] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        date_on: str = "visit",
     ) -> List[Dict[str, Any]]:
         """A page of checks, newest first.
 
@@ -491,7 +517,7 @@ class IntakeRecordStore:
             IntakeChallengeStore(self.db).db
         where, params = self._where(
             verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
-            dh_id, post_user, challenged,
+            dh_id, post_user, challenged, date_from, date_to, date_on,
         )
         sql = (
             f"SELECT * FROM {TABLE} {where} "
@@ -519,6 +545,9 @@ class IntakeRecordStore:
         dh_id: Optional[int] = None,
         post_user: Optional[str] = None,
         challenged: Optional[bool] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        date_on: str = "visit",
     ) -> int:
         """How many rows the same filter matches, for the pager."""
         if pipeline_state:
@@ -529,7 +558,7 @@ class IntakeRecordStore:
             IntakeChallengeStore(self.db).db
         where, params = self._where(
             verdict, status, reason, dealer_id, since, dealer_ids, source_url, image_id, pipeline_state,
-            dh_id, post_user, challenged,
+            dh_id, post_user, challenged, date_from, date_to, date_on,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
