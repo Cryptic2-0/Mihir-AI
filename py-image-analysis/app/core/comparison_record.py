@@ -297,6 +297,30 @@ def _review_sql(decision: str, one_per_photo: bool = True) -> str:
     )
 
 
+# **One row per photograph for a pipeline-state list** (In review, Cleared,
+# Closed). Matching the photograph's state alone listed every pair it was in, each
+# wearing the photograph's own "Rules that fired", so a same-IHB pair read as the
+# cross-IHB finding (stage, 2026-11-19). The row kept is the pair the photograph's
+# verdict names in `submission_verdicts` -- the pair the rule fired on -- and, when
+# no verdict of this photograph names one of its pairs, its most similar pair (the
+# `lead_pairs` rule). Not the review's pair: a review raised by a copy rule names
+# none, and the most similar pair is then often not the copy.
+_PHOTO_ID_SQL = (
+    f"COALESCE(NULLIF({TABLE}.left_image_id, ''), (SELECT u.image_id FROM image_urls u "
+    f"WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '' LIMIT 1))"
+)
+_NAMED_PAIR_SQL = (
+    "(EXISTS (SELECT 1 FROM submission_verdicts s "
+    f"         WHERE s.comparison_id = {TABLE}.comparison_id AND s.image_id = {_PHOTO_ID_SQL})"
+    " OR (NOT EXISTS (SELECT 1 FROM submission_verdicts s "
+    f"                JOIN {TABLE} o ON o.comparison_id = s.comparison_id "
+    f"                WHERE o.left_url_sha256 = {TABLE}.left_url_sha256 AND s.image_id = {_PHOTO_ID_SQL})"
+    f"     AND NOT EXISTS (SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
+    f"       AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
+    f"            OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
+    f"                AND o.comparison_id < {TABLE}.comparison_id)))))"
+)
+
 _AWAITING_SQL = _review_sql("r.decision IS NULL")
 _DECIDED_SQL = _review_sql("r.decision IS NOT NULL")
 _RULED_SQL = _review_sql("r.decision IS NOT NULL", one_per_photo=False)
@@ -612,6 +636,7 @@ class ComparisonRecordStore:
                 f"p.image_id IN (SELECT u.image_id FROM image_urls u WHERE u.url_sha256 = {TABLE}.left_url_sha256)))))"
             )
             params.append(pipeline_state)
+            clauses.append(_NAMED_PAIR_SQL)
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -697,8 +722,10 @@ class ComparisonRecordStore:
             ReviewStore(self.db).db
         if pipeline_state:
             from app.core.pipeline_record import PipelineStore
+            from app.core.submission_verdict import SubmissionVerdictStore
             from app.core.url_record import UrlRecordStore
             PipelineStore(self.db).db
+            SubmissionVerdictStore(self.db).db
             UrlRecordStore(self.db).db
         if rule:
             from app.core.url_record import UrlRecordStore
@@ -737,8 +764,10 @@ class ComparisonRecordStore:
             ReviewStore(self.db).db
         if pipeline_state:
             from app.core.pipeline_record import PipelineStore
+            from app.core.submission_verdict import SubmissionVerdictStore
             from app.core.url_record import UrlRecordStore
             PipelineStore(self.db).db
+            SubmissionVerdictStore(self.db).db
             UrlRecordStore(self.db).db
         if rule:
             from app.core.url_record import UrlRecordStore

@@ -1514,6 +1514,37 @@ def test_pipeline_links_filter_detection_by_the_uploaded_photo_and_count(client,
     assert client.get("/api/v1/compare?pipeline_state=unknown").status_code == 422
 
 
+def test_a_pipeline_state_list_shows_each_photo_once_on_the_pair_its_verdict_names(client, record_tables):
+    """In review was one row per PAIR: a flagged upload with twelve candidates
+    was twelve rows, each wearing the photo's "Edited copy on another account",
+    so a same-IHB pair read as the cross-IHB finding (stage, 2026-11-19). One row
+    per photo, on the pair `submission_verdicts` names; naming none, the most
+    similar pair."""
+    from app.core.pipeline_record import PipelineStore
+    from app.core.submission_verdict import SubmissionVerdictStore
+
+    likeliest = save(client, LEFT, RIGHT)
+    named = save(client, LEFT, THIRD)
+    for row, similarity in ((likeliest, 0.97), (named, 0.93)):
+        record_tables.execute("UPDATE image_comparisons SET similarity = %s WHERE comparison_id = %s",
+                              (similarity, row["comparison_id"]))
+    pipeline = PipelineStore(record_tables)
+    pipeline.clear()
+    pipeline.mark("img-left", "in_review", source_url=LEFT)
+    verdicts = SubmissionVerdictStore(record_tables)
+    verdicts.put({"image_id": "img-left", "subject": "dh:1", "state": "in_review", "fraud": "fraud",
+                  "verdict": "same_photo", "source_url": LEFT, "comparison_id": named["comparison_id"]})
+
+    body = client.get("/api/v1/compare?pipeline_state=in_review").json()
+    assert body["total"] == 1
+    assert [row["comparison_id"] for row in body["verdicts"]] == [named["comparison_id"]]
+
+    record_tables.execute("DELETE FROM submission_verdicts WHERE image_id = %s", ("img-left",))
+    body = client.get("/api/v1/compare?pipeline_state=in_review").json()
+    assert body["total"] == 1
+    assert [row["comparison_id"] for row in body["verdicts"]] == [likeliest["comparison_id"]]
+
+
 def _judged_by_rules(record_db, image_id, *rules):
     """A verdict log row for one photograph, with the rules that fired on it."""
     import json
