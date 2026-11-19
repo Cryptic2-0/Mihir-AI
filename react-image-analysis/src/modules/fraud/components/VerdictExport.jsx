@@ -20,8 +20,8 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function saveCsv(rows, name) {
-  const blob = new Blob([verdictCsv(rows)], { type: "text/csv;charset=utf-8" });
+function saveCsv(text, name) {
+  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -32,8 +32,14 @@ function saveCsv(rows, name) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-/** `params` are the screen's own filters, as its list request sends them. */
-export default function VerdictExport({ baseUrl, params, tag = "verdicts" }) {
+/**
+ * `params` are the screen's own filters, as its list request sends them. The
+ * Verdict screen by default; another list passes its own `fetchPage` (an api.js
+ * getter), the key its rows come under, and its own CSV builder.
+ */
+export default function VerdictExport({
+  baseUrl, params, tag = "verdicts", fetchPage = getVerdicts, rowsKey = "verdicts", toCsv = verdictCsv,
+}) {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [dateOn, setDateOn] = useState("visit");
@@ -54,16 +60,16 @@ export default function VerdictExport({ baseUrl, params, tag = "verdicts" }) {
         ? { date_from: dateFrom || undefined, date_to: dateTo || undefined, date_on: dateOn }
         : {};
       const rows = await collectVerdicts(
-        (page) => getVerdicts(baseUrl, page, abort.signal),
+        (page) => fetchPage(baseUrl, page, abort.signal),
         { ...params, ...window },
-        { onProgress: (got, of) => setProgress({ got, of }) },
+        { rowsKey, onProgress: (got, of) => setProgress({ got, of }) },
       );
       if (!rows.length) {
         setMessage("No rows match these filters and dates.");
         return;
       }
       const span = dateFrom || dateTo ? `-${dateOn}-${dateFrom || "start"}_${dateTo || "now"}` : "";
-      saveCsv(rows, `${tag}${span}-${today()}.csv`);
+      saveCsv(toCsv(rows), `${tag}${span}-${today()}.csv`);
       setMessage(
         rows.length >= EXPORT_MAX
           ? `Saved the first ${count(EXPORT_MAX)} rows. Narrow the filters or dates for the rest.`

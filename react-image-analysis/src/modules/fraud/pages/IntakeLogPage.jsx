@@ -28,7 +28,9 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  * three-state and null is not "no" in either -- see `ReleaseBadge` and
  * `QueueBadge`, which draw nothing at all where the row says nothing.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import VerdictExport from "../components/VerdictExport.jsx";
+import { intakeCsv } from "../lib/intakeCsv.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
 import { useDropMissingOpen, useOpenParam } from "../lib/useOpenParam.js";
@@ -523,27 +525,27 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   );
   useEffect(() => window.localStorage.setItem("vv.intakeView", view), [view]);
 
+  // The screen's filters as the list request sends them, shared with Export CSV
+  // so the file is always the list on screen, every page of it.
+  const listFilters = useMemo(
+    () => ({
+      pipeline_state: pipelineState || undefined,
+      verdict: verdict || undefined,
+      reason: reason || undefined,
+      dealer_id: dealerId.trim() || undefined,
+      // Repeated once per state by `query()`. Undefined when nothing is
+      // chosen: `state=` would filter for the state whose id is blank.
+      state: stateKey ? stateKey.split(",").map(Number) : undefined,
+      // The Challenged view: only refusals somebody objected to.
+      challenged: challengedOnly ? true : undefined,
+    }),
+    [pipelineState, verdict, reason, dealerId, stateKey, challengedOnly],
+  );
   const load = useCallback(
     (signal) => {
       if (!live) return;
       setBusy(true);
-      getIntakeChecks(
-        baseUrl,
-        {
-          limit: PAGE,
-          offset,
-          pipeline_state: pipelineState || undefined,
-          verdict: verdict || undefined,
-          reason: reason || undefined,
-          dealer_id: dealerId.trim() || undefined,
-          // Repeated once per state by `query()`. Undefined when nothing is
-          // chosen: `state=` would filter for the state whose id is blank.
-          state: stateKey ? stateKey.split(",").map(Number) : undefined,
-          // The Challenged view: only refusals somebody objected to.
-          challenged: challengedOnly ? true : undefined,
-        },
-        signal,
-      )
+      getIntakeChecks(baseUrl, { limit: PAGE, offset, ...listFilters }, signal)
         .then((body) => {
           setChecks(body.checks || []);
           setTotal(body.total || 0);
@@ -571,7 +573,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
           if (!signal?.aborted) setBusy(false);
         });
     },
-    [baseUrl, live, offset, verdict, reason, dealerId, stateKey, pipelineState, challengedOnly],
+    [baseUrl, live, offset, listFilters],
   );
 
   // At once when the screen opens; debounced after that, for the typing.
@@ -811,6 +813,14 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
           <GhostButton size="sm" onClick={() => load()}>
             Refresh
           </GhostButton>
+          <VerdictExport
+            baseUrl={baseUrl}
+            params={listFilters}
+            fetchPage={getIntakeChecks}
+            rowsKey="checks"
+            toCsv={intakeCsv}
+            tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
+          />
           <Segmented
             options={[
               { value: "list", label: "List" },

@@ -57,12 +57,14 @@ export const EXPORT_MAX = 20000;
  * Every row behind `params`, page by page, in the screen's order. `fetchPage`
  * answers one `/compare` page; it stops at the total, an empty page, or `max`.
  */
-export async function collectVerdicts(fetchPage, params, { pageSize = EXPORT_PAGE, max = EXPORT_MAX, onProgress } = {}) {
+export async function collectVerdicts(
+  fetchPage, params, { pageSize = EXPORT_PAGE, max = EXPORT_MAX, onProgress, rowsKey = "verdicts" } = {},
+) {
   const rows = [];
   let total = Infinity;
   while (rows.length < Math.min(total, max)) {
     const body = await fetchPage({ ...params, limit: pageSize, offset: rows.length });
-    const page = body.verdicts || [];
+    const page = body[rowsKey] || [];
     total = Number.isFinite(body.total) ? body.total : rows.length + page.length;
     if (!page.length) break;
     rows.push(...page.slice(0, max - rows.length));
