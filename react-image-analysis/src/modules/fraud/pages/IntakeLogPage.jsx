@@ -30,6 +30,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import VerdictExport from "../components/VerdictExport.jsx";
+import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { intakeCsv } from "../lib/intakeCsv.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
@@ -64,6 +65,7 @@ import {
 import {
   challengeIntake,
   getIntakeChecks,
+  getIntakeEmployees,
   intakePhotoUrl,
   withdrawIntakeChallenge,
 } from "../api.js";
@@ -825,6 +827,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             options={[
               { value: "list", label: "List" },
               { value: "grid", label: "Grid" },
+              { value: "employees", label: "Employees" },
             ]}
             value={view}
             onChange={setView}
@@ -853,7 +856,15 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             panel's tables do. A load answers in about 50 ms; fading for that long
             was a flicker, not a signal. */}
         <div aria-busy={busy}>
-        {view === "grid" ? (
+        {view === "employees" ? (
+          <EmployeeCounts
+            baseUrl={baseUrl}
+            fetch={getIntakeEmployees}
+            params={listFilters}
+            kind="intake"
+            tag={challengedOnly ? "challenged-employees" : `turned-away-employees${pipelineState ? `-${pipelineState}` : ""}`}
+          />
+        ) : view === "grid" ? (
           <div className="max-h-[60vh] overflow-y-auto scroll-thin">
             <PhotoGrid
               checks={checks}
@@ -885,7 +896,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
         )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
+        <div className={`px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap
+          ${view === "employees" ? "hidden" : ""}`}>
           <span className="text-[11px] text-muted-foreground">
             One row per check, not per photo — a retaken photo is checked again.
           </span>

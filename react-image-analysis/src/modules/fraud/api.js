@@ -563,6 +563,16 @@ export function getIntakeChecks(base, params, signal) {
   return send(v1(base, `/intake${query(params)}`), { method: "GET", signal });
 }
 
+/** How many employees are behind the Turned away list, and how many times each. */
+export function getIntakeEmployees(base, params, signal) {
+  return send(v1(base, `/intake/employees${query(params)}`), { method: "GET", signal });
+}
+
+/** How many employees are behind the Verdict list, and how many times each. */
+export function getVerdictEmployees(base, params, signal) {
+  return send(v1(base, `/compare/employees${query(params)}`), { method: "GET", signal });
+}
+
 /**
  * The photo one check was about, as a URL an <img> can load.
  *

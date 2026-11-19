@@ -46,8 +46,9 @@ import {
   SummaryLine,
   areaClass,
 } from "../components/ui.jsx";
-import { decideReview, getReviewItem, getVerdicts } from "../api.js";
+import { decideReview, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
 import VerdictExport from "../components/VerdictExport.jsx";
+import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
@@ -1183,6 +1184,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             options={[
               { value: "list", label: <span title="List" aria-label="List">☰</span> },
               { value: "grid", label: <span title="Grid" aria-label="Grid">▦</span> },
+              { value: "employees", label: "Employees" },
             ]}
             value={view}
             onChange={setView}
@@ -1211,7 +1213,15 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             panel's tables do the same. A load answers in about 50 ms, and fading
             the rows for that long was a flicker, not a signal. */}
         <div aria-busy={loading}>
-          {view === "grid" ? (
+          {view === "employees" ? (
+            <EmployeeCounts
+              baseUrl={baseUrl}
+              fetch={getVerdictEmployees}
+              params={listFilters}
+              kind="verdict"
+              tag={`verdict-employees-${pipelineState || show || "all"}`}
+            />
+          ) : view === "grid" ? (
             <div className="max-h-[60vh] overflow-y-auto scroll-thin">
               <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />
             </div>
@@ -1230,7 +1240,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
+        <div className={`px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap
+          ${view === "employees" ? "hidden" : ""}`}>
           {/* The "not a pass" half stays however short this gets: an empty
               verdict column read as a clean bill is the one misreading this
               screen has to prevent. */}
