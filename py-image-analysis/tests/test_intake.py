@@ -1286,6 +1286,34 @@ def test_the_intake_list_takes_a_date_window_on_the_visit_or_the_check(
     assert client.get("/api/v1/intake", params={"date_on": "filed"}).status_code == 422
 
 
+def test_employees_counts_how_many_times_each_employee_was_checked(
+    client, intake_records, monkeypatch, quiet_intake_decorations
+):
+    """The Turned away screen's Employees view: one row per employee behind the
+    checks the list's own filters select, most first, refused/accepted split."""
+    import app.api.v1.endpoints.intake as module
+
+    monkeypatch.setattr(module, "get_intake_record_store", lambda: intake_records)
+    for n, (user, verdict, visit) in enumerate((("4447", "reupload", "2026-10-01"),
+                                                 ("4447", "reupload", "2026-10-02"),
+                                                 ("4447", "accept", "2026-10-03"),
+                                                 ("2950", "reupload", "2026-10-06"))):
+        _stored(intake_records, intake_id=str(n) * 64, image_id=f"img-{n}", post_user=user,
+                verdict=verdict, visit_date=visit)
+
+    body = client.get("/api/v1/intake/employees").json()
+    assert body["total_employees"] == 2 and body["total_rows"] == 4
+    top, rest = body["employees"]
+    assert (top["emp_id"], top["rows"], top["refused"], top["accepted"], top["objected"]) == ("4447", 3, 2, 1, 0)
+    assert (top["first_visit"], top["last_visit"]) == ("2026-10-01", "2026-10-03")
+    assert (rest["emp_id"], rest["rows"], rest["refused"]) == ("2950", 1, 1)
+
+    refused = client.get("/api/v1/intake/employees", params={"verdict": "reupload"}).json()
+    assert [(one["emp_id"], one["rows"]) for one in refused["employees"]] == [("4447", 2), ("2950", 1)]
+    early = client.get("/api/v1/intake/employees", params={"date_to": "2026-10-02"}).json()
+    assert [(one["emp_id"], one["rows"]) for one in early["employees"]] == [("4447", 2)]
+
+
 def test_pipeline_links_filter_the_existing_intake_list_and_its_count(
     client, intake_records, record_tables, monkeypatch, quiet_intake_decorations
 ):

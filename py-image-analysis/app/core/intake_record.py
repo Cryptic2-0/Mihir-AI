@@ -562,6 +562,33 @@ class IntakeRecordStore:
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 
+    def employee_counts(self, **filters) -> List[Dict[str, Any]]:
+        """One row per uploading employee behind the checks `filters` select (the
+        same keywords as `all`/`matching`, without paging), most first: how many
+        checks, refused and accepted, objected to, IHBs, first and last visit, and
+        the last check. The Turned away screen's Employees view."""
+        from app.core.intake_challenge import IntakeChallengeStore
+
+        IntakeChallengeStore(self.db).db
+        if filters.get("pipeline_state"):
+            from app.core.pipeline_record import PipelineStore
+            PipelineStore(self.db).db
+        where, params = self._where(**filters)
+        visit = "NULLIF(LEFT(COALESCE(visit_date, ''), 10), '')"
+        return self.db.select(
+            "SELECT COALESCE(post_user, '') AS emp_id, COUNT(*) AS rows, "
+            "COUNT(DISTINCT NULLIF(image_id, '')) AS photos, "
+            "COUNT(*) FILTER (WHERE LOWER(verdict) = 'reupload') AS refused, "
+            "COUNT(*) FILTER (WHERE LOWER(verdict) = 'accept') AS accepted, "
+            "COUNT(*) FILTER (WHERE intake_id IN (SELECT intake_id FROM image_intake_challenges "
+            "WHERE challenged = 1)) AS objected, "
+            "COUNT(DISTINCT NULLIF(dealer_id, '')) AS ihbs, "
+            f"MIN({visit}) AS first_visit, MAX({visit}) AS last_visit, "
+            "MAX(checked_at) AS last_checked "
+            f"FROM {TABLE} {where} GROUP BY 1 ORDER BY rows DESC, emp_id",
+            params,
+        )
+
     def dealer_ids(self) -> List[str]:
         """Every dealer number that appears on a check, once each.
 

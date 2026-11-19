@@ -143,6 +143,7 @@ from app.core.record_db import RecordDatabaseError, record_db_enabled
 from app.core.uploads import UploadValidationError, read_upload, validate_image
 from app.core.visit_db import VisitDatabaseError
 from app.models.schemas import (
+    EmployeeCountsResponse,
     IntakeAnswerModel,
     IntakeChallenge,
     IntakeChallengesResponse,
@@ -443,7 +444,7 @@ async def list_checks(
         )
 
     store = get_intake_record_store()
-    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    number, ids = await _dealers_for(store, dealer_id, state)
 
     # The states on offer and the dealer box's first suggestions, which no
     # filter moves. Cached, and cleared by every write to the intake tables.
@@ -452,22 +453,6 @@ async def list_checks(
     )
     state_mix = pickers["state_mix"]
     recent_dealers = pickers["recent_dealers"]
-
-    # A state narrows to a set of numbers exactly as a name does, so the two
-    # INTERSECT. Asking for a dealer AND a state they are not in is correctly
-    # empty; without this it would silently answer only one of the two.
-    if state:
-        in_states = await run_in_threadpool(
-            cache.cached, f"intake:in_states:{cache.key(sorted(state))}", None,
-            lambda: dealers_in_states(store.dealer_ids(), state),
-        )
-        if ids is not None:
-            ids = sorted(set(ids) & set(in_states))
-        elif number:
-            ids = sorted(one for one in in_states if one.startswith(number))
-            number = None
-        else:
-            ids = in_states
 
     rows = await run_in_threadpool(
         lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
@@ -817,6 +802,65 @@ async def visit_photo_saved(dh_id: int, body: VisitPhotoSaved):
 
 
 MY_PHOTOS_DAYS = 7
+
+
+async def _dealers_for(store, dealer_id: Optional[str], state: Optional[List[int]]):
+    """The dealer box and the state picker, as the `(number, ids)` the store takes.
+
+    A state narrows to a set of numbers exactly as a name does, so the two
+    INTERSECT: a dealer AND a state they are not in is correctly empty. Shared by
+    the list and its Employees view, so the two narrow identically.
+    """
+    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    if state:
+        in_states = await run_in_threadpool(
+            cache.cached, f"intake:in_states:{cache.key(sorted(state))}", None,
+            lambda: dealers_in_states(store.dealer_ids(), state),
+        )
+        if ids is not None:
+            ids = sorted(set(ids) & set(in_states))
+        elif number:
+            ids = sorted(one for one in in_states if one.startswith(number))
+            number = None
+        else:
+            ids = in_states
+    return number, ids
+
+
+@router.get("/employees", response_model=EmployeeCountsResponse, tags=[TAG])
+async def intake_employees(
+    pipeline_state: Optional[str] = Query(None, pattern="^(held|released)$"),
+    verdict: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    reason: Optional[str] = Query(None),
+    dealer_id: Optional[str] = Query(None),
+    state: Optional[List[int]] = Query(None),
+    challenged: Optional[bool] = Query(None),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
+    date_on: str = Query("visit", pattern="^(visit|checked)$"),
+):
+    """How many employees are behind the Turned away list, and how many times each.
+
+    Takes the list's filters (`GET /intake`) and its date window, and answers one
+    row per uploading employee, most checks first, with the refused / accepted /
+    objected split, over the whole list rather than one page: the screen's
+    Employees view and its CSV.
+    """
+    checked_dates(date_from, date_to)
+    settings = get_settings()
+    if not record_db_enabled(settings) or not settings.intake_log_enabled:
+        return EmployeeCountsResponse(saving=False)
+    store = get_intake_record_store()
+    number, ids = await _dealers_for(store, dealer_id, state)
+    found = await run_in_threadpool(
+        lambda: store.employee_counts(
+            verdict=verdict, status=status_filter, reason=reason, dealer_id=number,
+            dealer_ids=ids, pipeline_state=pipeline_state, challenged=challenged,
+            date_from=date_from or None, date_to=date_to or None, date_on=date_on,
+        )
+    )
+    return EmployeeCountsResponse.from_rows(found)
 
 
 @router.get("/mine", response_model=MyPhotosResponse, tags=[TAG])

@@ -88,6 +88,7 @@ from app.models.schemas import (
     ComparisonThresholds,
     ComparisonVerdict,
     ComparisonVerdictsResponse,
+    EmployeeCountsResponse,
     VerdictFlag,
 )
 
@@ -884,10 +885,7 @@ async def list_verdicts(
         )
 
     store = get_comparison_record_store()
-    # Resolved once: a name becomes a set of numbers on the CRM's database,
-    # and every count below has to be narrowed by the same set or the
-    # counters would describe a different list from the one on screen.
-    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    number, ids = await _dealers_for(store, dealer_id, state)
 
     # The pickers and whole-table counters, which no filter moves: the
     # states on offer, the dealer box's first suggestions, and the verdict
@@ -897,24 +895,6 @@ async def list_verdicts(
     )
     state_mix = pickers["state_mix"]
     recent_dealers = pickers["recent_dealers"]
-
-    # A state narrows the same way a name does -- to a set of numbers -- so
-    # the two INTERSECT rather than one overriding the other. Asking for a
-    # dealer AND a state they are not in is correctly empty; without the
-    # intersection it would silently answer one of the two questions.
-    if state:
-        in_states = await run_in_threadpool(
-            cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
-            lambda: dealers_in_states(store.dealer_ids(), state),
-        )
-        if ids is not None:
-            keep = set(ids) & set(in_states)
-            ids = sorted(keep)
-        elif number:
-            ids = sorted(one for one in in_states if one.startswith(number))
-            number = None
-        else:
-            ids = in_states
 
     rows = await run_in_threadpool(
         lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
@@ -1025,6 +1005,79 @@ async def list_verdicts(
         state=state or None,
         saving=True,
     )
+
+
+async def _dealers_for(store, dealer_id: Optional[str], state: Optional[List[int]]):
+    """The dealer box and the state picker, as the `(number, ids)` the store takes.
+
+    Resolved once: a name becomes a set of numbers on the CRM's database, and
+    every count has to be narrowed by the same set or the counters would describe
+    a different list from the one on screen. A state narrows the same way -- to a
+    set of numbers -- so the two INTERSECT rather than one overriding the other:
+    a dealer AND a state they are not in is correctly empty. Shared by the list
+    and its Employees view, so the two narrow identically.
+    """
+    number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
+    if state:
+        in_states = await run_in_threadpool(
+            cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
+            lambda: dealers_in_states(store.dealer_ids(), state),
+        )
+        if ids is not None:
+            ids = sorted(set(ids) & set(in_states))
+        elif number:
+            ids = sorted(one for one in in_states if one.startswith(number))
+            number = None
+        else:
+            ids = in_states
+    return number, ids
+
+
+@router.get(
+    "/employees",
+    response_model=EmployeeCountsResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Side by side"],
+)
+async def verdict_employees(
+    pipeline_state: Optional[str] = Query(None, pattern="^(in_review|cleared|closed)$"),
+    verdict: Optional[str] = Query(None),
+    dealer_id: Optional[str] = Query(None),
+    state: Optional[List[int]] = Query(None),
+    fraud: Optional[str] = Query(None),
+    flagged: Optional[bool] = Query(None),
+    flag: Optional[str] = Query(None),
+    awaiting: Optional[bool] = Query(None),
+    needs_person: Optional[bool] = Query(None),
+    rule: Optional[str] = Query(None, pattern="^[a-z0-9_]{1,64}$"),
+    decided: Optional[bool] = Query(None),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
+    date_on: str = Query("visit", pattern="^(visit|checked)$"),
+):
+    """How many employees are behind the Verdict list, and how many times each.
+
+    Takes exactly the list's filters (`GET /compare`) and its date window, and
+    answers one row per uploading employee, most rows first, over the whole
+    list rather than one page: the Verdict screen's Employees view and its CSV.
+    """
+    flag = (flag or "").strip() or None
+    if flag and flag not in FLAG_KEYS:
+        raise HTTPException(status_code=400, detail=f"{flag!r} is not one of the reasons.")
+    checked_dates(date_from, date_to)
+    if not record_db_enabled(get_settings()):
+        return EmployeeCountsResponse(saving=False)
+    store = get_comparison_record_store()
+    number, ids = await _dealers_for(store, dealer_id, state)
+    found = await run_in_threadpool(
+        lambda: store.employee_counts(
+            verdict=verdict, dealer_id=number, dealer_ids=ids, fraud=fraud, flagged=flagged,
+            flag=flag, awaiting=awaiting, needs_person=needs_person, pipeline_state=pipeline_state,
+            decided=decided, rule=rule, date_from=date_from or None, date_to=date_to or None,
+            date_on=date_on,
+        )
+    )
+    return EmployeeCountsResponse.from_rows(found)
 
 
 def _rule_mix(store) -> List[Dict[str, Any]]:

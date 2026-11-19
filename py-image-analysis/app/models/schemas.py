@@ -2662,6 +2662,57 @@ class ComparisonVerdict(BaseModel):
     )
 
 
+class EmployeeCount(BaseModel):
+    """One uploading employee behind a list's rows, and how often: the Employees
+    view on the Verdict and Turned away screens. `refused`, `accepted` and
+    `objected` are the front door's split and answer null on the Verdict screen."""
+
+    emp_id: str = Field(..., description="`post_user` of the uploads; '' when unknown")
+    rows: int = Field(..., description="How many of the list's rows are this employee's")
+    photos: Optional[int] = Field(None, description="Distinct uploaded photographs among them")
+    ihbs: int = Field(0, description="Distinct IHBs among them")
+    refused: Optional[int] = None
+    accepted: Optional[int] = None
+    objected: Optional[int] = None
+    first_visit: Optional[str] = Field(None, description="Earliest visit date, YYYY-MM-DD")
+    last_visit: Optional[str] = Field(None, description="Latest visit date, YYYY-MM-DD")
+    last_checked: Optional[str] = Field(None, description="When the latest of them was checked")
+
+
+class EmployeeCountsResponse(BaseModel):
+    employees: List[EmployeeCount] = Field(default_factory=list)
+    total_employees: int = 0
+    total_rows: int = 0
+    saving: bool = True
+
+    @classmethod
+    def from_rows(cls, found: List[Dict[str, Any]]) -> "EmployeeCountsResponse":
+        """A store's `employee_counts` rows, with the two totals."""
+        def whole(value):
+            return None if value is None else int(value)
+
+        employees = [
+            EmployeeCount(
+                emp_id=str(one.get("emp_id") or ""),
+                rows=int(one.get("rows") or 0),
+                photos=whole(one.get("photos")),
+                ihbs=int(one.get("ihbs") or 0),
+                refused=whole(one.get("refused")),
+                accepted=whole(one.get("accepted")),
+                objected=whole(one.get("objected")),
+                first_visit=one.get("first_visit") or None,
+                last_visit=one.get("last_visit") or None,
+                last_checked=str(one["last_checked"])[:19] if one.get("last_checked") else None,
+            )
+            for one in found
+        ]
+        return cls(
+            employees=employees,
+            total_employees=len([one for one in employees if one.emp_id]),
+            total_rows=sum(one.rows for one in employees),
+        )
+
+
 class ComparisonVerdictsResponse(BaseModel):
     """A page of saved verdicts, newest first."""
 

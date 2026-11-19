@@ -771,6 +771,38 @@ class ComparisonRecordStore:
             params.append(int(offset))
         return [normalise(row) for row in self.db.select(sql, params)]
 
+    def employee_counts(self, **filters) -> List[Dict[str, Any]]:
+        """One row per uploading employee behind the rows `filters` select (the
+        same keywords as `all`/`count`, without paging), most rows first: how
+        many rows, distinct photographs and IHBs, first and last visit, and the
+        last check. The Verdict screen's Employees view."""
+        if any(filters.get(k) is not None for k in ("awaiting", "needs_person", "decided")):
+            from app.core.review_record import ReviewStore
+            ReviewStore(self.db).db
+        if filters.get("pipeline_state"):
+            from app.core.pipeline_record import PipelineStore
+            from app.core.submission_verdict import SubmissionVerdictStore
+            from app.core.url_record import UrlRecordStore
+            PipelineStore(self.db).db
+            SubmissionVerdictStore(self.db).db
+            UrlRecordStore(self.db).db
+        if filters.get("rule"):
+            from app.core.url_record import UrlRecordStore
+            from app.core.verdict_record import VerdictRecordStore
+            UrlRecordStore(self.db).db
+            VerdictRecordStore(self.db).db
+        where, params = self._where(**filters)
+        visit = f"NULLIF(LEFT(COALESCE({TABLE}.left_visit_date, ''), 10), '')"
+        return self.db.select(
+            f"SELECT COALESCE({TABLE}.left_post_user, '') AS emp_id, COUNT(*) AS rows, "
+            f"COUNT(DISTINCT {TABLE}.left_url_sha256) AS photos, "
+            f"COUNT(DISTINCT NULLIF({TABLE}.left_dealer_id, '')) AS ihbs, "
+            f"MIN({visit}) AS first_visit, MAX({visit}) AS last_visit, "
+            f"MAX({TABLE}.compared_at) AS last_checked "
+            f"FROM {TABLE} {where} GROUP BY 1 ORDER BY rows DESC, emp_id",
+            params,
+        )
+
     def count(
         self,
         verdict: Optional[str] = None,

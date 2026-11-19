@@ -1572,6 +1572,33 @@ def test_the_list_takes_a_date_window_on_the_visit_or_the_check(client, record_t
     assert client.get("/api/v1/compare", params={"date_on": "filed"}).status_code == 422
 
 
+def test_employees_counts_how_many_times_each_employee_is_on_the_list(client, record_tables):
+    """The Verdict screen's Employees view: one row per employee behind the rows
+    the list's own filters select, most first, with how many rows, photographs
+    and IHBs, and the dates. The same window narrows it."""
+    first = save(client, LEFT, RIGHT)
+    second = save(client, LEFT, THIRD)
+    other = save(client, THIRD, RIGHT)
+    for row, user, dealer, visit in ((first, "4447", "233188159", "2026-10-01"),
+                                     (second, "4447", "233188159", "2026-10-01"),
+                                     (other, "2950", "233190249", "2026-10-06")):
+        record_tables.execute(
+            "UPDATE image_comparisons SET left_post_user = %s, left_dealer_id = %s, left_visit_date = %s "
+            "WHERE comparison_id = %s", (user, dealer, visit, row["comparison_id"]))
+
+    body = client.get("/api/v1/compare/employees").json()
+    assert body["total_employees"] == 2 and body["total_rows"] == 3
+    top, rest = body["employees"]
+    assert (top["emp_id"], top["rows"], top["photos"], top["ihbs"]) == ("4447", 2, 1, 1)
+    assert (top["first_visit"], top["last_visit"]) == ("2026-10-01", "2026-10-01")
+    assert (rest["emp_id"], rest["rows"]) == ("2950", 1)
+
+    narrowed = client.get("/api/v1/compare/employees", params={"date_from": "2026-10-05"}).json()
+    assert [one["emp_id"] for one in narrowed["employees"]] == ["2950"]
+    assert narrowed["total_rows"] == 1
+    assert client.get("/api/v1/compare/employees", params={"date_to": "bad"}).status_code == 400
+
+
 def _judged_by_rules(record_db, image_id, *rules):
     """A verdict log row for one photograph, with the rules that fired on it."""
     import json
