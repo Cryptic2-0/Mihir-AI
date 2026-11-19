@@ -104,7 +104,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
-from app.api.errors import checked_dates
 from app.config import get_settings
 from app.core import cache
 from app.core.image_fetch import ImageFetchError, fetch_image
@@ -390,14 +389,6 @@ async def list_checks(
         description="True: only the refusals somebody objected to, whatever head office made "
                     "of it -- the console's Challenged view. False: the rest.",
     ),
-    date_from: Optional[str] = Query(
-        None, description="First day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
-    date_to: Optional[str] = Query(
-        None, description="Last day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
-    date_on: str = Query(
-        "visit", pattern="^(visit|checked)$",
-        description="What the window is on: `visit`, the visit's own date (a check without "
-                    "one is outside any window), or `checked`, when the front door checked it."),
 ):
     """Every photograph the front door looked at, and what it decided.
 
@@ -425,8 +416,6 @@ async def list_checks(
     With no record database configured this answers `saving: false` and an empty
     list rather than a 503 -- the check still runs, it simply keeps nothing.
     """
-    checked_dates(date_from, date_to)
-    window = {"date_from": date_from or None, "date_to": date_to or None, "date_on": date_on}
     settings = get_settings()
     if not record_db_enabled(settings):
         return IntakeChecksResponse(
@@ -457,15 +446,15 @@ async def list_checks(
     rows = await run_in_threadpool(
         lambda: store.all(limit, offset, verdict, status_filter, reason, number, since, ids, url,
                           image_id, pipeline_state, dh_id=dh_id, post_user=post_user,
-                          challenged=challenged, **window)
+                          challenged=challenged)
     )
     total = await run_in_threadpool(
         cache.cached,
-        f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user, challenged, window])}",
+        f"intake:total:{cache.key([verdict, status_filter, reason, number, since, ids, url, image_id, pipeline_state, dh_id, post_user, challenged])}",
         None,
         lambda: store.matching(verdict, status_filter, reason, number, since, ids, url, image_id,
                                pipeline_state, dh_id=dh_id, post_user=post_user,
-                               challenged=challenged, **window),
+                               challenged=challenged),
     )
     mixes = await run_in_threadpool(
         cache.cached, f"intake:mixes:{cache.key([since])}", None,
@@ -836,18 +825,14 @@ async def intake_employees(
     dealer_id: Optional[str] = Query(None),
     state: Optional[List[int]] = Query(None),
     challenged: Optional[bool] = Query(None),
-    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
-    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
-    date_on: str = Query("visit", pattern="^(visit|checked)$"),
 ):
     """How many employees are behind the Turned away list, and how many times each.
 
-    Takes the list's filters (`GET /intake`) and its date window, and answers one
+    Takes the list's filters (`GET /intake`), and answers one
     row per uploading employee, most checks first, with the refused / accepted /
     objected split, over the whole list rather than one page: the screen's
     Employees view and its CSV.
     """
-    checked_dates(date_from, date_to)
     settings = get_settings()
     if not record_db_enabled(settings) or not settings.intake_log_enabled:
         return EmployeeCountsResponse(saving=False)
@@ -857,7 +842,6 @@ async def intake_employees(
         lambda: store.employee_counts(
             verdict=verdict, status=status_filter, reason=reason, dealer_id=number,
             dealer_ids=ids, pipeline_state=pipeline_state, challenged=challenged,
-            date_from=date_from or None, date_to=date_to or None, date_on=date_on,
         )
     )
     return EmployeeCountsResponse.from_rows(found)

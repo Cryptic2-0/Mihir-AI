@@ -1258,34 +1258,6 @@ def test_the_list_says_why_it_is_empty_rather_than_looking_empty(client, monkeyp
     assert "RECORD_DB_HOST" in body["message"]
 
 
-def test_the_intake_list_takes_a_date_window_on_the_visit_or_the_check(
-    client, intake_records, monkeypatch, quiet_intake_decorations
-):
-    """The Turned away screen's CSV export and filter: a window on the visit's own
-    date by default, or on when the front door checked it, inclusive. The total
-    moves with the rows."""
-    import app.api.v1.endpoints.intake as module
-
-    monkeypatch.setattr(module, "get_intake_record_store", lambda: intake_records)
-    _stored(intake_records, intake_id="1" * 64, image_id="october",
-            visit_date="2026-10-03", checked_at="2026-11-19 10:00:00")
-    _stored(intake_records, intake_id="2" * 64, image_id="november",
-            visit_date="2026-11-02", checked_at="2026-11-18 09:00:00")
-
-    def ids(**params):
-        body = client.get("/api/v1/intake", params=params).json()
-        assert body["total"] == len(body["checks"])
-        return [one["image_id"] for one in body["checks"]]
-
-    assert ids(date_from="2026-10-01", date_to="2026-10-31") == ["october"]
-    assert ids(date_from="2026-11-01") == ["november"]
-    assert ids(date_on="checked", date_from="2026-11-19") == ["october"]
-    assert ids(date_on="checked", date_to="2026-11-18") == ["november"]
-    assert sorted(ids()) == ["november", "october"]
-    assert client.get("/api/v1/intake", params={"date_to": "19-11-2026"}).status_code == 400
-    assert client.get("/api/v1/intake", params={"date_on": "filed"}).status_code == 422
-
-
 def test_employees_counts_how_many_times_each_employee_was_checked(
     client, intake_records, monkeypatch, quiet_intake_decorations
 ):
@@ -1310,8 +1282,6 @@ def test_employees_counts_how_many_times_each_employee_was_checked(
 
     refused = client.get("/api/v1/intake/employees", params={"verdict": "reupload"}).json()
     assert [(one["emp_id"], one["rows"]) for one in refused["employees"]] == [("4447", 2), ("2950", 1)]
-    early = client.get("/api/v1/intake/employees", params={"date_to": "2026-10-02"}).json()
-    assert [(one["emp_id"], one["rows"]) for one in early["employees"]] == [("4447", 2)]
 
 
 def test_pipeline_links_filter_the_existing_intake_list_and_its_count(

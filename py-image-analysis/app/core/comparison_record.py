@@ -604,9 +604,6 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
-        date_on: str = "visit",
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -701,26 +698,6 @@ class ComparisonRecordStore:
                 "ORDER BY v.judged_at DESC NULLS LAST, v.verdict_id LIMIT 1), ''), '[]')::jsonb @> %s::jsonb"
             )
             params.append(json.dumps([{"id": str(rule).strip()}]))
-        if date_from or date_to:
-            # A window, inclusive, in History's names. On the upload's own visit
-            # date by default -- the photograph under review, a VARCHAR whose blank
-            # is "unknown" and so outside any window -- or on when the pair was
-            # checked. Dates arrive checked (`checked_dates`) as YYYY-MM-DD.
-            if date_on == "checked":
-                if date_from:
-                    clauses.append(f"{TABLE}.compared_at >= %s::date")
-                    params.append(date_from)
-                if date_to:
-                    clauses.append(f"{TABLE}.compared_at < (%s::date + 1)")
-                    params.append(date_to)
-            else:
-                clauses.append(f"COALESCE({TABLE}.left_visit_date, '') <> ''")
-                if date_from:
-                    clauses.append(f"LEFT({TABLE}.left_visit_date, 10) >= %s")
-                    params.append(date_from)
-                if date_to:
-                    clauses.append(f"LEFT({TABLE}.left_visit_date, 10) <= %s")
-                    params.append(date_to)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -739,9 +716,6 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
-        date_on: str = "visit",
     ) -> List[Dict[str, Any]]:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -760,7 +734,7 @@ class ComparisonRecordStore:
             VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided, rule, date_from, date_to, date_on,
+            decided, rule,
         )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
@@ -816,9 +790,6 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
-        date_on: str = "visit",
     ) -> int:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -837,7 +808,7 @@ class ComparisonRecordStore:
             VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided, rule, date_from, date_to, date_on,
+            decided, rule,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

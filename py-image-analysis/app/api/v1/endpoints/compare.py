@@ -61,7 +61,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
-from app.api.errors import checked_dates
 from app.config import get_settings
 from app.core import cache
 from app.core.approval_record import get_approval_record_store
@@ -818,15 +817,6 @@ async def list_verdicts(
                     "approved or upheld -- one row per photograph, on the pair the review "
                     "names. False is the rest.",
     ),
-    date_from: Optional[str] = Query(
-        None, description="First day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
-    date_to: Optional[str] = Query(
-        None, description="Last day of a window, YYYY-MM-DD, inclusive. See `date_on`."),
-    date_on: str = Query(
-        "visit", pattern="^(visit|checked)$",
-        description="What the window is on: `visit`, the uploaded photograph's visit date "
-                    "(a row without one is outside any window), or `checked`, when the pair "
-                    "was compared."),
 ):
     """Every saved verdict, newest first.
 
@@ -862,8 +852,6 @@ async def list_verdicts(
             status_code=400,
             detail=f"{flag!r} is not one of the reasons. They are: {', '.join(FLAG_KEYS)}.",
         )
-    checked_dates(date_from, date_to)
-    window = {"date_from": date_from or None, "date_to": date_to or None, "date_on": date_on}
 
     settings = get_settings()
     if not record_db_enabled(settings):
@@ -898,14 +886,14 @@ async def list_verdicts(
 
     rows = await run_in_threadpool(
         lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
-                          awaiting, needs_person, pipeline_state, decided, rule, **window),
+                          awaiting, needs_person, pipeline_state, decided, rule),
     )
     total = await run_in_threadpool(
         cache.cached,
-        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule, window])}",
+        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
         None,
         lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                            pipeline_state, decided, rule, **window),
+                            pipeline_state, decided, rule),
     )
     # The fraud types on offer: each verdict rule that has fired, and on how
     # many photographs. Its own cache entry, so a pickers block cached before
@@ -1051,20 +1039,16 @@ async def verdict_employees(
     needs_person: Optional[bool] = Query(None),
     rule: Optional[str] = Query(None, pattern="^[a-z0-9_]{1,64}$"),
     decided: Optional[bool] = Query(None),
-    date_from: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
-    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive. See `date_on`."),
-    date_on: str = Query("visit", pattern="^(visit|checked)$"),
 ):
     """How many employees are behind the Verdict list, and how many times each.
 
-    Takes exactly the list's filters (`GET /compare`) and its date window, and
+    Takes exactly the list's filters (`GET /compare`), and
     answers one row per uploading employee, most rows first, over the whole
     list rather than one page: the Verdict screen's Employees view and its CSV.
     """
     flag = (flag or "").strip() or None
     if flag and flag not in FLAG_KEYS:
         raise HTTPException(status_code=400, detail=f"{flag!r} is not one of the reasons.")
-    checked_dates(date_from, date_to)
     if not record_db_enabled(get_settings()):
         return EmployeeCountsResponse(saving=False)
     store = get_comparison_record_store()
@@ -1073,8 +1057,7 @@ async def verdict_employees(
         lambda: store.employee_counts(
             verdict=verdict, dealer_id=number, dealer_ids=ids, fraud=fraud, flagged=flagged,
             flag=flag, awaiting=awaiting, needs_person=needs_person, pipeline_state=pipeline_state,
-            decided=decided, rule=rule, date_from=date_from or None, date_to=date_to or None,
-            date_on=date_on,
+            decided=decided, rule=rule,
         )
     )
     return EmployeeCountsResponse.from_rows(found)
