@@ -785,6 +785,17 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
         filterCount={[Boolean(pipelineState), states.length > 0].filter(Boolean).length}
         filtered={filtered}
         onClearFilters={clearFilters}
+        // The status a Pipeline link carried stays in sight outside the closed
+        // menu, as on Flagged pairs.
+        chips={
+          pipelineState
+            ? [{
+              key: "status",
+              label: `Status: ${pipelineState === "held" ? "Held" : pipelineState === "released" ? "Released" : pipelineState}`,
+              onClear: () => narrow({ pipelineState: "" }),
+            }]
+            : []
+        }
         // One button per refusal rule, with how often it fired. No heading: the
         // words on the buttons say what they are.
         picks={

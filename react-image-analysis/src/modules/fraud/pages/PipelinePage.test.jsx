@@ -89,9 +89,11 @@ describe("pipeline links reuse existing screens", () => {
 
   it("opens held photos in Turned away with a visible filter, and allows changing or clearing it", async () => {
     open("/fraud/report/pipeline/records?state=held");
-    await screen.findByRole("button", { name: "Held" });
+    // In sight without opening anything: a chip, and the count on the menu.
+    expect(await screen.findByText("Status: Held")).toBeTruthy();
     expect(screen.getByLabelText("Current URL").textContent).toBe("/report/intake?pipeline_state=held");
     expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "held", offset: 0 }), expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Held" }));
     fireEvent.click(screen.getByRole("option", { name: "Released" }));
     await waitFor(() => expect(getIntakeChecks).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "released", offset: 0 }), expect.any(AbortSignal)));
@@ -110,7 +112,7 @@ describe("pipeline links reuse existing screens", () => {
     expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: "in_review", needs_person: undefined }), expect.any(AbortSignal));
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByText("All statuses")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Remove the status filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Status: In review" }));
     await waitFor(() => expect(getVerdicts).toHaveBeenLastCalledWith("/api", expect.objectContaining({ pipeline_state: undefined }), expect.any(AbortSignal)));
     expect(screen.queryByText("Status: In review")).toBeNull();
   });
