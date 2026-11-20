@@ -27,7 +27,7 @@ class LiveTargetRefused:
 def crm_refusal() -> Optional[str]:
     """A refusal message for any CRM MySQL connect under the suite, else None.
 
-    The CRM has no test database and the app writes decoy visits into it, so
+    The CRM has no test database and every query there reads live data, so
     under pytest every real connect is refused. Tests that need a visit database
     replace `_connect` on the instance or use a fake.
     """

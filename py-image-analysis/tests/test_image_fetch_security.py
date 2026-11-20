@@ -52,7 +52,6 @@ def wire(monkeypatch):
         image_fetch_block_private=True, image_fetch_allowed_hosts="",
     )
     monkeypatch.setattr(image_fetch, "get_settings", lambda: settings)
-    monkeypatch.setattr(image_fetch, "_decoy_photo", lambda url: None)
     state = SimpleNamespace(settings=settings, dns={}, resolved=[], targets=[], streams=[], responses=[])
 
     def resolve(host, port, **kwargs):
@@ -161,9 +160,10 @@ async def test_redirect_budget_is_unchanged(wire):
 
 
 @pytest.mark.anyio
-async def test_decoy_bytes_bypass_http_unchanged(wire, monkeypatch):
-    monkeypatch.setattr(image_fetch, "_decoy_photo", lambda url: (b"stored", "image/jpeg"))
-    assert await image_fetch.fetch_image("decoy://123") == (b"stored", "image/jpeg")
+async def test_a_decoy_link_is_refused_like_any_other_odd_scheme(wire):
+    """Decoy upload is gone (2026-11-20): `decoy://` reads nothing from the database."""
+    with pytest.raises(image_fetch.ImageFetchError):
+        await image_fetch.fetch_image("decoy://123")
     assert not wire.targets and not wire.resolved
 
 

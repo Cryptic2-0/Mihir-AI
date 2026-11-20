@@ -129,8 +129,8 @@ async def fraud_employees() -> FraudEmployeesResponse:
     Confirmed frauds (the fraud check flagged the photograph and head office
     agreed) and refusals upheld (refused at intake, challenged, the refusal
     stood) are counted apart; each employee carries their rulings, newest
-    first. Approvals, open rows, withdrawn objections, test reviewers and decoys
-    are left out. 502 when the record database cannot be read.
+    first. Approvals, open rows, withdrawn objections and test reviewers are left
+    out. 502 when the record database cannot be read.
     """
     report = await _in_threadpool(_fraud_report)
     return FraudEmployeesResponse(**report)

@@ -9,9 +9,9 @@ what was decided is about one visit and keyed on `(image_id, subject)`. A
 requested `subject` is never filled in from another filing; with none, the latest
 filing is shown. Records from before the split sit under `subject=''`.
 
-    1. it arrived      `decoy_uploads` / `auto_watcher_runs`, matched on the LINK
-                       -- an upload has no image id until it has been read, so
-                       this is the one stage keyed the other way round.
+    1. it arrived      the link it was filed under. No arrival row is read since
+                       Decoy upload went (2026-11-20): `arrival` stays empty and
+                       the link alone marks the stage.
     2. the front door  `image_intake`, on `image_id`. NOT on the link: a
                        photograph filed twice has two links and one check.
     3. the verdict     `submission_verdicts`, on the filing (falling back to its
@@ -162,23 +162,6 @@ def sources_for(image_id: str, *, subject=None, record_db=None, stage_db=None) -
     if not link:
         link = _text((found["verdict"] or {}).get("left_url"))
 
-    # --- 1. the arrival, by link ----------------------------------------------
-    if link:
-        try:
-            from app.core.decoy_db import TABLE as DECOY
-
-            if submitted and submitted.get("dh_id") is not None:
-                found["arrival"] = db.select_one(
-                    f"SELECT * FROM {DECOY} WHERE dh_id = %s AND source_url = %s",
-                    (submitted["dh_id"], link),
-                )
-            else:
-                found["arrival"] = db.select_one(
-                    f"SELECT * FROM {DECOY} WHERE source_url = %s ORDER BY dh_id DESC LIMIT 1",
-                    (link,),
-                )
-        except RecordDatabaseError as exc:
-            logger.warning("Arrival could not be read for %s: %s", key, exc)
     found["link"] = link
     return found
 
@@ -205,8 +188,7 @@ def subject_for_link(link: str, image_id: str, *, record_db=None) -> str:
 def image_id_for_link(link: str, *, record_db=None) -> Optional[str]:
     """The corpus id of the photograph filed under `link`, or None.
 
-    A decoy row -- and an arrival row generally -- is keyed by `dh_id` and carries
-    a link, never an image id: a photograph has no id until it has been READ, and
+    A filing is keyed by `dh_id` and carries a link, never an image id: a photograph has no id until it has been READ, and
     filing precedes reading. So a screen holding an upload can only ask for its
     workflow by link, and the resolution has to happen here rather than in the
     browser guessing from the newest row, which is the exact failure the whole

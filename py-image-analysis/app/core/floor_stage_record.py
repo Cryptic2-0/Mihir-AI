@@ -570,7 +570,7 @@ class FloorReadingStore:
             params.append(str(image_id).strip())
         # The link, which is how a screen that has the UPLOAD scopes to its
         # reading. `image_id` needs the corpus id, and a caller following one
-        # decoy through the pipeline has the link and not the id -- the verdict
+        # upload through the pipeline has the link and not the id -- the verdict
         # row's `left_image_id` is empty on every row measured, so chaining
         # through it does not work.
         if source_url:
@@ -616,7 +616,7 @@ class FloorReadingStore:
             params.append(str(image_id).strip())
         # The link, which is how a screen that has the UPLOAD scopes to its
         # reading. `image_id` needs the corpus id, and a caller following one
-        # decoy through the pipeline has the link and not the id -- the verdict
+        # upload through the pipeline has the link and not the id -- the verdict
         # row's `left_image_id` is empty on every row measured, so chaining
         # through it does not work.
         if source_url:

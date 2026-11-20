@@ -1,11 +1,9 @@
-"""The feeder: CRM and decoy visits enter the intake queue, and its place is kept."""
+"""The feeder: CRM visits enter the intake queue, and its place is kept."""
 import asyncio
 from types import SimpleNamespace
 
 import pytest
 
-from app.core.decoy_db import DecoyStore
-from app.core.decoy_db import TABLE as DECOY_TABLE
 from app.core.feeder import FEED_TABLE, Feeder, FeedStore, visits_of_kind
 from app.core.job_store import JobStore
 from app.core.visit_db import VisitDetail
@@ -50,16 +48,12 @@ def visit(dh_id, dealer="D1", url=None):
 
 @pytest.fixture
 def stores(record_tables):
-    for table in (FEED_TABLE, DECOY_TABLE):
-        try:
-            record_tables.execute(f"DELETE FROM {table}")
-        except Exception:  # noqa: BLE001 -- table not created yet
-            pass
-    decoys = DecoyStore(db=record_tables)
-    decoys.db  # create the table
-    record_tables.execute(f"DELETE FROM {DECOY_TABLE}")
+    try:
+        record_tables.execute(f"DELETE FROM {FEED_TABLE}")
+    except Exception:  # noqa: BLE001 -- table not created yet
+        pass
     return SimpleNamespace(
-        feed=FeedStore(db=record_tables), jobs=JobStore(db=record_tables), decoys=decoys)
+        feed=FeedStore(db=record_tables), jobs=JobStore(db=record_tables), crm=FakeCrm([]))
 
 
 HOLDS = SimpleNamespace(holds=lambda: True)
@@ -73,17 +67,16 @@ def settings(batch=10, kind=10, lookback=500, skip_office=True):
 
 
 def feeder(stores, crm=None, batch=10, lookback=500, skip_office=True):
-    sources = {"decoy": lambda: stores.decoys}
-    if crm is not None:
-        sources["crm"] = lambda: crm
+    source = crm if crm is not None else stores.crm
+    sources = {"crm": lambda: source}
     return Feeder(store=stores.feed, jobs=stores.jobs,
                   settings=settings(batch, lookback=lookback, skip_office=skip_office),
                   sources=sources, lease=HOLDS)
 
 
-def file(stores, dh_id, **extra):
-    stores.decoys.file({"dh_id": dh_id, "source_url": f"http://x/{dh_id}.jpg",
-                        "dealer_id": "D9", **extra})
+def file(stores, dh_id):
+    """A visit filed into the stand-in CRM, on an account of the kind fed."""
+    stores.crm.rows.append(visit(dh_id))
 
 
 def pending(stores):
@@ -94,35 +87,35 @@ def pending(stores):
 def test_the_first_poll_starts_from_now(stores):
     file(stores, 900000001)
     f = feeder(stores)
-    assert run(f.poll_once("decoy")) == 0
-    assert stores.feed.position("decoy") == 900000001
+    assert run(f.poll_once("crm")) == 0
+    assert stores.feed.position("crm") == 900000001
     assert pending(stores) == []
     file(stores, 900000002)
-    assert run(f.poll_once("decoy")) == 1
+    assert run(f.poll_once("crm")) == 1
     assert pending(stores) == [900000002]
 
 
-def test_the_first_decoy_filed_into_an_empty_table_is_fed(stores):
+def test_the_first_visit_filed_into_an_empty_table_is_fed(stores):
     """With nothing in the table the first poll keeps position 0, so the first
-    decoy filed afterwards is new, not "now"."""
+    visit filed afterwards is new, not "now"."""
     f = feeder(stores)
-    assert run(f.poll_once("decoy")) == 0
-    assert stores.feed.position("decoy") == 0
+    assert run(f.poll_once("crm")) == 0
+    assert stores.feed.position("crm") == 0
     file(stores, 900000001)
-    assert run(f.poll_once("decoy")) == 1
+    assert run(f.poll_once("crm")) == 1
     assert pending(stores) == [900000001]
 
 
 def test_a_restart_resumes_where_it_stopped(stores):
     file(stores, 900000001)
-    run(feeder(stores).poll_once("decoy"))
+    run(feeder(stores).poll_once("crm"))
     file(stores, 900000002)
     file(stores, 900000003)
     # A new feeder, as after a restart: the position is in the table.
-    assert run(feeder(stores).poll_once("decoy")) == 2
+    assert run(feeder(stores).poll_once("crm")) == 2
     assert pending(stores) == [900000002, 900000003]
-    assert stores.feed.position("decoy") == 900000003
-    assert run(feeder(stores).poll_once("decoy")) == 0
+    assert stores.feed.position("crm") == 900000003
+    assert run(feeder(stores).poll_once("crm")) == 0
 
 
 def test_visits_of_another_account_type_advance_without_a_job(stores):
@@ -141,7 +134,7 @@ def test_visits_of_another_account_type_advance_without_a_job(stores):
 def test_a_failed_add_does_not_move_the_position(stores):
     file(stores, 900000001)
     f = feeder(stores)
-    run(f.poll_once("decoy"))
+    run(f.poll_once("crm"))
     file(stores, 900000002)
     file(stores, 900000003)
     real = stores.jobs.add
@@ -153,18 +146,18 @@ def test_a_failed_add_does_not_move_the_position(stores):
 
     stores.jobs.add = flaky
     with pytest.raises(RuntimeError):
-        run(f.poll_once("decoy"))
+        run(f.poll_once("crm"))
     assert pending(stores) == [900000002]
-    assert stores.feed.position("decoy") == 900000002
+    assert stores.feed.position("crm") == 900000002
     stores.jobs.add = real
-    assert run(f.poll_once("decoy")) == 1
+    assert run(f.poll_once("crm")) == 1
     assert pending(stores) == [900000002, 900000003]
 
 
 def test_a_full_batch_is_followed_at_once(stores):
     file(stores, 900000000)
     f = feeder(stores, batch=2)
-    run(f.poll_once("decoy"))
+    run(f.poll_once("crm"))
     for n in (1, 2, 3):
         file(stores, 900000000 + n)
     sleeps = []
@@ -177,7 +170,7 @@ def test_a_full_batch_is_followed_at_once(stores):
     stores.feed.set_switch(True)
     # First pass: a full batch (2 of 2) -> no sleep, poll again; second pass: 1 of 2 -> sleep.
     with pytest.raises(asyncio.CancelledError):
-        run(f._poll_source("decoy"))
+        run(f._poll_source("crm"))
     assert pending(stores) == [900000001, 900000002, 900000003]
     assert sleeps == [5.0]
 
@@ -229,13 +222,12 @@ def test_skip_to_now_moves_every_source_forward_and_never_back(stores):
     crm = FakeCrm([visit(1), visit(2)])
     f = feeder(stores, crm)
     stores.feed.advance("crm", 1)
-    # The decoy table is empty: its place is left as it is.
-    assert f.skip_to_now() == {"decoy": None, "crm": 2}
+    assert f.skip_to_now() == {"crm": 2}
     assert stores.feed.position("crm") == 2
     stores.feed.advance("crm", 50)
     assert f.skip_to_now()["crm"] == 50
-    file(stores, 900000001)
-    assert f.skip_to_now()["decoy"] == 900000001
+    crm.rows.append(visit(60))
+    assert f.skip_to_now()["crm"] == 60
     assert pending(stores) == []
 
 

@@ -1654,58 +1654,6 @@ class Settings(BaseSettings):
     # looked and there was nothing there".
     suspect_without_construction: bool = True
 
-    # --- The decoy visit table --------------------------------------------------
-    # `POST /api/v1/decoy/uploads`. A table this service owns, shaped like
-    # `dealerhistory`, that a person can file a photograph link into -- and a
-    # `source=decoy` mode on the watcher that polls it instead of the CRM's.
-    #
-    # It exists because the watcher cannot otherwise be shown working. Uploads
-    # arrive when a field user logs a visit, this service holds SELECT on that
-    # table and nothing else, and on a quiet afternoon a correct watcher and a
-    # broken one produce the identical screen. Filing a decoy row is the only way
-    # to make one arrive on demand.
-    #
-    # ONLY the poll is decoyed. The circle drawn round the photograph, the
-    # neighbours it is compared against and every visit row read for them still
-    # come from the real `dealerhistory` -- so the link filed should be a real
-    # `selfieimage_s3` value, and the run that follows is a real finding rather
-    # than a rehearsal.
-    #
-    # Needs RECORD_DB_HOST, since the table lives in `uzi_image_analysis`. Turn
-    # it off in a deployment where nobody should be able to make the watcher
-    # spend on an upload of their choosing.
-    decoy_enabled: bool = True
-
-    # **Where a FORCED decoy is filed, and why it is one fixed place.**
-    #
-    # A forced upload arrives with no dealer and no GPS -- a photograph off a
-    # phone carries neither -- so it borrows them. It used to borrow from
-    # whichever pair was compared most recently, which meant every restart, and
-    # every new comparison, moved the borrowed place. Forced uploads scattered:
-    # each one drew its circle somewhere else, was compared against a different
-    # set of real neighbours, and two runs a day apart were not comparable.
-    #
-    # Pinning them to ONE place is what makes a sequence of them evidence rather
-    # than a series of unrelated demonstrations. The circle is drawn in the same
-    # spot every time, the same real visits are nearby every time, and each new
-    # forced upload is set against the ones already filed there -- which is the
-    # reference a duplicate check needs in order to find anything at all.
-    #
-    # Blank is the shipped default and is NOT a disabled feature: with nothing
-    # set, `decoy._stand_in` takes the place of the earliest forced decoy already
-    # in the table, so the set establishes itself on the first filing and stays
-    # put across restarts. Setting these pins it explicitly instead -- to a site
-    # somebody has chosen, rather than to whichever one happened to be first.
-    #
-    # A dealer WITHOUT a fix is worse than useless: the number picks the account
-    # to search and the fix centres the circle, and one without the other draws a
-    # circle round nothing. Both, or neither.
-    decoy_home_dealer_id: Optional[str] = None
-    decoy_home_latitude: Optional[float] = None
-    decoy_home_longitude: Optional[float] = None
-    # What to call the place on screen. Cosmetic, and blank is fine.
-    decoy_home_location: Optional[str] = None
-
     # --- Brand rollup ---------------------------------------------------------
     # `GET /api/v1/brands/*`. The rollup collapses the corpus with one GROUP BY
     # on the distinct (month, brands cell, flags) combinations, which is a few

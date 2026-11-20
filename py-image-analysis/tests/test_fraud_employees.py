@@ -39,7 +39,6 @@ def test_only_head_offices_upheld_rulings_count():
             ruling(2, decision=None),                       # not ruled yet
             ruling(3, reviewer=""),                         # an objection withdrawn, nobody ruled
             ruling(4, reviewer="Smoke-Test"),               # a test ruling
-            ruling(5, source_url="https://api.invalid/api/v1/decoy/crm/9/photo"),  # a decoy
             ruling(6),
         ],
         filers={n: {"post_user": "4666"} for n in range(1, 7)},

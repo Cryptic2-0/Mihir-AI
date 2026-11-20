@@ -440,31 +440,6 @@ def test_a_url_log_that_cannot_say_who_else_filed_it_is_a_named_gap():
     assert any("other filings of this same file" in gap for gap in found.gaps)
 
 
-def test_a_decoy_filed_twice_is_found_as_the_same_file(monkeypatch):
-    """A photograph filed into the decoy table is in neither the account's visits
-    nor the circle -- both are read out of `dealerhistory` -- so the second
-    filing of one file went through five times without being called that."""
-    import app.core.decoy_db as decoy_db
-
-    class Decoys:
-        def get(self, dh_id):
-            return {
-                "dh_id": dh_id, "source_url": f"decoy://{dh_id}", "dealer_id": "D1",
-                "post_user": "U1", "visit_date": "2025-08-01",
-                "latitude": HERE[0], "longitude": HERE[1],
-            }
-
-    monkeypatch.setattr(decoy_db, "get_decoy_store", lambda: Decoys())
-    found = run(
-        upload_url="decoy://900000044",
-        url_store=FakeUrls({"decoy://900000043": "img_upload", "decoy://900000044": "img_upload"}),
-    )
-
-    assert [one.source_url for one in found.candidates] == ["decoy://900000043"]
-    assert found.candidates[0].same_image is True
-    assert found.candidates[0].dealer_id == "D1"
-
-
 # --- the match numbers ---------------------------------------------------------------
 
 
@@ -957,7 +932,7 @@ def test_a_retry_of_the_uploads_own_visit_is_not_rescued_onto_it(monkeypatch):
 
 
 def test_a_visit_the_crm_removed_is_not_rescued():
-    """A removed decoy or a deleted test visit: its key is on no CRM row."""
+    """A deleted test visit: its key is on no CRM row."""
     found, _ = _overwritten(record=dict(FILED), links={})
 
     assert found.candidates == []

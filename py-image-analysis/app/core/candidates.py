@@ -71,7 +71,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.core.comparison import _cosine, _day, _days_between
-from app.core.decoy_db import photo_dh_id
 from app.core.geo import haversine_m
 from app.core.visit_db import VisitDetail
 
@@ -752,11 +751,9 @@ def _by_identity(
     namespace holds one row per image, however many links resolve to it. So an
     earlier filing of the same file reached the verdict only when the account or
     the circle happened to pick its link, and both of those are read out of
-    `dealerhistory`. A photograph filed into the decoy table is in neither: five
-    decoys were filed a second time, byte for byte, and not one of them was
-    called the same file. The same hole is open under a real upload whose first
-    filing is on another account outside the circle, which is the finding this
-    service exists for.
+    `dealerhistory`. The hole is open under a real upload whose first filing is
+    on another account outside the circle, which is the finding this service
+    exists for.
     """
     if url_store is None or not upload.image_id:
         return []
@@ -1071,18 +1068,11 @@ def _attach_visits(
         )
         return
     missing = [one.source_url for one in candidates if one.visit_date is None and one.dh_id is None]
-    # A photograph filed into the decoy table as a file has a `decoy://` link and
-    # no row in `dealerhistory`. Its visit row is the decoy's own, and without it
-    # the candidate has no account -- which `_of_kind` then drops. That is how a
-    # rotated copy of an earlier decoy, the top match in the corpus, never reached
-    # the verdict.
-    decoys = [link for link in missing if photo_dh_id(link) is not None]
-    missing = [link for link in missing if photo_dh_id(link) is None]
     # Only these links were asked of the CRM. A candidate that arrived with its
-    # row, or a decoy, was never looked up, so its absence from `details` says
-    # nothing about whether the CRM still has it.
+    # row was never looked up, so its absence from `details` says nothing about
+    # whether the CRM still has it.
     looked_up = set(missing)
-    details: Dict[str, Any] = _decoy_details(decoys, gaps)
+    details: Dict[str, Any] = {}
     if missing:
         try:
             details.update(visit_db.details_for_urls(missing) or {})
@@ -1146,7 +1136,7 @@ def _filed_visits(
 
     A miss has other causes, so a record is believed only when the CRM bears out
     the re-filing: its `dh_id` still exists and now carries another photograph.
-    A removed decoy or a deleted test visit is gone outright, and resurrecting it
+    A deleted test visit is gone outright, and resurrecting it
     would judge against a visit nobody filed. That check is one primary-key read
     for all of them -- never a lookup by link: `selfieimage_s3` is unindexed.
 
@@ -1232,27 +1222,6 @@ def _filed_visit(meta, candidate: "Candidate") -> Optional[VisitDetail]:
         location=meta.get("location") or None,
         dh_id=dh_id,
     )
-
-
-def _decoy_details(links: Sequence[str], gaps: List[str]) -> Dict[str, Any]:
-    """The decoy table's visit row behind each `decoy://` link. Never raises."""
-    if not links:
-        return {}
-    try:
-        from app.core.decoy_db import get_decoy_store, to_visit
-
-        store = get_decoy_store()
-        found: Dict[str, Any] = {}
-        for link in links:
-            row = store.get(photo_dh_id(link))
-            if row is not None:
-                found[link] = to_visit(row)
-        return found
-    except Exception as exc:
-        logger.warning("Could not read the decoy candidates' rows: %s", exc)
-        _read_error(gaps, "Could not read the decoy candidates' rows", exc)
-        gaps.append("some decoy candidates' rows could not be read, so their account is unknown")
-        return {}
 
 
 def _attach_scenes(

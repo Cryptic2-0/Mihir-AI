@@ -3,7 +3,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import main_api
 from app.api.v1.endpoints import (
-    area, auto, brands, compare, decoy, fraud, history, images, intake, lookalikes, match,
+    area, auto, brands, compare, fraud, history, images, intake, lookalikes, match,
     pipeline, progress, queues, review, rules, scenes, search, stage_detection, takeoff,
     verdict_rules, workflow,
 )
@@ -71,13 +71,6 @@ api_router.include_router(review.router, prefix="/review")
 api_router.include_router(auto.router, prefix="/auto")
 # The step queues: switch, cap, spend and depth per step, the jobs, and requeue.
 api_router.include_router(queues.router, prefix="/queues")
-# The decoy visit table. The watcher above can only be shown working when an
-# upload arrives, and uploads arrive when a field user logs a visit -- which this
-# service cannot make happen, holding SELECT on somebody else's table. These
-# routes file a row into a table it does own, shaped like `dealerhistory`'s, and
-# the watcher can be pointed at it. Only the poll is decoyed: everything the
-# pipeline reads after that still comes from the real table.
-api_router.include_router(decoy.router, prefix="/decoy")
 # Construction progress: one account's sites, the stage each is at, and the
 # timeline behind it. The only routes here that answer a question about *time*
 # rather than about one photograph -- and they answer it from readings already

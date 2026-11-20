@@ -4,7 +4,7 @@ The CRM panel is quick partly because its heavy reads sit behind Redis. Ours
 recomputed every count on every page and every filter change. This is the same
 read-through idea, with one rule the CRM's does not need: every write our own
 process makes clears the prefix it changed (`invalidate`), so a count is never
-stale after a verdict, an intake row, a pipeline step or a decoy was saved here.
+stale after a verdict, an intake row or a pipeline step was saved here.
 The expiry is only a safety net for writes made by a separate process, such as
 `scripts/refill_last_uploads.py`.
 
@@ -20,7 +20,7 @@ names -- never models or rows with dates as objects (`default=str` would turn
 those into strings that read back as strings).
 
 Keys are `pia:<area>:<detail>`. The area is the invalidation prefix:
-`compare:`, `intake:`, `pipeline:`, `decoy:`, `ladder:`, `stats:`, `crm:`.
+`compare:`, `intake:`, `pipeline:`, `ladder:`, `stats:`, `crm:`.
 """
 import hashlib
 import json
@@ -194,8 +194,6 @@ TABLE_PREFIXES = {
     "image_verdicts": ("compare:",),
     "verdict_rule_versions": ("compare:",),
     "image_workflow": ("pipeline:",),
-    "decoy_uploads": ("decoy:",),
-    "auto_watcher_runs": ("decoy:",),
     "construction_stages": ("ladder:",),
     "stage_prompt_versions": ("ladder:",),
     "floor_readings": ("stage:",),

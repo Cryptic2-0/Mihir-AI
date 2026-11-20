@@ -1,8 +1,7 @@
 """The verdict step: the failures it retries, and the one write it must not repeat.
 
 Gemini cannot be made to answer 500 or 429 on demand, so those two paths run the
-real check with a stand-in judge client. Everything a real answer decides is
-proved live, in tests_live/test_verdict_live.py.
+real check with a stand-in judge client.
 """
 import pytest
 

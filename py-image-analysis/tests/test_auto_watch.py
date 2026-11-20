@@ -145,7 +145,7 @@ def test_stop_is_refused_and_points_at_the_switches(client):
 
 def test_start_is_refused_whatever_it_is_sent(client):
     """It used to answer 400 for a missing DB_HOST; it now never starts the old watcher."""
-    response = client.post("/api/v1/auto/start", data={"source": "decoy"})
+    response = client.post("/api/v1/auto/start", data={"source": "live"})
     assert response.status_code == 409
     assert "config-manager" in response.json()["detail"]
 

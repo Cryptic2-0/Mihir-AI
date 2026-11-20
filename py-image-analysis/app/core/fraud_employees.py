@@ -12,9 +12,7 @@ made it:
 
 Left out, because they are not head office's word: approvals and open rows, an
 objection the employee withdrew (closed with a blank reviewer), test rulings by a
-reviewer on the excluded list (`FRAUD_REPORT_EXCLUDED_REVIEWERS`), and decoys --
-visits filed by the Decoy screen to be caught, recognised by their photograph
-living on this service's own decoy routes.
+reviewer on the excluded list (`FRAUD_REPORT_EXCLUDED_REVIEWERS`).
 
 The employee is whoever filed the CRM visit (`dealerhistory.post_user` by
 `dh_id`), else the upload side of the pair, else the intake check's filer. A
@@ -26,9 +24,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.review_record import REASON_CHALLENGE, REASON_FRAUD, reason_tokens
 
-__all__ = ["DECOY_PATH", "build_report"]
+__all__ = ["build_report"]
 
-DECOY_PATH = "/api/v1/decoy/"
 FRAUD = "fraud"
 REFUSAL = "refusal"
 
@@ -71,8 +68,6 @@ def build_report(
             continue
         reviewer = _text(ruling.get("reviewer"))
         if not reviewer or reviewer.lower() in skip:
-            continue
-        if DECOY_PATH in _text(ruling.get("source_url")):
             continue
         kind = _kind(ruling)
         if kind is None:

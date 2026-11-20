@@ -22,7 +22,7 @@ finds the same pair again refreshes its similarity and filings.
 **Filings.** Each side carries the earliest visit that filed it (visit index
 `visit_points`, joined through `image_urls`), copied in when the pair is
 written, so the panel filters "different IHB" without a join per row. A
-photograph with no visit on the index (a decoy, a test upload) keeps its link
+photograph with no visit on the index (a test upload) keeps its link
 and blank visit fields.
 
 **Incremental.** Each run records the newest `updated_at` it read. `fill(...,

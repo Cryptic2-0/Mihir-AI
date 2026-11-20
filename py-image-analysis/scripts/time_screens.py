@@ -40,7 +40,6 @@ SCREENS: Dict[str, List[Any]] = {
         ("/api/v1/progress/stages", "/api/v1/progress/floor-readings?limit=25"),
         "names",
     ],
-    "Decoy": [("/api/v1/decoy/uploads?limit=50", "/api/v1/auto/status")],
     "Stage rules": [("/api/v1/rules/stages", "/api/v1/auto/status")],
 }
 

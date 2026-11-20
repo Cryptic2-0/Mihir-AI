@@ -306,6 +306,50 @@ def test_pgvector_only_fills_the_column_from_the_bytes_and_frees_them(scratch, t
     assert migrations.apply(db, RECORD_MIGRATIONS) == []
 
 
+# --- 0005: Decoy upload removed ----------------------------------------------
+
+
+def _before(tmp_path, version):
+    """The steps numbered below `version`, alone."""
+    folder = tmp_path / f"before_{version}"
+    folder.mkdir()
+    for step in sorted(RECORD_MIGRATIONS.iterdir()):
+        if step.name[:4].isdigit() and step.name[:4] < version:
+            (folder / step.name).write_bytes(step.read_bytes())
+    return folder
+
+
+def test_remove_decoys_drops_their_tables_and_every_row_their_photographs_left(scratch, tmp_path):
+    db = scratch("decoy")
+    migrations.apply(db, _before(tmp_path, "0005"))
+    links = {"file": "decoy://900000012", "crm": "http://svc/api/v1/decoy/crm/3/photo",
+             "real": "https://s3.invalid/visit/real.jpg"}
+    ids = {"file": "img-decoy-file", "crm": "img-decoy-crm", "real": "img-real"}
+    for kind, link in links.items():
+        db.execute("INSERT INTO image_urls (url_sha256, source_url, image_id) VALUES (%s, %s, %s)",
+                   (kind.ljust(64, "0"), link, ids[kind]))
+    # A real photograph paired with a decoy candidate, a decoy paired with a real
+    # one, and a real pair that must survive.
+    pairs = [("p1", ids["real"], links["real"], ids["file"], links["file"]),
+             ("p2", ids["crm"], links["crm"], ids["real"], links["real"]),
+             ("p3", ids["real"], links["real"], "img-other", "https://s3.invalid/other.jpg")]
+    for cid, left_id, left, right_id, right in pairs:
+        db.execute("INSERT INTO image_comparisons (comparison_id, left_image_id, left_url, right_image_id, right_url) "
+                   "VALUES (%s, %s, %s, %s, %s)", (cid.ljust(64, "0"), left_id, left, right_id, right))
+    db.execute("INSERT INTO pipeline_feed (source, position) VALUES ('decoy', 12), ('crm', 99)")
+
+    assert "0005" in migrations.apply(db, RECORD_MIGRATIONS)
+
+    tables = {row["table_name"] for row in db.select(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+    assert not {"decoy_uploads", "decoy_crm_uploads", "decoy_ihbs", "decoy_employees"} & tables
+    assert [r["image_id"] for r in db.select("SELECT image_id FROM image_urls")] == [ids["real"]]
+    assert [r["comparison_id"].strip("0") for r in db.select(
+        "SELECT comparison_id FROM image_comparisons")] == ["p3"]
+    assert [r["source"] for r in db.select("SELECT source FROM pipeline_feed")] == ["crm"]
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+
+
 def test_pgvector_only_refuses_a_database_without_the_extension():
     """There is no second form to keep a vector in, so start-up says what to run."""
     spec = importlib.util.spec_from_file_location("pgvector_only", PGVECTOR_ONLY)

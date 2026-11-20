@@ -485,7 +485,7 @@ async def _circle(answer: "FraudCheck", link, dealer, latitude, longitude, allow
             settings=settings,
             account_type_id=kind,
             # The job says which account the photo was filed on, so the photo
-            # need not be one of that account's visit rows: a decoy, an upload.
+            # need not be one of that account's visit rows: a direct upload.
             foreign_reference=True,
             skip_link=link,
         )
@@ -546,7 +546,7 @@ async def look_nearby(
             sort_by="distance",
             allow_embed=True,
             # A photograph filed on an account need not be one of that account's
-            # visit rows (a decoy, a direct upload). Without this the area search
+            # visit rows (a direct upload). Without this the area search
             # refuses a link that is not one of the dealer's own.
             foreign_reference=foreign_reference,
         ),

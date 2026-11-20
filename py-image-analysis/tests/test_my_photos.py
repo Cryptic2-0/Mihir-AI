@@ -133,7 +133,7 @@ def test_reused_check_does_not_hand_over_another_visits_link(jobs, intake_record
     check(intake_records, record_tables, intake_id="8" * 64, image_id="img-X", dh_id=20,
           checked_at=_stamp(1))
     record_tables.execute("UPDATE image_intake SET source_url = %s WHERE intake_id = %s",
-                          ("decoy://900000012", "8" * 64))
+                          ("https://crm/20.jpg", "8" * 64))
     job = queue(jobs, 21, source_url="https://crm/21.jpg")
     jobs.db.execute("UPDATE pipeline_jobs SET state = 'done', image_id = 'img-X', "
                     "outcome = 'held' WHERE job_id = %s", (job["job_id"],))

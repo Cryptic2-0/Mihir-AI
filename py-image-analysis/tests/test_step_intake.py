@@ -1,4 +1,4 @@
-"""The intake step. The paid behaviour is proved live (tests_live/test_intake_live.py)."""
+"""The intake step, with stand-ins for every paid call."""
 import asyncio
 
 import pytest

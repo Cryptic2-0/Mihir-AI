@@ -302,9 +302,9 @@ def plan_area(
     of this dealer's visits. Off by default, and that default is the safe one: a
     link that belongs to nobody here is nearly always a mistake, and comparing a
     dealer's area against somebody else's photograph answers a question nobody
-    asked. It is on for a **decoy** upload, where the photograph deliberately
-    comes from outside `dealerhistory` -- a file off a phone, a test shot -- and
-    the whole exercise is "what is filed near this dealer that looks like this".
+    asked. It is on for a direct upload, where the photograph comes from
+    outside `dealerhistory` -- a file off a phone, a test shot -- and the whole
+    exercise is "what is filed near this dealer that looks like this".
     The reference is then embedded like any other unindexed one, so it still has
     to pass the front door before it can be compared against anything.
 

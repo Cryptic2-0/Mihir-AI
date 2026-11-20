@@ -2799,63 +2799,10 @@ class VisitDatabase:
             except Exception as exc:
                 raise VisitDatabaseError(f"Query failed: {exc}") from exc
 
-    # --- writes: the Decoy screen's, and nothing else's ------------------------
+    # --- reads by id -----------------------------------------------------------
     #
-    # The only rows this service ever writes into the CRM are the visits the Decoy
-    # screen files (app/core/decoy_crm.py), and the only rows it deletes are those
-    # same ones, matched on their link as well as their id.
-
-    # Carried onto a filed visit from the account's own latest one, so the row
-    # reads like its next visit rather than a blank the CRM's screens stumble on.
-    _CARRIED = ("dealer_type", "visitpurposeid", "rating", "project_priority_status")
-
-    def _write(self, sql: str, params) -> Tuple[int, int]:
-        """One statement, committed: (rows affected, the id it inserted)."""
-        # A failed write's connection is closed rather than pooled: closing is
-        # also the rollback.
-        with self._pool.borrow() as connection:
-            query_count.add("crm")
-            try:
-                with connection.cursor() as cursor:
-                    affected = cursor.execute(sql, params)
-                    inserted = cursor.lastrowid
-                connection.commit()
-            except Exception as exc:
-                raise VisitDatabaseError(f"Write failed: {exc}") from exc
-        return int(affected or 0), int(inserted or 0)
-
-    def insert_visit(self, *, dealer_id: str, post_user: str, visit_date: str, latitude: float,
-                     longitude: float, location: str, link: str, remarks: str) -> int:
-        """File one visit, shaped as the Retail CRM app files one. Returns its `dh_id`."""
-        carried = self._select(
-            f"SELECT {', '.join(f'`{name}`' for name in self._CARRIED)} FROM `{self.table}` "
-            f"WHERE `{self.dealer_column}` = %s ORDER BY `dh_id` DESC LIMIT 1",
-            (int(dealer_id),),
-        )
-        last = dict(zip(self._CARRIED, carried[0])) if carried else {}
-        row = {
-            self.dealer_column: int(dealer_id),
-            "dealer_type": last.get("dealer_type"),
-            self.date_column: visit_date,
-            "remarks": remarks,
-            self.user_column: int(post_user),
-            "post_time": int(time.time()),
-            "visit_call": "Visit",
-            "purpose_of_visit": "",
-            self.location_column: location or "",
-            self.lat_column: str(latitude),
-            self.lon_column: str(longitude),
-            self.url_column: link,
-            "visitpurposeid": int(last.get("visitpurposeid") or 0),
-            "rating": int(last.get("rating") or 0),
-            "project_priority_status": last.get("project_priority_status"),
-        }
-        _, dh_id = self._write(
-            f"INSERT INTO `{self.table}` ({', '.join(f'`{name}`' for name in row)}) "
-            f"VALUES ({', '.join(['%s'] * len(row))})",
-            tuple(row.values()),
-        )
-        return dh_id
+    # This service writes nothing into the CRM: the only writer, Decoy upload,
+    # was removed on 2026-11-20.
 
     def link_of(self, dh_id: int) -> Optional[str]:
         """One visit's photo link by its key: '' when it has none yet, None when
@@ -3012,15 +2959,6 @@ class VisitDatabase:
             if kg is not None:
                 one["required_kg"] = (one["required_kg"] or 0.0) + kg
         return found
-
-    def delete_visit(self, dh_id: int, link: str) -> bool:
-        """Remove a visit the Decoy screen filed: its id AND its link, so nothing
-        else can go."""
-        affected, _ = self._write(
-            f"DELETE FROM `{self.table}` WHERE `dh_id` = %s AND `{self.url_column}` = %s",
-            (int(dh_id), link),
-        )
-        return affected > 0
 
     # --- the pool ------------------------------------------------------------
 

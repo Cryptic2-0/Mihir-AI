@@ -300,8 +300,8 @@ class AutoRunRecordStore:
     def many(self, dh_ids) -> Dict[int, Dict[str, Any]]:
         """What became of several uploads, keyed by `dh_id`.
 
-        One `= ANY(...)` rather than a `get` each: the decoy screen holds a page
-        of filed uploads and asks what became of every one of them at once, and
+        One `= ANY(...)` rather than a `get` each: a screen holding a page of
+        filed uploads asks what became of every one of them at once, and
         a round trip per row against a remote PostgreSQL is most of the cost of
         drawing that page.
 

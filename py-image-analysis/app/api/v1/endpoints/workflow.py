@@ -76,7 +76,7 @@ async def one_workflow_by_link(
 ) -> Dict[str, Any]:
     """The workflow for the photograph filed under a link.
 
-    For screens that hold an upload rather than a corpus row -- the decoy list is
+    For screens that hold an upload rather than a corpus row -- an upload is
     keyed by `dh_id` and a photograph has no image id until it has been read. The
     resolution is one indexed lookup and is done HERE so that no browser has to
     guess which corpus row a link belongs to.

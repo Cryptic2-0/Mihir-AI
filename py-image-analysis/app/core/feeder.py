@@ -13,7 +13,7 @@ same row, so a press reaches both tasks in a rolling deploy. Start resumes from
 where the feeder stopped unless it is started "from now" (`skip_to_now`), which
 moves every source's place to its newest visit first.
 
-It keeps its place in `pipeline_feed`, one row per source (`crm`, `decoy`): the
+It keeps its place in `pipeline_feed`, one row per source (`crm`): the
 newest `dh_id` it has dealt with. On its first run for a source it starts from
 `latest_dh_id()` -- "from now", or 0 when the table is empty -- and adds nothing.
 After that it reads
@@ -204,10 +204,9 @@ class FeedStore:
 
 
 def _default_sources() -> Dict[str, Callable[[], Any]]:
-    from app.core.decoy_db import get_decoy_store
     from app.core.visit_db import get_visit_db
 
-    return {"crm": get_visit_db, "decoy": get_decoy_store}
+    return {"crm": get_visit_db}
 
 
 class Feeder:
@@ -343,29 +342,26 @@ class Feeder:
         late = [v for v in rows if v.dh_id not in queued]
         if not late:
             return 0
-        if source == "decoy":
-            keep = {v.dh_id for v in late}
-        else:
-            # Not `visits_of_kind`, which keeps everything when the lookup fails:
-            # here that would queue every kind of account in the window at once.
-            kind = self._account_kind()
-            try:
-                allowed = (db.dealers_of_kind([v.dealer_id for v in late if v.dealer_id], kind)
-                           if kind > 0 else None)
-            except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
-                logger.warning("Feeder: the look-back could not read the accounts behind %d "
-                               "visit(s) of %s, so it waits for the next poll: %s",
-                               len(late), source, exc)
-                return 0
-            keep = ({v.dh_id for v in late} if allowed is None
-                    else {v.dh_id for v in late if v.dealer_id and v.dealer_id in allowed})
-            try:
-                keep -= self._office(db, [v for v in late if v.dh_id in keep])
-            except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
-                logger.warning("Feeder: the look-back could not read which of %d visit(s) "
-                               "of %s were office visits, so it waits for the next poll: %s",
-                               len(late), source, exc)
-                return 0
+        # Not `visits_of_kind`, which keeps everything when the lookup fails:
+        # here that would queue every kind of account in the window at once.
+        kind = self._account_kind()
+        try:
+            allowed = (db.dealers_of_kind([v.dealer_id for v in late if v.dealer_id], kind)
+                       if kind > 0 else None)
+        except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
+            logger.warning("Feeder: the look-back could not read the accounts behind %d "
+                           "visit(s) of %s, so it waits for the next poll: %s",
+                           len(late), source, exc)
+            return 0
+        keep = ({v.dh_id for v in late} if allowed is None
+                else {v.dh_id for v in late if v.dealer_id and v.dealer_id in allowed})
+        try:
+            keep -= self._office(db, [v for v in late if v.dh_id in keep])
+        except Exception as exc:  # noqa: BLE001 -- the rows are still there next poll
+            logger.warning("Feeder: the look-back could not read which of %d visit(s) "
+                           "of %s were office visits, so it waits for the next poll: %s",
+                           len(late), source, exc)
+            return 0
         added = 0
         for v in late:
             if v.dh_id in keep and (v.source_url or "").strip():
@@ -374,10 +370,6 @@ class Feeder:
         return added
 
     def _of_kind(self, source: str, db, rows) -> Set[int]:
-        # The decoy table is never filtered by account type: a row there was filed
-        # by hand, on purpose, on whatever account the person chose.
-        if source == "decoy":
-            return {row.dh_id for row in rows}
         keep, _dropped = visits_of_kind(db, rows, self._account_kind())
         try:
             return keep - self._office(db, [row for row in rows if row.dh_id in keep])

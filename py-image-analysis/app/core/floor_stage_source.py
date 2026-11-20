@@ -1062,7 +1062,7 @@ def _read_visits_ahead(links: List[str], visit_db=None) -> None:
     """One batched lookup of the visits behind these links. Never raises.
 
     Each stage job reads its photo's visit through `details_for_urls([link])`.
-    For a link the visit index does not hold (a decoy, a console upload) that is
+    For a link the visit index does not hold (a console upload) that is
     the ~4 s full scan of the CRM's `dealerhistory`, once per photo: "cache it,
     never loop it". The process-wide `get_visit_db()` remembers every answer,
     misses included, so asking for all of them here, in chunks of

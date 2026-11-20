@@ -45,7 +45,7 @@ def _pending(db, limit):
     sql = (
         "SELECT s.image_id, s.image_orientation, "
         "  (SELECT u.source_url FROM image_urls u WHERE u.image_id = s.image_id "
-        "     AND (u.source_url LIKE 'http%%' OR u.source_url LIKE 'decoy://%%') "
+        "     AND u.source_url LIKE 'http%%' "
         "   ORDER BY u.source_url LIMIT 1) AS link "
         "FROM image_scenes s "
         "WHERE s.upright_turn IS NULL "

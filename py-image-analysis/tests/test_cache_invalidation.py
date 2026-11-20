@@ -67,7 +67,7 @@ def database(monkeypatch):
 @pytest.mark.parametrize("sql,table", [
     ("INSERT INTO image_comparisons (a) VALUES (%s)", "image_comparisons"),
     ("  update image_intake SET x = 1", "image_intake"),
-    ('DELETE FROM "decoy_uploads" WHERE dh_id = %s', "decoy_uploads"),
+    ('DELETE FROM "image_workflow" WHERE image_id = %s', "image_workflow"),
     ("TRUNCATE TABLE image_pipeline", "image_pipeline"),
     ("SELECT * FROM image_comparisons", None),
     ("CREATE TABLE IF NOT EXISTS crm_dealers (dealer_id TEXT)", None),
@@ -111,5 +111,5 @@ def test_a_failed_transaction_clears_nothing(database, cleared):
 def test_each_table_clears_its_own_areas_and_stats(monkeypatch):
     seen = []
     monkeypatch.setattr(cache, "invalidate", lambda *prefixes: seen.append(set(prefixes)))
-    cache.invalidate_tables({"image_comparisons", "decoy_uploads"})
-    assert seen == [{"compare:", "decoy:", "stats:"}]
+    cache.invalidate_tables({"image_comparisons", "image_workflow"})
+    assert seen == [{"compare:", "pipeline:", "stats:"}]

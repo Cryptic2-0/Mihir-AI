@@ -187,8 +187,7 @@ def test_the_auto_status_watermark_is_the_crm_feeders_place(client, jobs, monkey
         store = SimpleNamespace(switch=lambda: {"enabled": True})
 
         def status(self):
-            return {"decoy": {"position": 900000005, "last_poll_at": None, "last_error": None},
-                    "crm": {"position": 4242, "last_poll_at": None, "last_error": None}}
+            return {"crm": {"position": 4242, "last_poll_at": None, "last_error": None}}
 
     monkeypatch.setattr("app.api.v1.endpoints.queues.get_feeder", lambda: Feeder())
     assert client.get("/api/v1/auto/status").json()["watermark"] == 4242
