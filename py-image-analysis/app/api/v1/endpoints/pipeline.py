@@ -393,6 +393,28 @@ async def list_pipeline(
     )
 
 
+# The most employees one call names: what `GET /history/names` takes.
+MAX_USERS = 500
+
+
+@router.get("/employees", tags=[TAG])
+async def pipeline_by_employee(
+    users: str = Query("", description="Comma-separated employee ids (post_user), at most 500"),
+):
+    """The funnel per employee: for each id in `users`, how many of their
+    photographs sit in each state, and `total` (corpus rows outside it, as in
+    `counts`). An id with no photographs comes back with zeroes. Declared above
+    `/{image_id}` -- see ROUTE ORDER. The list PDFs' per-employee header."""
+    wanted = list(dict.fromkeys(one.strip() for one in users.split(",") if one.strip()))
+    if len(wanted) > MAX_USERS:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_USERS} employees a call.")
+    if not record_db_enabled() or not wanted:
+        return {"employees": {}, "saving": record_db_enabled()}
+    store = get_pipeline_store()
+    counted = await run_in_threadpool(store.counts_by_user, wanted)
+    return {"employees": counted, "saving": True}
+
+
 @router.get("/{image_id}", response_model=PipelineItem, tags=[TAG])
 async def get_pipeline_row(image_id: str):
     """One photograph's row: where it is, how long it has been there, and what failed.

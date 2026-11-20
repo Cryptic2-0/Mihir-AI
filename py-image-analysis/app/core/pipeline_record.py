@@ -906,6 +906,32 @@ class PipelineStore:
         counted["total"] = max(0, _as_int(row.get("total")) or 0)
         return counted
 
+    def counts_by_user(self, users: List[str]) -> Dict[str, Dict[str, int]]:
+        """`counts()` per employee: the same buckets and `total`, over the
+        photographs each of `users` filed. ONE grouped query. An employee with
+        no rows comes back with zeroes, never missing. The list PDFs' per-employee
+        header."""
+        wanted = [str(user).strip() for user in users or [] if str(user or "").strip()]
+        if not wanted:
+            return {}
+        rows = self.db.select(
+            f"SELECT post_user, COUNT(*) FILTER (WHERE state <> '{STATE_CORPUS}') AS total, "
+            + ", ".join(
+                f"COUNT(*) FILTER (WHERE state = '{state}') AS {state}"
+                for state in ALL_STATES
+            )
+            + f" FROM {TABLE} WHERE post_user = ANY(%s) GROUP BY post_user",
+            (wanted,),
+        ) or []
+        found = {str(row.get("post_user")): row for row in rows}
+        return {
+            user: {
+                key: max(0, _as_int((found.get(user) or {}).get(key)) or 0)
+                for key in (*ALL_STATES, "total")
+            }
+            for user in wanted
+        }
+
     def oldest_in(self, state: str) -> Optional[str]:
         """When the longest-waiting photograph in one state entered it, or None.
 

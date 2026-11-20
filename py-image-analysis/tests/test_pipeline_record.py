@@ -644,3 +644,26 @@ def test_a_row_with_no_visit_is_claimed_by_the_first_that_names_one(pipeline):
     pipeline.mark("img-free", "queued_fraud", dh_id=5)
     row = pipeline.get("img-free")
     assert (row["state"], row["dh_id"]) == ("queued_fraud", 5)
+
+
+def test_counts_by_user_is_the_funnel_per_employee(pipeline):
+    """Each employee asked about gets the funnel over their own photographs.
+
+    Corpus rows are outside it, as in `counts()`; an employee with no rows is
+    present with zeroes rather than absent, and nobody else is counted.
+    """
+    pipeline.mark("img-a1", STATE_HELD, post_user="7")
+    pipeline.mark("img-a2", STATE_CLOSED, post_user="7")
+    pipeline.mark("img-a3", STATE_CLEARED, post_user="7")
+    pipeline.mark("img-a4", STATE_CORPUS, post_user="7")
+    pipeline.mark("img-b1", STATE_IN_REVIEW, post_user="8")
+    pipeline.mark("img-c1", STATE_HELD, post_user="9")
+
+    counted = pipeline.counts_by_user(["7", "8", "10"])
+    assert set(counted) == {"7", "8", "10"}
+    assert counted["7"]["total"] == 3
+    assert (counted["7"][STATE_HELD], counted["7"][STATE_CLOSED], counted["7"][STATE_CLEARED]) == (1, 1, 1)
+    assert counted["7"][STATE_CORPUS] == 1
+    assert counted["8"][STATE_IN_REVIEW] == 1 and counted["8"]["total"] == 1
+    assert counted["10"]["total"] == 0 and counted["10"][STATE_HELD] == 0
+    assert pipeline.counts_by_user([]) == {}
