@@ -30,6 +30,8 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import VerdictExport from "../components/VerdictExport.jsx";
+import ListPdf from "../components/ListPdf.jsx";
+import { IntakePdfEntry, intakePdfNames } from "../components/ListPdfEntries.jsx";
 import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { intakeCsv } from "../lib/intakeCsv.js";
@@ -821,14 +823,33 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
           </GhostButton>
         }
         exportCsv={
-          <VerdictExport
-            baseUrl={baseUrl}
-            params={listFilters}
-            fetchPage={getIntakeChecks}
-            rowsKey="checks"
-            toCsv={intakeCsv}
-            tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
-          />
+          <>
+            <VerdictExport
+              baseUrl={baseUrl}
+              params={listFilters}
+              fetchPage={getIntakeChecks}
+              rowsKey="checks"
+              toCsv={intakeCsv}
+              tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
+            />
+            {/* The same list as one PDF, every entry with its photograph. */}
+            <ListPdf
+              baseUrl={baseUrl}
+              params={listFilters}
+              fetchPage={getIntakeChecks}
+              rowsKey="checks"
+              title={challengedOnly ? "Challenged" : (VERDICTS.find((one) => one.value === verdict) || VERDICTS[0]).label}
+              subtitle={[
+                reason && `Rule: ${humanize(reason)}`,
+                dealerId.trim() && `IHB ${dealerId.trim()}`,
+                states.length > 0 && `States: ${stateOptions.filter((one) => states.includes(one.value)).map((one) => one.label).join(", ")}`,
+                pipelineState && `Status: ${pipelineState === "held" ? "Held" : pipelineState === "released" ? "Released" : pipelineState}`,
+              ].filter(Boolean).join(" · ")}
+              tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
+              names={intakePdfNames(baseUrl)}
+              Entry={IntakePdfEntry}
+            />
+          </>
         }
         views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
         notices={[

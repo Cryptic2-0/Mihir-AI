@@ -33,7 +33,7 @@ import { days, dayOnly, metres } from "../lib/format.js";
  * counter-clockwise, so it is turned back clockwise. `tilted` is not a quarter
  * turn and is left alone.
  */
-const UPRIGHT = { rotated_90ccw: 90, upside_down: 180, rotated_90cw: 270 };
+export const UPRIGHT = { rotated_90ccw: 90, upside_down: 180, rotated_90cw: 270 };
 
 /**
  * One `label: value` line, drawn only when there is a value.

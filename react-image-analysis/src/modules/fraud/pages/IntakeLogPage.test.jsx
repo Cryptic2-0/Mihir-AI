@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { getIntakeChecks } from "../api.js";
@@ -47,5 +47,15 @@ describe("Turned away", () => {
     mount();
     const pick = await screen.findByRole("button", { name: /Not a site · 4/i });
     expect(pick.closest("section")).toBe(screen.getByText("Every check").closest("section"));
+  });
+
+  it("prints the whole list, under the screen's filters, as one PDF", async () => {
+    mount();
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    fireEvent.click(await screen.findByRole("button", { name: /Download PDF/ }));
+    await waitFor(() => expect(screen.getByText("No rows match these filters.")).toBeTruthy());
+    const asked = getIntakeChecks.mock.calls.map(([, params]) => params).find((one) => one.limit === 200);
+    expect(asked).toMatchObject({ verdict: "reupload", offset: 0 });
+    expect(print).not.toHaveBeenCalled();
   });
 });

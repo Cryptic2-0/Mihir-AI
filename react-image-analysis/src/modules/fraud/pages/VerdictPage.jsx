@@ -43,6 +43,8 @@ import {
 } from "../components/ui.jsx";
 import { decideReview, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
 import VerdictExport, { verdictEmployeeNames } from "../components/VerdictExport.jsx";
+import ListPdf from "../components/ListPdf.jsx";
+import { VerdictPdfEntry, verdictPdfNames } from "../components/ListPdfEntries.jsx";
 import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
@@ -1127,12 +1129,32 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             : []
         }
         exportCsv={
-          <VerdictExport
-            baseUrl={baseUrl}
-            params={listFilters}
-            tag={`verdicts-${pipelineState || show || "all"}`}
-            names={verdictEmployeeNames(baseUrl)}
-          />
+          <>
+            <VerdictExport
+              baseUrl={baseUrl}
+              params={listFilters}
+              tag={`verdicts-${pipelineState || show || "all"}`}
+              names={verdictEmployeeNames(baseUrl)}
+            />
+            {/* The same list as one PDF, every entry with its photographs. */}
+            <ListPdf
+              baseUrl={baseUrl}
+              params={listFilters}
+              fetchPage={getVerdicts}
+              rowsKey="verdicts"
+              title={`Verdict — ${(SHOW.find((one) => one.value === show) || SHOW[0]).label}`}
+              subtitle={[
+                fraudType && `Fraud type: ${ruleMix.find((one) => one.id === fraudType)?.name || fraudType}`,
+                reason && `Reason: ${chosen?.label || reason}`,
+                dealerId.trim() && `IHB ${dealerId.trim()}`,
+                states.length > 0 && `States: ${stateOptions.filter((one) => states.includes(one.value)).map((one) => one.label).join(", ")}`,
+                pipelineState && `Status: ${PIPELINE_WORD[pipelineState] || pipelineState}`,
+              ].filter(Boolean).join(" · ")}
+              tag={`verdicts-${pipelineState || show || "all"}`}
+              names={verdictPdfNames(baseUrl)}
+              Entry={VerdictPdfEntry}
+            />
+          </>
         }
         views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
         notices={[
