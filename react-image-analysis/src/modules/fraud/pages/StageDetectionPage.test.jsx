@@ -49,6 +49,22 @@ describe("Stage detection's filters live in the URL", () => {
   });
 });
 
+describe("Stage detection's toolbar", () => {
+  it("keeps the stage filter in the Filters menu", async () => {
+    getStageLadder.mockResolvedValue({ stages: [{ stage: "plinth" }], off_ladder: [] });
+    getFloorReadings.mockResolvedValue({ items: [], total: 0 });
+    render(
+      <MemoryRouter initialEntries={["/report/stage"]}>
+        <Harness />
+      </MemoryRouter>,
+    );
+    const button = await screen.findByRole("button", { name: "Filters" });
+    expect(screen.queryByText("All stages")).toBeNull();
+    fireEvent.click(button);
+    expect(screen.getByText("All stages")).toBeTruthy();
+  });
+});
+
 describe("Stage detection names who filed each visit", () => {
   it("shows the reading's employee in a User column", async () => {
     getStageLadder.mockResolvedValue({ stages: [{ stage: "plinth" }], off_ladder: [] });

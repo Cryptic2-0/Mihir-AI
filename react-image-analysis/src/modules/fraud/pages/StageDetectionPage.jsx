@@ -21,21 +21,16 @@ import { DealerName, ProjectName, SubjectLabel, UserName } from "../components/S
 import {
   Badge,
   DealerSearch,
-  Dropdown,
   GhostButton,
   Modal,
   MultiSelect,
-  Notice,
   PageState,
-  Pager,
-  Section,
-  Segmented,
   Spinner,
-  SummaryLine,
   Tip,
 } from "../components/ui.jsx";
 import FloorReadingView, { FloorReadingHeading } from "../components/FloorReadingView.jsx";
 import { getFloorReadings, getStageLadder, runStageDetection } from "../api.js";
+import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, shortDate } from "../lib/format.js";
 // Stage words, tones and "is this the finished rung" come from the ladder in force
 // rather than literal names: stages can be renamed, added and deleted on the server.
@@ -635,188 +630,142 @@ export default function StageDetectionPage({
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <Section
+    <ReportPage>
+      <ReportFrame
         title="Stage readings"
-        aside={
-          <span className="flex items-center gap-2">
-            {/* Readings on a rung the ladder no longer has. A fact about the data
-                rather than something to act on now, so it is a chip beside the
-                summary rather than a banner over the table it describes -- it was
-                the widest thing on the screen for a count that is usually small. */}
-            {stats.retired > 0 && (
-              <Tip
-                width={280}
-                text={
-                  `${stats.retired} of these readings sit on a rung the ladder no longer has, `
-                  + `so they match no filter and sort nowhere. They were read under an earlier `
-                  + `ladder; re-running stage detection once their stages are rewritten puts `
-                  + `them back on it.`
-                }
-              >
-                <span
-                  className="inline-flex items-center gap-1.5 px-2 h-7 rounded-full border
-                    border-divider bg-subtle text-[11px] text-muted-foreground whitespace-nowrap"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-destructive/70" />
-                  {count(stats.retired)} retired
-                </span>
-              </Tip>
-            )}
-            {/* Counters over the page, which is what the route can answer for.
-                `total` is the only one narrowed server-side; the rest describe
-                these rows. Tinted when a site exceeds its estimate, so the one
-                count that is a finding is not hidden behind a closed button. */}
-            <Dropdown
-              label="Summary"
-              tone={stats.beyond > 0 ? "danger" : "default"}
-              panelClass="w-64"
+        // Readings on a rung the ladder no longer has. A fact about the data
+        // rather than something to act on now, so it is a chip beside the
+        // summary rather than a banner over the table it describes.
+        badges={
+          stats.retired > 0 && (
+            <Tip
+              width={280}
+              text={
+                `${stats.retired} of these readings sit on a rung the ladder no longer has, `
+                + `so they match no filter and sort nowhere. They were read under an earlier `
+                + `ladder; re-running stage detection once their stages are rewritten puts `
+                + `them back on it.`
+              }
             >
-              <SummaryLine label="Readings" value={count(stats.total)} note="verdict-passed photos" />
-              <SummaryLine label="In progress" value={count(stats.inProgress)} note="work outstanding" />
-              <SummaryLine label="Complete" value={count(stats.completed)} note="every floor finished" />
-              <SummaryLine
-                label="Exceeds estimate"
-                value={count(stats.beyond)}
-                note="observed over CRM"
-                danger={stats.beyond > 0}
-              />
-              <SummaryLine
-                label="HO approved"
-                value={count(stats.hoApproved)}
-                note="cleared by head office"
-              />
-            </Dropdown>
-          </span>
+              <span
+                className="inline-flex items-center gap-1.5 px-2 h-7 rounded-full border
+                  border-divider bg-subtle text-[11px] text-muted-foreground whitespace-nowrap"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-destructive/70" />
+                {count(stats.retired)} retired
+              </span>
+            </Tip>
+          )
         }
-        bodyless
-      >
-        <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
-          <DealerSearch
-            value={dealerId}
-            onChange={(next) => narrow({ dealerId: next })}
-          />
-          <MultiSelect
-            options={ladder.stages.map((one) => ({ value: one, label: stageWord(one) }))}
-            value={stages}
-            onChange={(next) => narrow({ stages: next })}
-            empty="All stages"
-            word="stages"
-          />
-          {filtered && (
-            <GhostButton size="sm" onClick={clearFilters}>
-              Clear filters
-            </GhostButton>
-          )}
-          <GhostButton size="sm" onClick={() => load()}>
-            Refresh
-          </GhostButton>
-          <GhostButton
-            size="sm"
-            onClick={runDetection}
-            busy={running}
-            disabled={running || !live}
-            title="Reads what has already been through the verdict stage. No model call."
-          >
-            {running ? "Reading…" : "Run stage detection"}
-          </GhostButton>
-          <Segmented
-            options={[
-              { value: "list", label: "List" },
-              { value: "grid", label: "Grid" },
-            ]}
-            value={view}
-            onChange={setView}
-          />
-        </div>
-
-        {!live && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">Not connected — nothing to show.</Notice>
-          </div>
-        )}
-        {error && (
-          <div className="px-6 pt-4">
-            <Notice tone="bad">{error}</Notice>
-          </div>
-        )}
-        {!saving && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">
-              Not being kept — no stage database configured. Readings are produced and
-              discarded, so this list stays empty however often it is run.
-            </Notice>
-          </div>
-        )}
-        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
-            panel's tables do. A load answers in about 50 ms; fading for that long
-            was a flicker, not a signal. */}
-        <div aria-busy={busy}>
-          {view === "grid" ? (
-            <div className="max-h-[60vh] overflow-y-auto scroll-thin">
-              <StageGrid readings={readings} onOpen={openRow} emptyMessage={emptyMessage} />
-            </div>
-          ) : (
-            <DataTable
-              plain
-              columns={[
-                ["photo", "custom", "Photo", (r) => <Thumb reading={r} />],
-                ["headline_stage", "badge", "Stage", render.stage],
-                ["floor", "text", "Top active floor",
-                  (r) => floorName(r.headline_floor)],
-                ["floors", "id", "Floors obs / est", render.floors],
-                ["status", "badge", "Status", render.status],
-                ["visit_date", "date", "Visit"],
-                ["dealer_id", "id", "Dealer", (r) => (
-                  <DealerName id={r.dealer_id} name={r.dealer_name} />
-                )],
-                // Who filed the visit. Empty on a reading the CRM could not name.
-                ["post_user", "id", "User", (r) => (
-                  r.post_user ? <UserName id={r.post_user} /> : EMPTY
-                )],
-                // The reading carries the project id itself, so this names the
-                // actual site rather than guessing from the account.
-                ["project_id", "id", "Project", (r) => (
-                  <ProjectName id={r.project_id} dealerId={r.dealer_id} />
-                )],
-                // The steel still to come. On the table as well as in the
-                // overlay because it is the figure somebody scans this screen
-                // for -- a stage tells a dealer nothing to act on, and this
-                // does. See app/core/tmt.py.
-                ["tmt_balance", "id", "TMT left", render.tmt],
-                ["passed_gate", "badge", "Verdict gate", render.gate],
-              ]}
-              rows={rows}
-              sort={sort}
-              onSort={(key) => setSort((current) => nextSort(current, key))}
-              onSelectRow={(row) => openRow(row.image_id)}
-              rowKey={(row, index) => row.image_id || index}
-              maxHeight="60vh"
-              emptyMessage={emptyMessage}
+        // Counters over the page, which is what the route can answer for.
+        // `total` is the only one narrowed server-side; the rest describe these
+        // rows. Tinted when a site exceeds its estimate.
+        summary={[
+          { label: "Readings", value: count(stats.total), note: "verdict-passed photos" },
+          { label: "In progress", value: count(stats.inProgress), note: "work outstanding" },
+          { label: "Complete", value: count(stats.completed), note: "every floor finished" },
+          {
+            label: "Exceeds estimate",
+            value: count(stats.beyond),
+            note: "observed over CRM",
+            danger: stats.beyond > 0,
+          },
+          { label: "HO approved", value: count(stats.hoApproved), note: "cleared by head office" },
+        ]}
+        search={<DealerSearch value={dealerId} onChange={(next) => narrow({ dealerId: next })} />}
+        filters={
+          <FilterRow label="Stage">
+            <MultiSelect
+              options={ladder.stages.map((one) => ({ value: one, label: stageWord(one) }))}
+              value={stages}
+              onChange={(next) => narrow({ stages: next })}
+              empty="All stages"
+              word="stages"
             />
-          )}
-        </div>
-
-        <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-          <span className="text-[11px] text-muted-foreground">
-            {view === "grid" ? "Click a photo" : "Click a row"} for the per-floor breakdown.
-            A stage is what the photographs show, never a percentage of completion.
-          </span>
-          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
-            {total
-              ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
-              : null}
-          </span>
-          {/* Through `narrow`, not straight to a setter: every filter here goes
-              through it so the offset and the filters are one update. */}
-          <Pager
-            total={total}
-            limit={PAGE}
-            offset={offset}
-            onOffset={(next) => narrow({ offset: next })}
+          </FilterRow>
+        }
+        filterCount={stages.length > 0 ? 1 : 0}
+        filtered={filtered}
+        onClearFilters={clearFilters}
+        actions={
+          <>
+            <GhostButton size="sm" onClick={() => load()}>
+              Refresh
+            </GhostButton>
+            <GhostButton
+              size="sm"
+              onClick={runDetection}
+              busy={running}
+              disabled={running || !live}
+              title="Reads what has already been through the verdict stage. No model call."
+            >
+              {running ? "Reading…" : "Run stage detection"}
+            </GhostButton>
+          </>
+        }
+        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid"]} />}
+        notices={[
+          !live && { tone: "warn", text: "Not connected — nothing to show." },
+          error && { tone: "bad", text: error },
+          !saving && {
+            tone: "warn",
+            text: "Not being kept — no stage database configured. Readings are produced and "
+              + "discarded, so this list stays empty however often it is run.",
+          },
+        ].filter(Boolean)}
+        busy={busy}
+        hint={`${view === "grid" ? "Click a photo" : "Click a row"} for the per-floor breakdown. `
+          + "A stage is what the photographs show, never a percentage of completion."}
+        total={total}
+        limit={PAGE}
+        offset={offset}
+        // Through `narrow`, so the offset and the filters are one update.
+        onOffset={(next) => narrow({ offset: next })}
+      >
+        {view === "grid" ? (
+          <div className="max-h-[60vh] overflow-y-auto scroll-thin">
+            <StageGrid readings={readings} onOpen={openRow} emptyMessage={emptyMessage} />
+          </div>
+        ) : (
+          <DataTable
+            plain
+            columns={[
+              ["photo", "custom", "Photo", (r) => <Thumb reading={r} />],
+              ["headline_stage", "badge", "Stage", render.stage],
+              ["floor", "text", "Top active floor",
+                (r) => floorName(r.headline_floor)],
+              ["floors", "id", "Floors obs / est", render.floors],
+              ["status", "badge", "Status", render.status],
+              ["visit_date", "date", "Visit"],
+              ["dealer_id", "id", "Dealer", (r) => (
+                <DealerName id={r.dealer_id} name={r.dealer_name} />
+              )],
+              // Who filed the visit. Empty on a reading the CRM could not name.
+              ["post_user", "id", "User", (r) => (
+                r.post_user ? <UserName id={r.post_user} /> : EMPTY
+              )],
+              // The reading carries the project id itself, so this names the
+              // actual site rather than guessing from the account.
+              ["project_id", "id", "Project", (r) => (
+                <ProjectName id={r.project_id} dealerId={r.dealer_id} />
+              )],
+              // The steel still to come. On the table as well as in the
+              // overlay because it is the figure somebody scans this screen
+              // for -- a stage tells a dealer nothing to act on, and this
+              // does. See app/core/tmt.py.
+              ["tmt_balance", "id", "TMT left", render.tmt],
+              ["passed_gate", "badge", "Verdict gate", render.gate],
+            ]}
+            rows={rows}
+            sort={sort}
+            onSort={(key) => setSort((current) => nextSort(current, key))}
+            onSelectRow={(row) => openRow(row.image_id)}
+            rowKey={(row, index) => row.image_id || index}
+            maxHeight="60vh"
+            emptyMessage={emptyMessage}
           />
-        </div>
-      </Section>
+        )}
+      </ReportFrame>
 
       <ReadingModal
         baseUrl={baseUrl}
@@ -839,6 +788,6 @@ export default function StageDetectionPage({
               : null
         }
       />
-    </div>
+    </ReportPage>
   );
 }
