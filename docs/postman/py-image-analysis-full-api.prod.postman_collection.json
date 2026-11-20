@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "py-image-analysis – full API (prod)",
-    "description": "Every route **py-image-analysis** answers but one, 129 of its 130 operations (filing a decoy upload is left out of the prod copy), in the order a photo moves through the pipeline. Checked route for route on 2026-11-17 against the OpenAPI document prod serves (release v1.0.1), which is the same document stage serves. Each request's description is the route's own documentation, under a line saying what it costs and changes.\n\n`{{base_url}}` points at **production** (`https://pyias01.api.buildyn.com`). Change it in the **Variables** tab to use another host (local: `http://127.0.0.1:8000`). The service has no authentication.\n\n## ⛔ This is production\n\nEvery request goes to the live service: the live record database, the live CRM and the paid Gemini key. The guards below are the ones the stage collection has, and they matter more here.\n\n- Leave `allow_writes` at `no` unless you mean to change production, and set it back straight after.\n- **[writes to the CRM]** files or removes real visits in the live CRM. **[deletes everything]** empties production tables, and nothing in this API puts them back.\n- **Start the feeder** makes the service read new CRM visits and pay to check each one.\n- To try a write, use the stage collection (`py-image-analysis-full-api.postman_collection.json`), which has the same requests.\n\n## Safe by default\n\nRunning the whole collection, or any folder of it, cannot spend money or change anything until you say so:\n\n- A request tagged **[spends]**, **[writes]**, **[deletes]**, **[changes live rules]**, **[writes to the CRM]** or **[deletes everything]** is skipped unless the collection variable `allow_writes` is `yes`. Set it back to `no` when you are done.\n- A request with an input still empty, such as an id variable not set or a file not picked, is skipped rather than sent half-filled. The parameters switched on in a request are the ones it needs; the optional ones are there, switched off, with their defaults filled in.\n- An untagged request only reads. **Try verdict rules** and **Search around a dealer** are POSTs that read; **Start watcher** and **Stop watcher** always answer 409.\n\nThe skipped requests and the reason for each are in the Postman console.\n\n## Folders\n\n- **1. Health** – Is the service up, and can it reach its databases. All three are free and touch nothing.\n- **2. Intake – the front door** – The check every photo meets first: is it legible, is it construction, is it a selfie, is the work in frame. A refusal is a 200 with `verdict: reupload`. Field executives can challenge a refusal.\n- **3. Main API – ingest and match by link** – The two main APIs: ingest images into the corpus by link, and match one link against it. Plus the logs they write and the routes that read visit selfies straight out of the CRM's visit table.\n- **4. Verdicts – side by side** – Two photos scored against each other and judged, and the saved verdicts. The console's Verdict screen reads these.\n- **5. Head office review** – Photos waiting on a person: fraud findings and released challenges. A decision here is the only place a person overrules the machine.\n- **6. Where a photo is – workflow and pipeline** – One photo's run through every gate, and the funnel over all of them. Read only, apart from the rebuild.\n- **7. Step queues** – The intake, verdict and stage queues: switches, caps, spend, depth and jobs, and the feeder's Start and Stop. Queueing work here spends money when the workers reach it.\n- **8. Upload watcher (retired)** – The old watcher's routes. Start and stop now answer 409; status and runs read the step queues.\n- **9. Decoy visits (testing)** – Test visits for showing the pipeline working. The decoy table is this service's own; **Filed into the CRM** writes real `dealerhistory` rows that the CRM's screens show.\n- **10. History – field users and dealers** – What one field employee has been filing, or what has been filed against one dealer. Read only.\n- **11. Construction progress** – Each account's sites, the stage each is at, and the timeline. Read only, from readings already paid for.\n- **12. Floor readings (stage detection)** – Per-floor construction stages for photos that passed the verdict, joined with the CRM's floor estimates.\n- **13. Stage rules** – The construction-stage definitions, editable without a deploy. Publishing, activating and ladder edits change what every later reading uses.\n- **14. Verdict rules** – What decides fraud, versioned. **Try verdict rules** shows what a rule set would have said, and spends nothing.\n- **15. Area search** – A dealer and a radius instead of a photo: the closest stored photos around the dealer's own.\n- **16. Brands** – Steel brands read off the photos, counted and matched to aliases.\n- **17. Scenes, search and index stats** – The scene answers recorded for each image, the top-K image search, and what the index holds.\n- **18. Images – upload routes and index admin** – The earlier upload-based routes, kept for callers that hold bytes rather than a link, and the routes that read or remove one indexed image. **Empty the vector database** is here.\n- **19. Quantity take-off** – Reads a construction drawing and estimates quantities. Off unless `TAKEOFF_ENABLED` is set.\n- **20. CRMIT Fraud – look-alike pictures** – Pictures filed more than once, for the CRMIT Fraud panel: each stored photograph with its duplicates at or above a similarity (95% unless you say otherwise), most duplicates first. Separate from the fraud verdict. Read only: the pairs are worked out beforehand by `scripts/fill_lookalikes.py`.\n\n## Variables\n\n| Variable | Default | What it holds |\n|---|---|---|\n| `base_url` | `https://pyias01.api.buildyn.com` | py-image-analysis on prod. Local: http://127.0.0.1:8000 |\n| `allow_writes` | `no` | Set to \"yes\" to let requests tagged [spends], [writes], [deletes], [changes live rules], [writes to the CRM] or [deletes everything] run. Set it back to \"no\" afterwards. |\n| `dealer_id` | (empty) | A dealer / account id (CRM dealer_id; the app's mVisitAccountId). |\n| `post_user` | (empty) | A field employee id (CRM post_user; the app's empId). Also used for emp_id. |\n| `image_id` | (empty) | An image id: img- and 32 hex characters, the hash of the photo's bytes. |\n| `subject` | (empty) | Optional. Which visit of a photo a review, verdict or reading is about; empty means the photo's own. |\n| `intake_id` | (empty) | An intake check id. Set by Look up the check. |\n| `comparison_id` | (empty) | A saved verdict id, from List verdicts. |\n| `dh_id` | (empty) | A dealerhistory row id: a visit, or a decoy upload. |\n| `job_id` | (empty) | A step-queue job id, from Jobs in one step. |\n| `step` | `intake` | A step queue: intake, verdict or stage. |\n| `upload_id` | (empty) | A visit filed into the CRM by the decoy screen. |\n| `ihb_id` | (empty) | A decoy IHB id, from Decoy IHBs. |\n| `employee_id` | (empty) | A decoy employee id, from Decoy employees. |\n| `draft_id` | (empty) | A stage-rules draft id, from Live stage rules and history. |\n| `stage_id` | (empty) | A stage-ladder row id, from Live stage rules and history. |\n| `stage_rules_version` | (empty) | A stage-rules version number to make live again. |\n| `verdict_rules_version` | (empty) | A verdict-rules version number to make live again. |\n| `account_type_id` | (empty) | A dealer type id, from Dealer types. |\n| `search_text` | (empty) | What to search for: an id or part of a name. |\n| `photo_url` | (empty) | A link to a photo (an S3 link the service can download). |\n| `other_photo_url` | (empty) | A second photo link, for Compare two photos. |\n| `latitude` | (empty) | A latitude, for the routes that take a place. |\n| `longitude` | (empty) | A longitude, for the routes that take a place. |\n| `reviewer` | (empty) | Who is acting, for routes that record a name. Free text; nothing checks it. |\n| `challenger` | (empty) | Who is objecting to a refusal. Free text. |\n| `since` | (empty) | A timestamp to read from, for the routes that take one. |\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | Done. A photo sent back at the front door is still a 200, with `verdict: reupload`. |\n| 400 | The input is wrong in a way the route explains in `detail`. |\n| 404 | No such id, or nothing kept to answer from. |\n| 409 | Refused by design, such as the retired watcher routes. |\n| 422 | A required field is missing or the wrong type; `detail` lists each one. |\n| 502 | Something upstream failed: a link could not be downloaded, Gemini or a database could not be reached. |\n| 503 | The feature is switched off on the server. |\n\nThe Retail CRM app's slice of this, with a walkthrough of its flow, is in `retailcrm-app-visit-photo-check.prod.postman_collection.json` next to this file.",
+    "description": "Every route **py-image-analysis** answers, 111 operations, in the order a photo moves through the pipeline. Checked route for route on 2026-11-17 against the OpenAPI document prod serves (release v1.0.1), which is the same document stage serves. Each request's description is the route's own documentation, under a line saying what it costs and changes.\n\n`{{base_url}}` points at **production** (`https://pyias01.api.buildyn.com`). Change it in the **Variables** tab to use another host (local: `http://127.0.0.1:8000`). The service has no authentication.\n\n## ⛔ This is production\n\nEvery request goes to the live service: the live record database, the live CRM and the paid Gemini key. The guards below are the ones the stage collection has, and they matter more here.\n\n- Leave `allow_writes` at `no` unless you mean to change production, and set it back straight after.\n- **[writes to the CRM]** files or removes real visits in the live CRM. **[deletes everything]** empties production tables, and nothing in this API puts them back.\n- **Start the feeder** makes the service read new CRM visits and pay to check each one.\n- To try a write, use the stage collection (`py-image-analysis-full-api.postman_collection.json`), which has the same requests.\n\n## Safe by default\n\nRunning the whole collection, or any folder of it, cannot spend money or change anything until you say so:\n\n- A request tagged **[spends]**, **[writes]**, **[deletes]**, **[changes live rules]**, **[writes to the CRM]** or **[deletes everything]** is skipped unless the collection variable `allow_writes` is `yes`. Set it back to `no` when you are done.\n- A request with an input still empty, such as an id variable not set or a file not picked, is skipped rather than sent half-filled. The parameters switched on in a request are the ones it needs; the optional ones are there, switched off, with their defaults filled in.\n- An untagged request only reads. **Try verdict rules** and **Search around a dealer** are POSTs that read; **Start watcher** and **Stop watcher** always answer 409.\n\nThe skipped requests and the reason for each are in the Postman console.\n\n## Folders\n\n- **1. Health** – Is the service up, and can it reach its databases. All three are free and touch nothing.\n- **2. Intake – the front door** – The check every photo meets first: is it legible, is it construction, is it a selfie, is the work in frame. A refusal is a 200 with `verdict: reupload`. Field executives can challenge a refusal.\n- **3. Main API – ingest and match by link** – The two main APIs: ingest images into the corpus by link, and match one link against it. Plus the logs they write and the routes that read visit selfies straight out of the CRM's visit table.\n- **4. Verdicts – side by side** – Two photos scored against each other and judged, and the saved verdicts. The console's Verdict screen reads these.\n- **5. Head office review** – Photos waiting on a person: fraud findings and released challenges. A decision here is the only place a person overrules the machine.\n- **6. Where a photo is – workflow and pipeline** – One photo's run through every gate, and the funnel over all of them. Read only, apart from the rebuild.\n- **7. Step queues** – The intake, verdict and stage queues: switches, caps, spend, depth and jobs, and the feeder's Start and Stop. Queueing work here spends money when the workers reach it.\n- **8. Upload watcher (retired)** – The old watcher's routes. Start and stop now answer 409; status and runs read the step queues.\n- **9. History – field users and dealers** – What one field employee has been filing, or what has been filed against one dealer. Read only.\n- **10. Construction progress** – Each account's sites, the stage each is at, and the timeline. Read only, from readings already paid for.\n- **11. Floor readings (stage detection)** – Per-floor construction stages for photos that passed the verdict, joined with the CRM's floor estimates.\n- **12. Stage rules** – The construction-stage definitions, editable without a deploy. Publishing, activating and ladder edits change what every later reading uses.\n- **13. Verdict rules** – What decides fraud, versioned. **Try verdict rules** shows what a rule set would have said, and spends nothing.\n- **14. Area search** – A dealer and a radius instead of a photo: the closest stored photos around the dealer's own.\n- **15. Brands** – Steel brands read off the photos, counted and matched to aliases.\n- **16. Scenes, search and index stats** – The scene answers recorded for each image, the top-K image search, and what the index holds.\n- **17. Images – upload routes and index admin** – The earlier upload-based routes, kept for callers that hold bytes rather than a link, and the routes that read or remove one indexed image. **Empty the vector database** is here.\n- **18. Quantity take-off** – Reads a construction drawing and estimates quantities. Off unless `TAKEOFF_ENABLED` is set.\n- **19. CRMIT Fraud – look-alike pictures** – Pictures filed more than once, for the CRMIT Fraud panel: each stored photograph with its duplicates at or above a similarity (95% unless you say otherwise), most duplicates first. Separate from the fraud verdict. Read only: the pairs are worked out beforehand by `scripts/fill_lookalikes.py`.\n\n## Variables\n\n| Variable | Default | What it holds |\n|---|---|---|\n| `base_url` | `https://pyias01.api.buildyn.com` | py-image-analysis on prod. Local: http://127.0.0.1:8000 |\n| `allow_writes` | `no` | Set to \"yes\" to let requests tagged [spends], [writes], [deletes], [changes live rules], [writes to the CRM] or [deletes everything] run. Set it back to \"no\" afterwards. |\n| `dealer_id` | (empty) | A dealer / account id (CRM dealer_id; the app's mVisitAccountId). |\n| `post_user` | (empty) | A field employee id (CRM post_user; the app's empId). Also used for emp_id. |\n| `image_id` | (empty) | An image id: img- and 32 hex characters, the hash of the photo's bytes. |\n| `subject` | (empty) | Optional. Which visit of a photo a review, verdict or reading is about; empty means the photo's own. |\n| `intake_id` | (empty) | An intake check id. Set by Look up the check. |\n| `comparison_id` | (empty) | A saved verdict id, from List verdicts. |\n| `dh_id` | (empty) | A dealerhistory row id: a visit. |\n| `job_id` | (empty) | A step-queue job id, from Jobs in one step. |\n| `step` | `intake` | A step queue: intake, verdict or stage. |\n| `draft_id` | (empty) | A stage-rules draft id, from Live stage rules and history. |\n| `stage_id` | (empty) | A stage-ladder row id, from Live stage rules and history. |\n| `stage_rules_version` | (empty) | A stage-rules version number to make live again. |\n| `verdict_rules_version` | (empty) | A verdict-rules version number to make live again. |\n| `account_type_id` | (empty) | A dealer type id, from Dealer types. |\n| `search_text` | (empty) | What to search for: an id or part of a name. |\n| `photo_url` | (empty) | A link to a photo (an S3 link the service can download). |\n| `other_photo_url` | (empty) | A second photo link, for Compare two photos. |\n| `latitude` | (empty) | A latitude, for the routes that take a place. |\n| `longitude` | (empty) | A longitude, for the routes that take a place. |\n| `reviewer` | (empty) | Who is acting, for routes that record a name. Free text; nothing checks it. |\n| `challenger` | (empty) | Who is objecting to a refusal. Free text. |\n| `since` | (empty) | A timestamp to read from, for the routes that take one. |\n\n## Status codes\n\n| Code | Meaning |\n|---|---|\n| 200 | Done. A photo sent back at the front door is still a 200, with `verdict: reupload`. |\n| 400 | The input is wrong in a way the route explains in `detail`. |\n| 404 | No such id, or nothing kept to answer from. |\n| 409 | Refused by design, such as the retired watcher routes. |\n| 422 | A required field is missing or the wrong type; `detail` lists each one. |\n| 502 | Something upstream failed: a link could not be downloaded, Gemini or a database could not be reached. |\n| 503 | The feature is switched off on the server. |\n\nThe Retail CRM app's slice of this, with a walkthrough of its flow, is in `retailcrm-app-visit-photo-check.prod.postman_collection.json` next to this file.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -3035,7 +3035,7 @@
                 }
               ]
             },
-            "description": "`GET /api/v1/workflow/by-link`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `source_url`.\n\n---\n\nThe workflow for the photograph filed under a link.\n\nFor screens that hold an upload rather than a corpus row -- the decoy list is\nkeyed by `dh_id` and a photograph has no image id until it has been read. The\nresolution is one indexed lookup and is done HERE so that no browser has to\nguess which corpus row a link belongs to.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
+            "description": "`GET /api/v1/workflow/by-link`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `source_url`.\n\n---\n\nThe workflow for the photograph filed under a link.\n\nFor screens that hold an upload rather than a corpus row -- an upload is\nkeyed by `dh_id` and a photograph has no image id until it has been read. The\nresolution is one indexed lookup and is done HERE so that no browser has to\nguess which corpus row a link belongs to.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
           },
           "response": []
         },
@@ -3915,853 +3915,7 @@
       ]
     },
     {
-      "name": "9. Decoy visits (testing)",
-      "description": "Test visits for showing the pipeline working. The decoy table is this service's own; **Filed into the CRM** writes real `dealerhistory` rows that the CRM's screens show.",
-      "item": [
-        {
-          "name": "Decoy table",
-          "description": "Uploads filed into this service's own decoy table.",
-          "item": [
-            {
-              "name": "List decoy uploads",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/uploads",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "uploads"
-                  ],
-                  "query": [
-                    {
-                      "key": "limit",
-                      "value": "50",
-                      "description": "Optional (default 50).",
-                      "disabled": true
-                    },
-                    {
-                      "key": "offset",
-                      "value": "0",
-                      "description": "Optional (default 0).",
-                      "disabled": true
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/uploads`\n\nRead only: writes nothing and spends nothing.\n\n---\n\nEvery decoy filed, newest first, each joined to what became of it.\n\n`run` is null while an upload is still waiting for the watcher to reach it,\nand that is a state worth showing: it is the difference between \"not looked\nat yet\" and \"looked at and found nothing\", which are the same blank cell on\na screen that does not distinguish them.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Empty the decoy table [deletes everything]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "DELETE",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/uploads",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "uploads"
-                  ]
-                },
-                "description": "`DELETE /api/v1/decoy/uploads`\n\n⛔ **Deletes everything** of its kind, for every account. Skipped unless the collection variable `allow_writes` is `yes`.\n\nEmpties the decoy table. The verdicts its uploads produced stay.\n\n---\n\nEmpty the decoy table. The verdicts it produced stay where they are.\n\nIds do not restart afterwards -- see `DecoyStore.clear`. A cleared table that\nnumbered from the floor again would hand a fresh decoy the id of one whose\nrun row is still there, and the new run would silently replace the old\naccount of an upload nobody had finished reading.\n\n**Responses:** 200 Successful Response"
-              },
-              "response": []
-            },
-            {
-              "name": "Photo of a decoy upload",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/uploads/:dh_id/photo",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "uploads",
-                    ":dh_id",
-                    "photo"
-                  ],
-                  "variable": [
-                    {
-                      "key": "dh_id",
-                      "value": "{{dh_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/uploads/{dh_id}/photo`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `dh_id`.\n\n---\n\nThe photograph of a decoy filed as a file.\n\nFor the screen. The pipeline does not come through here -- it reads the same\nbytes straight out of the row, because fetching them over HTTP would mean\nthis service calling itself on loopback, which `image_fetch` refuses on\npurpose. See `app/core/decoy_db.py`.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Remove a decoy upload [deletes]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "DELETE",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/uploads/:dh_id",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "uploads",
-                    ":dh_id"
-                  ],
-                  "variable": [
-                    {
-                      "key": "dh_id",
-                      "value": "{{dh_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`DELETE /api/v1/decoy/uploads/{dh_id}`\n\n⚠ **Deletes** rows on prod, and nothing in this API puts them back. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSkipped until set: `dh_id`.\n\n---\n\nTake one decoy off the list.\n\nIt does not undo anything. An upload the watcher already went through keeps\nits `auto_watcher_runs` row and its verdicts in `image_comparisons` -- those\nare findings about a real photograph, reached the same way as any other, and\nremoving the decoy that prompted them would not make them less true.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            }
-          ]
-        },
-        {
-          "name": "Decoy IHBs and employees",
-          "description": "The accounts and employees the decoy form picks from, and look-ups into the real CRM.",
-          "item": [
-            {
-              "name": "Decoy IHBs",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/ihbs",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "ihbs"
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/ihbs`\n\nRead only: writes nothing and spends nothing.\n\n**Responses:** 200 Successful Response"
-              },
-              "response": []
-            },
-            {
-              "name": "Add a decoy IHB [writes]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/ihbs",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "ihbs"
-                  ]
-                },
-                "description": "`POST /api/v1/decoy/ihbs`\n\n⚠ **Writes** to the record database on prod. Skipped unless the collection variable `allow_writes` is `yes`.\n\n**Responses:** 200 Successful Response · 422 Validation Error",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"dealer_id\": \"{{dealer_id}}\",\n  \"name\": \"\",\n  \"latitude\": 22.5726,\n  \"longitude\": 88.3639,\n  \"location\": \"\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              },
-              "response": []
-            },
-            {
-              "name": "Remove a decoy IHB [deletes]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "DELETE",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/ihbs/:ihb_id",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "ihbs",
-                    ":ihb_id"
-                  ],
-                  "variable": [
-                    {
-                      "key": "ihb_id",
-                      "value": "{{ihb_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`DELETE /api/v1/decoy/ihbs/{ihb_id}`\n\n⚠ **Deletes** rows on prod, and nothing in this API puts them back. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSkipped until set: `ihb_id`.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Suggest an IHB's place and name",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/ihbs/suggest/:dealer_id",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "ihbs",
-                    "suggest",
-                    ":dealer_id"
-                  ],
-                  "variable": [
-                    {
-                      "key": "dealer_id",
-                      "value": "{{dealer_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/ihbs/suggest/{dealer_id}`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `dealer_id`.\n\n---\n\nA real IHB's place (its latest visit's, else its own) and name, to fill the form.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Decoy employees",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/employees",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "employees"
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/employees`\n\nRead only: writes nothing and spends nothing.\n\n**Responses:** 200 Successful Response"
-              },
-              "response": []
-            },
-            {
-              "name": "Add a decoy employee [writes]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/employees",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "employees"
-                  ]
-                },
-                "description": "`POST /api/v1/decoy/employees`\n\n⚠ **Writes** to the record database on prod. Skipped unless the collection variable `allow_writes` is `yes`.\n\n**Responses:** 200 Successful Response · 422 Validation Error",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"post_user\": \"{{post_user}}\",\n  \"name\": \"\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              },
-              "response": []
-            },
-            {
-              "name": "Remove a decoy employee [deletes]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "DELETE",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/employees/:employee_id",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "employees",
-                    ":employee_id"
-                  ],
-                  "variable": [
-                    {
-                      "key": "employee_id",
-                      "value": "{{employee_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`DELETE /api/v1/decoy/employees/{employee_id}`\n\n⚠ **Deletes** rows on prod, and nothing in this API puts them back. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSkipped until set: `employee_id`.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Suggest an employee's name",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/employees/suggest/:post_user",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "employees",
-                    "suggest",
-                    ":post_user"
-                  ],
-                  "variable": [
-                    {
-                      "key": "post_user",
-                      "value": "{{post_user}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/employees/suggest/{post_user}`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `post_user`.\n\n---\n\nA real employee's name from the CRM directory, to fill the form.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Find real IHBs in the CRM",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/real/ihbs?q={{search_text}}",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "real",
-                    "ihbs"
-                  ],
-                  "query": [
-                    {
-                      "key": "q",
-                      "value": "{{search_text}}",
-                      "description": "Required. All digits: a number matched as a prefix. Otherwise part of a name."
-                    },
-                    {
-                      "key": "limit",
-                      "value": "20",
-                      "description": "Optional (default 20).",
-                      "disabled": true
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/real/ihbs`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `q`.\n\n---\n\nAny IHB account in the CRM, at its place: its latest visit's, else its own.\nAccounts with no place at all are left out -- there is nowhere to file them.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Find real employees in the CRM",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/real/employees?q={{search_text}}",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "real",
-                    "employees"
-                  ],
-                  "query": [
-                    {
-                      "key": "q",
-                      "value": "{{search_text}}",
-                      "description": "Required. All digits: a number matched as a prefix. Otherwise part of a name."
-                    },
-                    {
-                      "key": "limit",
-                      "value": "20",
-                      "description": "Optional (default 20).",
-                      "disabled": true
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/real/employees`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `q`.\n\n---\n\nAny employee in the CRM, most active first.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            }
-          ]
-        },
-        {
-          "name": "Filed into the CRM",
-          "description": "⛔ Visits written into the CRM as real visits of real IHBs.",
-          "item": [
-            {
-              "name": "File a visit into the CRM [writes to the CRM]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "POST",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/crm",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "crm"
-                  ]
-                },
-                "description": "`POST /api/v1/decoy/crm`\n\n⛔ **Writes to the CRM database** (`dealerhistory`): the CRM's own screens see it as a real visit. Skipped unless the collection variable `allow_writes` is `yes`.\n\nSkipped until set: `file` (pick a file), `dealer_id`, `post_user`.\n\n---\n\nFile a photograph into the CRM as a real visit of a real IHB, by a real employee.\n\nThe row is the one the Retail CRM app would have written, so the feeder picks\nit up off the CRM within seconds and the queues check it exactly as they check\nany upload. Its photo link is this service's photo route; the photograph is\nkept here.\n\n**Responses:** 200 Successful Response · 422 Validation Error",
-                "body": {
-                  "mode": "formdata",
-                  "formdata": [
-                    {
-                      "key": "file",
-                      "description": "Required. The photograph, as the field employee took it",
-                      "type": "file",
-                      "src": []
-                    },
-                    {
-                      "key": "dealer_id",
-                      "description": "Required. A real IHB account: the feeder takes IHB visits only",
-                      "type": "text",
-                      "value": "{{dealer_id}}"
-                    },
-                    {
-                      "key": "post_user",
-                      "description": "Required. A real field employee",
-                      "type": "text",
-                      "value": "{{post_user}}"
-                    },
-                    {
-                      "key": "visit_date",
-                      "description": "Optional. YYYY-MM-DD, not before the date floor; blank is today",
-                      "type": "text",
-                      "value": "",
-                      "disabled": true
-                    },
-                    {
-                      "key": "latitude",
-                      "description": "Optional. Blank: the IHB's latest visit's place",
-                      "type": "text",
-                      "value": "{{latitude}}",
-                      "disabled": true
-                    },
-                    {
-                      "key": "longitude",
-                      "description": "Optional.",
-                      "type": "text",
-                      "value": "{{longitude}}",
-                      "disabled": true
-                    },
-                    {
-                      "key": "location",
-                      "description": "Optional.",
-                      "type": "text",
-                      "value": "",
-                      "disabled": true
-                    },
-                    {
-                      "key": "note",
-                      "description": "Optional. Shown in the visit's remarks after \"Decoy test\"",
-                      "type": "text",
-                      "value": "",
-                      "disabled": true
-                    }
-                  ]
-                }
-              },
-              "response": []
-            },
-            {
-              "name": "List visits filed into the CRM",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/crm",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "crm"
-                  ],
-                  "query": [
-                    {
-                      "key": "limit",
-                      "value": "50",
-                      "description": "Optional (default 50).",
-                      "disabled": true
-                    },
-                    {
-                      "key": "offset",
-                      "value": "0",
-                      "description": "Optional (default 0).",
-                      "disabled": true
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/crm`\n\nRead only: writes nothing and spends nothing.\n\n---\n\nEvery decoy filed into the CRM, newest first, with its latest job and verdict.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Photo of a CRM-filed visit",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/crm/:upload_id/photo",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "crm",
-                    ":upload_id",
-                    "photo"
-                  ],
-                  "variable": [
-                    {
-                      "key": "upload_id",
-                      "value": "{{upload_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`GET /api/v1/decoy/crm/{upload_id}/photo`\n\nRead only: writes nothing and spends nothing.\n\nSkipped until set: `upload_id`.\n\n---\n\nThe photograph: the link the CRM row carries, for the CRM's own screens.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            },
-            {
-              "name": "Remove a visit from the CRM [writes to the CRM]",
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('HTTP 2xx', function () {",
-                      "    pm.response.to.be.success;",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "request": {
-                "method": "DELETE",
-                "header": [],
-                "url": {
-                  "raw": "{{base_url}}/api/v1/decoy/crm/:upload_id",
-                  "host": [
-                    "{{base_url}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "decoy",
-                    "crm",
-                    ":upload_id"
-                  ],
-                  "variable": [
-                    {
-                      "key": "upload_id",
-                      "value": "{{upload_id}}",
-                      "description": "Required."
-                    }
-                  ]
-                },
-                "description": "`DELETE /api/v1/decoy/crm/{upload_id}`\n\n⛔ **Writes to the CRM database** (`dealerhistory`): the CRM's own screens see it as a real visit. Skipped unless the collection variable `allow_writes` is `yes`.\n\nDeletes the visit row from the CRM's `dealerhistory`, with its copies on this side.\n\nSkipped until set: `upload_id`.\n\n---\n\nTake one back out of the CRM: the visit row, its visit-index copy, its waiting\njobs and our record. Verdicts already reached stay.\n\n**Responses:** 200 Successful Response · 422 Validation Error"
-              },
-              "response": []
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "10. History – field users and dealers",
+      "name": "9. History – field users and dealers",
       "description": "What one field employee has been filing, or what has been filed against one dealer. Read only.",
       "item": [
         {
@@ -4794,7 +3948,7 @@
                 "fraud-employees"
               ]
             },
-            "description": "**Read-only.** Every field employee with a ruling head office upheld, most frauds first.\n\nConfirmed frauds (the fraud check flagged the photograph and head office agreed) and refusals upheld (refused at intake, challenged, the refusal stood) are counted apart; each employee carries their rulings, newest first. Approvals, open rows, withdrawn objections, test reviewers (`FRAUD_REPORT_EXCLUDED_REVIEWERS`) and decoys are left out. 502 when the record database cannot be read."
+            "description": "**Read-only.** Every field employee with a ruling head office upheld, most frauds first.\n\nConfirmed frauds (the fraud check flagged the photograph and head office agreed) and refusals upheld (refused at intake, challenged, the refusal stood) are counted apart; each employee carries their rulings, newest first. Approvals, open rows, withdrawn objections and test reviewers (`FRAUD_REPORT_EXCLUDED_REVIEWERS`) are left out. 502 when the record database cannot be read."
           },
           "response": []
         },
@@ -5410,7 +4564,7 @@
       ]
     },
     {
-      "name": "11. Construction progress",
+      "name": "10. Construction progress",
       "description": "Each account's sites, the stage each is at, and the timeline. Read only, from readings already paid for.",
       "item": [
         {
@@ -5634,7 +4788,7 @@
       ]
     },
     {
-      "name": "12. Floor readings (stage detection)",
+      "name": "11. Floor readings (stage detection)",
       "description": "Per-floor construction stages for photos that passed the verdict, joined with the CRM's floor estimates.",
       "item": [
         {
@@ -5872,7 +5026,7 @@
       ]
     },
     {
-      "name": "13. Stage rules",
+      "name": "12. Stage rules",
       "description": "The construction-stage definitions, editable without a deploy. Publishing, activating and ladder edits change what every later reading uses.",
       "item": [
         {
@@ -6427,7 +5581,7 @@
       ]
     },
     {
-      "name": "14. Verdict rules",
+      "name": "13. Verdict rules",
       "description": "What decides fraud, versioned. **Try verdict rules** shows what a rule set would have said, and spends nothing.",
       "item": [
         {
@@ -6658,7 +5812,7 @@
       ]
     },
     {
-      "name": "15. Area search",
+      "name": "14. Area search",
       "description": "A dealer and a radius instead of a photo: the closest stored photos around the dealer's own.",
       "item": [
         {
@@ -6896,7 +6050,7 @@
       ]
     },
     {
-      "name": "16. Brands",
+      "name": "15. Brands",
       "description": "Steel brands read off the photos, counted and matched to aliases.",
       "item": [
         {
@@ -7043,7 +6197,7 @@
       ]
     },
     {
-      "name": "17. Scenes, search and index stats",
+      "name": "16. Scenes, search and index stats",
       "description": "The scene answers recorded for each image, the top-K image search, and what the index holds.",
       "item": [
         {
@@ -7275,7 +6429,7 @@
       ]
     },
     {
-      "name": "18. Images – upload routes and index admin",
+      "name": "17. Images – upload routes and index admin",
       "description": "The earlier upload-based routes, kept for callers that hold bytes rather than a link, and the routes that read or remove one indexed image. **Empty the vector database** is here.",
       "item": [
         {
@@ -7676,7 +6830,7 @@
       ]
     },
     {
-      "name": "19. Quantity take-off",
+      "name": "18. Quantity take-off",
       "description": "Reads a construction drawing and estimates quantities. Off unless `TAKEOFF_ENABLED` is set.",
       "item": [
         {
@@ -7774,7 +6928,7 @@
       ]
     },
     {
-      "name": "20. CRMIT Fraud – look-alike pictures",
+      "name": "19. CRMIT Fraud – look-alike pictures",
       "description": "Pictures filed more than once, for the CRMIT Fraud panel: each stored photograph with its duplicates at or above a similarity (95% unless you say otherwise), most duplicates first. Separate from the fraud verdict. Read only: the pairs are worked out beforehand by `scripts/fill_lookalikes.py`.",
       "item": [
         {
@@ -8021,7 +7175,7 @@
       "key": "dh_id",
       "value": "",
       "type": "string",
-      "description": "A dealerhistory row id: a visit, or a decoy upload."
+      "description": "A dealerhistory row id: a visit."
     },
     {
       "key": "job_id",
@@ -8034,24 +7188,6 @@
       "value": "intake",
       "type": "string",
       "description": "A step queue: intake, verdict or stage."
-    },
-    {
-      "key": "upload_id",
-      "value": "",
-      "type": "string",
-      "description": "A visit filed into the CRM by the decoy screen."
-    },
-    {
-      "key": "ihb_id",
-      "value": "",
-      "type": "string",
-      "description": "A decoy IHB id, from Decoy IHBs."
-    },
-    {
-      "key": "employee_id",
-      "value": "",
-      "type": "string",
-      "description": "A decoy employee id, from Decoy employees."
     },
     {
       "key": "draft_id",
