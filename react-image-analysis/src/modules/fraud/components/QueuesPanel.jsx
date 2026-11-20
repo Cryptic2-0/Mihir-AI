@@ -483,8 +483,7 @@ export default function QueuesPanel({ baseUrl, queues, onChanged, expandedStep, 
             />
           </div>
         )}
-        {["crm", "decoy"]
-          .filter((name) => name === "crm" || feeder[name])
+        {["crm"]
           .map((name) => (
             <span
               key={name}

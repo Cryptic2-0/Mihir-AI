@@ -98,8 +98,6 @@ export function Shot({ url, place, day, user, baseUrl, orientation, turn, accoun
   ) : null;
   const image = (
     <ImageFrame
-      // Resolved, not passed straight through: a decoy filed as a file stands
-      // in its own link as `decoy://900000014`, which no browser can load.
       src={source}
       alt={`Visit photograph, ${day || "undated"}`}
       ratio="4/3"

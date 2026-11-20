@@ -115,11 +115,11 @@ export function switchText(queue) {
 }
 
 /**
- * One feeder line, per source: "Feeder: up to date with the CRM, last visit 123, 5 min ago".
+ * The feeder line: "Feeder: up to date with the CRM, last visit 123, 5 min ago".
  * `on` false is the feeder stopped: it says where it stopped, not that it is up to date.
  */
 export function feederText(name, feeder, on = true) {
-  const source = name === "decoy" ? "the decoy table" : "the CRM";
+  const source = "the CRM";
   if (!on) {
     return feeder?.position != null
       ? `Feeder: stopped at visit ${feeder.position} of ${source}`
@@ -151,30 +151,4 @@ export function feederSwitchText(sw) {
   return sw.enabled
     ? `Started${who}${when}`
     : `Stopped${who}${when}. Nothing is read from the CRM until it is started`;
-}
-
-/**
- * The one honest status line on the Decoy screen, built from `GET /queues`.
- *
- * A filed decoy is carried onto the intake queue by the feeder, so what matters is
- * the intake switch -- worded by `switchText`, which never draws `unreachable`,
- * `stale` or `unset` as a plain on or off -- and, where `/queues` has one, how far
- * the decoy feeder has read. `tone` is a Notice tone: `ok` only when the feeder
- * and intake are both on and intake is readable, `warn` otherwise.
- */
-export function decoyStatus(data, source = "decoy") {
-  const intake = data?.queues?.intake;
-  if (!intake) return { text: "Reading the queue status…", tone: "ok" };
-  const feeder = data.feeder?.[source];
-  const on = feederOn(data);
-  const text =
-    (source === "crm"
-      ? "Visits filed into the CRM are picked up by the feeder and the intake queue. "
-      : "Filed decoys are picked up by the intake queue. ") +
-    (on ? "" : "The feeder is stopped: start it on the Pipeline screen. ") +
-    `Intake: ${switchText(intake)}. ` +
-    (feeder || !on ? `${feederText(source, feeder, on)}. ` : "") +
-    "Queue switches are in config-manager.";
-  const live = on && intake.switch?.source === "config-manager" && intake.switch?.enabled;
-  return { text, tone: live ? "ok" : "warn" };
 }

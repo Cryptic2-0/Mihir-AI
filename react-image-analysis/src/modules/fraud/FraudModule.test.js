@@ -26,7 +26,8 @@ describe("fraud module routes", () => {
     ["/report/review", "pipeline"],
     ["/history", "history"],
     ["/workflow/image-123", "workflow"],
-    ["/decoy", "decoy"],
+    // Decoy upload is gone: its old address is no screen, so Stage rules.
+    ["/decoy", "rules"],
     ["/dealer-run", "dealer"],
     ["/dealer-run/233100001", "dealer"],
   ])("maps %s to %s", (path, screen) => {

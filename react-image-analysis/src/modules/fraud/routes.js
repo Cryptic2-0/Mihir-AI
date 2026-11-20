@@ -74,7 +74,6 @@ export const SCREENS = [
   // A report route nobody serves falls back to Pipeline rather than blanking
   // the screen. After every named report, so it only takes what they leave.
   { screen: "pipeline", match: ["/report/:view/*"] },
-  { screen: "decoy", path: "/decoy", nav: { group: "fraud", label: "Decoy upload" } },
   {
     screen: "dealer",
     path: "/dealer-run",

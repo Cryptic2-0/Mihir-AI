@@ -58,7 +58,6 @@ vi.mock("@/modules/fraud/pages/IntakeLogPage.jsx", () => ({
   default: ({ challengedOnly }) => <Screen name={challengedOnly ? "challenged" : "intake"} />,
 }));
 vi.mock("@/modules/fraud/pages/StageDetectionPage.jsx", () => ({ default: () => <Screen name="stage" /> }));
-vi.mock("@/modules/fraud/pages/DecoyPage.jsx", () => ({ default: () => <Screen name="decoy" /> }));
 vi.mock("@/modules/fraud/pages/CrmitFraudPage.jsx", () => ({ default: () => <Screen name="crmit" /> }));
 // The real page reads its subject off the path itself; the stub does the same.
 vi.mock("@/modules/fraud/pages/DealerRunPage.jsx", async () => {
@@ -157,8 +156,9 @@ const ROUTES = [
   ["/history/user/4384/", "/history/user/4384/", "history", "History", "user:4384"], // nav was null
   ["/history/robot/1", "/history/robot/1", "history", "History", ""], // nav was null
   ["/history/user/%E0", "/history/user/%E0", "history", "History", ""], // nav was null
-  ["/decoy", "/decoy", "decoy", "Decoy upload", ""],
-  ["/decoy/", "/decoy/", "decoy", "Decoy upload", ""], // nav was null
+  // Decoy upload is gone (2026-11-20): its old address lands on Stage rules.
+  ["/decoy", "/rules", "rules", "Stage rules", ""],
+  ["/decoy/", "/rules", "rules", "Stage rules", ""],
   ["/decoy/x", "/rules", "rules", "Stage rules", ""],
   ["/dealer-run", "/dealer-run", "dealer", "Dealer run", ""],
   ["/dealer-run/233100001", "/dealer-run/233100001", "dealer", "Dealer run", "dealer:233100001"],
@@ -193,7 +193,7 @@ const ROUTES = [
   ["/fraud/report", "/rules", "rules", "Stage rules", ""], // ended on /report before, nav unlit
   ["/fraud/workflow/image%2F123?source_url=photo", "/workflow/image%2F123?source_url=photo", "workflow", null, "image/123"],
   ["/fraud/history/user/4384", "/history/user/4384", "history", "History", "user:4384"], // nav was null
-  ["/fraud/decoy", "/decoy", "decoy", "Decoy upload", ""],
+  ["/fraud/decoy", "/rules", "rules", "Stage rules", ""],
   ["/fraud/decoy/x", "/rules", "rules", "Stage rules", ""],
   ["/fraud/dealer-run/233100001", "/dealer-run/233100001", "dealer", "Dealer run", "dealer:233100001"],
   ["/fraud/dealer-run/user/4666", "/dealer-run/user/4666", "dealer", "Dealer run", "user:4666"],

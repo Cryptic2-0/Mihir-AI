@@ -18,7 +18,6 @@ vi.mock("@/context/AbilityContext", () => ({ useAbility: () => ({ can: () => tru
 // Hoisted, so the module imports the stubs and never loads a real screen.
 vi.mock("./pages/CrmitFraudPage.jsx", () => ({ default: () => null }));
 vi.mock("./pages/DealerRunPage.jsx", () => ({ default: () => null }));
-vi.mock("./pages/DecoyPage.jsx", () => ({ default: () => null }));
 vi.mock("./pages/HistoryPage.jsx", () => ({ default: () => null }));
 vi.mock("./pages/IntakeLogPage.jsx", () => ({ default: () => null }));
 vi.mock("./pages/PipelinePage.jsx", () => ({ default: () => null }));

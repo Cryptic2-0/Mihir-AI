@@ -416,7 +416,7 @@ export function clearApproval(base, comparisonId) {
  */
 export function getWatcherStatus(base, signal) {
   // One request for everyone who asks within STATUS_SHARE_MS. The sidebar draws
-  // the light twice (rail and menu) and Stage rules and Decoy ask too, so one
+  // the light twice (rail and menu) and Stage rules asks too, so one
   // screen open used to send three or four identical requests at once.
   const now = Date.now();
   if (!sharedStatus || sharedStatus.base !== base || now - sharedStatus.at > STATUS_SHARE_MS) {
@@ -470,7 +470,7 @@ export function getWatcherRuns(base, params, signal) {
  * Where the three step queues and the feeder stand.
  *
  * `feeder_switch` is the feeder's own Start/Stop: `enabled`, `changed_by`,
- * `changed_at` (off when never pressed). `feeder` is `{crm, decoy}`, each with
+ * `changed_at` (off when never pressed). `feeder` is `{crm}`, with
  * `position`, `last_poll_at`, `last_added`
  * and `last_error`. `queues` is `{intake, verdict, stage}`, each with its switch
  * (`enabled`, and `source`: config-manager, stale, unset or unreachable), the daily
@@ -868,111 +868,6 @@ export function getPipelineItem(base, imageId, signal) {
   });
 }
 
-// --- The decoy visit table ----------------------------------------------------
-//
-// The watcher above can only be shown working when an upload arrives, and uploads
-// arrive when a field user logs a visit — which this service cannot make happen,
-// holding read-only access to the CRM's table. These four calls file a row into a
-// table it does own, shaped like the CRM's, that the watcher can be pointed at.
-//
-// **Only the poll is decoyed.** The circle drawn around the photograph and the
-// neighbours it is compared against still come from the real table, so a real
-// visit link in gives a real finding out — the same pipeline, the same saved
-// verdicts, on the Verdict screen beside every other one.
-
-/**
- * File one photograph as if the CRM had just received it.
- *
- * Paste a real visit photo link. With `lookup` on (the default) the server reads
- * the visit row behind it and fills in the dealer, the GPS fix, the date and the
- * field user — the four things the watcher needs to draw a circle. Anything typed
- * wins over what it finds, which is what lets you ask "what if this had been taken
- * thirty kilometres away".
- *
- * `start` starts a watching session on the decoy table if one is not already
- * running, from the last upload that was accounted for — so everything filed and
- * not yet checked is picked up and nothing is re-run. **That is the part that
- * spends**, at up to the per-upload ceiling. Filing on its own costs nothing and
- * leaves the row waiting.
- *
- * It never takes over a session already running on the live table; it says so and
- * leaves the row queued.
- */
-/** The Decoy screen's two lists of ten: decoy IHBs (account and place) and decoy
- *  employees. Shared by the team; see app/core/decoy_presets.py. */
-export function getDecoyIhbs(base, signal) {
-  return send(v1(base, "/decoy/ihbs"), { method: "GET", signal });
-}
-
-export function addDecoyIhb(base, { dealer_id, name, latitude, longitude, location }) {
-  return send(v1(base, "/decoy/ihbs"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      dealer_id, name, location, latitude: Number(latitude), longitude: Number(longitude),
-    }),
-  });
-}
-
-export function deleteDecoyIhb(base, id) {
-  return send(v1(base, `/decoy/ihbs/${encodeURIComponent(id)}`), { method: "DELETE" });
-}
-
-/** A real IHB's place from its latest visit, and its name, to fill the form. */
-export function suggestDecoyIhb(base, dealerId) {
-  return send(v1(base, `/decoy/ihbs/suggest/${encodeURIComponent(dealerId)}`), { method: "GET" });
-}
-
-export function getDecoyEmployees(base, signal) {
-  return send(v1(base, "/decoy/employees"), { method: "GET", signal });
-}
-
-export function addDecoyEmployee(base, { post_user, name }) {
-  return send(v1(base, "/decoy/employees"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ post_user, name }),
-  });
-}
-
-export function deleteDecoyEmployee(base, id) {
-  return send(v1(base, `/decoy/employees/${encodeURIComponent(id)}`), { method: "DELETE" });
-}
-
-/** A real employee's name from the CRM directory, to fill the form. */
-export function suggestDecoyEmployee(base, postUser) {
-  return send(v1(base, `/decoy/employees/suggest/${encodeURIComponent(postUser)}`), { method: "GET" });
-}
-
-/** File a photograph INTO THE CRM as a real visit (app/core/decoy_crm.py). */
-export function fileDecoyIntoCrm(base, fields) {
-  return send(v1(base, "/decoy/crm"), { method: "POST", body: form(fields) });
-}
-
-/** The visits filed into the CRM, newest first, with each one's latest job and verdict. */
-export function getDecoyCrmUploads(base, { limit = 50 } = {}, signal) {
-  return send(v1(base, `/decoy/crm${query({ limit })}`), { method: "GET", signal });
-}
-
-/** Take one back out of the CRM. */
-export function deleteDecoyCrmUpload(base, id) {
-  return send(v1(base, `/decoy/crm/${encodeURIComponent(id)}`), { method: "DELETE" });
-}
-
-/** Real IHB accounts to file a decoy under, each at its latest visit's place. */
-export function findRealDecoyIhbs(base, q, signal, limit = 20) {
-  return send(v1(base, `/decoy/real/ihbs${query({ q, limit })}`), { method: "GET", signal });
-}
-
-/** Real field employees, the ones who file IHB visits, to file a decoy as. */
-export function findRealDecoyEmployees(base, q, signal, limit = 20) {
-  return send(v1(base, `/decoy/real/employees${query({ q, limit })}`), { method: "GET", signal });
-}
-
-export function fileDecoyUpload(base, fields) {
-  return send(v1(base, "/decoy/uploads"), { method: "POST", body: form(fields) });
-}
-
 // --- Workflow: one photograph's four stages, joined server-side ---------------
 //
 // The screen used to ask four questions of four routes and stitch the answers
@@ -997,8 +892,8 @@ export function getWorkflow(base, imageId, params, signal) {
 /**
  * The same, for a screen that holds a LINK and not a corpus id.
  *
- * The decoy list is keyed by `dh_id` and a photograph has no `image_id` until it
- * has been read, so filing precedes identity. The server resolves the link
+ * An upload is keyed by `dh_id` and a photograph has no `image_id` until it has
+ * been read, so filing precedes identity. The server resolves the link
  * against the comparisons and then the intake log; doing it here would mean the
  * browser guessing which corpus row a link belongs to, which is the failure the
  * assembled workflow row exists to remove.
@@ -1015,55 +910,9 @@ export function getWorkflows(base, params, signal) {
   return send(v1(base, `/workflow${query(params)}`), { method: "GET", signal });
 }
 
-/** The photograph of a decoy filed as a FILE rather than as a link. */
-export function decoyPhotoUrl(base, dhId) {
-  return v1(base, `/decoy/uploads/${encodeURIComponent(dhId)}/photo`);
-}
-
-/**
- * A stored photo link an `<img>` can actually load.
- *
- * A decoy filed as a file has no public link, so it stands in its own with
- * `decoy://900000014` -- see `decoy_db.photo_url`. That is a real identifier and
- * the pipeline resolves it, but a browser cannot: `<img src="decoy://...">` is a
- * broken frame, which is how the Verdict and Workflow screens came to show an
- * empty box where the upload should be. Everything else passes through
- * untouched, so an S3 link is unaffected.
- */
+/** A stored photo link, as an `<img>` loads it. */
 export function photoSrc(base, url) {
-  const link = String(url || "").trim();
-  if (!link) return "";
-  const prefix = "decoy://";
-  return link.startsWith(prefix)
-    ? decoyPhotoUrl(base, link.slice(prefix.length))
-    : link;
-}
-
-/**
- * Every decoy filed, newest first, each with what became of it.
- *
- * `run` is null while an upload is still waiting for the watcher to reach it, and
- * that is worth drawing differently from a run that concluded nothing — they are
- * the same blank cell on a screen that does not distinguish them. `pending` counts
- * the ones still waiting.
- */
-export function getDecoyUploads(base, params, signal) {
-  return send(v1(base, `/decoy/uploads${query(params)}`), { method: "GET", signal });
-}
-
-/**
- * Take one decoy off the list.
- *
- * It undoes nothing. An upload the watcher already went through keeps its verdicts
- * — those are findings about a real photograph, reached the same way as any other.
- */
-export function deleteDecoyUpload(base, dhId) {
-  return send(v1(base, `/decoy/uploads/${encodeURIComponent(dhId)}`), { method: "DELETE" });
-}
-
-/** Empty the decoy table. The verdicts it produced stay where they are. */
-export function clearDecoyUploads(base) {
-  return send(v1(base, "/decoy/uploads"), { method: "DELETE" });
+  return String(url || "").trim();
 }
 
 // --- The rule engine ----------------------------------------------------------

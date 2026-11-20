@@ -227,9 +227,6 @@ export default function FloorReadingView({ reading, ladderSet, baseUrl, photo = 
     >
       {photo && (
         <div className="flex flex-col gap-2 min-w-0">
-          {/* Resolved, not passed straight through: a decoy filed as a file
-              stands in its own link as `decoy://900000014`, which no browser can
-              load. See `api.photoSrc`. */}
           <ImageFrame src={photoSrc(baseUrl, reading.source_url)} alt="" maxHeight="340px" />
           {reading.source_url ? (
             <span className="font-mono text-[10px] text-muted-foreground break-all">

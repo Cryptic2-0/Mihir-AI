@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   ageText,
-  decoyStatus,
   feederOn,
   feederSwitchText,
   feederText,
@@ -125,65 +124,6 @@ describe("lastPassText", () => {
     expect(lastPassText({ last_tick: "done", last_tick_at: "" })).toBe("last pass: finished a job");
     expect(lastPassText({})).toBe("");
     expect(lastPassText(undefined)).toBe("");
-  });
-});
-
-describe("decoyStatus", () => {
-  const data = (intake, decoy) => ({ feeder: { crm: {}, ...(decoy ? { decoy } : {}) }, queues: { intake } });
-
-  it("names the intake switch and where switches live", () => {
-    const { text, tone } = decoyStatus(data(queue({ switch: { enabled: false } })));
-    expect(text).toBe(
-      "Filed decoys are picked up by the intake queue. Intake: off. Queue switches are in config-manager.",
-    );
-    expect(tone).toBe("warn");
-  });
-
-  it("never words an unreadable switch as plain on or off", () => {
-    const { text } = decoyStatus(
-      data(queue({ switch: { enabled: false, source: "unreachable" } })),
-    );
-    expect(text).toContain("Intake: unreachable.");
-    expect(decoyStatus(data(queue({ switch: { enabled: true, source: "stale" } }))).text).toContain(
-      "Intake: on (stale).",
-    );
-  });
-
-  it("speaks of the CRM feeder for visits filed into the CRM", () => {
-    const { text } = decoyStatus(
-      { feeder: { crm: { position: 14111209, last_poll_at: "2026-10-27 09:00:00" } }, queues: { intake: queue() } },
-      "crm",
-    );
-    expect(text).toMatch(/^Visits filed into the CRM are picked up by the feeder/);
-    expect(text).toContain("Feeder: up to date with the CRM, last visit 14111209");
-  });
-
-  it("adds the decoy feeder's place when /queues has one", () => {
-    const { text, tone } = decoyStatus(
-      data(queue(), { position: 900000012, last_poll_at: "2026-10-15 09:00:00" }),
-    );
-    expect(text).toContain("Intake: on.");
-    expect(text).toContain("last visit 900000012");
-    expect(tone).toBe("ok");
-  });
-
-  it("says so before the first answer", () => {
-    expect(decoyStatus(null).text).toBe("Reading the queue status…");
-  });
-
-  it("warns that nothing is picked up while the feeder is stopped, even with intake on", () => {
-    const { text, tone } = decoyStatus(
-      {
-        feeder: { crm: { position: 14111209 } },
-        feeder_switch: { enabled: false, changed_at: "2026-10-28 09:00:00" },
-        queues: { intake: queue() },
-      },
-      "crm",
-    );
-    expect(text).toContain("The feeder is stopped: start it on the Pipeline screen.");
-    expect(text).toContain("Feeder: stopped at visit 14111209 of the CRM");
-    expect(text).not.toContain("up to date");
-    expect(tone).toBe("warn");
   });
 });
 

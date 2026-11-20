@@ -41,14 +41,6 @@ describe("authenticated evidence", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:protected-photo");
   });
 
-  it("resolves decoy identifiers using the configured API base", async () => {
-    render(<EvidenceImageProvider baseUrl="https://api.example.invalid/service">
-      <EvidenceImage src="decoy://12" alt="Decoy" />
-    </EvidenceImageProvider>);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(fetchMock.mock.calls[0][0]).toBe("https://api.example.invalid/service/api/v1/decoy/uploads/12/photo");
-  });
-
   it.each([
     "https://photos.example.invalid/site.jpg",
     "https://evil.example.invalid/fraud-api/api/v1/intake/id/photo",
@@ -72,7 +64,7 @@ describe("authenticated evidence", () => {
   it("aborts pending fetches and never creates a blob after unmount", async () => {
     let finish;
     fetchMock.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    const { unmount } = render(<EvidenceImage src="/fraud-api/api/v1/decoy/uploads/1/photo" alt="Evidence" />);
+    const { unmount } = render(<EvidenceImage src="/fraud-api/api/v1/intake/1/photo" alt="Evidence" />);
     const signal = fetchMock.mock.calls[0][1].signal;
     unmount();
     expect(signal.aborted).toBe(true);

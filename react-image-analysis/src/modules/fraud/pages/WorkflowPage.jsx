@@ -3,7 +3,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
  * Workflow — an interactive, end-to-end visualization of what happens to a visit photo.
  *
  * Demonstrates the 4-stage pipeline in real time:
- *   1. Deploy (Decoy upload)
+ *   1. Filed (the visit photo, as the field employee filed it)
  *   2. Valid upload check (Intake gate with FE review)
  *   3. Fraud check (Verdict with HO verification)
  *   4. Floor + Requirements Stage (Stage detection)
@@ -20,8 +20,6 @@ import { decideWorkflowPhotoReview } from "../lib/workflowReview.js";
 
 import {
   challengeIntake,
-  fileDecoyUpload,
-  getDecoyUploads,
   getFloorReadings,
   getIntakeChecks,
   getReviewItem,
@@ -105,7 +103,7 @@ function getGateInfo(i) {
       title: "Turned away at intake",
       body: "Legibility unclear, so nothing was embedded or indexed. The field executive can challenge it, or go back and file a fresh photograph.",
       yes: "FE challenges it",
-      no: "Deploy again",
+      no: "Retake it",
       waiting: "awaiting FE",
       stopped: "kept out",
     };
@@ -252,8 +250,7 @@ function Station({ n, step, title, chip, left, top, onClick, children }) {
  * Stage detection and Turned away each offer "View in workflow" on a row, and
  * that hands this screen one photograph by its corpus id.
  *
- * With no subject it falls back to the newest upload the watcher ran, which is
- * the demo path: file one, watch it go through.
+ * With no subject it falls back to the newest assembled workflow.
  */
 export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   const [done, setDone] = useState([false, false, false, false]);
@@ -280,7 +277,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   //
   // `real` is one page of each of the four stages, newest first. Reading it
   // spends nothing -- every row was paid for when the photograph went through --
-  // so the animation on load is free, and only Deploy costs anything.
+  // so the animation is free.
   const [real, setReal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -288,11 +285,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   const [reviewNote, setReviewNote] = useState("");
   const [decisionPending, setDecisionPending] = useState(false);
   const decisionPendingRef = useRef(false);
-  // Whether a photograph is being filed. ONE flag, because Deploy and Upload are
-  // now one code path -- both pick a file and both go through `uploadOne`. They
-  // were two, and the Deploy half posted a request the route answers with a 400.
-  const [uploading, setUploading] = useState(false);
-  const pickRef = useRef(null);
 
   const load = useCallback(async () => {
     setLoadError("");
@@ -329,7 +321,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         // happened, and re-deriving is four indexed reads and no spend.
         flow = await getWorkflow(baseUrl, subject.image_id, { refresh: true, subject: requestedSubject }).catch(() => null);
       } else if (subject?.source_url) {
-        // A subject that is only a LINK. The decoy list is keyed by `dh_id` and a
+        // A subject that is only a LINK. An upload is keyed by `dh_id` and a
         // photograph has no corpus id until it has been read, so a screen holding
         // an upload can only name it this way. The server resolves it; see
         // `workflow_build.image_id_for_link`.
@@ -402,15 +394,8 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
           }
         : null;
 
-      const status = value(watcher)?.watcher || value(watcher) || null;
       setReal({
-        // Carried for the cost and the poll interval, but this screen only
-        // treats the watcher as ITS watcher when it is on the decoy table.
-        watcher: status,
-        // Whether the watcher is on the table THIS screen is about. The live
-        // screen wants it on `live`, the decoy screen on `decoy`; either way the
-        // counters below are only this screen's when the two agree.
-        watchingDecoy: Boolean(status?.running),
+        watcher: value(watcher)?.watcher || value(watcher) || null,
         anchor,
         subject: subject || null,
         flow,
@@ -418,7 +403,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         mismatched,
         intake: agrees(intakeRow?.image_id) ? intakeRow : null,
         verdict: verdictAgrees ? verdictRow : null,
-        decoy: anchor,
         floor: (!reading || agrees(reading.image_id)) ? reading : null,
         ladder: remembered(value(ladder)),
         stageReaderMissing: floors.status !== "fulfilled",
@@ -630,7 +614,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
     // whole point is that it animates a real run -- the same fabrication its
     // docstring says the hard-coded photo and confidence were removed for.
     //
-    // Station `i` has something behind it when `i < reached`: 1 is the decoy row,
+    // Station `i` has something behind it when `i < reached`: 1 is the filing,
     // 2 the intake check, 3 the verdict, 4 the floor reading.
     const limit = Math.max(0, Math.min(4, reachedRef.current));
 
@@ -666,11 +650,10 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
           // intake refusal is a property of THAT photograph: illegible is
           // illegible. So the second pass met the same gate for the same reason,
           // and the third, incrementing `attempt` for ever while claiming to have
-          // deployed something.
+          // filed something new.
           //
-          // "Deploy again" now means what it says: `handleReject` asks for a
-          // FRESH photograph, and filing one calls `play()` again, which reruns
-          // from step 0 against the new row with its own gates.
+          // "Retake it" means the field employee files a FRESH photograph, which
+          // is a new visit photo with its own run and its own gates.
           setBusy(-1);
           setPhase("");
           setHeld(i);
@@ -792,10 +775,9 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         // not a record to amend, it is a photograph to retake. What this cannot
         // do is re-run the SAME one -- see the note in `play`.
         setWriteNote(
-          "Sent back. Choose a fresh photograph to deploy; the refused one cannot pass "
-            + "the same check twice.",
+          "Sent back. The field employee retakes the photograph; the refused one cannot "
+            + "pass the same check twice.",
         );
-        pickRef.current?.click();
       } else {
         throw new Error("No saved row is available for this step.");
       }
@@ -810,69 +792,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
 
   const handleApprove = useCallback(() => handleDecision(true), [handleDecision]);
   const handleReject = useCallback(() => handleDecision(false), [handleDecision]);
-
-  /**
-   * Deploy: the one control on this screen that spends money.
-   *
-   * It asks for a photograph, because a deploy needs one. This used to POST a
-   * `note` and nothing else, and `POST /decoy/uploads` answers that with a 400 --
-   * "Supply the link to the photograph, or the photograph itself" -- so the
-   * button caught the error, printed it in small grey text and never filed
-   * anything. Measured against the live route, not inferred.
-   *
-   * The filing itself is `uploadOne`, which forces the upload and pins it to the
-   * sandbox's fixed place. One code path, so Deploy and Upload cannot diverge
-   * again.
-   */
-  const deploy = useCallback(() => {
-    setWriteNote("");
-    pickRef.current?.click();
-  }, []);
-
-  /**
-   * Upload one photograph off this machine and put it through the whole pipeline.
-   *
-   * **Always forced.** A photograph off a phone carries no dealer number and no
-   * GPS -- there is no `dealerhistory` row behind it -- and without forcing, the
-   * watcher narrows to one account kind, finds this row is on no account at all
-   * and skips it in silence. Forcing also files it at the sandbox's own fixed
-   * place, so it is compared against the forced uploads already filed there
-   * rather than against nothing.
-   *
-   * `lookup: false` because there is nothing to look up: the row is a file, not a
-   * link, so the four-second unindexed scan of 3.3M rows would be spent to
-   * discover that.
-   */
-  const uploadOne = useCallback(async (file) => {
-    if (!file) return;
-    setUploading(true);
-    setWriteNote("");
-    try {
-      const body = await fileDecoyUpload(baseUrl, {
-        file,
-        force: true,
-        lookup: false,
-        note: "Uploaded from the Workflow screen",
-      });
-      await load();
-      setWriteNote(
-        body?.notes?.length
-          ? `Filed. ${body.notes[0]}`
-          : "Filed. The intake queue picks it up when the intake switch is on.",
-      );
-      // A new photograph is a new run. `play()` bumps the token, so whatever the
-      // last run was waiting on is abandoned, and it re-reads `gatesRef` -- which
-      // the effect above has already refreshed from the new `facts` -- so the
-      // gates animated are this upload's and not the refused one's.
-      play();
-    } catch (exc) {
-      setWriteNote(`Could not file it: ${exc.message || exc}`);
-    } finally {
-      setUploading(false);
-      // Cleared so choosing the SAME file again still fires a change event.
-      if (pickRef.current) pickRef.current.value = "";
-    }
-  }, [baseUrl, load, play]);
 
   // Node styling helper
   const getNodeStyle = (i) => {
@@ -986,7 +905,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
   const n2 = getNodeStyle(2);
   const n3 = getNodeStyle(3);
 
-  const stepNames = ["Deploy", "Valid upload check", "Fraud check", "Floor + Requirements Stage"];
+  const stepNames = ["Filed", "Valid upload check", "Fraud check", "Floor + Requirements Stage"];
   const atIndex = busy >= 0 ? busy : held >= 0 && !blocked ? held : done.lastIndexOf(true);
   const isReviewing = phase === "held";
   const gateInfo = held >= 0 ? getGateInfo(held) : null;
@@ -1030,32 +949,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             <span className="text-xs text-muted-foreground font-mono">({statusText})</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {/* The small button out to the decoy list. Filing from there comes
-                back here, so a photograph can be watched through the pipeline it
-                was just put into -- see DecoyPage's `returnTo`. */}
-            {/* Filing is a DECOY-only act, so these are not on the live screen.
-                Nothing can make an upload arrive on the CRM's own table -- this
-                service holds SELECT on it and nothing else, which is the whole
-                reason the decoy table exists. A Deploy button there would be a
-                control that cannot work. */}
-            {onNavigate && (
-              <GhostButton
-                onClick={() => onNavigate("decoy", { returnTo: "workflow" })}
-                title="File a photograph on the decoy list, then come back here to watch it"
-              >
-                File a photo →
-              </GhostButton>
-            )}
-            {(
-              <GhostButton
-                onClick={deploy}
-                busy={uploading}
-                disabled={uploading || !live}
-                title="Choose a photograph and put it through the real pipeline."
-              >
-                {uploading ? "Filing…" : "Deploy a photo"}
-              </GhostButton>
-            )}
             <GhostButton
               onClick={async () => {
                 await load();
@@ -1098,8 +991,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             {!loading && !loadError && facts.reached === 0 && (
               <span className="text-muted-foreground">
                 Nothing has been through the pipeline yet, so the steps below animate the
-                shape of it and report no readings. Press <strong>Deploy</strong>, or file a
-                photo on the decoy list, and this becomes a real run.
+                shape of it and report no readings.
               </span>
             )}
             {writeNote && <span className="text-foreground">{writeNote}</span>}
@@ -1158,8 +1050,8 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
             <Station
               n={n0}
               step="01"
-              title="Deploy"
-              chip="Decoy upload"
+              title="Filed"
+              chip="Visit photo"
               left="14.41%"
               top="12.96%"
               onClick={() => setOpenModal(0)}
@@ -1171,48 +1063,6 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                     <polyline points="9 7.5 12 10.5 15 7.5" />
                   </svg>
             </Station>
-
-            {/* The one-click upload, beside 01. A SIBLING of the node above and
-                not a child of it: that node is a <button>, and a button nested
-                in a button is invalid markup whose inner control stops taking
-                clicks in some browsers. Same `left`/`top` as the node with a
-                bigger Y offset, so it tracks the node if the layout moves. */}
-            <input
-              ref={pickRef}
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={(event) => uploadOne(event.target.files?.[0])}
-            />
-            <button
-              type="button"
-              onClick={() => pickRef.current?.click()}
-              disabled={uploading}
-              title="Upload a photograph from this machine and run it — always forced, filed at the sandbox's fixed place"
-              aria-label="Upload a photograph as a forced decoy"
-              className="absolute z-30 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full
-                border border-border bg-card text-[11px] font-medium text-muted-foreground
-                cursor-pointer transition-colors hover:border-primary/50 hover:text-primary
-                disabled:opacity-50 disabled:cursor-not-allowed
-                focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-              style={{ left: "14.41%", top: "12.96%", transform: "translate(-50%, 96px)" }}
-            >
-              {uploading ? (
-                <>
-                  <Spinner />
-                  Filing…
-                </>
-              ) : (
-                <>
-                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 16V4" />
-                    <polyline points="8 8 12 4 16 8" />
-                    <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-                  </svg>
-                  Upload
-                </>
-              )}
-            </button>
 
             {/* 002 */}
             <Station
@@ -1340,95 +1190,33 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
         <Modal
           open={true}
           onClose={() => setOpenModal(null)}
-          title="Decoy upload — what the watcher did with it"
+          title="Filed — the visit photo"
           subtitle="Step 01 of the workflow"
           size="wide"
         >
-          <div className="flex flex-col gap-5">
-            {/* **These counters are the WATCHER's, not this sandbox's.** When the
-                watcher is on the CRM's live table they count live uploads and
-                live spend, and presenting them here as though they were the
-                decoy's is what made this screen look like Auto watch. Said
-                plainly rather than hidden: the numbers are still the truth about
-                the watcher, they are simply not about this screen. */}
-            {real?.watcher && !real?.watchingDecoy && (
-              <div className="p-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs">
-                <span className="font-semibold">The watcher is on the live table.</span>{" "}
-                The counters below are its, and they count the CRM&apos;s uploads rather than
-                the decoys filed here. Nothing on this screen&apos;s four steps comes from
-                them — each step is scoped to the decoy above. Press <strong>Upload</strong> or{" "}
-                <strong>Deploy</strong> to put the watcher on the decoy table.
-              </div>
-            )}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <Stat
-                label="Filed"
-                value={num(real?.watcher?.detected)}
-                note={real?.watchingDecoy ? "photos on the list" : "live uploads, not decoys"}
-              />
-              <Stat
-                label="Checked"
-                value={num(real?.watcher?.processed)}
-                note="been through the pipeline"
-              />
-              <Stat
-                label="Waiting"
-                value={num(real?.watcher?.behind)}
-                note="being worked through"
-              />
-            </div>
-
-            <div className="p-4 rounded-2xl border border-border bg-muted/30 flex flex-col gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-semibold text-sm">
-                  {real?.watcher?.message ||
-                    (real?.watcher?.running
-                      ? "Watching for the next photo to be filed"
-                      : "The watcher is not running")}
-                </span>
-                {real?.watcher?.current_dh_id != null && (
-                  <Badge word="subtle">photo: DH-{real.watcher.current_dh_id}</Badge>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground leading-relaxed m-0 border-l-2 border-primary/50 pl-3">
-                Only the arrival is staged. The circle drawn around the photograph, the
-                neighbours it is set against and the verdict saved for it all come from the
-                real tables.
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {(real?.anchor?.dealer_id || facts.verdict?.dealer_id) && (
-                  <Badge word="none">
-                    dealer:{" "}
-                    <SubjectLabel
-                      kind="dealer"
-                      id={real?.anchor?.dealer_id || facts.verdict?.dealer_id}
-                      name={real?.anchor?.dealer_name || facts.verdict?.dealer_name}
-                    />
-                  </Badge>
-                )}
-                {real?.watcher?.radius_m != null && (
-                  <Badge word="none">radius: {Math.round(real.watcher.radius_m)} m</Badge>
-                )}
+          <div className="flex flex-col gap-3">
+            <p className="m-0 text-sm text-foreground/85 leading-relaxed">
+              The photograph as the field employee filed it on the visit. The feeder puts each
+              new visit photo on the intake queue; everything after this step reads the real
+              tables.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {(real?.anchor?.dealer_id || facts.verdict?.dealer_id) && (
                 <Badge word="none">
-                  watching: {real?.watcher?.account_type_title || real?.watcher?.source || "—"}
+                  dealer:{" "}
+                  <SubjectLabel
+                    kind="dealer"
+                    id={real?.anchor?.dealer_id || facts.verdict?.dealer_id}
+                    name={real?.anchor?.dealer_name || facts.verdict?.dealer_name}
+                  />
                 </Badge>
-              </div>
+              )}
+              {real?.anchor?.dh_id != null && <Badge word="subtle">visit: DH-{real.anchor.dh_id}</Badge>}
             </div>
-
-            {onNavigate && (
-              <div className="flex justify-end">
-                {/* With `returnTo`, like the header button: somebody who leaves
-                    step 01 to file a photo came to watch it go through, and
-                    landing them on a list is the errand half done. */}
-                <GhostButton
-                  onClick={() => {
-                    setOpenModal(null);
-                    onNavigate("decoy", { returnTo: "workflow" });
-                  }}
-                >
-                  Open Decoy Upload page →
-                </GhostButton>
-              </div>
+            {real?.anchor?.source_url && (
+              <span className="font-mono text-[10px] text-muted-foreground break-all">
+                {real.anchor.source_url}
+              </span>
             )}
           </div>
         </Modal>
@@ -1448,19 +1236,15 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
 
               The common reason is not a failure: the front door checks a
               photograph as it is INGESTED, and a photograph the corpus already
-              holds is not ingested again. Measured on the live table -- 274
-              checks, none of them for a `decoy://` link, because every decoy of
-              an already-held photograph comes back `embedded: 0` with its
-              vectors reused. The first filing of that photograph was checked;
-              this one had nothing to check. */}
+              holds is not ingested again. The first filing of that photograph
+              was checked; a later one has nothing to check. */}
           {!facts.intake ? (
             <div className="flex flex-col gap-3">
               <p className="m-0 text-sm text-foreground/85 leading-relaxed">
                 No intake check was recorded for this upload.
               </p>
               <p className="m-0 text-xs text-muted-foreground leading-relaxed">
-                {(real?.decoy?.run?.embed_reused ?? real?.liveRun?.embed_reused) > 0
-                  || (real?.decoy?.run?.embedded ?? real?.liveRun?.embedded) === 0 ? (
+                {real?.liveRun?.embed_reused > 0 || real?.liveRun?.embedded === 0 ? (
                   <>
                     The corpus already held this photograph, so it was not embedded again —
                     and the front door checks a photograph as it is ingested. The check ran
@@ -1774,7 +1558,7 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
                 hard-coded in the markup and read from nothing, and the last two
                 were corpus-wide counts besides. Same component the Stage
                 detection screen draws a reading with, off the row scoped to this
-                decoy's own link. */}
+                upload's own link. */}
             {real?.floor ? (
               <>
                 <FloorReadingHeading reading={real.floor} ladderSet={ladderSet} />
