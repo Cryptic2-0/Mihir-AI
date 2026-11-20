@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { ConsoleRoutes } from "@/App.tsx";
@@ -65,6 +65,16 @@ beforeEach(() => {
   ] });
 });
 afterEach(cleanup);
+
+describe("Every photograph's toolbar", () => {
+  it("keeps the status in its Filters menu, counted on the button", async () => {
+    open("/report/pipeline?state=described");
+    const card = (await screen.findByText("Every photograph, and where it got to")).closest("section");
+    expect(within(card).queryByText("All pipeline statuses")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Filters (1)" }));
+    expect(within(card).getByRole("button", { name: /Clear filters/ })).toBeTruthy();
+  });
+});
 
 describe("pipeline links reuse existing screens", () => {
   it("links every status, including empty ones, without adding any pages", async () => {

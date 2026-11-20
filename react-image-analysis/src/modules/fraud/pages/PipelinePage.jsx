@@ -66,11 +66,11 @@ import {
   Modal,
   Notice,
   PageState,
-  Pager,
   Section,
   Segmented,
 } from "../components/ui.jsx";
 import { getPipeline } from "../api.js";
+import { FilterRow, ReportFrame, ReportPage } from "../components/ReportFrame.jsx";
 import { pipelineDestination } from "../routes.js";
 import { EMPTY, count, humanize, shortUrl } from "../lib/format.js";
 
@@ -1332,7 +1332,7 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <ReportPage>
       <div id="queues" className="scroll-mt-24">
         <QueuesPanel baseUrl={baseUrl} queues={queues} expandedStep={searchParams.get("queue")} onNavigate={onNavigate} onChanged={() => load()} />
       </div>
@@ -1401,112 +1401,73 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
       </Modal>
 
       <div id="photographs" className="scroll-mt-24">
-      <Section
+      <ReportFrame
         title="Every photograph, and where it got to"
-        aside={
-          <span className="text-xs text-muted-foreground">
-            {count(total)} photograph(s)
-          </span>
+        summary={[{ label: "Photographs", value: count(total), note: "in this view" }]}
+        tabs={<Segmented options={WINDOWS} value={stuck} onChange={(next) => narrow({ stuck_for_s: next })} />}
+        search={<DealerSearch value={dealerId} onChange={(next) => narrow({ dealer_id: next })} />}
+        filters={
+          <FilterRow label="Status">
+            <ChoiceMenu
+              options={stateOptions}
+              value={state}
+              onChange={(next) => narrow({ state: next, stuck_for_s: "" })}
+              empty="All pipeline statuses"
+            />
+          </FilterRow>
         }
-        bodyless
-      >
-        <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
-          <ChoiceMenu
-            options={stateOptions}
-            value={state}
-            onChange={(next) => narrow({ state: next, stuck_for_s: "" })}
-            empty="All pipeline statuses"
-          />
-          <Segmented
-            options={WINDOWS}
-            value={stuck}
-            onChange={(next) => narrow({ stuck_for_s: next })}
-          />
-          <DealerSearch
-            value={dealerId}
-            onChange={(next) => narrow({ dealer_id: next })}
-          />
-          {filtered && (
-            <GhostButton
-              size="sm"
-              onClick={() => setSearchParams({})}
-            >
-              Clear filters
-            </GhostButton>
-          )}
+        filterCount={state ? 1 : 0}
+        filtered={filtered}
+        onClearFilters={() => setSearchParams({})}
+        actions={
           <GhostButton size="sm" onClick={() => load()}>
             Refresh
           </GhostButton>
-        </div>
-
-        {!live && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">Not connected — nothing to show.</Notice>
-          </div>
-        )}
-        {/* Not a quiet nothing. With the probe ahead of the gate a refused
-            photograph HAS a vector, so the vector store answers "yes, past the
-            door" about an image the door sent back -- and `state` is what answers
-            that instead. A deployment keeping no state is one where re-POSTing a
-            refused link launders the refusal into an accept. */}
-        {!saving && (
-          <div className="px-6 pt-4">
-            <Notice tone="bad">
-              No record database is configured, so no pipeline state is being kept. This is not
-              only an empty list: with the intake probe running ahead of the door, a refused
-              photograph has a vector and nothing to say it was refused, so submitting the same
-              link again finds that vector, skips the door and answers success.
-            </Notice>
-          </div>
-        )}
-        {unaccounted !== 0 && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">
-              {count(Math.abs(unaccounted))} row(s) are{" "}
-              {unaccounted > 0 ? "not in any of the states above" : "counted twice"}. The buckets
-              are computed in the same statement as the total, so a disagreement means a row
-              holding a state this pipeline does not recognise — written by hand, or by an older
-              build.
-            </Notice>
-          </div>
-        )}
-        {error && (
-          <div className="px-6 pt-4">
-            <Notice tone="bad">{error}</Notice>
-          </div>
-        )}
-
-        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
-            panel's tables do. A load answers in about 50 ms; fading for that long
-            was a flicker, not a signal. */}
-        <div aria-busy={busy}>
-          <DataTable
-            plain
-            columns={columns}
-            rows={rows}
-            sort={sort}
-            onSort={(key) => setSort((current) => nextSort(current, key))}
-            rowKey={(row, index) => row.image_id || index}
-            maxHeight="60vh"
-            emptyMessage={emptyMessage}
-          />
-        </div>
-
-        <div className="px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-          <span className="text-[11px] text-muted-foreground">
-            {stuck
-              ? "Oldest first, and the three finished states are left out — nothing at rejected, closed or staged is going anywhere."
-              : "Newest first. One row per photograph, ever, updated in place as it moves."}
-          </span>
-          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
-            {total
-              ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
-              : null}
-          </span>
-          <Pager total={total} limit={PAGE} offset={offset} onOffset={(next) => narrow({ offset: next })} />
-        </div>
-      </Section>
+        }
+        notices={[
+          !live && { tone: "warn", text: "Not connected — nothing to show." },
+          // Not a quiet nothing. With the probe ahead of the gate a refused
+          // photograph HAS a vector, so the vector store answers "yes, past the
+          // door" about an image the door sent back -- and `state` is what
+          // answers that instead.
+          !saving && {
+            tone: "bad",
+            text: "No record database is configured, so no pipeline state is being kept. This is not "
+              + "only an empty list: with the intake probe running ahead of the door, a refused "
+              + "photograph has a vector and nothing to say it was refused, so submitting the same "
+              + "link again finds that vector, skips the door and answers success.",
+          },
+          unaccounted !== 0 && {
+            tone: "warn",
+            text: `${count(Math.abs(unaccounted))} row(s) are `
+              + `${unaccounted > 0 ? "not in any of the states above" : "counted twice"}. The buckets `
+              + "are computed in the same statement as the total, so a disagreement means a row "
+              + "holding a state this pipeline does not recognise — written by hand, or by an older "
+              + "build.",
+          },
+          error && { tone: "bad", text: error },
+        ].filter(Boolean)}
+        busy={busy}
+        hint={stuck
+          ? "Oldest first, and the three finished states are left out — nothing at rejected, closed or staged is going anywhere."
+          : "Newest first. One row per photograph, ever, updated in place as it moves."}
+        total={total}
+        limit={PAGE}
+        offset={offset}
+        onOffset={(next) => narrow({ offset: next })}
+      >
+        <DataTable
+          plain
+          columns={columns}
+          rows={rows}
+          sort={sort}
+          onSort={(key) => setSort((current) => nextSort(current, key))}
+          rowKey={(row, index) => row.image_id || index}
+          maxHeight="60vh"
+          emptyMessage={emptyMessage}
+        />
+      </ReportFrame>
       </div>
-    </div>
+    </ReportPage>
   );
 }
