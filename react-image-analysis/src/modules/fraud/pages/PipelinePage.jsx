@@ -1419,6 +1419,13 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
         filterCount={state ? 1 : 0}
         filtered={filtered}
         onClearFilters={() => setSearchParams({})}
+        // The status a funnel link picked stays in sight outside the closed
+        // menu, as on Flagged pairs and Turned away.
+        chips={
+          state
+            ? [{ key: "status", label: `Status: ${humanize(state)}`, onClear: () => narrow({ state: "" }) }]
+            : []
+        }
         actions={
           <GhostButton size="sm" onClick={() => load()}>
             Refresh

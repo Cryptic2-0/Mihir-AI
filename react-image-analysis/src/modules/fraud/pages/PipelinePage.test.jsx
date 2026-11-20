@@ -74,6 +74,14 @@ describe("Every photograph's toolbar", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Filters (1)" }));
     expect(within(card).getByRole("button", { name: /Clear filters/ })).toBeTruthy();
   });
+
+  it("shows the status a funnel link picked, outside the closed menu, with a way off", async () => {
+    open("/report/pipeline?state=described");
+    const card = (await screen.findByText("Every photograph, and where it got to")).closest("section");
+    expect(within(card).getByText("Status: Described")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Remove Status: Described" }));
+    await waitFor(() => expect(screen.getByLabelText("Current URL").textContent).toBe("/report/pipeline"));
+  });
 });
 
 describe("pipeline links reuse existing screens", () => {
