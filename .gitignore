@@ -106,3 +106,19 @@ py-image-analysis/reports/
 py-image-analysis/research_notes/
 
 exports/
+# Not part of the product. The repo is the code that runs (py-image-analysis,
+# react-image-analysis) and what it needs to build, test and deploy. Notes,
+# specs, designs, agent tooling and local working files stay on disk, untracked.
+# docs/postman is the one exception: the app team works from those collections.
+agent/
+design/
+docs/*
+!docs/postman/
+AGENTS.md
+.superpowers/
+frontend/
+/app/
+py-image-analysis/scripts/copy_corpus_from_stage.py
+py-image-analysis/scripts/count_ihbs_home_not_site.py
+py-image-analysis/scripts/count_ihbs_without_site.py
+py-image-analysis/scripts/count_visits_by_location.py
