@@ -46,18 +46,18 @@ const SCREEN_COPY = {
     "One photograph, end to end: intake, fraud review and floor construction stage.",
   ],
   pipeline: [
-    "Pipeline report",
+    "Pipeline",
     "Where every photograph reached across the verification gates, including stuck and failed work.",
   ],
-  verdict: ["Pipeline report", "Flagged pairs, duplicate photos, unmoved sites and unreadable images."],
-  stage: ["Pipeline report", "Construction progress inferred from the photographs filed for each site."],
-  intake: ["Pipeline report", "Photographs rejected before they were embedded or indexed."],
-  challenged: ["Pipeline report", "Refused photographs an employee objected to, and what head office made of them."],
+  verdict: ["Detection", "Flagged pairs, duplicate photos, unmoved sites and unreadable images."],
+  stage: ["Stage detection", "Construction progress inferred from the photographs filed for each site."],
+  intake: ["Detection", "Photographs rejected before they were embedded or indexed."],
+  challenged: ["Detection", "Refused photographs an employee objected to, and what head office made of them."],
   decoy: ["Decoy upload", "File a controlled visit photograph and follow it through the real pipeline."],
   dealer: ["Dealer run", "Every visit of one dealer since 1 April, through the real queues."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
   crmit: [
-    "CRMIT Fraud panel",
+    "Look-alike photos",
     "Photographs 90% or more alike across the whole corpus, and what was found about each.",
   ],
   rules: ["Stage rules", "Review and publish the meaning of each construction stage without a deploy."],
@@ -198,10 +198,12 @@ export default function FraudModule() {
     <EvidenceImageProvider baseUrl={DEFAULT_BASE}>
     <SubjectProvider baseUrl={DEFAULT_BASE} onNavigate={navigate}>
       <div className="flex min-w-0 flex-col gap-5">
-        {/* The panel's page toolbar: one white strip with the screen's name, its
-            one line, and the controls that belong to the whole screen. */}
+        {/* The panel's page toolbar: one white strip with the screen's one line
+            and the controls that belong to the whole screen. No name: the
+            console header prints it right above, and the screens' titles are
+            their nav names (Soumya, 2026-11-20 -- four screens all read
+            "Pipeline report" twice). */}
         <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 className="m-0 text-sm font-bold text-slate-800 whitespace-nowrap">{title}</h1>
           <p className="m-0 min-w-0 flex-1 basis-64 text-xs text-slate-400 font-medium">{blurb}</p>
           {/* Only Detection's own two halves. Pipeline, Detection and Stage
               detection are siblings in the console's nav and were drawn a second
