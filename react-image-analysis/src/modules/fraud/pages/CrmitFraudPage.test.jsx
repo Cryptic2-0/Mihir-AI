@@ -98,6 +98,8 @@ describe("CRMIT Fraud panel", () => {
     open();
     await screen.findByRole("table");
 
+    // Both live in the one Filters menu now.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     fireEvent.click(within(screen.getByRole("group", { name: "IHB" })).getByRole("button", { name: "Different" }));
     await waitFor(() => expect(url()).toContain("ihbs=different"));
     fireEvent.click(within(screen.getByRole("group", { name: "Employee" })).getByRole("button", { name: "Same" }));
@@ -108,9 +110,12 @@ describe("CRMIT Fraud panel", () => {
       expect.objectContaining({ ihbs: "different", employees: "same" }), expect.anything());
   });
 
-  it("narrows from a tile, and the tile says which filter is on", async () => {
+  it("narrows from a Summary line, and the line says which filter is on", async () => {
     open();
     await screen.findByRole("table");
+    // The counts were a row of tiles; they are the Summary menu, as on every report.
+    expect(screen.queryByRole("button", { name: /Same employee.*90/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }));
 
     const tile = screen.getByRole("button", { name: /Same employee.*90/ });
     fireEvent.click(tile);

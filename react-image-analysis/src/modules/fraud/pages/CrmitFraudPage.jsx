@@ -27,10 +27,11 @@ import DataTable from "../components/DataTable.jsx";
 import EvidenceImage from "../components/EvidenceImage.jsx";
 import { STAGE_TONE, STAGE_WORD, Thumb } from "../components/VisitParts.jsx";
 import {
-  Badge, Eyebrow, GhostButton, Modal, Notice, PageState, Pager, SearchInput, Section, Segmented,
-  Spinner, Stat, StatRow,
+  Badge, Eyebrow, GhostButton, Modal, Notice, PageState, SearchInput, Segmented,
+  Spinner,
 } from "../components/ui.jsx";
 import { getLookalike, getLookalikes } from "../api.js";
+import { FilterRow, ReportFrame, ReportPage } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly } from "../lib/format.js";
 
 const PAGE = 50;
@@ -223,82 +224,93 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
   const filtered = Boolean(ihb || employee || ihbs || employees);
 
   return (
-    <div className="flex flex-col gap-5">
-      {error && <Notice tone="bad">{error}</Notice>}
-
-      <StatRow min="170px">
-        <Stat label="Pictures with duplicates" value={counts ? count(counts.pictures) : "…"}
-          note={`${percent(min)} alike or more`} onClick={() => write({ ihbs: "", employees: "" })}
-          active={!ihbs && !employees} />
-        <Stat label="Different IHBs" value={counts ? count(counts.different_ihbs) : "…"}
-          note="filed for more than one IHB" onClick={() => write({ ihbs: "different", employees: "" })}
-          active={ihbs === "different" && !employees} />
-        <Stat label="Same IHB" value={counts ? count(counts.same_ihb) : "…"}
-          note="all filed for one IHB" onClick={() => write({ ihbs: "same", employees: "" })}
-          active={ihbs === "same" && !employees} />
-        <Stat label="Same employee" value={counts ? count(counts.same_employee) : "…"}
-          note="all filed by one employee" onClick={() => write({ ihbs: "", employees: "same" })}
-          active={employees === "same" && !ihbs} />
-        <Stat label="Different employees" value={counts ? count(counts.different_employees) : "…"}
-          note="filed by more than one employee" onClick={() => write({ ihbs: "", employees: "different" })}
-          active={employees === "different" && !ihbs} />
-        <Stat label="Photographs involved" value={counts ? count(counts.photos) : "…"}
-          note="a picture or a duplicate of one" />
-      </StatRow>
-
-      <Section
-        bodyless
-        title={(
-          <span className="flex flex-col min-w-0">
-            <h2 className="m-0 text-sm font-bold text-foreground">Pictures with duplicates</h2>
-            <span className="text-[11px] text-muted-foreground">{runLine(data?.run)}</span>
-          </span>
-        )}
-        aside={(
-          <span className="flex items-center gap-2 flex-wrap">
-            <span role="group" aria-label="IHB" className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-              IHB
-              <Segmented options={SPREAD} value={ihbs} onChange={(next) => write({ ihbs: next })} />
-            </span>
-            <span role="group" aria-label="Employee" className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-              Employee
-              <Segmented options={SPREAD} value={employees} onChange={(next) => write({ employees: next })} />
-            </span>
-            <Segmented options={BARS} value={min} onChange={(next) => write({ min: next })} />
+    <ReportPage>
+      <ReportFrame
+        title="Pictures with duplicates"
+        note={runLine(data?.run)}
+        // The counts, each line narrowing the list the way the tiles did.
+        summary={[
+          {
+            label: "Pictures with duplicates", value: counts ? count(counts.pictures) : "…",
+            note: `${percent(min)} alike or more`, onClick: () => write({ ihbs: "", employees: "" }),
+            active: !ihbs && !employees,
+          },
+          {
+            label: "Different IHBs", value: counts ? count(counts.different_ihbs) : "…",
+            note: "filed for more than one IHB", onClick: () => write({ ihbs: "different", employees: "" }),
+            active: ihbs === "different" && !employees,
+          },
+          {
+            label: "Same IHB", value: counts ? count(counts.same_ihb) : "…",
+            note: "all filed for one IHB", onClick: () => write({ ihbs: "same", employees: "" }),
+            active: ihbs === "same" && !employees,
+          },
+          {
+            label: "Same employee", value: counts ? count(counts.same_employee) : "…",
+            note: "all filed by one employee", onClick: () => write({ ihbs: "", employees: "same" }),
+            active: employees === "same" && !ihbs,
+          },
+          {
+            label: "Different employees", value: counts ? count(counts.different_employees) : "…",
+            note: "filed by more than one employee", onClick: () => write({ ihbs: "", employees: "different" }),
+            active: employees === "different" && !ihbs,
+          },
+          {
+            label: "Photographs involved", value: counts ? count(counts.photos) : "…",
+            note: "a picture or a duplicate of one",
+          },
+        ]}
+        summaryClass="w-72"
+        tabs={<Segmented options={BARS} value={min} onChange={(next) => write({ min: next })} />}
+        search={
+          <>
             <SearchInput value={ihbText} onChange={setIhbText} placeholder="IHB number" className="w-36" />
             <SearchInput value={employeeText} onChange={setEmployeeText} placeholder="Employee id"
               className="w-32" />
-            {loading ? <Spinner /> : (
-              <GhostButton size="sm" onClick={() => setReload((value) => value + 1)}>Refresh</GhostButton>
-            )}
-          </span>
+          </>
+        }
+        filters={
+          <>
+            <FilterRow label="IHB">
+              <span role="group" aria-label="IHB">
+                <Segmented options={SPREAD} value={ihbs} onChange={(next) => write({ ihbs: next })} />
+              </span>
+            </FilterRow>
+            <FilterRow label="Employee">
+              <span role="group" aria-label="Employee">
+                <Segmented options={SPREAD} value={employees} onChange={(next) => write({ employees: next })} />
+              </span>
+            </FilterRow>
+          </>
+        }
+        filterCount={[Boolean(ihbs), Boolean(employees)].filter(Boolean).length}
+        filtered={filtered}
+        onClearFilters={() => write({ ihbs: "", employees: "", ihb: "", employee: "" })}
+        actions={loading ? <Spinner /> : (
+          <GhostButton size="sm" onClick={() => setReload((value) => value + 1)}>Refresh</GhostButton>
         )}
+        notices={error ? [{ tone: "bad", text: error }] : []}
+        busy={loading}
+        hint="Most duplicates first; a picture shown as another's duplicate is not listed again. Click a row for every duplicate and what was found about each."
+        total={total}
+        limit={PAGE}
+        offset={offset}
+        onOffset={(next) => write({ offset: next })}
       >
-        <div aria-busy={loading}>
-          <DataTable
-            plain
-            columns={columns}
-            rows={rows}
-            onSelectRow={(row) => write({ open: row.image.image_id })}
-            rowKey={(row) => row.image.image_id}
-            maxHeight="none"
-            emptyMessage={
-              !data ? "Reading the duplicates…"
-                : filtered ? "No pictures match these filters."
-                  : data.run ? "No picture has a duplicate this alike." : runLine(null)
-            }
-          />
-        </div>
-        <div className="px-5 py-3 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-          <span className="text-[11px] text-muted-foreground">
-            Most duplicates first; a picture shown as another&apos;s duplicate is not listed again.
-            Click a row for every duplicate and what was found about each.
-          </span>
-          {total > PAGE && (
-            <Pager total={total} limit={PAGE} offset={offset} onOffset={(next) => write({ offset: next })} />
-          )}
-        </div>
-      </Section>
+        <DataTable
+          plain
+          columns={columns}
+          rows={rows}
+          onSelectRow={(row) => write({ open: row.image.image_id })}
+          rowKey={(row) => row.image.image_id}
+          maxHeight="none"
+          emptyMessage={
+            !data ? "Reading the duplicates…"
+              : filtered ? "No pictures match these filters."
+                : data.run ? "No picture has a duplicate this alike." : runLine(null)
+          }
+        />
+      </ReportFrame>
 
       {openId && (
         <LookalikeDetail
@@ -310,7 +322,7 @@ export default function CrmitFraudPage({ baseUrl, live, revision, onNavigate }) 
           onNavigate={onNavigate}
         />
       )}
-    </div>
+    </ReportPage>
   );
 }
 
