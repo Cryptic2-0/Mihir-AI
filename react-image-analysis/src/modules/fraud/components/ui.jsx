@@ -887,6 +887,8 @@ export function GhostButton({
  */
 export function Section({
   title,
+  /** A line under a string title. History passed one for weeks and it was dropped. */
+  subtitle,
   aside,
   children,
   className = "",
@@ -904,7 +906,12 @@ export function Section({
     >
       {(title || aside) && (
         <div className="flex items-center justify-between gap-3 flex-wrap px-5 py-3.5 border-b border-divider">
-          {typeof title === "string" ? (
+          {typeof title === "string" && subtitle ? (
+            <span className="flex flex-col min-w-0">
+              <h2 className="m-0 text-sm font-bold text-foreground">{title}</h2>
+              <span className="text-[11px] text-muted-foreground">{subtitle}</span>
+            </span>
+          ) : typeof title === "string" ? (
             <h2 className="m-0 text-sm font-bold text-foreground">{title}</h2>
           ) : (
             title
