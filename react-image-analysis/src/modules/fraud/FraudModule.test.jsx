@@ -15,12 +15,17 @@ vi.mock("./api.js", async (importOriginal) => ({
   getStats: () => new Promise(() => {}), getHealth: () => new Promise(() => {}),
 }));
 vi.mock("@/context/AbilityContext", () => ({ useAbility: () => ({ can: () => true, ready: true }) }));
-for (const page of [
-  "CrmitFraudPage", "DealerRunPage", "DecoyPage", "HistoryPage", "IntakeLogPage", "PipelinePage",
-  "RulesPage", "StageDetectionPage", "VerdictPage", "WorkflowPage",
-]) {
-  vi.doMock(`./pages/${page}.jsx`, () => ({ default: () => null }));
-}
+// Hoisted, so the module imports the stubs and never loads a real screen.
+vi.mock("./pages/CrmitFraudPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/DealerRunPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/DecoyPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/HistoryPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/IntakeLogPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/PipelinePage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/RulesPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/StageDetectionPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/VerdictPage.jsx", () => ({ default: () => null }));
+vi.mock("./pages/WorkflowPage.jsx", () => ({ default: () => null }));
 
 function Trail() {
   const { crumbs } = useBreadcrumbs();
