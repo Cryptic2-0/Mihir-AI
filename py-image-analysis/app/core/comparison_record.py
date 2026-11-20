@@ -271,29 +271,41 @@ def _flag_predicate(key: Optional[str] = None) -> tuple:
 # (`_DECIDED_SQL`), and every pair of the photograph (`_RULED_SQL`, without the
 # one-pair clause) for taking it off "Needs a look" -- a ruled photograph is not
 # work on any of its pairs, however many of them raise a reason.
+#
+# **Read from the reviews out, never per pair.** The set of pairs is found once,
+# starting from the few hundred reviews and reaching the pairs through indexes
+# (`left_image_id`, and `image_urls` -> `left_url_sha256`), and the row is kept if
+# its id is in it. The per-pair EXISTS this replaced tested all 53k pairs against
+# every review through ORs no index serves -- 22.8M comparisons, 3.9 s for one
+# predicate and ~20 s for a cold "Needs a look" (stage, 2026-11-20). The two arms
+# are a UNION rather than an OR in the join for the same reason.
 def _review_sql(decision: str, one_per_photo: bool = True) -> str:
-    pair = (
-        " AND ("
-        f"  r.comparison_id = {TABLE}.comparison_id"
-        "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
-        f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = {TABLE}.left_url_sha256"
-        f"      AND (COALESCE(o.similarity, -2) > COALESCE({TABLE}.similarity, -2)"
-        f"           OR (COALESCE(o.similarity, -2) = COALESCE({TABLE}.similarity, -2)"
-        f"               AND o.comparison_id < {TABLE}.comparison_id))))"
-        ")"
-    ) if one_per_photo else ""
+    keep = (
+        "(r.subject = '' OR (("
+        "  (r.source_url <> '' AND r.source_url = c.left_url)"
+        "  OR r.comparison_id = c.comparison_id)"
+        "  AND (r.dealer_id = '' OR c.left_dealer_id = '' OR r.dealer_id = c.left_dealer_id)"
+        "  AND (r.visit_date = '' OR c.left_visit_date IS NULL"
+        "       OR LEFT(r.visit_date, 10) = c.left_visit_date::text)))"
+    )
+    if one_per_photo:
+        keep += (
+            " AND (r.comparison_id = c.comparison_id"
+            "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
+            f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = c.left_url_sha256"
+            "      AND (COALESCE(o.similarity, -2) > COALESCE(c.similarity, -2)"
+            "           OR (COALESCE(o.similarity, -2) = COALESCE(c.similarity, -2)"
+            "               AND o.comparison_id < c.comparison_id)))))"
+        )
     return (
-        f"EXISTS (SELECT 1 FROM image_reviews r WHERE {decision} AND ("
-        f"  (COALESCE({TABLE}.left_image_id, '') <> '' AND r.image_id = {TABLE}.left_image_id)"
-        "   OR r.image_id IN (SELECT u.image_id FROM image_urls u "
-        f"                    WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '')"
-        ") AND (r.subject = '' OR (("
-        f"  (r.source_url <> '' AND r.source_url = {TABLE}.left_url)"
-        f"  OR r.comparison_id = {TABLE}.comparison_id)"
-        f"  AND (r.dealer_id = '' OR {TABLE}.left_dealer_id = '' OR r.dealer_id = {TABLE}.left_dealer_id)"
-        f"  AND (r.visit_date = '' OR {TABLE}.left_visit_date IS NULL"
-        f"       OR LEFT(r.visit_date, 10) = {TABLE}.left_visit_date::text)))"
-        f"{pair})"
+        f"{TABLE}.comparison_id IN ("
+        f"SELECT c.comparison_id FROM image_reviews r JOIN {TABLE} c ON c.left_image_id = r.image_id "
+        f"WHERE r.image_id <> '' AND {decision} AND {keep} "
+        "UNION "
+        "SELECT c.comparison_id FROM image_reviews r "
+        "JOIN image_urls u ON u.image_id = r.image_id AND u.image_id <> '' "
+        f"JOIN {TABLE} c ON c.left_url_sha256 = u.url_sha256 "
+        f"WHERE {decision} AND {keep})"
     )
 
 
