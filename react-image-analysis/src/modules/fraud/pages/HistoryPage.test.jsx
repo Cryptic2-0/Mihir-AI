@@ -357,6 +357,17 @@ describe("See all", () => {
     expect(url()).not.toContain("all=");
   });
 
+  it("draws the visits card's switch as every report does: List, then Grid", async () => {
+    window.localStorage.removeItem("vv.historyView");
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    const card = (await screen.findByRole("heading", { name: "Visits" })).closest("section");
+    const list = within(card).getByRole("button", { name: "List" });
+    const grid = within(card).getByRole("button", { name: "Grid" });
+    expect(Boolean(list.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(within(card).queryByRole("button", { name: "Photos" })).toBeNull();
+  });
+
   it("shows the page's visits as a list when List is chosen, and opens a visit from a row", async () => {
     window.localStorage.removeItem("vv.historyView");
     open("/history/user/4666");

@@ -9,8 +9,9 @@
  * behind one "Filters" button, because on a page that is read far more than it is
  * searched, nine always-open controls were most of what the eye met.
  */
-import { Dropdown, Eyebrow, GhostButton, Segmented, SearchInput, fieldClass } from "./ui.jsx";
+import { Eyebrow, GhostButton, Segmented, SearchInput, fieldClass } from "./ui.jsx";
 import { VisitGrid } from "./VisitParts.jsx";
+import { ReportFrame, ViewSwitch } from "./ReportFrame.jsx";
 import { count } from "../lib/format.js";
 import { groupByMonth, monthWord } from "../lib/months.js";
 
@@ -196,40 +197,26 @@ export function VisitCard({
   const listed = view === "list" && renderList;
   const preview = rows.slice(0, PREVIEW);
   return (
-    <section className="bg-card border border-border/80 rounded-2xl shadow-xs min-w-0">
-      <div className="flex items-center justify-between gap-3 flex-wrap px-5 py-3.5 border-b border-divider">
-        <span className="flex flex-col min-w-0">
-          <h3 className="m-0 text-[13px] font-semibold text-foreground truncate">{title}</h3>
-          <span className="text-[11px] text-muted-foreground">{note}</span>
-        </span>
-        <span className="flex items-center gap-2 flex-wrap">
-          <OutcomeTabs value={outcome} onChange={onOutcome} coverage={coverage} />
-          {onView && renderList && (
-            <Segmented
-              options={[
-                { value: "grid", label: "Photos" },
-                { value: "list", label: "List" },
-              ]}
-              value={view}
-              onChange={onView}
-            />
-          )}
-          <Dropdown
-            label={filterCount ? `Filters (${filterCount})` : "Filters"}
-            panelClass="w-auto"
-            scroll={false}
-          >
-            {filters}
-          </Dropdown>
-        </span>
-      </div>
-
-      {chips.length > 0 && (
-        <div className="px-5 pt-3">
-          <ActiveChips chips={chips} />
-        </div>
-      )}
-
+    <ReportFrame
+      title={title}
+      note={note}
+      tabs={<OutcomeTabs value={outcome} onChange={onOutcome} coverage={coverage} />}
+      filters={filters}
+      filtersClass="w-auto"
+      filterCount={filterCount}
+      chips={chips}
+      views={onView && renderList
+        ? <ViewSwitch value={view} onChange={onView} views={["list", "grid"]} />
+        : null}
+      // The "not a pass" half stays however short this gets: "Not looked at" read as
+      // a clean bill is the one misreading this screen has to prevent.
+      hint={listed ? hint.replace("photograph", "row") : hint}
+      footer={total > 0 ? (
+        <GhostButton size="sm" onClick={onSeeAll}>
+          See all {count(total)} visit{total === 1 ? "" : "s"}
+        </GhostButton>
+      ) : null}
+    >
       {listed ? (
         <div className="pt-1 px-2 min-w-0 overflow-x-auto">{renderList(preview)}</div>
       ) : (
@@ -242,19 +229,6 @@ export function VisitCard({
           />
         </div>
       )}
-
-      <div className="px-5 py-3 mt-2 border-t border-divider flex items-center justify-between gap-3 flex-wrap">
-        {/* The "not a pass" half stays however short this gets: "Not looked at" read as
-            a clean bill is the one misreading this screen has to prevent. */}
-        <span className="text-[11px] text-muted-foreground min-w-0">
-          {listed ? hint.replace("photograph", "row") : hint}
-        </span>
-        {total > 0 && (
-          <GhostButton size="sm" onClick={onSeeAll}>
-            See all {count(total)} visit{total === 1 ? "" : "s"}
-          </GhostButton>
-        )}
-      </div>
-    </section>
+    </ReportFrame>
   );
 }

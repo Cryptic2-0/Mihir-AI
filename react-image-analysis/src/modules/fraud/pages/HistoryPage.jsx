@@ -48,6 +48,7 @@ import { CounterpartCard, CounterpartsModal } from "../components/Counterparts.j
 import {
   ActiveChips, MonthGroups, OutcomeTabs, VisitCard, VisitFilters,
 } from "../components/VisitWall.jsx";
+import { ReportPage } from "../components/ReportFrame.jsx";
 import {
   STAGE_TONE, STAGE_WORD, Thumb, VisitDetail,
 } from "../components/VisitParts.jsx";
@@ -723,7 +724,7 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
       : findings.status === "loading" ? "…" : EMPTY;
 
   return (
-    <div className="flex flex-col gap-5">
+    <ReportPage>
       {error && <Notice tone="bad">{error}</Notice>}
 
       {/* The search band, kept whole: it is how a subject is found, and the
@@ -1051,6 +1052,6 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
               : null
         }
       />
-    </div>
+    </ReportPage>
   );
 }
