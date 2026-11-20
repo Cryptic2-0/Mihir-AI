@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { collectVerdicts, verdictCsv, VERDICT_CSV_COLUMNS } from "./verdictCsv.js";
+import { collectVerdicts, verdictCsv, VERDICT_CSV_COLUMNS, withEmployeeNames } from "./verdictCsv.js";
 
 const ROW = {
   comparison_id: "c1",
@@ -45,6 +45,30 @@ describe("the Verdict screen's CSV", () => {
     const line = verdictCsv([{ comparison_id: "c2" }]).trimEnd().split("\r\n")[1];
     expect(line).not.toContain("undefined");
     expect(line).not.toContain("null");
+  });
+});
+
+describe("employee names in the CSV", () => {
+  it("writes each side's employee name beside its id", () => {
+    const names = VERDICT_CSV_COLUMNS.map((one) => one.name);
+    expect(names.indexOf("upload_employee_name")).toBe(names.indexOf("upload_employee_id") + 1);
+    expect(names.indexOf("matched_employee_name")).toBe(names.indexOf("matched_employee_id") + 1);
+    const line = verdictCsv([{ ...ROW, left_post_user_name: "Asha Rao", right_post_user_name: "Asha Rao" }]);
+    expect(line).toContain(",4447,Asha Rao,");
+  });
+
+  it("looks up each employee once, in batches, and leaves an unknown one blank", async () => {
+    const rows = [
+      { left_post_user: "1", right_post_user: "2" },
+      { left_post_user: "2", right_post_user: "3" },
+      { left_post_user: "", right_post_user: null },
+    ];
+    const lookup = vi.fn(async (ids) => Object.fromEntries(ids.filter((id) => id !== "3").map((id) => [id, `E${id}`])));
+    const named = await withEmployeeNames(rows, lookup, { batch: 2 });
+    expect(lookup.mock.calls.map(([ids]) => ids)).toEqual([["1", "2"], ["3"]]);
+    expect(named.map((r) => [r.left_post_user_name, r.right_post_user_name])).toEqual([
+      ["E1", "E2"], ["E2", ""], ["", ""],
+    ]);
   });
 });
 

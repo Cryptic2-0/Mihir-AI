@@ -42,7 +42,7 @@ import {
   areaClass,
 } from "../components/ui.jsx";
 import { decideReview, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
-import VerdictExport from "../components/VerdictExport.jsx";
+import VerdictExport, { verdictEmployeeNames } from "../components/VerdictExport.jsx";
 import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
@@ -1131,6 +1131,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             baseUrl={baseUrl}
             params={listFilters}
             tag={`verdicts-${pipelineState || show || "all"}`}
+            names={verdictEmployeeNames(baseUrl)}
           />
         }
         views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}

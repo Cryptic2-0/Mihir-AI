@@ -37,6 +37,43 @@ describe("Export CSV on the Verdict screen", () => {
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
   });
 
+  it("names the employees through the given lookup before saving", async () => {
+    getVerdicts.mockResolvedValueOnce({
+      verdicts: [{ comparison_id: "a", left_post_user: "4447", right_post_user: "5555" }], total: 1,
+    });
+    const names = vi.fn(async (rows) => rows.map((r) => ({ ...r, left_post_user_name: "Asha Rao" })));
+    let saved = "";
+    global.URL.createObjectURL = vi.fn(() => "blob:x");
+    global.URL.revokeObjectURL = vi.fn();
+    const RealBlob = global.Blob;
+    global.Blob = class extends RealBlob {
+      constructor(parts, options) { super(parts, options); saved = parts.join(""); }
+    };
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<VerdictExport baseUrl="/api" params={{}} names={names} />);
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
+
+    await waitFor(() => expect(screen.getByText("Saved 1 row.")).toBeTruthy());
+    global.Blob = RealBlob;
+    expect(names).toHaveBeenCalledTimes(1);
+    expect(saved).toContain("4447,Asha Rao");
+  });
+
+  it("still saves, without names, when the lookup fails", async () => {
+    getVerdicts.mockResolvedValueOnce({ verdicts: [{ comparison_id: "a", left_post_user: "1" }], total: 1 });
+    global.URL.createObjectURL = vi.fn(() => "blob:x");
+    global.URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const names = vi.fn(async () => { throw new Error("directory down"); });
+    render(<VerdictExport baseUrl="/api" params={{}} names={names} />);
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
+
+    await waitFor(() => expect(screen.getByText(/Saved 1 row\. Employee names could not be read/)).toBeTruthy());
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
   it("says so when nothing matches, and saves nothing", async () => {
     getVerdicts.mockResolvedValueOnce({ verdicts: [], total: 0 });
     open({ pipeline_state: "in_review" });

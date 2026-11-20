@@ -14,9 +14,11 @@ export const VERDICT_CSV_COLUMNS = [
   { name: "upload_ihb_id", get: (r) => r.left_dealer_id },
   { name: "upload_ihb_name", get: (r) => r.dealer_name },
   { name: "upload_employee_id", get: (r) => r.left_post_user },
+  { name: "upload_employee_name", get: (r) => r.left_post_user_name },
   { name: "matched_visit_date", get: (r) => r.right_visit_date },
   { name: "matched_ihb_id", get: (r) => r.right_dealer_id },
   { name: "matched_employee_id", get: (r) => r.right_post_user },
+  { name: "matched_employee_name", get: (r) => r.right_post_user_name },
   { name: "same_ihb", get: (r) => yes(r.same_dealer) },
   { name: "same_employee", get: (r) => yes(r.same_user) },
   { name: "similarity_pct", get: (r) => r.similarity_pct },
@@ -46,6 +48,32 @@ export function verdictCsv(rows) {
   const lines = [VERDICT_CSV_COLUMNS.map((one) => one.name).join(",")];
   for (const row of rows) lines.push(VERDICT_CSV_COLUMNS.map((one) => cell(one.get(row))).join(","));
   return "﻿" + lines.join("\r\n") + "\r\n";
+}
+
+/** Ids per name lookup: what `GET /history/names` reads of one list. */
+export const NAME_BATCH = 500;
+
+/**
+ * The rows with each side's employee name added (`left_post_user_name`,
+ * `right_post_user_name`). A `/compare` row carries only the ids -- the screen
+ * names them through `/history/names` -- so the file asks the same lookup once
+ * per distinct id, `batch` ids a call. `lookup(ids)` answers `{id: name}`; an id
+ * it does not know is left blank.
+ */
+export async function withEmployeeNames(rows, lookup, { batch = NAME_BATCH } = {}) {
+  const ids = [...new Set(
+    rows.flatMap((r) => [r.left_post_user, r.right_post_user]).map((id) => String(id ?? "").trim()),
+  )].filter(Boolean);
+  const names = {};
+  for (let at = 0; at < ids.length; at += batch) {
+    Object.assign(names, (await lookup(ids.slice(at, at + batch))) || {});
+  }
+  const nameOf = (id) => names[String(id ?? "").trim()] || "";
+  return rows.map((r) => ({
+    ...r,
+    left_post_user_name: nameOf(r.left_post_user),
+    right_post_user_name: nameOf(r.right_post_user),
+  }));
 }
 
 /** Rows asked for per request: the API's COMPARISON_PAGE_MAX. */
