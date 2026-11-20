@@ -33,22 +33,18 @@ import {
   ChoiceMenu,
   Chip,
   DealerSearch,
-  Dropdown,
-  GhostButton,
   Modal,
   MultiSelect,
   Notice,
   PageState,
-  Pager,
-  Section,
   Segmented,
   Spinner,
-  SummaryLine,
   areaClass,
 } from "../components/ui.jsx";
 import { decideReview, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
 import VerdictExport from "../components/VerdictExport.jsx";
 import EmployeeCounts from "../components/EmployeeCounts.jsx";
+import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly, shortDate, waitingWord } from "../lib/format.js";
 
 const PAGE = 25;
@@ -80,16 +76,6 @@ const SHOW = [
 ];
 
 const PIPELINE_WORD = { in_review: "In review", cleared: "Cleared", closed: "Closed" };
-
-/** One labelled control inside the Filters menu. */
-function FilterRow({ label, children }) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-[11px] font-semibold text-muted-foreground">{label}</span>
-      {children}
-    </div>
-  );
-}
 
 /** The views a reason narrows: both are about pairs that raise one. */
 const REASON_VIEWS = new Set(["flagged", "decided"]);
@@ -1028,243 +1014,171 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <Section
+    <ReportPage>
+      <ReportFrame
         title="What has been checked"
-        aside={
-          // Read across every saved row, narrowed only by the dealer, so it does
-          // not move while paging or filtering. Counters, not controls: the
-          // reasons are the "All reasons" menu in the band below, and "needs a
-          // look" is the segmented control beside it.
-          // "Needs a look" is the length of the list of that name: a reason, OR a
-          // photograph waiting on head office. It printed the flagged count alone,
-          // 1 against a list of 2 on stage (2026-10-26).
-          <Dropdown
-            label="Summary"
-            tone={needsPersonTotal > 0 ? "danger" : "default"}
-            panelClass="w-64"
-          >
-            <SummaryLine
-              label="Needs a look"
-              value={count(needsPersonTotal)}
-              note="a reason, or waiting on a person"
-              danger={needsPersonTotal > 0}
-            />
-            <SummaryLine
-              label="Awaiting approval"
-              value={count(awaitingTotal)}
-              note="waiting on head office"
-              danger={awaitingTotal > 0}
-              active={show === "challenged"}
-              onClick={() => narrow({ show: show === "challenged" ? "flagged" : "challenged" })}
-            />
-            <SummaryLine
-              label="Decided"
-              value={count(decidedTotal)}
-              note="ruled on by head office"
-              active={show === "decided"}
-              onClick={() => narrow({ show: show === "decided" ? "flagged" : "decided" })}
-            />
-            <SummaryLine
-              label="Raising a reason"
-              value={count(flaggedTotal)}
-              note="rows with a reason"
-            />
-            <SummaryLine
-              label="Nothing flagged"
-              value={count(Math.max(checkedTotal - flaggedTotal, 0))}
-              note="no reason raised"
-            />
-            <SummaryLine label="Checked" value={count(checkedTotal)} note="pairs saved" />
-            <SummaryLine
-              label="Flagged"
-              // Off `checkedTotal`, which the API narrows by the dealer exactly as
-              // it narrows `flaggedTotal`. The unfiltered `mix` would read over
-              // 100% the moment somebody searched a dealer.
-              value={checkedTotal ? `${Math.round((flaggedTotal / checkedTotal) * 100)}%` : EMPTY}
-              note="of everything checked"
-            />
-          </Dropdown>
-        }
-        bodyless
-      >
-        {/* One short band: what to look at, which IHB, and everything else in
-            one Filters menu that says how many are on (Soumya, 2026-10-29: the
-            band had eleven controls). No Refresh: the list re-reads after every
-            ruling and whenever the screen's revision moves. */}
-        <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
-          <Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} />
+        // Read across every saved row, narrowed only by the dealer, so it does
+        // not move while paging or filtering. "Needs a look" is the length of
+        // the list of that name: a reason, OR a photograph waiting on head
+        // office (it printed the flagged count alone, 1 against 2, 2026-10-26).
+        summary={[
+          {
+            label: "Needs a look",
+            value: count(needsPersonTotal),
+            note: "a reason, or waiting on a person",
+            danger: needsPersonTotal > 0,
+          },
+          {
+            label: "Awaiting approval",
+            value: count(awaitingTotal),
+            note: "waiting on head office",
+            danger: awaitingTotal > 0,
+            active: show === "challenged",
+            onClick: () => narrow({ show: show === "challenged" ? "flagged" : "challenged" }),
+          },
+          {
+            label: "Decided",
+            value: count(decidedTotal),
+            note: "ruled on by head office",
+            active: show === "decided",
+            onClick: () => narrow({ show: show === "decided" ? "flagged" : "decided" }),
+          },
+          { label: "Raising a reason", value: count(flaggedTotal), note: "rows with a reason" },
+          {
+            label: "Nothing flagged",
+            value: count(Math.max(checkedTotal - flaggedTotal, 0)),
+            note: "no reason raised",
+          },
+          { label: "Checked", value: count(checkedTotal), note: "pairs saved" },
+          {
+            label: "Flagged",
+            // Off `checkedTotal`, which the API narrows by the dealer exactly as
+            // it narrows `flaggedTotal`.
+            value: checkedTotal ? `${Math.round((flaggedTotal / checkedTotal) * 100)}%` : EMPTY,
+            note: "of everything checked",
+          },
+        ]}
+        tabs={<Segmented options={SHOW} value={show} onChange={(next) => narrow({ show: next })} />}
+        search={
           <DealerSearch
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
           />
-          <Dropdown
-            label={menuFilters ? `Filters (${menuFilters})` : "Filters"}
-            align="left"
-            scroll={false}
-            panelClass="w-72"
-          >
-            <div className="flex flex-col gap-2.5 p-2.5">
-              {/* The fraud types: each verdict rule that has fired, with on how
-                  many photographs -- an edited copy on the same account and on
-                  another are two types under one "Same photograph" reason. */}
-              <FilterRow label="Fraud type">
-                <ChoiceMenu
-                  options={ruleMix.map((one) => ({
-                    value: one.id,
-                    label: one.name,
-                    note: count(one.photos),
-                    hint: OUTCOME_WORD[one.outcome] || one.outcome,
-                  }))}
-                  value={fraudType}
-                  onChange={(next) => narrow({ rule: next })}
-                  empty="All fraud types"
-                />
-              </FilterRow>
-              <FilterRow label="Reason">
-                <ChoiceMenu
-                  options={flagMix.map((one) => ({
-                    value: one.key,
-                    label: one.label,
-                    note: count(one.rows),
-                    hint: one.reason,
-                  }))}
-                  value={reason}
-                  onChange={(next) => narrow({ reason: next })}
-                  empty="All reasons"
-                />
-              </FilterRow>
-              <FilterRow label="State">
-                <MultiSelect
-                  options={stateOptions}
-                  value={states}
-                  onChange={(next) => narrow({ states: next })}
-                  empty="All states"
-                  word="states"
-                />
-              </FilterRow>
-              {/* Everything back to how the screen opens, the tab and the IHB
-                  search included -- as it always did. */}
-              {filtered && (
-                <GhostButton size="sm" onClick={clearFilters}>
-                  Clear filters
-                </GhostButton>
-              )}
-            </div>
-          </Dropdown>
-          {/* The pipeline status is the tabs' question asked another way, so it
-              has no control of its own (Soumya, 2026-10-29). It still arrives on
-              the Pipeline screen's In review / Cleared / Closed links, and a
-              filter in force is never hidden: it shows here, with a way off. */}
-          {pipelineState && (
-            <span className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-xl border border-primary/40
-              bg-primary/10 text-xs font-semibold text-primary">
-              Status: {PIPELINE_WORD[pipelineState] || pipelineState}
-              <button
-                type="button"
-                aria-label="Remove the status filter"
-                title="Remove the status filter"
-                onClick={() => narrow({ pipelineState: "" })}
-                className="w-5 h-5 grid place-items-center rounded-lg border-0 bg-transparent text-primary
-                  cursor-pointer hover:bg-primary/15"
-              >
-                ×
-              </button>
-            </span>
-          )}
-          <span className="ml-auto">
-            <VerdictExport
-              baseUrl={baseUrl}
-              params={listFilters}
-              tag={`verdicts-${pipelineState || show || "all"}`}
-            />
-          </span>
-          <Segmented
-            options={[
-              { value: "list", label: <span title="List" aria-label="List">☰</span> },
-              { value: "grid", label: <span title="Grid" aria-label="Grid">▦</span> },
-              { value: "employees", label: "Employees" },
-            ]}
-            value={view}
-            onChange={setView}
+        }
+        // Everything but the tab and the IHB in one menu (Soumya, 2026-10-29:
+        // the band had eleven controls). No Refresh: the list re-reads after
+        // every ruling and whenever the screen's revision moves.
+        filters={
+          <>
+            {/* The fraud types: each verdict rule that has fired, with on how
+                many photographs. */}
+            <FilterRow label="Fraud type">
+              <ChoiceMenu
+                options={ruleMix.map((one) => ({
+                  value: one.id,
+                  label: one.name,
+                  note: count(one.photos),
+                  hint: OUTCOME_WORD[one.outcome] || one.outcome,
+                }))}
+                value={fraudType}
+                onChange={(next) => narrow({ rule: next })}
+                empty="All fraud types"
+              />
+            </FilterRow>
+            <FilterRow label="Reason">
+              <ChoiceMenu
+                options={flagMix.map((one) => ({
+                  value: one.key,
+                  label: one.label,
+                  note: count(one.rows),
+                  hint: one.reason,
+                }))}
+                value={reason}
+                onChange={(next) => narrow({ reason: next })}
+                empty="All reasons"
+              />
+            </FilterRow>
+            <FilterRow label="State">
+              <MultiSelect
+                options={stateOptions}
+                value={states}
+                onChange={(next) => narrow({ states: next })}
+                empty="All states"
+                word="states"
+              />
+            </FilterRow>
+          </>
+        }
+        filterCount={menuFilters}
+        // Everything back to how the screen opens, the tab and the IHB search included.
+        filtered={filtered}
+        onClearFilters={clearFilters}
+        // The pipeline status is the tabs' question asked another way, so it has
+        // no control of its own (2026-10-29). It still arrives on the Pipeline
+        // screen's links, and a filter in force is never hidden.
+        chips={
+          pipelineState
+            ? [{
+              key: "status",
+              label: `Status: ${PIPELINE_WORD[pipelineState] || pipelineState}`,
+              onClear: () => narrow({ pipelineState: "" }),
+            }]
+            : []
+        }
+        exportCsv={
+          <VerdictExport
+            baseUrl={baseUrl}
+            params={listFilters}
+            tag={`verdicts-${pipelineState || show || "all"}`}
           />
-        </div>
-
-        {!live && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">Not connected — nothing to show.</Notice>
-          </div>
-        )}
-        {error && (
-          <div className="px-6 pt-4">
-            <Notice tone="bad">{error}</Notice>
-          </div>
-        )}
-        {!saving && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">
-              Not being saved — no record database configured. Checks run but aren't kept until one is set.
-            </Notice>
-          </div>
-        )}
-
-        {/* Kept, not blanked or dimmed, while the next page is out — the CRM
-            panel's tables do the same. A load answers in about 50 ms, and fading
-            the rows for that long was a flicker, not a signal. */}
-        <div aria-busy={loading}>
-          {view === "employees" ? (
-            <EmployeeCounts
-              baseUrl={baseUrl}
-              fetch={getVerdictEmployees}
-              params={listFilters}
-              kind="verdict"
-              tag={`verdict-employees-${pipelineState || show || "all"}`}
-            />
-          ) : view === "grid" ? (
-            <div className="max-h-[60vh] overflow-y-auto scroll-thin">
-              <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />
-            </div>
-          ) : (
-            <DataTable
-              plain
-              columns={columns(render)}
-              rows={rows}
-              sort={sort}
-              onSort={(key) => setSort((current) => nextSort(current, key))}
-              onSelectRow={(row) => openRow(row.comparison_id)}
-              rowKey={(row, index) => row.comparison_id || index}
-              maxHeight="60vh"
-              emptyMessage={emptyMessage}
-            />
-          )}
-        </div>
-
-        <div className={`px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap
-          ${view === "employees" ? "hidden" : ""}`}>
-          {/* The "not a pass" half stays however short this gets: an empty
-              verdict column read as a clean bill is the one misreading this
-              screen has to prevent. */}
-          <span className="text-[11px] text-muted-foreground">
-            {view === "grid" ? "Click a pair" : "Click a row"} for details. An empty verdict is
-            not a pass.
-          </span>
-          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
-            {total
-              ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
-              : null}
-          </span>
-          {/* Through `narrow`, not straight to a setter: every filter on this
-              screen goes through it so the offset and the filters are written in
-              one update, and paging cannot race a filter change. */}
-          <Pager
-            total={total}
-            limit={PAGE}
-            offset={offset}
-            onOffset={(next) => narrow({ offset: next })}
+        }
+        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
+        notices={[
+          !live && { tone: "warn", text: "Not connected — nothing to show." },
+          error && { tone: "bad", text: error },
+          !saving && {
+            tone: "warn",
+            text: "Not being saved — no record database configured. Checks run but aren't kept until one is set.",
+          },
+        ].filter(Boolean)}
+        busy={loading}
+        // The "not a pass" half stays however short this gets: an empty verdict
+        // column read as a clean bill is the one misreading this screen has to prevent.
+        hint={`${view === "grid" ? "Click a pair" : "Click a row"} for details. An empty verdict is not a pass.`}
+        total={total}
+        limit={PAGE}
+        offset={offset}
+        // Through `narrow`, so the offset and the filters are one update.
+        onOffset={(next) => narrow({ offset: next })}
+        hideFooter={view === "employees"}
+      >
+        {view === "employees" ? (
+          <EmployeeCounts
+            baseUrl={baseUrl}
+            fetch={getVerdictEmployees}
+            params={listFilters}
+            kind="verdict"
+            tag={`verdict-employees-${pipelineState || show || "all"}`}
           />
-        </div>
-      </Section>
+        ) : view === "grid" ? (
+          <div className="max-h-[60vh] overflow-y-auto scroll-thin">
+            <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />
+          </div>
+        ) : (
+          <DataTable
+            plain
+            columns={columns(render)}
+            rows={rows}
+            sort={sort}
+            onSort={(key) => setSort((current) => nextSort(current, key))}
+            onSelectRow={(row) => openRow(row.comparison_id)}
+            rowKey={(row, index) => row.comparison_id || index}
+            maxHeight="60vh"
+            emptyMessage={emptyMessage}
+          />
+        )}
+      </ReportFrame>
 
       <Details
         row={open}
@@ -1288,6 +1202,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               : null
         }
       />
-    </div>
+    </ReportPage>
   );
 }
