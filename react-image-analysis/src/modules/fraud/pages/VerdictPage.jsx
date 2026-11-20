@@ -1153,6 +1153,9 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               tag={`verdicts-${pipelineState || show || "all"}`}
               names={verdictPdfNames(baseUrl)}
               Entry={VerdictPdfEntry}
+              // Grouped by the employee who uploaded, as the Employees view counts them.
+              employeeOf={(row) => row.left_post_user}
+              fetchEmployees={getVerdictEmployees}
             />
           </>
         }

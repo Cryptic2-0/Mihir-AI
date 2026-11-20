@@ -848,6 +848,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
               tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
               names={intakePdfNames(baseUrl)}
               Entry={IntakePdfEntry}
+              employeeOf={(row) => row.post_user}
+              fetchEmployees={getIntakeEmployees}
             />
           </>
         }

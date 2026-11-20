@@ -4,8 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import ListPdf from "./ListPdf.jsx";
+import { getPipeline, getPipelineEmployees } from "../api.js";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
+vi.mock("../api.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  getPipeline: vi.fn(async () => ({ counts: { total: 7800, held: 3011, in_review: 694, closed: 105 } })),
+  getPipelineEmployees: vi.fn(async (base, users) => ({
+    employees: Object.fromEntries(users.map((id) => [id, { total: Number(id) * 10, closed: 1 }])),
+  })),
+}));
 
 afterEach(() => {
   cleanup();
@@ -16,7 +24,7 @@ function Entry({ row, names, index }) {
   return <p data-entry>{index}. {row.id} {names.users[row.user] || ""}</p>;
 }
 
-function setup({ pages, names = null, print = vi.fn() }) {
+function setup({ pages, names = null, print = vi.fn(), employees = null }) {
   const fetchPage = vi.fn(async (base, params) => pages[params.offset] || { rows: [], total: 0 });
   render(
     <ListPdf
@@ -30,6 +38,7 @@ function setup({ pages, names = null, print = vi.fn() }) {
       names={names}
       Entry={Entry}
       print={print}
+      {...(employees || {})}
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: /Download PDF/ }));
@@ -95,4 +104,51 @@ describe("Download PDF on a list screen", () => {
     await waitFor(() => expect(screen.getByText(/No rows match/)).toBeTruthy());
     expect(print).not.toHaveBeenCalled();
   });
+
+  it("opens on the whole pipeline's figures, never money", async () => {
+    let overview = "";
+    const print = vi.fn(() => { overview = document.querySelector(".list-pdf-print [data-overview]")?.textContent || ""; });
+    setup({ pages: { 0: { rows: [{ id: "a" }], total: 1 } }, print });
+
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(overview).toContain("Photos processed");
+    expect(overview).toContain("7,800");
+    expect(overview).toContain("Confirmed fraud");
+    expect(overview).toContain("105");
+    expect(overview).not.toMatch(/₹|Rs|spent|cost/i);
+  });
+
+  it("groups the entries by field employee, biggest first, each under its own figures", async () => {
+    let groups = [];
+    const print = vi.fn(() => {
+      groups = [...document.querySelectorAll(".list-pdf-print [data-employee]")].map((one) => ({
+        head: one.querySelector("h3").textContent,
+        text: one.textContent,
+        entries: [...one.querySelectorAll("[data-entry]")].map((e) => e.textContent),
+      }));
+    });
+    const fetchEmployees = vi.fn(async () => ({
+      employees: [
+        { emp_id: "8", rows: 2, ihbs: 2, first_visit: "2026-10-01", last_visit: "2026-10-14" },
+        { emp_id: "7", rows: 1, ihbs: 1, first_visit: "2026-10-03", last_visit: "2026-10-03" },
+      ],
+    }));
+    setup({
+      pages: { 0: { rows: [{ id: "a", user: "7" }, { id: "b", user: "8" }, { id: "c", user: "8" }], total: 3 } },
+      names: async () => ({ users: { 7: "Asha Rao", 8: "Ravi Das" }, dealers: {} }),
+      print,
+      employees: { employeeOf: (row) => row.user, fetchEmployees },
+    });
+
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(fetchEmployees.mock.calls[0][1]).toEqual({ flag: "same_photo" });
+    expect(getPipelineEmployees.mock.calls[0][1]).toEqual(["8", "7"]);
+    expect(groups.map((g) => g.head)).toEqual(["Ravi Das (8)", "Asha Rao (7)"]);
+    expect(groups[0].entries).toEqual(["1. b Ravi Das", "2. c Ravi Das"]);
+    expect(groups[0].text).toContain("On this list");
+    expect(groups[0].text).toContain("Photos processed");
+    expect(groups[0].text).toContain("80");
+    expect(groups[0].text).toContain("Confirmed fraud");
+  });
 });
+
