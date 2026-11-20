@@ -572,6 +572,34 @@ def test_the_loop_stops_when_the_spend_reaches_the_fence_mid_run(db):
     assert summary["queued"] <= 6
 
 
+def test_until_queues_nothing_dated_after_it_and_stops_reading_past_it(db):
+    rows = [
+        visit(1, date="2026-10-14"),
+        visit(2, date="2026-10-20"),
+        visit(3, date="2026-10-21"),   # after --until
+        visit(4, date="2026-10-20"),   # filed late, still in range
+        visit(5, date="2026-10-22"),
+        visit(6, date="2026-10-23"),
+    ] + [visit(n, date="2026-10-23") for n in range(7, 13)]
+    crm = FakeCrm(rows)
+    harness = Harness(db, crm, since="2026-10-14")
+    harness.kwargs["until"] = "2026-10-20"
+    summary = harness.go()
+
+    assert _subjects(db) == ["dh:1", "dh:2", "dh:4"]
+    assert summary["queued"] == 3 and summary["reason"] == "done"
+    # Pages of 3: [1-3], [4-6], then [7-9] is wholly past the 20th, so the walk
+    # ends there instead of reading the rest of the table.
+    assert crm.reads == 3
+    assert summary["after_until"] == 1 + 2 + 3   # dh 3; 5, 6; 7, 8, 9
+
+
+def test_the_rerun_command_carries_until():
+    command = ru.rerun_command(run_id="r", since="2026-10-14", until="2026-10-20",
+                               budget_inr=4000.0, batch=200)
+    assert "--since 2026-10-14 --until 2026-10-20" in command
+
+
 def test_dry_run_counts_and_writes_nothing(db):
     rows = [visit(1, date="2026-09-29"), visit(2), visit(3, dealer="D9"), visit(4),
             visit(5), visit(6), visit(7)]

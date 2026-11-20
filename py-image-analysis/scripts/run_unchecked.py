@@ -269,13 +269,17 @@ class Walker:
     """
 
     def __init__(self, crm, db, *, since: str, kind: int, skip_office: bool,
-                 position: int, page: int = PAGE):
+                 position: int, page: int = PAGE, until: Optional[str] = None):
         self.crm, self.db = crm, db
         self.since = str(since)[:10]
+        # The last visit date taken, when given. A page whose every visit is dated
+        # after it ends the walk: visits are read in `dh_id` order, which is filing
+        # order, so the rest of the table is later still.
+        self.until = str(until)[:10] if until else None
         self.kind, self.skip_office, self.position, self.page = kind, skip_office, position, page
         self.exhausted = False
         self.seen_links: Set[str] = set()
-        self.stats = {"pages": 0, "inspected": 0, "no_link": 0, "before_since": 0,
+        self.stats = {"pages": 0, "inspected": 0, "no_link": 0, "before_since": 0, "after_until": 0,
                       "other_kind": 0, "office": 0, "checked": 0, "pending": 0,
                       "duplicate": 0, "unchecked": 0}
 
@@ -301,6 +305,12 @@ class Walker:
                           counts)
         rows = self._drop(rows, "before_since",
                           lambda r: (r.visit_date or "")[:10] >= self.since, counts)
+        past_until = False
+        if self.until:
+            dated = [(r.visit_date or "")[:10] for r in rows if r.visit_date]
+            past_until = bool(dated) and min(dated) > self.until
+            rows = self._drop(rows, "after_until",
+                              lambda r: (r.visit_date or "")[:10] <= self.until, counts)
         if rows:
             allowed = self.crm.dealers_of_kind(
                 [r.dealer_id for r in rows if r.dealer_id], self.kind)
@@ -334,7 +344,7 @@ class Walker:
         for key, value in counts.items():
             self.stats[key] += value
         self.position = end
-        self.exhausted = self.exhausted or short
+        self.exhausted = self.exhausted or short or past_until
         return fresh
 
 
@@ -357,9 +367,13 @@ def _inr(value: float) -> str:
     return f"Rs {value:,.2f}"
 
 
-def rerun_command(*, run_id: str, since: str, budget_inr: float, batch: int) -> str:
+def rerun_command(*, run_id: str, since: str, budget_inr: float, batch: int,
+                  until: Optional[str] = None) -> str:
     """The command that puts the fence back on this run."""
-    return (f"python scripts/run_unchecked.py --since {shlex.quote(str(since)[:10])} "
+    window = f"--since {shlex.quote(str(since)[:10])} "
+    if until:
+        window += f"--until {shlex.quote(str(until)[:10])} "
+    return (f"python scripts/run_unchecked.py {window}"
             f"--run {shlex.quote(run_id)} --budget-inr {budget_inr:g} --batch {batch}")
 
 
@@ -387,7 +401,7 @@ def stand_down(db, run_id: str, *, why: str, command: str,
 
 def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: bool,
              budget_inr: float, batch: int, position: int, dry_run: bool = False,
-             poll_s: float = POLL_S, page: int = PAGE,
+             poll_s: float = POLL_S, page: int = PAGE, until: Optional[str] = None,
              sleep: Callable[[float], None] = time.sleep,
              say: Callable[[str], None] = lambda text: print(text, flush=True)) -> Dict[str, Any]:
     """Walk, top up, watch the fence. Returns what happened.
@@ -402,7 +416,7 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
     behind with nothing watching it.
     """
     walker = Walker(crm, db, since=since, kind=kind, skip_office=skip_office,
-                    position=position, page=page)
+                    position=position, page=page, until=until)
     if dry_run:
         while not walker.exhausted:
             walker.read_page()
@@ -411,7 +425,8 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
         return {"reason": "dry_run", "queued": 0, "withdrawn": 0, **walker.stats}
 
     tagged = _Tagged(jobs, run_id)
-    command = rerun_command(run_id=run_id, since=since, budget_inr=budget_inr, batch=batch)
+    command = rerun_command(run_id=run_id, since=since, budget_inr=budget_inr, batch=batch,
+                            until=until)
     carry: List[Any] = []
     queued = errors = 0
     try:
@@ -489,6 +504,7 @@ def run_loop(crm, db, jobs, *, run_id: str, since: str, kind: int, skip_office: 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--since", required=True, help="first visit date, YYYY-MM-DD")
+    parser.add_argument("--until", help="last visit date, YYYY-MM-DD (default: no end)")
     parser.add_argument("--run", required=True, help="the run's id, stamped on its jobs")
     parser.add_argument("--budget-inr", type=float, default=3000.0)
     parser.add_argument("--batch", type=int, default=200)
@@ -497,8 +513,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         since = date.fromisoformat(args.since)
+        until = date.fromisoformat(args.until) if args.until else None
     except ValueError:
-        parser.error("--since must be a date as YYYY-MM-DD")
+        parser.error("--since and --until must be dates as YYYY-MM-DD")
+    if until is not None and until < since:
+        parser.error("--until must be on or after --since")
     if not args.run.strip():
         parser.error("--run must not be blank")
     if args.batch < 1:
@@ -521,7 +540,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if start is None:
         print(f"no visit is dated on or after {since}")
         return 0
-    print(f"run {args.run}: visits from {since} (first dh_id {start}), account kind {kind}, "
+    print(f"run {args.run}: visits from {since}{f' to {until}' if until else ''} "
+          f"(first dh_id {start}), account kind {kind}, "
           f"budget {_inr(args.budget_inr)}, batch {args.batch}"
           f"{', DRY RUN' if args.dry_run else ''}", flush=True)
     try:
@@ -529,7 +549,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             crm, jobs.db, jobs, run_id=args.run, since=str(since), kind=kind,
             skip_office=bool(settings.pipeline_skip_office_visits),
             budget_inr=args.budget_inr, batch=args.batch, position=start - 1,
-            dry_run=args.dry_run, poll_s=args.poll_s)
+            dry_run=args.dry_run, poll_s=args.poll_s, until=str(until) if until else None)
     except KeyboardInterrupt:
         print("interrupted.")
         return 130
@@ -537,7 +557,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.dry_run:
         print(f"dry run: {s['inspected']} visits read in {s['pages']} page(s) from dh_id "
               f"{start}. Left out: {s['no_link']} without a link, {s['before_since']} dated "
-              f"before {since}, {s['other_kind']} not on a kind-{kind} account, {s['office']} "
+              f"before {since}, {s['after_until']} dated after --until, {s['other_kind']} not on a kind-{kind} account, {s['office']} "
               f"office visits, {s['checked']} already checked, {s['pending']} with a pending "
               f"intake job, {s['duplicate']} repeating a link. {s['unchecked']} unchecked IHB "
               f"visits would be queued.")
