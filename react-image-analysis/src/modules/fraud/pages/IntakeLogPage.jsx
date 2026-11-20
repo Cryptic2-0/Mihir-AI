@@ -31,6 +31,7 @@ import EvidenceImage from "../components/EvidenceImage.jsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import VerdictExport from "../components/VerdictExport.jsx";
 import EmployeeCounts from "../components/EmployeeCounts.jsx";
+import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { intakeCsv } from "../lib/intakeCsv.js";
 import { useListLoad } from "../lib/listLoad.js";
 import { useReportFilters } from "../lib/useReportFilters.js";
@@ -46,7 +47,6 @@ import {
   Chip,
   ChoiceMenu,
   DealerSearch,
-  Dropdown,
   Field,
   GhostButton,
   ImageFrame,
@@ -54,11 +54,8 @@ import {
   MultiSelect,
   Notice,
   PageState,
-  Pager,
-  Section,
   Segmented,
   Spinner,
-  SummaryLine,
   areaClass,
   fieldClass,
 } from "../components/ui.jsx";
@@ -738,83 +735,81 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      {/* One button per refusal rule, with how often it fired. No heading: the
-          words on the buttons say what they are, and the row sits directly under
-          the counters it breaks down. */}
-      {reasonMix.length > 0 && (
-        <Section bodyLayout="flex flex-wrap gap-2">
-          {reasonMix.map((one) => {
-            const on = reason === one.reason;
-            return (
-              <GhostButton
-                key={one.reason}
-                size="sm"
-                active={on}
-                onClick={() => {
-                  narrow({ reason: on ? "" : one.reason });
-                }}
-              >
-                {humanize(one.reason)} · {count(one.checks)}
-              </GhostButton>
-            );
-          })}
-        </Section>
-      )}
-
-      <Section
+    <ReportPage>
+      <ReportFrame
         title="Every check"
-        aside={
-          <Dropdown label="Summary" tone={refused > 0 ? "danger" : "default"} panelClass="w-64">
-            <SummaryLine
-              label="Turned away"
-              value={count(refused)}
-              note="never entered the corpus"
-              danger={refused > 0}
-            />
-            <SummaryLine label="Let through" value={count(accepted)} note="no rule fired" />
-            <SummaryLine label="Check failed" value={count(errored)} note="neither" />
-            <SummaryLine
-              label="Refused"
-              value={checked ? `${Math.round((refused / checked) * 100)}%` : EMPTY}
-              note="of everything checked"
-            />
-          </Dropdown>
-        }
-        bodyless
-      >
-        <div className="px-6 py-3.5 border-b border-divider flex flex-wrap items-center gap-3">
-          <Segmented
-            options={VERDICTS}
-            value={verdict}
-            onChange={(next) => narrow({ verdict: next })}
-          />
-          <ChoiceMenu
-            options={[{ value: "held", label: "Held" }, { value: "released", label: "Released" }]}
-            value={pipelineState}
-            onChange={(next) => narrow({ pipelineState: next })}
-            empty="All pipeline statuses"
-          />
+        summary={[
+          {
+            label: "Turned away",
+            value: count(refused),
+            note: "never entered the corpus",
+            danger: refused > 0,
+          },
+          { label: "Let through", value: count(accepted), note: "no rule fired" },
+          { label: "Check failed", value: count(errored), note: "neither" },
+          {
+            label: "Refused",
+            value: checked ? `${Math.round((refused / checked) * 100)}%` : EMPTY,
+            note: "of everything checked",
+          },
+        ]}
+        tabs={<Segmented options={VERDICTS} value={verdict} onChange={(next) => narrow({ verdict: next })} />}
+        search={
           <DealerSearch
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
           />
-          <MultiSelect
-            options={stateOptions}
-            value={states}
-            onChange={(next) => narrow({ states: next })}
-            empty="All states"
-            word="states"
-          />
-          {filtered && (
-            <GhostButton size="sm" onClick={clearFilters}>
-              Clear filters
-            </GhostButton>
-          )}
+        }
+        filters={
+          <>
+            <FilterRow label="Pipeline status">
+              <ChoiceMenu
+                options={[{ value: "held", label: "Held" }, { value: "released", label: "Released" }]}
+                value={pipelineState}
+                onChange={(next) => narrow({ pipelineState: next })}
+                empty="All pipeline statuses"
+              />
+            </FilterRow>
+            <FilterRow label="State">
+              <MultiSelect
+                options={stateOptions}
+                value={states}
+                onChange={(next) => narrow({ states: next })}
+                empty="All states"
+                word="states"
+              />
+            </FilterRow>
+          </>
+        }
+        filterCount={[Boolean(pipelineState), states.length > 0].filter(Boolean).length}
+        filtered={filtered}
+        onClearFilters={clearFilters}
+        // One button per refusal rule, with how often it fired. No heading: the
+        // words on the buttons say what they are.
+        picks={
+          reasonMix.length > 0
+            ? reasonMix.map((one) => {
+              const on = reason === one.reason;
+              return (
+                <GhostButton
+                  key={one.reason}
+                  size="sm"
+                  active={on}
+                  onClick={() => narrow({ reason: on ? "" : one.reason })}
+                >
+                  {humanize(one.reason)} · {count(one.checks)}
+                </GhostButton>
+              );
+            })
+            : null
+        }
+        actions={
           <GhostButton size="sm" onClick={() => load()}>
             Refresh
           </GhostButton>
+        }
+        exportCsv={
           <VerdictExport
             baseUrl={baseUrl}
             params={listFilters}
@@ -823,39 +818,24 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             toCsv={intakeCsv}
             tag={challengedOnly ? "challenged" : `turned-away${pipelineState ? `-${pipelineState}` : ""}`}
           />
-          <Segmented
-            options={[
-              { value: "list", label: "List" },
-              { value: "grid", label: "Grid" },
-              { value: "employees", label: "Employees" },
-            ]}
-            value={view}
-            onChange={setView}
-          />
-        </div>
-
-        {!enabled && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">
-              Front door is off. Set <strong>INTAKE_ENABLED</strong> — nothing new is written.
-            </Notice>
-          </div>
-        )}
-        {!saving && (
-          <div className="px-6 pt-4">
-            <Notice tone="warn">{message || "Nothing is being kept."}</Notice>
-          </div>
-        )}
-        {error && (
-          <div className="px-6 pt-4">
-            <Notice tone="bad">{error}</Notice>
-          </div>
-        )}
-
-        {/* Kept as they are while the next page is out, not dimmed -- as the CRM
-            panel's tables do. A load answers in about 50 ms; fading for that long
-            was a flicker, not a signal. */}
-        <div aria-busy={busy}>
+        }
+        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
+        notices={[
+          !enabled && {
+            tone: "warn",
+            text: <>Front door is off. Set <strong>INTAKE_ENABLED</strong> — nothing new is written.</>,
+          },
+          !saving && { tone: "warn", text: message || "Nothing is being kept." },
+          error && { tone: "bad", text: error },
+        ].filter(Boolean)}
+        busy={busy}
+        hint="One row per check, not per photo — a retaken photo is checked again."
+        total={total}
+        limit={PAGE}
+        offset={offset}
+        onOffset={setOffset}
+        hideFooter={view === "employees"}
+      >
         {view === "employees" ? (
           <EmployeeCounts
             baseUrl={baseUrl}
@@ -894,27 +874,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             }
           />
         )}
-        </div>
-
-        <div className={`px-6 py-3.5 border-t border-divider flex items-center justify-between gap-3 flex-wrap
-          ${view === "employees" ? "hidden" : ""}`}>
-          <span className="text-[11px] text-muted-foreground">
-            One row per check, not per photo — a retaken photo is checked again.
-          </span>
-          {/* The range stays: the page numbers say WHERE you are, not how much
-              of the whole this page is, and on a filtered list that second
-              number is the one being read. */}
-          <span className="ml-auto mr-2 text-[11px] text-muted-foreground tabular-nums shrink-0">
-            {total ? `${offset + 1}–${Math.min(offset + PAGE, total)} of ${count(total)}` : null}
-          </span>
-          <Pager
-            total={total}
-            limit={PAGE}
-            offset={offset}
-            onOffset={setOffset}
-          />
-        </div>
-      </Section>
+      </ReportFrame>
 
       <CheckDetail
         check={openAt >= 0 ? checks[openAt] : null}
@@ -936,6 +896,6 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
               : null
         }
       />
-    </div>
+    </ReportPage>
   );
 }
