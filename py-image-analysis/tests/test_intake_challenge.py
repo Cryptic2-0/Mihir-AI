@@ -380,8 +380,7 @@ def wired(client, intake_records, monkeypatch, challenges):
     # `no_live_clients`. Quietened rather than wired: the release path calls the
     # queue and the cursor, and a test about whether an objection is RECORDED
     # should not also be asserting what the drainer did with it.
-    for name in ("get_ingest_queue_store", "get_pipeline_store", "get_review_store",
-                 "get_url_record_store"):
+    for name in ("get_pipeline_store", "get_review_store", "get_url_record_store"):
         if hasattr(module, name):
             monkeypatch.setattr(module, name, lambda: _NoDecorations())
     return client, intake_records

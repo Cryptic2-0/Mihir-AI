@@ -768,14 +768,13 @@ def no_live_clients(monkeypatch):
     # swallow their failures by design: rows filed into whatever RECORD_DB_NAME
     # points at, silently, with the test still green.
     #
-    # `get_intake_challenge_store` and `get_ingest_queue_store` are the two that
-    # bit: `POST /intake/{id}/challenge` and its DELETE both reach
-    # `_release_challenged`, which calls them through the module's own bindings.
+    # `get_intake_challenge_store` is the one that bit: `POST
+    # /intake/{id}/challenge` and its DELETE both reach `_release_challenged`,
+    # which calls it through the module's own binding.
     for name in (
         "app.api.v1.endpoints.intake.get_pipeline_store",
         "app.api.v1.endpoints.intake.get_review_store",
         "app.api.v1.endpoints.intake.get_intake_challenge_store",
-        "app.api.v1.endpoints.intake.get_ingest_queue_store",
         "app.api.v1.endpoints.intake.get_url_record_store",
         "app.api.v1.endpoints.review.get_review_store",
         "app.api.v1.endpoints.review.get_pipeline_store",
@@ -835,8 +834,7 @@ def quiet_intake_decorations(monkeypatch):
     """
     import app.api.v1.endpoints.intake as module
 
-    for name in ("get_intake_challenge_store", "get_ingest_queue_store",
-                 "get_pipeline_store", "get_review_store"):
+    for name in ("get_intake_challenge_store", "get_pipeline_store", "get_review_store"):
         if hasattr(module, name):
             monkeypatch.setattr(module, name, lambda: _NoDecorations())
     return module

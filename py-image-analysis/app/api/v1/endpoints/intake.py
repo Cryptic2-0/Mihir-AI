@@ -108,7 +108,6 @@ from app.config import get_settings
 from app.core import cache
 from app.core.image_fetch import ImageFetchError, fetch_image
 from app.core.image_id import content_id
-from app.core.ingest_queue import get_ingest_queue_store
 from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_gate import STAGE_LOCAL, IntakeResult, check_intake
 from app.core.intake_model import REUPLOAD_RULES, rule_catalogue
@@ -404,14 +403,12 @@ async def list_checks(
 
     `verdict=reupload` is the filter this screen opens on.
 
-    **`released` and `queue_state` are what became of a refusal that was objected
-    to.** An objection puts the photograph onto the step queues in spite of the
-    refusal, and `released` says the objection did it. `queue_state` still reads
-    the retired `image_ingest_queue`, so it only describes releases made before
-    the step queues; for a newer one it is null, and `GET /api/v1/queues` shows
-    the job. Null must not draw as `waiting` either way. `verdict` beside them is
-    untouched in every case and still says what the gate decided; that is the
-    point of keeping them apart.
+    **`released` is what became of a refusal that was objected to.** An
+    objection puts the photograph onto the step queues in spite of the refusal,
+    and `released` says the objection did it; `GET /api/v1/queues` shows the job.
+    `queue_state` is always null: it read the retired `image_ingest_queue`,
+    dropped by migration 0007. `verdict` beside it is untouched in every case and
+    still says what the gate decided.
 
     With no record database configured this answers `saving: false` and an empty
     list rather than a 503 -- the check still runs, it simply keeps nothing.
@@ -478,14 +475,6 @@ async def list_checks(
     challenges = await run_in_threadpool(
         get_intake_challenge_store().for_ids, [row["intake_id"] for row in rows]
     )
-    # And one for the page's queue rows, the same way. Keyed on `image_id`
-    # and not on `intake_id`, because the queue holds one row per PHOTOGRAPH
-    # ever -- so two checks of the same bytes join to the same row and
-    # correctly report the same state, there being one piece of work
-    # outstanding between them.
-    queued = await run_in_threadpool(
-        _queue_states, [row.get("image_id") or "" for row in rows]
-    )
     aheads = await run_in_threadpool(_verdict_aheads, rows, challenges)
     described = await run_in_threadpool(_descriptions, [row.get("image_id") or "" for row in rows])
 
@@ -496,7 +485,6 @@ async def list_checks(
                         photo_description=described.get(row.get("image_id") or "", ""),
                         dealer_name=names.get(row.get("dealer_id") or ""),
                         dealer_place=places.get(row.get("dealer_id") or ""),
-                        queue_state=queued.get(row.get("image_id") or ""),
                         verdict_ahead=aheads.get(row["intake_id"]),
                         **_challenge_fields(challenges.get(row["intake_id"])))
             for row in rows
@@ -1051,26 +1039,6 @@ def _challenge_fields(challenge) -> dict:
     }
 
 
-def _queue_states(image_ids: List[str]) -> dict:
-    """The same lookup for a whole page -- ONE query, never one per row.
-
-    `{image_id: state}`, and an id with no queue row is simply absent rather than
-    present with a null: the caller is a `.get()` either way and the difference
-    matters at the other end, where "there is no row" and "there is a row saying
-    nothing" must not draw the same thing. See `_queue_state` for why null is not
-    `waiting`, and for why this never raises.
-    """
-    wanted = [key for key in {str(one or "").strip() for one in image_ids} if key]
-    if not wanted:
-        return {}
-    try:
-        rows = get_ingest_queue_store().for_ids(wanted)
-    except Exception as exc:  # noqa: BLE001 -- the queue is not this screen's subject
-        logger.warning("Could not read the ingest queue for this page: %s", exc)
-        return {}
-    return {key: row.get("state") for key, row in rows.items() if row.get("state")}
-
-
 def _verdict_ahead(row: dict) -> Optional[int]:
     """How many jobs wait ahead of a challenged photograph's pending job, or None.
 
@@ -1102,36 +1070,6 @@ def _verdict_aheads(rows: List[dict], challenges: dict) -> dict:
         if (challenges.get(row["intake_id"]) or {}).get("challenged")
         and (ahead := _verdict_ahead(row)) is not None
     }
-
-
-def _queue_state(image_id: str) -> Optional[str]:
-    """What `image_ingest_queue` currently says about one photograph, or None.
-
-    None means there is no queue row, which is a different fact from `waiting`
-    and must not be rendered as one: it is either a photograph nothing ever
-    queued -- every refusal that has not been objected to, and every check taken
-    through the standalone `POST /intake` door, which judges bytes and ingests
-    nothing -- or one whose row has since been cleared.
-
-    Keyed on the PHOTOGRAPH and not on this check, because the queue is: one row
-    per `image_id`, ever. Two checks of the same bytes therefore report the same
-    state, which is correct rather than a rounding -- there is one piece of work
-    outstanding and both checks are looking at it.
-
-    Never raises. A queue that cannot be read is a missing decoration on a screen
-    whose subject is the verdict; the same never-fatal rule the intake row write
-    follows, for the same reason -- an answer that reached the caller is worth
-    more than a field on it.
-    """
-    key = str(image_id or "").strip()
-    if not key:
-        return None
-    try:
-        row = get_ingest_queue_store().get(key)
-    except Exception as exc:  # noqa: BLE001 -- the queue is not this screen's subject
-        logger.warning("Could not read the ingest queue state for %s: %s", key, exc)
-        return None
-    return (row or {}).get("state") or None
 
 
 def _has_original(intake_id: str) -> bool:
@@ -1354,11 +1292,9 @@ def _close_challenge_review(image_id: str, subject: str = "") -> Optional[str]:
 def _pipeline_states(image_ids: List[str]) -> dict:
     """`{image_id: state}` for a whole page -- ONE query, never one per row.
 
-    The same shape and the same bargain as `_queue_states` above it, against
-    `image_pipeline` instead of the ingest queue, and keyed on the PHOTOGRAPH for
-    the same reason: there is one place in the pipeline per photograph, ever, so
-    two checks of the same bytes report the same one and that is correct rather
-    than a rounding.
+    Keyed on the PHOTOGRAPH: there is one place in the pipeline per photograph,
+    ever, so two checks of the same bytes report the same one and that is
+    correct rather than a rounding.
 
     An id with no pipeline row is ABSENT rather than present with a null. The
     caller is a `.get()` either way, and the difference is load-bearing at the
@@ -1397,7 +1333,7 @@ def _review_reasons(image_ids: List[str]) -> dict:
     photograph still carries the ground it was opened for, because that is what
     the reviewer was answering. The response model says so too.
 
-    Never raises, for the reason `_queue_states` and `_pipeline_states` do not.
+    Never raises, for the reason `_pipeline_states` does not.
     """
     wanted = [key for key in {str(one or "").strip() for one in image_ids} if key]
     if not wanted:
@@ -1739,14 +1675,9 @@ async def challenge_check(
             "Intake check %s was not a refusal, so the objection releases nothing", intake_id
         )
 
-    # In the threadpool like every other read in this file: `_queue_state` is a
-    # blocking primary-key select, and one of those on the event loop is one too
-    # many.
-    state = await run_in_threadpool(_queue_state, row.get("image_id") or "")
     return IntakeCheck(
         **row,
         has_photo=intake_id in with_photo,
-        queue_state=state,
         **_challenge_fields(challenge),
     )
 

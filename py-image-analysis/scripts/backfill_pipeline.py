@@ -29,8 +29,6 @@ match would undo the whole point:
     compared, released, review required   -> in_review     gate 4 owes it a look
     compared, nothing said fraud          -> cleared       gate 3 cleared it
     an objection released it, uncompared  -> released      through on a sentence
-    image_ingest_queue: waiting/running   -> queued_fraud  in the drainer's line
-    image_ingest_queue: done              -> cleared       the check found no pair
     image_intake: reupload, stage 'local' -> rejected_local gate 0 refused bytes
     image_intake: reupload                -> held          gate 2 refused it
     image_intake: accept                  -> queued_fraud  through the door
@@ -95,8 +93,6 @@ from app.config import get_settings
 from app.core.comparison_record import TABLE as COMPARISONS_TABLE
 from app.core.floor_stage_record import FLOOR_READINGS_TABLE, stage_db_enabled
 from app.core.floor_stage_source import PASSED_FRAUD
-from app.core.ingest_queue import STATE_DONE, STATE_ERROR, STATE_RUNNING, STATE_WAITING
-from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.intake_challenge import TABLE as CHALLENGE_TABLE
 from app.core.intake_gate import STAGE_LOCAL
 from app.core.intake_model import ACCEPT, REUPLOAD
@@ -125,13 +121,6 @@ from app.core.review_record import TABLE as REVIEW_TABLE
 # stage detector never does, with nothing anywhere to say why. `indeterminate` is
 # in it deliberately: the judge could not say, which is missing evidence about
 # fraud rather than a finding against the photograph.
-
-# The queue states that mean the drain has not finished with a photograph.
-# `error` is in here with `waiting` and `running` on purpose: a row that ran out
-# of attempts has still never been compared, so `queued_fraud` is where it
-# honestly is, and `cleared` would be a claim that a check happened.
-_QUEUE_UNFINISHED = (STATE_WAITING, STATE_RUNNING, STATE_ERROR)
-
 
 def _text(value: Any) -> str:
     """A column as a stripped string, never None.
@@ -275,15 +264,6 @@ def load_reviews(db, table: str = REVIEW_TABLE) -> Dict[str, Dict[str, Any]]:
     return {_text(row.get("image_id")): row for row in rows}
 
 
-def load_queue(db, table: str = QUEUE_TABLE) -> Dict[str, Dict[str, Any]]:
-    """The drainer's line, keyed on `image_id`. One row per photograph waiting."""
-    rows = db.select(
-        f"SELECT image_id, state, queued_at, source_url, intake_id, released_by "
-        f"FROM {table}"
-    )
-    return {_text(row.get("image_id")): row for row in rows}
-
-
 def load_readings() -> Tuple[Dict[str, Optional[str]], str]:
     """Which photographs already have a floor reading, and when it was read.
 
@@ -411,7 +391,6 @@ def derive(
     decided_at = _stamp(review.get("decided_at"))
     compared_at = _stamp(fraud.get("compared_at"))
     checked_at = _stamp(intake.get("checked_at"))
-    queued_at = _stamp(queue.get("queued_at"))
     released = fields["released"] == 1
     verdict = _text(intake.get("verdict")).lower()
     stage = _text(intake.get("stage")).lower()
@@ -460,18 +439,6 @@ def derive(
                        _stamp(challenge.get("released_at")) or checked_at,
                        "an objection released it, and it has not been compared", fields)
 
-    if queue:
-        queue_state = _text(queue.get("state")).lower()
-        if queue_state in _QUEUE_UNFINISHED:
-            return Derived(image_id, STATE_QUEUED_FRAUD, queued_at or checked_at,
-                           f"in the ingest queue ({queue_state})", fields)
-        if queue_state == STATE_DONE:
-            # The drain finished and wrote no comparison, which is what a
-            # photograph with no neighbours in the corpus looks like: nothing to
-            # compare, nothing flagged, and `ingest_worker._run_one` marks it
-            # cleared for exactly this reason.
-            return Derived(image_id, STATE_CLEARED, queued_at or checked_at,
-                           "the fraud check ran and found no pair to judge", fields)
 
     if intake:
         if verdict == REUPLOAD:
@@ -514,10 +481,9 @@ def plan(limit: Optional[int] = None) -> Tuple[List[Derived], Dict[str, Any]]:
     challenges = load_challenges(db)
     fraud = load_fraud(db)
     reviews = load_reviews(db)
-    queue = load_queue(db)
     readings, readings_note = load_readings()
 
-    keys = set(intakes) | set(fraud) | set(reviews) | set(queue) | set(readings)
+    keys = set(intakes) | set(fraud) | set(reviews) | set(readings)
     keys.discard("")
 
     derived: List[Derived] = []
@@ -532,7 +498,8 @@ def plan(limit: Optional[int] = None) -> Tuple[List[Derived], Dict[str, Any]]:
             challenge=challenge,
             fraud=fraud.get(image_id) or {},
             review=reviews.get(image_id) or {},
-            queue=queue.get(image_id) or {},
+            # The old ingest queue was dropped (migration 0007): no rung reads it.
+            queue={},
             read_at=readings.get(image_id),
             has_reading=image_id in readings,
             review_required=review_required,
@@ -671,8 +638,8 @@ def report(derived: List[Derived], stats: Dict[str, Any], written: Dict[str, int
     print("-" * 72)
     if not total:
         print("  Nothing was derivable. Either the record database is empty or the")
-        print("  logs this reads -- image_intake, image_comparisons, image_reviews,")
-        print("  image_ingest_queue -- are not the ones this deployment writes.")
+        print("  logs this reads -- image_intake, image_comparisons, image_reviews --")
+        print("  are not the ones this deployment writes.")
         print()
         return 0
     print(f"  The funnel will now show {total} photographs spread over "

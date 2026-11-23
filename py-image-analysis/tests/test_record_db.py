@@ -22,7 +22,6 @@ from app.config import Settings
 from app.core.comparison_record import COMPARISON_COLUMNS
 from app.core.comparison_record import TABLE as COMPARISON_TABLE
 from app.core.comparison_record import _INSERT_SQL as COMPARISON_INSERT
-from app.core.ingest_queue import TABLE as QUEUE_TABLE
 from app.core.job_store import TABLE as JOB_TABLE
 from app.core.feeder import FEED_TABLE
 from app.core.feeder import SWITCH_TABLE as FEED_SWITCH_TABLE
@@ -128,7 +127,6 @@ def baseline_sql():
         # `image_intake_photos`. A fresh admin install got both, and one was
         # dead. This entry is what stops that happening twice.
         PHOTO_TABLE,
-        QUEUE_TABLE,
         # Gate 4's queue and the cursor over the whole pipeline. Registered here
         # the day they were written rather than the day they first drifted: both
         # are created by the application's migrations AND by the admin running
@@ -170,7 +168,7 @@ def baseline_sql():
         LEASE_TABLE,
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE, REVIEW_TABLE,
+         INTAKE_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, REVIEW_TABLE,
          PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, STAGE_REGISTRY_TABLE,
          STAGE_DRAFT_DEFS_TABLE, IMAGE_PROJECT_TABLE, PRINT_TABLE, JOB_TABLE, FEED_TABLE,
          FEED_SWITCH_TABLE, LEASE_TABLE],
@@ -203,7 +201,6 @@ def test_the_admin_script_and_the_baseline_define_the_same_table(table, migratio
         # `image_intake_photos`. A fresh admin install got both, and one was
         # dead. This entry is what stops that happening twice.
         PHOTO_TABLE,
-        QUEUE_TABLE,
         # Three indexes each, and each set is the three ways its table is read:
         # for `image_reviews` the open queue in its wait order, the log
         # newest-first, and the join back from a verdict screen; for
@@ -228,7 +225,7 @@ def test_the_admin_script_and_the_baseline_define_the_same_table(table, migratio
         JOB_TABLE,
     ],
     ids=[URL_TABLE, MATCH_TABLE, SCENE_TABLE, VECTOR_TABLE, COMPARISON_TABLE,
-         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE, QUEUE_TABLE,
+         INTAKE_TABLE, WORKFLOW_TABLE, CHALLENGE_TABLE, PHOTO_TABLE,
          REVIEW_TABLE, PIPELINE_TABLE, STAGE_PROMPT_TABLE, STAGE_DRAFT_TABLE, IMAGE_PROJECT_TABLE,
          PRINT_TABLE, JOB_TABLE],
 )
