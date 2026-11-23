@@ -197,7 +197,6 @@ TABLE_PREFIXES = {
     "construction_stages": ("ladder:",),
     "stage_prompt_versions": ("ladder:",),
     "floor_readings": ("stage:",),
-    "project_floors": ("stage:",),
     "crm_dealers": ("crm:", "compare:", "intake:"),
     "crm_users": ("crm:",),
     "crm_projects": ("crm:",),

@@ -9,19 +9,13 @@ from app.config import Settings
 from app.core.floor_stage_record import (
     FLOOR_READINGS_COLUMNS,
     FLOOR_READINGS_TABLE,
-    PROJECT_FLOORS_COLUMNS,
-    PROJECT_FLOORS_TABLE,
     FloorReadingStore,
-    ProjectFloorStore,
     _FR_INSERT_SQL,
-    _PF_INSERT_SQL,
     _floor_stages_from_json,
     _floor_stages_to_json,
     normalise_floor_reading,
-    normalise_project_floor,
     stage_db_enabled,
     to_floor_reading_row,
-    to_project_floor_row,
 )
 from app.core.stage_db import StageDatabaseError
 
@@ -44,14 +38,6 @@ def test_floor_readings_insert_placeholders_match_columns():
     assert values_match is not None
     placeholders = [p.strip() for p in values_match.group(1).split(",")]
     assert len(placeholders) == len(FLOOR_READINGS_COLUMNS)
-
-
-def test_project_floors_insert_placeholders_match_columns():
-    """Every column in PROJECT_FLOORS_COLUMNS must have a %s placeholder in _PF_INSERT_SQL."""
-    values_match = re.search(r"VALUES\s*\((.*?)\)", _PF_INSERT_SQL, re.DOTALL)
-    assert values_match is not None
-    placeholders = [p.strip() for p in values_match.group(1).split(",")]
-    assert len(placeholders) == len(PROJECT_FLOORS_COLUMNS)
 
 
 def test_floor_stages_json_roundtrip():
@@ -121,30 +107,6 @@ def test_beyond_estimate_three_state():
     assert normalise_floor_reading({"image_id": "1", "beyond_estimate": None})["beyond_estimate"] is None
 
 
-def test_to_project_floor_row_and_normalise():
-    """to_project_floor_row and normalise_project_floor preserve fields."""
-    raw = {
-        "dealer_id": "D999",
-        "project_id": 1001,
-        "project_date": "2026-05-20",
-        "total_floor_raw": 10,
-        "floors_estimated": 6,
-        "noof_floor": 6,
-        "pro_current_status": 6,
-        "project_count": 1,
-        "account_type_id": 10,
-        "message": "Only project attached",
-    }
-    row = to_project_floor_row(raw)
-    assert row["dealer_id"] == "D999"
-    assert row["floors_estimated"] == 6
-
-    normalised = normalise_project_floor(row)
-    assert normalised["dealer_id"] == "D999"
-    assert normalised["floors_estimated"] == 6
-    assert normalised["message"] == "Only project attached"
-
-
 def test_stage_db_enabled_checks():
     from types import SimpleNamespace
 
@@ -194,36 +156,6 @@ def test_floor_reading_store_mock_crud():
     assert store.count() == 1
 
 
-def test_project_floor_store_mock_crud():
-    mock_db = MagicMock()
-    mock_db.select_one.return_value = {
-        "dealer_id": "D1",
-        "project_id": 555,
-        "floors_estimated": 4,
-        "total_floor_raw": 7,
-    }
-    mock_db.select.return_value = [
-        {"dealer_id": "D1", "project_id": 555, "floors_estimated": 4}
-    ]
-    mock_db.scalar.return_value = 1
-
-    store = ProjectFloorStore(db=mock_db)
-    
-    # put
-    store.put({"dealer_id": "D1", "project_id": 555, "floors_estimated": 4})
-    assert mock_db.execute.called
-
-    # get
-    res = store.get("D1")
-    assert res is not None
-    assert res["dealer_id"] == "D1"
-    assert res["floors_estimated"] == 4
-
-    # list and count
-    assert len(store.list()) == 1
-    assert store.count() == 1
-
-
 def _stamp_written(mock_db, columns):
     """The `read_at` value the store sent to the database on its last INSERT."""
     params = mock_db.execute.call_args[0][1]
@@ -239,17 +171,6 @@ def test_a_written_reading_carries_when_it_was_read():
     row = FloorReadingStore(db=mock_db).put({"image_id": "img-001", "dealer_id": "D1"})
 
     written = _stamp_written(mock_db, FLOOR_READINGS_COLUMNS)
-    assert written and row["read_at"] == written
-    assert datetime.strptime(written, "%Y-%m-%d %H:%M:%S")
-
-
-def test_a_written_project_floor_carries_when_it_was_read():
-    from datetime import datetime
-
-    mock_db = MagicMock()
-    row = ProjectFloorStore(db=mock_db).put({"dealer_id": "D1", "project_id": 555})
-
-    written = _stamp_written(mock_db, PROJECT_FLOORS_COLUMNS)
     assert written and row["read_at"] == written
     assert datetime.strptime(written, "%Y-%m-%d %H:%M:%S")
 

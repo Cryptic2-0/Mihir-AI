@@ -209,32 +209,12 @@ def test_the_crm_lookups_for_a_page_of_readings_run_off_the_event_loop(client, m
     assert seen == ["worker thread"] * 4
 
 
-def test_get_dealer_floors_live_and_cached(client, monkeypatch):
-    # Cached case
-    mock_store = MagicMock()
-    mock_store.get.return_value = {
-        "dealer_id": "D123",
-        "project_id": 999,
-        "floors_estimated": 4,
-        "total_floor_raw": 7,
-        "message": "cached",
-    }
-    monkeypatch.setattr(
-        "app.api.v1.endpoints.stage_detection.stage_db_enabled",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        "app.api.v1.endpoints.stage_detection.get_project_floor_store",
-        lambda: mock_store,
-    )
+def test_get_dealer_floors_reads_the_crm(client, monkeypatch):
+    """The floors come straight from the CRM: the `project_floors` cache was never
+    filled and is dropped (migration 0007), so there is no cache to consult."""
+    import app.api.v1.endpoints.stage_detection as module
 
-    resp = client.get("/api/v1/progress/dealers/D123/floors")
-    assert resp.status_code == 200
-    assert resp.json()["dealer_id"] == "D123"
-    assert resp.json()["floors_estimated"] == 4
-
-    # Live fallback case
-    mock_store.get.return_value = None
+    assert not hasattr(module, "get_project_floor_store")
     monkeypatch.setattr(
         "app.api.v1.endpoints.stage_detection.read_floors",
         lambda dealer_ids: {

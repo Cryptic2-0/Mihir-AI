@@ -14,7 +14,6 @@ from starlette.concurrency import run_in_threadpool
 from app.config import get_settings
 from app.core.floor_stage_record import (
     get_floor_reading_store,
-    get_project_floor_store,
     stage_db_enabled,
 )
 from app.core.floor_stage_source import reconcile as reconcile_stage_readings
@@ -494,19 +493,9 @@ async def get_floor_reading(image_id: str, subject: str = ""):
 async def get_dealer_floors(dealer_id: str):
     """Retrieve the CRM floor estimate for a dealer.
 
-    Reads from the cached project_floors table in the stage database if present;
-    falls back to reading live from the CRM MySQL if not yet cached.
+    Read live from the CRM MySQL. The `project_floors` cache this used to try
+    first was never filled, and migration 0007 dropped it.
     """
-    if stage_db_enabled():
-        try:
-            store = get_project_floor_store()
-            cached = await run_in_threadpool(store.get, dealer_id)
-            if cached:
-                return ProjectFloorModel(**cached)
-        except Exception as exc:
-            logger.warning("Cached project floor lookup failed for %s: %s", dealer_id, exc)
-
-    # Live CRM read
     try:
         estimates = await run_in_threadpool(read_floors, [dealer_id])
         estimate = estimates.get(dealer_id)

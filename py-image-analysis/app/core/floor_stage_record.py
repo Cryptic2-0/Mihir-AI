@@ -1,8 +1,7 @@
-"""The per-floor stage records: one row per image read, and one row per dealer's
-CRM lookup.
+"""The per-floor stage records: one row per image read.
 
-Two tables in the stage database (`uzi_stage_detection`), each with its own
-store class:
+One table in the stage database (`uzi_stage_detection`, the record database
+unless it has its own):
 
   * **`floor_readings`** — keyed by `(image_id, subject)`. Every photograph that passed
     the verdict gate gets a row here carrying the per-floor reading, the
@@ -11,10 +10,9 @@ store class:
     the same last-write-wins rule the record database follows on every table
     it owns.
 
-  * **`project_floors`** — keyed by `dealer_id`. The CRM lookup that found
-    the project and the floor estimate, cached so the join is paid once per
-    dealer and not once per image. Replaced when the same dealer is looked up
-    again, because a newer project row is a newer estimate.
+  `project_floors`, a per-dealer cache of the CRM floor estimate, used to sit
+  beside it. Nothing ever filled it and migration 0007 dropped it; the floor
+  estimate is read from the CRM (`app/core/project_floors.py`).
 
 **`floor_stages` is JSON, not a delimited string.** It is an array of objects
 (each with `floor_index`, `stage`, `work_complete`, `evidence`) and a
@@ -27,7 +25,7 @@ photograph where no floor could be read separately.
 databases use, because the model writes sentences containing commas.
 `floor_stages` is the one exception and is JSON, for the reason above.
 
-Both tables are made by `migrations/record/0001_baseline.sql`, applied at
+The table is made by `migrations/record/0001_baseline.sql`, applied at
 start-up to the stage database (the record database, unless it has its own).
 """
 import json
@@ -46,18 +44,11 @@ __all__ = [
     "FLOOR_READINGS_TABLE",
     "FloorReadingStore",
     "LIST_SEPARATOR",
-    "PROJECT_FLOORS_COLUMNS",
-    "PROJECT_FLOORS_TABLE",
-    "ProjectFloorStore",
     "get_floor_reading_store",
-    "get_project_floor_store",
     "normalise_floor_reading",
-    "normalise_project_floor",
     "reset_floor_reading_store",
-    "reset_project_floor_store",
     "stage_db_enabled",
     "to_floor_reading_row",
-    "to_project_floor_row",
 ]
 
 # The same separator `app/core/scene_record.py` and `app/core/comparison_record.py`
@@ -170,51 +161,6 @@ def _reading_filters(dealer_id=None, headline_stage=None, image_id=None,
         clauses.append(clause)
         params.extend(names)
     return clauses, params
-
-
-# ---------------------------------------------------------------------------
-# project_floors
-# ---------------------------------------------------------------------------
-
-PROJECT_FLOORS_TABLE = "project_floors"
-
-PROJECT_FLOORS_COLUMNS = [
-    "dealer_id",
-    "read_at",
-    "project_id",
-    "project_date",
-    "total_floor_raw",
-    "floors_estimated",
-    "noof_floor",
-    "pro_current_status",
-    "project_count",
-    "account_type_id",
-    "message",
-]
-
-PF_TIMESTAMP_COLUMNS = ("read_at",)
-PF_DATE_COLUMNS = ("project_date",)
-PF_SMALLINT_COLUMNS = (
-    "total_floor_raw",
-    "floors_estimated",
-    "noof_floor",
-    "pro_current_status",
-    "project_count",
-    "account_type_id",
-)
-PF_BIGINT_COLUMNS = ("project_id",)
-
-
-_PF_UPDATED = [c for c in PROJECT_FLOORS_COLUMNS if c != "dealer_id"]
-
-_PF_INSERT_SQL = (
-    f"INSERT INTO {PROJECT_FLOORS_TABLE} ({', '.join(PROJECT_FLOORS_COLUMNS)}) "
-    f"VALUES ({', '.join(['%s'] * len(PROJECT_FLOORS_COLUMNS))}) "
-    f"ON CONFLICT (dealer_id) DO UPDATE SET "
-    + ", ".join(f"{col} = EXCLUDED.{col}" for col in _PF_UPDATED)
-)
-
-_PF_ORDER_BY = "ORDER BY read_at IS NULL, read_at DESC, dealer_id ASC"
 
 
 # ---------------------------------------------------------------------------
@@ -425,42 +371,6 @@ def normalise_floor_reading(row: Dict[str, Any]) -> Dict[str, Any]:
     for column in BIGINT_COLUMNS:
         out[column] = _as_int(out.get(column))
     out["floor_stages"] = _floor_stages_from_json(out.get("floor_stages"))
-    return out
-
-
-# ---------------------------------------------------------------------------
-# to_row / normalise for project_floors
-# ---------------------------------------------------------------------------
-
-def to_project_floor_row(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Render one record as the values that go into `project_floors`."""
-    row: Dict[str, Any] = {}
-    for column in PROJECT_FLOORS_COLUMNS:
-        value = record.get(column)
-        if column in PF_TIMESTAMP_COLUMNS:
-            row[column] = _as_timestamp(value)
-        elif column in PF_DATE_COLUMNS:
-            row[column] = _as_date(value)
-        elif column in PF_SMALLINT_COLUMNS:
-            row[column] = _as_smallint(value)
-        elif column in PF_BIGINT_COLUMNS:
-            row[column] = _as_int(value)
-        else:
-            row[column] = _text(value)
-    return row
-
-
-def normalise_project_floor(row: Dict[str, Any]) -> Dict[str, Any]:
-    """One stored `project_floors` row in the shape the API hands out."""
-    out: Dict[str, Any] = {col: row.get(col) for col in PROJECT_FLOORS_COLUMNS}
-    for column in PF_TIMESTAMP_COLUMNS:
-        out[column] = _as_timestamp(out.get(column))
-    for column in PF_DATE_COLUMNS:
-        out[column] = _as_date(out.get(column))
-    for column in PF_SMALLINT_COLUMNS:
-        out[column] = _as_int(out.get(column))
-    for column in PF_BIGINT_COLUMNS:
-        out[column] = _as_int(out.get(column))
     return out
 
 
@@ -724,102 +634,10 @@ class FloorReadingStore:
 
 
 # ---------------------------------------------------------------------------
-# ProjectFloorStore
-# ---------------------------------------------------------------------------
-
-class ProjectFloorStore:
-    """The `project_floors` table, keyed by `dealer_id`."""
-
-    def __init__(self, db=None):
-        self._db = db
-
-    @property
-    def db(self):
-        if self._db is None:
-            self._db = get_stage_db()
-        return self._db
-
-    # --- writing ------------------------------------------------------------
-
-    def put(self, record: Dict[str, Any]) -> Dict[str, Any]:
-        """Save one project-floor lookup. Replaces an earlier one on the same dealer.
-
-        Returns the row as written.
-        """
-        row = to_project_floor_row(_stamped(record))
-        if not row.get("dealer_id"):
-            raise ValueError("A project floor row needs a dealer_id")
-        self.db.execute(
-            _PF_INSERT_SQL,
-            [row[col] for col in PROJECT_FLOORS_COLUMNS],
-        )
-        return row
-
-    def delete(self, dealer_id: str) -> bool:
-        """Remove one lookup by its dealer_id."""
-        if not dealer_id:
-            return False
-        return bool(
-            self.db.execute(
-                f"DELETE FROM {PROJECT_FLOORS_TABLE} WHERE dealer_id = %s",
-                (dealer_id,),
-            )
-        )
-
-    def clear(self) -> int:
-        """Remove every row. Returns the count deleted."""
-        removed = self.count()
-        self.db.execute(f"DELETE FROM {PROJECT_FLOORS_TABLE}")
-        return removed
-
-    # --- reading ------------------------------------------------------------
-
-    def get(self, dealer_id: str) -> Optional[Dict[str, Any]]:
-        """One lookup by its dealer_id, or None."""
-        if not dealer_id:
-            return None
-        row = self.db.select_one(
-            f"SELECT * FROM {PROJECT_FLOORS_TABLE} WHERE dealer_id = %s",
-            (dealer_id,),
-        )
-        return normalise_project_floor(row) if row is not None else None
-
-    def all(
-        self,
-        limit: Optional[int] = None,
-        offset: int = 0,
-    ) -> List[Dict[str, Any]]:
-        """All lookups, newest first."""
-        params: List[Any] = []
-        sql = f"SELECT * FROM {PROJECT_FLOORS_TABLE} {_PF_ORDER_BY}"
-        if limit is not None:
-            sql += " LIMIT %s OFFSET %s"
-            params += [int(limit), int(offset)]
-        elif offset:
-            sql += " LIMIT ALL OFFSET %s"
-            params.append(int(offset))
-        return [normalise_project_floor(row) for row in self.db.select(sql, params)]
-
-    def count(self) -> int:
-        """How many lookups are cached."""
-        return int(
-            self.db.scalar(
-                f"SELECT COUNT(*) FROM {PROJECT_FLOORS_TABLE}",
-                (),
-                0,
-            )
-        )
-
-    # Alias for consistency with other stores
-    list = all
-
-
-# ---------------------------------------------------------------------------
 # Module-level singletons — the same pattern comparison_record.py uses
 # ---------------------------------------------------------------------------
 
 _floor_reading_store: Optional[FloorReadingStore] = None
-_project_floor_store: Optional[ProjectFloorStore] = None
 
 
 def get_floor_reading_store() -> FloorReadingStore:
@@ -833,16 +651,3 @@ def reset_floor_reading_store() -> None:
     """Drop the cached store. Used by tests and on config change."""
     global _floor_reading_store
     _floor_reading_store = None
-
-
-def get_project_floor_store() -> ProjectFloorStore:
-    global _project_floor_store
-    if _project_floor_store is None:
-        _project_floor_store = ProjectFloorStore()
-    return _project_floor_store
-
-
-def reset_project_floor_store() -> None:
-    """Drop the cached store. Used by tests and on config change."""
-    global _project_floor_store
-    _project_floor_store = None
