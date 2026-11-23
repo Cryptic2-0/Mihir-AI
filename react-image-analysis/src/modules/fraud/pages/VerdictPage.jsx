@@ -121,6 +121,25 @@ function columns(render) {
 // A rule's outcome as a badge tone: the two that flag are filled, a note is muted.
 const RULE_TONE = { fraud: "flagged", suspected: "near", note: "none" };
 
+// Which findings are about a second photograph, by the rule's fraud kind (so a
+// rule added on the Rules screen sorts itself). A copy, a shared view or a
+// different building names the photo it was matched against, so that photo is
+// drawn beside the upload. A finding about the upload alone -- no building work,
+// a selfie let through, an AI tool's picture shape -- draws the upload alone.
+// `judge_reused` has no kind of its own, but it is the judge calling the PAIR a
+// reuse. The older flags (same photograph, unlike the IHB's photos) both compare.
+const PAIR_KINDS = new Set(["reused_photograph", "wrong_place"]);
+const PAIR_RULES = new Set(["judge_reused"]);
+
+function aboutAPair(verdict) {
+  if (!verdict.left_url || !verdict.right_url) return false;
+  if ((verdict.flags || []).length) return true;
+  return (verdict.rules || []).some(
+    (one) => (one.outcome === "fraud" || one.outcome === "suspected")
+      && (PAIR_KINDS.has(one.kind) || PAIR_RULES.has(one.id)),
+  );
+}
+
 function toRow(verdict) {
   const left = verdict.left_visit_date || "";
   const right = verdict.right_visit_date || "";
@@ -142,7 +161,8 @@ function toRow(verdict) {
     // back out of a string.
     dealer_id: verdict.dealer_id || null,
     flag_list: flags,
-    why: flags.find((flag) => flag.detail)?.detail || null,
+    pair: aboutAPair(verdict),
+    why:flags.find((flag) => flag.detail)?.detail || null,
     approval_label: approvalLabel(verdict.approved),
     // The NAME alone, and it is what the column sorts on. The number is on the
     // row already and the overlay draws it.
@@ -179,9 +199,10 @@ function PairGrid({ rows, onOpen, emptyMessage }) {
     >
       {rows.map((row) => {
         const flags = row.flag_list || [];
-        // Nothing flagged is no finding about a pair, so the tile shows the
-        // upload alone -- at the height of a pair tile, so the grid stays even.
-        const single = !flags.length;
+        // Only a finding about a second photo draws it (`aboutAPair`); anything
+        // else shows the upload alone -- at the height of a pair tile, so the
+        // grid stays even.
+        const single = !row.pair;
         const halves = single ? [row.left_url || row.right_url] : [row.left_url, row.right_url];
         return (
           <button
@@ -451,10 +472,10 @@ function Details({ row, onClose, onDecideReview, deciding, onPrev, onNext,
     );
   }
   if (!row) return null;
-  // Flags, or the verdict rules standing in for them (`toRow`): either way a
-  // claim about the pair, so the photo it was matched against is drawn.
+  // Flags, or the verdict rules standing in for them (`toRow`). The photo it was
+  // matched against is drawn only when the finding is about it (`aboutAPair`).
   const flags = row.flag_list || [];
-  const claims = flags.length > 0;
+  const claims = Boolean(row.pair);
   const subject = row.subject ?? row.review_subject ?? "";
 
   return (

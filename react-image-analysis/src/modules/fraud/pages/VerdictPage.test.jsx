@@ -364,4 +364,45 @@ describe("the verdict list and its overlay", () => {
     // And the list behind says the same: the rule as the verdict, its sentence as the Why.
     expect(screen.getAllByText(RULE).length).toBe(2);
   });
+
+  describe("draws the second photo only for a rule about a second photo", () => {
+    async function openRuled(rules) {
+      const row = { ...ROW, comparison_id: "c7", flags: [], rules };
+      getVerdicts.mockResolvedValue({ verdicts: [row], total: 1 });
+      getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+      render(
+        <MemoryRouter initialEntries={["/report/verdict?open=c7"]}>
+          <VerdictPage baseUrl="/api" live revision={0} onNavigate={() => {}} />
+        </MemoryRouter>,
+      );
+      return screen.findByRole("dialog");
+    }
+
+    it("shows the upload alone for a finding about the upload itself", async () => {
+      const overlay = await openRuled([
+        { id: "no_building_work", name: "No building work", outcome: "suspected",
+          kind: "staged_or_unrelated", reason: "The photo shows no building work." },
+      ]);
+      expect(within(overlay).getByRole("heading", { level: 2 }).textContent).toBe("No building work");
+      expect(within(overlay).getByRole("button", { name: "Open the upload photograph bigger" })).toBeTruthy();
+      expect(within(overlay).queryByRole("button", { name: "Open the second photograph bigger" })).toBeNull();
+    });
+
+    it("shows both photos when any raised rule matched another photo", async () => {
+      const overlay = await openRuled([
+        { id: "no_building_work", name: "No building work", outcome: "suspected", kind: "staged_or_unrelated" },
+        { id: "shared_between_accounts", name: "Shared between accounts", outcome: "suspected", kind: "wrong_place" },
+      ]);
+      expect(within(overlay).getByRole("button", { name: "Open the second photograph bigger" })).toBeTruthy();
+    });
+
+    it("leaves a note out of it: a note alongside an upload finding is still the upload alone", async () => {
+      const overlay = await openRuled([
+        { id: "selfie_let_through", name: "Selfie let through at the door", outcome: "suspected",
+          kind: "staged_or_unrelated" },
+        { id: "nothing_to_compare", name: "Nothing to compare against", outcome: "note", kind: "none" },
+      ]);
+      expect(within(overlay).queryByRole("button", { name: "Open the second photograph bigger" })).toBeNull();
+    });
+  });
 });
