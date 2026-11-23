@@ -294,7 +294,8 @@ def test_pgvector_only_fills_the_column_from_the_bytes_and_frees_them(scratch, t
     db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
                "VALUES ('', 'short', 1536, %s)", (b"\x00\x00\x80?",))
 
-    assert "0003" in migrations.apply(db, RECORD_MIGRATIONS)
+    through_0006 = _before(tmp_path, "0007")
+    assert "0003" in migrations.apply(db, through_0006)
 
     filled = db.select_one("SELECT (embedding_v::real[])[1] AS first, (embedding_v::real[])[8] AS eighth, "
                            "embedding IS NOT NULL AS kept FROM image_vectors WHERE doc_id = 'old'")
@@ -303,7 +304,7 @@ def test_pgvector_only_fills_the_column_from_the_bytes_and_frees_them(scratch, t
     assert db.scalar("SELECT embedding_v IS NULL FROM image_vectors WHERE doc_id = 'short'") is True
     # And a row can now be written with no bytes at all.
     db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension) VALUES ('', 'new', 1536)")
-    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+    assert migrations.apply(db, through_0006) == []
 
 
 # --- 0005: Decoy upload removed ----------------------------------------------
@@ -368,6 +369,32 @@ def test_drop_print_thumb_keeps_every_hash(scratch, tmp_path):
     assert {"phash", "crop_hashes", "width", "height", "source_url"} <= cols
     row = db.select("SELECT phash, crop_hashes FROM image_prints WHERE image_id = 'img-a'")[0]
     assert row["phash"] == 42 and list(row["crop_hashes"]) == [1, 2]
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+
+
+# --- 0007: four tables nothing writes ----------------------------------------------
+
+
+UNUSED_TABLES = {"decoy_sites", "image_ingest_queue", "auto_watcher_runs", "project_floors"}
+
+
+def test_drop_unused_tables_removes_the_four_and_nothing_else(scratch, tmp_path):
+    db = scratch("unused")
+    migrations.apply(db, _before(tmp_path, "0007"))
+    # decoy_sites is in no migration; stage grew it by hand. Made here so the
+    # step is seen dropping it where it exists.
+    db.execute("CREATE TABLE IF NOT EXISTS decoy_sites (id INTEGER PRIMARY KEY)")
+
+    def tables():
+        return {row["table_name"] for row in db.select(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+
+    before = tables()
+    assert UNUSED_TABLES <= before
+
+    assert "0007" in migrations.apply(db, RECORD_MIGRATIONS)
+
+    assert before - tables() == UNUSED_TABLES
     assert migrations.apply(db, RECORD_MIGRATIONS) == []
 
 
@@ -738,3 +765,51 @@ def test_the_baseline_takes_both_scope_locks_before_it_alters_anything():
     for table in ("image_reviews", "floor_readings"):
         taken = text.find(f"pg_advisory_xact_lock(hashtext('submission-scope:{table}'))")
         assert 0 <= taken < first_alter, f"{table}'s scope lock is not taken before the first change"
+
+
+def _columns(db, table):
+    return {row["column_name"] for row in db.select(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = %s", (table,))}
+
+
+def _with_pgvector(db):
+    with db.connection() as connection:
+        if not snapshot.has_pgvector(connection):
+            pytest.skip("this server has no pgvector")
+
+
+def test_drop_unused_tables_drops_the_vector_bytes_and_keeps_every_vector(scratch, tmp_path):
+    """`image_vectors.embedding` is the old bytes copy; `embedding_v` holds every vector."""
+    db = scratch("bytes")
+    migrations.apply(db, _before(tmp_path, "0007"))
+    _with_pgvector(db)
+    values = [0.0] * 1536
+    values[0] = 0.25
+    # An untyped literal takes the column's type, wherever the extension's schema is.
+    db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension, embedding_v) "
+               f"VALUES ('', 'kept', 1536, '{values}')")
+    assert "embedding" in _columns(db, "image_vectors")
+
+    assert "0007" in migrations.apply(db, RECORD_MIGRATIONS)
+
+    assert "embedding" not in _columns(db, "image_vectors")
+    assert db.scalar("SELECT (embedding_v::real[])[1] FROM image_vectors WHERE doc_id = 'kept'") == pytest.approx(0.25)
+
+
+def test_drop_unused_tables_refuses_while_a_vector_lives_only_in_the_bytes(scratch, tmp_path):
+    """A full-length vector with no `embedding_v` would be lost, so the step stops instead."""
+    import struct
+
+    db = scratch("onlybytes")
+    migrations.apply(db, _before(tmp_path, "0007"))
+    _with_pgvector(db)
+    db.execute("INSERT INTO image_vectors (namespace, doc_id, dimension, embedding) "
+               "VALUES ('', 'stranded', 1536, %s)", (struct.pack("<1536f", *([0.5] * 1536)),))
+
+    with pytest.raises(MigrationError):
+        migrations.apply(db, RECORD_MIGRATIONS)
+
+    assert "embedding" in _columns(db, "image_vectors")
+    assert "auto_watcher_runs" in {row["table_name"] for row in db.select(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}

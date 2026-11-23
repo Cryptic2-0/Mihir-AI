@@ -204,12 +204,15 @@ def indexed(record_tables):
 
 
 def test_a_vector_is_written_once_in_the_pgvector_column(indexed, record_tables):
-    """It was written twice, as bytes and as a vector: 6 KB each way a photograph."""
+    """It was written twice, as bytes and as a vector: 6 KB each way a photograph.
+    Since migration 0007 the bytes column is gone altogether."""
     indexed.upsert(["a"], [unit(1, 0, 0, 0)])
-    row = record_tables.select_one(
-        f"SELECT embedding_v IS NOT NULL AS in_pgvector, embedding IS NULL AS no_bytes "
-        f"FROM {VECTOR_TABLE} WHERE doc_id = 'a'")
-    assert row == {"in_pgvector": True, "no_bytes": True}
+    assert record_tables.scalar(
+        f"SELECT embedding_v IS NOT NULL FROM {VECTOR_TABLE} WHERE doc_id = 'a'") is True
+    columns = {row["column_name"] for row in record_tables.select(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = %s", (VECTOR_TABLE,))}
+    assert "embedding" not in columns and "embedding_v" in columns
 
 
 def _watch(record_tables, monkeypatch):
