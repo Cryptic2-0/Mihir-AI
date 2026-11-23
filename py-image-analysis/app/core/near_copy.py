@@ -11,8 +11,9 @@ visit photographs were called the same photograph.
 
 **Two parts, because finding and deciding are different jobs.**
 
-  * `fingerprint` -- a 63-bit perceptual hash and a greyscale thumbnail, written
-    for every photograph at ingest. The hash is the low frequencies of the
+  * `fingerprint` -- a 63-bit perceptual hash and a greyscale thumbnail. The
+    hashes are written for every photograph at ingest; the thumbnail is not
+    kept, and is rebuilt from the photograph when a line-up needs it. The hash is the low frequencies of the
     brightness, so colour does not reach it; searched in all eight turns and
     flips it finds a recoloured or turned copy anywhere in the corpus in one scan
     of the stored hashes. It is only a finder: a straighten, a crop or a
@@ -108,7 +109,13 @@ _DCT: Optional[np.ndarray] = None
 
 @dataclass(frozen=True)
 class Print:
-    """What is kept of one photograph for this check. About 30 KB at 640 px."""
+    """One photograph for this check: its hashes, and its thumbnail while it is in hand.
+
+    `fingerprint` fills every field. A print read back from `image_prints` has
+    the hashes only -- `thumb` is b"" -- because the table no longer keeps the
+    picture: the line-up downloads the photograph again from its link, which
+    rebuilds the same thumbnail byte for byte (598 of 598, stage, 2026-11-23).
+    """
 
     phash: int
     thumb: bytes
@@ -117,6 +124,11 @@ class Print:
     # The hashes of parts of the photograph -- see `crop_hashes`. Empty for a
     # print written before they existed; the search then reads the whole only.
     crops: Tuple[int, ...] = ()
+
+    @property
+    def has_pixels(self) -> bool:
+        """Whether this print carries a thumbnail `match` can line up."""
+        return bool(self.thumb)
 
 
 @dataclass(frozen=True)
@@ -242,12 +254,6 @@ def crop_hashes(grey: Image.Image) -> List[int]:
         boxes += [(cut_w, cut_h, w, h), (0, cut_h, w - cut_w, h),
                   (cut_w, 0, w, h - cut_h), (0, 0, w - cut_w, h - cut_h)]
     return [_phash(grey.crop(box)) for box in boxes]
-
-
-def crop_hashes_of(thumb: bytes) -> List[int]:
-    """`crop_hashes` of a stored thumbnail. For prints written before they existed."""
-    with Image.open(io.BytesIO(thumb)) as opened:
-        return crop_hashes(opened.convert("L"))
 
 
 def dihedral_hashes(thumb: bytes) -> List[int]:

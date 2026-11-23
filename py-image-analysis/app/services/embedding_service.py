@@ -1507,11 +1507,11 @@ class EmbeddingService:
     async def _record_print(self, image_id: str, image_bytes: bytes, source_url: str) -> None:
         """The near-copy check's print of this photograph. Best effort, like the scene row.
 
-        A few milliseconds and no call: a perceptual hash and a greyscale
-        thumbnail, so the next upload can be lined up against this one without
-        downloading it. A photograph that could not be printed is only a
-        photograph the check will fetch later -- see `candidates._check_frames`
-        -- so nothing here may fail an ingest.
+        A few milliseconds and no call: the perceptual hashes, so the corpus-wide
+        hash search can find this photograph. Only the hashes are kept; a line-up
+        downloads the photograph again for its pixels. A photograph that could not
+        be printed is only a photograph the check will fetch later -- see
+        `candidates._check_frames` -- so nothing here may fail an ingest.
         """
         if not self.settings.near_copy_enabled:
             return

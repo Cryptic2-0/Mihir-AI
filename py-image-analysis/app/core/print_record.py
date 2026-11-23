@@ -1,15 +1,15 @@
 """`image_prints`: what the near-copy check keeps of every photograph.
 
-One row per image -- the 63-bit perceptual hash and a greyscale thumbnail of
-about 25-40 KB, both from `app/core/near_copy.fingerprint`. Written at ingest,
-read when a verdict is gathered. See `near_copy` for what they are for.
+One row per image -- the 63-bit perceptual hash and the hashes of its parts,
+from `app/core/near_copy.fingerprint`. Written at ingest, searched when a
+verdict is gathered. See `near_copy` for what they are for.
 
-**A thumbnail and not the photograph, and not the keypoints.** The photograph
-is not kept anywhere by this service -- `image_fetch` has no cache -- and
-re-downloading twenty-five of them per verdict is what kept pixels out of the
-judge. Keypoints would be smaller to compare but larger to store (1,500 of them
-at 40 bytes is 60 KB) and would freeze the method: a thumbnail can be matched by
-anything later.
+**Hashes, not pixels.** This table used to keep a 35 KB greyscale thumbnail
+per photograph as well -- 4.3 GB, half the database (stage, 2026-11-23). The
+line-up now downloads the photograph from its link and `fingerprint` rebuilds
+that thumbnail byte for byte (598 of 598), at about 70 ms a photograph and a
+few cents a month in S3 requests, so a print read from here has `thumb == b""`.
+The hash search below never needed the pixels.
 
 **The hash search is one scan, done by the database.** `bit_count` of an XOR is
 the Hamming distance; eight of them, one per turn and flip of the upload, is
@@ -33,11 +33,11 @@ MAX_URL_LENGTH = 2048
 
 
 _UPSERT_SQL = (
-    f"INSERT INTO {TABLE} (image_id, source_url, phash, width, height, thumb, crop_hashes) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+    f"INSERT INTO {TABLE} (image_id, source_url, phash, width, height, crop_hashes) "
+    "VALUES (%s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (image_id) DO UPDATE SET source_url = CASE WHEN EXCLUDED.source_url <> '' "
     f"THEN EXCLUDED.source_url ELSE {TABLE}.source_url END, phash = EXCLUDED.phash, "
-    "width = EXCLUDED.width, height = EXCLUDED.height, thumb = EXCLUDED.thumb, "
+    "width = EXCLUDED.width, height = EXCLUDED.height, "
     "crop_hashes = EXCLUDED.crop_hashes"
 )
 
@@ -62,18 +62,18 @@ class PrintRecordStore:
         self.db.execute(
             _UPSERT_SQL,
             [image_id, (source_url or "").strip()[:MAX_URL_LENGTH], int(found.phash),
-             int(found.width), int(found.height), found.thumb,
+             int(found.width), int(found.height),
              [int(one) for one in found.crops] or None],
         )
 
     def get_many(self, image_ids: Iterable[str]) -> Dict[str, Print]:
-        """The prints on file for these images. Absent ones are simply not returned."""
+        """The prints on file for these images, hashes only. Absent ones are not returned."""
         wanted = sorted({(one or "").strip() for one in image_ids if one} - {""})
         if not wanted:
             return {}
         placeholders = ", ".join(["%s"] * len(wanted))
         rows = self.db.select(
-            f"SELECT image_id, phash, width, height, thumb FROM {TABLE} "
+            f"SELECT image_id, phash, width, height, crop_hashes FROM {TABLE} "
             f"WHERE image_id IN ({placeholders})",
             wanted,
         )
@@ -120,21 +120,6 @@ class PrintRecordStore:
     def count(self) -> int:
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE}", default=0) or 0)
 
-    def without_crops(self, limit: int = 500) -> List[Tuple[str, bytes]]:
-        """(image_id, thumb) for prints written before the part hashes existed. For the backfill."""
-        rows = self.db.select(
-            f"SELECT image_id, thumb FROM {TABLE} WHERE crop_hashes IS NULL "
-            f"ORDER BY image_id LIMIT %s",
-            (int(limit),),
-        )
-        return [(row["image_id"], bytes(row["thumb"])) for row in rows]
-
-    def set_crops(self, image_id: str, crops: Sequence[int]) -> None:
-        self.db.execute(
-            f"UPDATE {TABLE} SET crop_hashes = %s WHERE image_id = %s",
-            [[int(one) for one in crops], image_id],
-        )
-
     def missing(self, image_ids: Iterable[str]) -> List[str]:
         """Which of these images have no print yet. For the backfill."""
         wanted = sorted({(one or "").strip() for one in image_ids if one} - {""})
@@ -151,7 +136,7 @@ class PrintRecordStore:
 def _print(row: Dict[str, Any]) -> Print:
     return Print(
         phash=int(row["phash"]),
-        thumb=bytes(row["thumb"]),
+        thumb=b"",
         width=int(row["width"]),
         height=int(row["height"]),
         crops=tuple(int(one) for one in (row.get("crop_hashes") or ())),

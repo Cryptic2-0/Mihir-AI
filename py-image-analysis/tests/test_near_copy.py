@@ -196,7 +196,8 @@ def test_the_print_table_round_trips_and_searches_by_hamming_distance(record_tab
     got = store.get_many(["img_original", "img_absent"])
     assert set(got) == {"img_original"}
     assert got["img_original"].phash == original.phash
-    assert got["img_original"].thumb == original.thumb
+    assert got["img_original"].thumb == b"" and not got["img_original"].has_pixels
+    assert got["img_original"].crops == original.crops
     assert store.missing(["img_original", "img_absent"]) == ["img_absent"]
 
     turned = printed(ImageOps.grayscale(scene(17)).convert("RGB").transpose(Image.ROTATE_90))
@@ -436,8 +437,10 @@ def _cropped(image, left, top, right, bottom):
 def test_a_print_carries_the_hashes_of_its_parts():
     printed_ = near_copy.fingerprint(jpeg(scene(21)))
     assert len(printed_.crops) == 18
-    # The same parts come back from the stored thumbnail, which is how old prints are filled in.
-    assert tuple(near_copy.crop_hashes_of(printed_.thumb)) == printed_.crops
+
+
+def test_a_fresh_print_has_pixels():
+    assert near_copy.fingerprint(jpeg(scene(24))).has_pixels
 
 
 @pytest.mark.parametrize("box", [(.15, .15, .15, .15), (.20, 0, 0, 0), (0, 0, 0, .30)])
@@ -483,3 +486,4 @@ def test_a_print_is_written_with_its_parts():
     PrintRecordStore(db).put("img_a", "s3://a.jpg", printed_)
     sql, params = db.calls[0]
     assert "crop_hashes" in sql and params[-1] == list(printed_.crops)
+    assert "thumb" not in sql and len(params) == 6
