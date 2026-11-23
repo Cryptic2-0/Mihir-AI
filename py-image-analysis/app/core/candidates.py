@@ -1347,8 +1347,13 @@ def _near_copy_on(settings, gaps: List[str]) -> bool:
     return False
 
 
-def _fetch_print(print_store, image_id: str, link: str, settings):
-    """Download one photograph, print it, keep the print. None on any failure.
+def _fetch_print(print_store, image_id: str, link: str, settings, *, keep: bool = True):
+    """Download one photograph and print it, pixels and all. None on any failure.
+
+    `image_prints` keeps hashes only, so this is how every line-up gets its
+    pixels -- one photograph at a time, the same thumbnail `fingerprint` made at
+    ingest. `keep` writes the hashes for a photograph with no row on file; a
+    row already there is not written again on every verdict.
 
     `gather` runs in a worker thread, so the async fetcher gets a loop of its
     own. Called on a thread that already has one -- which no caller does --
@@ -1374,8 +1379,8 @@ def _fetch_print(print_store, image_id: str, link: str, settings):
         logger.info("Could not fetch %s to print it: %s", link, exc)
         return None
     found = fingerprint(data, max_px=int(settings.near_copy_thumb_px))
-    if found is None:
-        return None
+    if found is None or not keep:
+        return found
     try:
         print_store.put(image_id, link, found)
     except Exception as exc:  # noqa: BLE001 -- the print is still good for this verdict
@@ -1384,7 +1389,7 @@ def _fetch_print(print_store, image_id: str, link: str, settings):
 
 
 def _upload_print(print_store, upload: Candidate, settings, budget: List[int], gaps: List[str]):
-    """The upload's print: written at ingest, or fetched once now for an older photograph."""
+    """The upload's print with its pixels: downloaded once now, since the record keeps hashes only."""
     if not upload.image_id:
         return None
     try:
@@ -1394,15 +1399,19 @@ def _upload_print(print_store, upload: Candidate, settings, budget: List[int], g
         _read_error(gaps, "Could not read the upload's print", exc)
         gaps.append("the stored prints could not be read, so no candidate was checked for an edited copy")
         return None
-    if found is None and budget[0] > 0:
-        budget[0] -= 1
-        found = _fetch_print(print_store, upload.image_id, upload.source_url, settings)
-    if found is None:
+    if found is not None and found.has_pixels:
+        return found
+    if budget[0] <= 0:
+        gaps.append("the upload was past NEAR_COPY_FETCH_MAX, so no candidate was checked for an edited copy")
+        return None
+    budget[0] -= 1
+    fetched = _fetch_print(print_store, upload.image_id, upload.source_url, settings, keep=found is None)
+    if fetched is None:
         gaps.append(
-            "the upload has no print on file and could not be printed, so no candidate was "
-            "checked for an edited copy"
+            "the upload could not be downloaded to line it up, so no candidate was checked for "
+            "an edited copy"
         )
-    return found
+    return fetched
 
 
 def _by_print(print_store, upload_print, upload: Candidate, settings, gaps: List[str]):
@@ -1435,9 +1444,11 @@ def _check_frames(
 ) -> List[Candidate]:
     """Line every candidate up against the upload, and drop hash hits that do not line up.
 
-    The account's own photographs are printed first when the budget is short:
-    that is where a reused photograph is likeliest to come from, and the one
-    place layer three is forbidden to look for resemblance.
+    Every candidate's photograph is downloaded for its pixels, one at a time --
+    `image_prints` keeps hashes only. The account's own photographs go first
+    when the budget is short: that is where a reused photograph is likeliest to
+    come from, and the one place layer three is forbidden to look for
+    resemblance.
     """
     from app.core.near_copy import match_many
 
@@ -1449,19 +1460,27 @@ def _check_frames(
         _read_error(gaps, "Could not read the candidates' prints", exc)
         gaps.append("the stored prints could not be read, so no candidate was checked for an edited copy")
         return candidates
-    missing = [one for one in wanted if one.image_id not in prints]
-    missing.sort(key=lambda one: (one.same_dealer is not True, -(one.similarity or 0.0)))
-    for one in missing:
+    on_file = set(prints)
+    needed = [one for one in wanted if not (one.image_id in prints and prints[one.image_id].has_pixels)]
+    needed.sort(key=lambda one: (one.same_dealer is not True, -(one.similarity or 0.0)))
+    failed = over = 0
+    for one in needed:
         if budget[0] <= 0:
-            break
+            over += 1
+            continue
         budget[0] -= 1
-        found = _fetch_print(print_store, one.image_id, one.source_url, settings)
-        if found is not None:
+        found = _fetch_print(print_store, one.image_id, one.source_url, settings,
+                             keep=one.image_id not in on_file)
+        if found is None:
+            failed += 1
+        else:
             prints[one.image_id] = found
 
+    lined_up = {one.image_id: prints[one.image_id] for one in wanted
+                if one.image_id in prints and prints[one.image_id].has_pixels}
     results = match_many(
         upload_print,
-        {one.image_id: prints[one.image_id] for one in wanted if one.image_id in prints},
+        lined_up,
         min_points=int(settings.near_copy_min_points),
         min_agreement=float(settings.near_copy_min_agreement),
         max_perspective=float(settings.near_copy_max_perspective),
@@ -1476,11 +1495,15 @@ def _check_frames(
         one.frame_agreement = found.agreement
         one.frame_perspective = found.perspective
 
-    unchecked = [one for one in wanted if one.image_id not in prints]
-    if unchecked:
+    if failed:
         gaps.append(
-            f"{len(unchecked)} of the {len(wanted)} candidates have no print on file and were "
-            f"past NEAR_COPY_FETCH_MAX, so they were not checked for an edited copy"
+            f"{failed} of the {len(wanted)} candidates could not be downloaded, so they were "
+            f"not checked for an edited copy"
+        )
+    if over:
+        gaps.append(
+            f"{over} of the {len(wanted)} candidates were past NEAR_COPY_FETCH_MAX, so they were "
+            f"not checked for an edited copy"
         )
     # The hash search only ever proposes. What it found and the pixels did not
     # bear out is noise, and it does not go in front of the model.

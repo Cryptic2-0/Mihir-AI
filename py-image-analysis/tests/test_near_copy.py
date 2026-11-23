@@ -367,6 +367,121 @@ def test_a_hand_picked_pair_gets_the_check_too():
     assert gaps == []
 
 
+# --- prints on file are hashes only: the pixels are downloaded ---------------------
+
+
+class HashOnlyPrints(FakePrints):
+    """`image_prints` as it is now: every print read back carries no thumbnail."""
+
+    def get_many(self, image_ids):
+        import dataclasses
+
+        return {one: dataclasses.replace(found, thumb=b"") for one, found in super().get_many(image_ids).items()}
+
+
+def fake_fetch(monkeypatch, served):
+    """Serve these links' bytes in place of S3; any other link fails like a 404."""
+    from app.core import image_fetch
+
+    calls = []
+
+    async def fetch(url):
+        calls.append(url)
+        if url not in served:
+            raise image_fetch.ImageFetchError(f"Could not download the image: 404 for {url}")
+        return served[url], "image/jpeg"
+
+    monkeypatch.setattr(image_fetch, "fetch_image", fetch)
+    return calls
+
+
+def _turned_copy(earlier):
+    return ImageOps.grayscale(earlier).convert("RGB").transpose(Image.ROTATE_90)
+
+
+def _gather_one(prints, fetch_max=31):
+    return gather(
+        "s3://upload.jpg", "img_upload", dealer_id="D1", visit_date="2026-09-08", post_user="U1",
+        settings=near_settings(near_copy_fetch_max=fetch_max),
+        visit_db=Visits([visit("s3://earlier.jpg")]),
+        url_store=Urls({"s3://earlier.jpg": "img_earlier"}),
+        vector_store=Vectors(), scene_store=Scenes(), print_store=prints,
+    )
+
+
+def _copy_gaps(found):
+    return [gap for gap in found.gaps if "edited copy" in gap]
+
+
+def test_a_hash_only_print_is_downloaded_and_lined_up(monkeypatch):
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_earlier": printed(earlier)})
+    fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload), "s3://earlier.jpg": jpeg(earlier)})
+    found = _gather_one(prints)
+    assert found.candidates[0].same_frame
+    assert prints.put_calls == []  # rows already on file are not written again
+    assert _copy_gaps(found) == []
+
+
+def test_a_candidate_that_will_not_download_is_said_to_be_unchecked(monkeypatch):
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_earlier": printed(earlier)})
+    fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload)})
+    found = _gather_one(prints)
+    assert found.candidates[0].near_copy is None
+    assert any("could not be downloaded, so they were not checked for an edited copy" in gap
+               for gap in found.gaps)
+
+
+def test_a_candidate_past_the_fetch_budget_is_said_to_be_unchecked(monkeypatch):
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_earlier": printed(earlier)})
+    fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload), "s3://earlier.jpg": jpeg(earlier)})
+    found = _gather_one(prints, fetch_max=1)  # the upload spends it
+    assert found.candidates[0].near_copy is None
+    assert any("past NEAR_COPY_FETCH_MAX, so they were not checked for an edited copy" in gap
+               for gap in found.gaps)
+
+
+def test_an_upload_that_will_not_download_checks_nothing(monkeypatch):
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_earlier": printed(earlier)})
+    fetched = fake_fetch(monkeypatch, {"s3://earlier.jpg": jpeg(earlier)})
+    found = _gather_one(prints)
+    assert all(one.near_copy is None for one in found.candidates)
+    assert any("the upload could not be downloaded" in gap for gap in found.gaps)
+    assert fetched == ["s3://upload.jpg"]  # nothing else is downloaded for a check that cannot run
+
+
+def test_a_photo_with_no_print_on_file_is_printed_once(monkeypatch):
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload)})
+    fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload), "s3://earlier.jpg": jpeg(earlier)})
+    found = _gather_one(prints)
+    assert found.candidates[0].same_frame
+    assert prints.put_calls == ["img_earlier"]
+
+
+def test_a_hand_picked_pair_downloads_both_photos(monkeypatch):
+    from app.core.candidates import frame_check
+
+    left = scene(16)
+    right_image = straighten(left, 6)
+    prints = HashOnlyPrints({"img_left": printed(left), "img_right": printed(right_image)})
+    fake_fetch(monkeypatch, {"s3://left.jpg": jpeg(left), "s3://right.jpg": jpeg(right_image)})
+    upload = Candidate(index=0, source_url="s3://left.jpg", image_id="img_left")
+    right = Candidate(index=1, source_url="s3://right.jpg", image_id="img_right", buckets=["nearest_match"])
+    gaps = []
+    kept = frame_check(upload, [right], near_settings(near_copy_fetch_max=31), gaps, print_store=prints)
+    assert kept == [right] and right.same_frame
+    assert gaps == []
+
+
 # --- the verdict -------------------------------------------------------------------
 
 

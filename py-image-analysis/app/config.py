@@ -1444,11 +1444,13 @@ class Settings(BaseSettings):
     # keypoints or dropped, so it never adds a candidate on its own say-so.
     near_copy_hash_bits: int = 10
     near_copy_hash_limit: int = 5
-    # Photographs ingested before prints existed have none. Up to this many are
-    # downloaded and printed per verdict -- the account's own photographs first
-    # -- and the print is kept, so each is fetched once. 0 checks only what
-    # already has a print. `scripts/backfill_prints.py` does the rest in bulk.
-    near_copy_fetch_max: int = 8
+    # `image_prints` keeps hashes only (migration 0006), so every photograph a
+    # line-up needs is downloaded from its link, one at a time -- about 70 ms
+    # each. Up to this many per verdict, the account's own photographs first;
+    # past it a candidate is a gap, not checked. 31 = CANDIDATE_MAX (30) plus
+    # the upload, so a normal verdict checks every candidate. A photograph with
+    # no print on file has its hashes kept when it is downloaded.
+    near_copy_fetch_max: int = 31
     near_copy_thumb_px: int = 640
 
     # --- Quantity take-off from a drawing ---------------------------------------
