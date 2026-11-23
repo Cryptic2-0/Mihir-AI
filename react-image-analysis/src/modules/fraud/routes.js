@@ -77,19 +77,23 @@ export const SCREENS = [
   {
     screen: "dealer",
     path: "/dealer-run",
-    match: ["/dealer-run/user/:userId", "/dealer-run/:dealerId", "/dealer-run/*"],
+    match: ["/dealer-run/user/:userId", "/dealer-run/dates/:window", "/dealer-run/:dealerId", "/dealer-run/*"],
     nav: { group: "fraud", label: "Dealer run" },
     // Whose run: an IHB (`/dealer-run/<id>`) or a field employee
     // (`/dealer-run/user/<emp_id>`). The bare screen, and a broken escape like
     // `%E0`, name nobody: an id of "".
-    params: ({ userId, dealerId }) =>
+    // A date window (`/dealer-run/dates/<from>..<to>`) is every IHB visit between them.
+    params: ({ userId, dealerId, window }) =>
       userId !== undefined
         ? { kind: "user", id: safeDecode(userId) ?? "" }
-        : { kind: "dealer", id: safeDecode(dealerId ?? "") ?? "" },
+        : window !== undefined
+          ? { kind: "dates", id: safeDecode(window) ?? "" }
+          : { kind: "dealer", id: safeDecode(dealerId ?? "") ?? "" },
     // The dealer stays in the URL, so a demo link can be shared.
     to: ({ dealerId, kind }) => {
       if (!dealerId) return "/dealer-run";
       const id = encodeURIComponent(dealerId);
+      if (kind === "dates") return "/dealer-run/dates/" + id;
       return kind === "user" ? "/dealer-run/user/" + id : "/dealer-run/" + id;
     },
   },

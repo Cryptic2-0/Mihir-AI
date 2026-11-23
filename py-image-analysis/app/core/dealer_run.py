@@ -19,9 +19,17 @@ waiting is never queued twice: the job store keeps one pending job per visit.
 **The guards are the queues' own.** Each queue's switch and daily cap
 (config-manager) apply to these jobs as to any other, so a dealer run can never
 spend past what the switches allow. `MAX_VISITS` bounds one press.
+
+**A date window** (`kind="dates"`, key `YYYY-MM-DD..YYYY-MM-DD`) is every IHB
+visit filed between the two dates, inclusive -- the manual date-range runs
+(`scripts/run_unchecked.py`) from the console. A window can hold thousands of
+visits, so each press queues at most `MAX_VISITS` of the ones never run, oldest
+first, and the next press carries on.
 """
+import re
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.job_store import JobStore, visit_subject
 from app.core.record_db import get_record_db
@@ -52,18 +60,41 @@ _PIPELINE_WORDS = {
 
 # Whose visits: the IHB they were filed against, or the employee who filed them.
 KINDS = {"dealer": "dealer_id", "user": "post_user"}
+# A date window reads its whole range (a month is ~19k IHB visits) so that each
+# press can find the next visits never run; it queues `MAX_VISITS` at a time.
+WINDOW_READ = 25000
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_COLUMNS = "dh_id, source_url, dealer_id, post_user, visit_date, latitude, longitude, location"
+
+
+def window(key: str) -> Tuple[str, str]:
+    """`YYYY-MM-DD..YYYY-MM-DD` as its two days. ValueError for anything else."""
+    first, sep, last = str(key or "").strip().partition("..")
+    if not sep or not _DAY.match(first) or not _DAY.match(last):
+        raise ValueError("A date window is two days, YYYY-MM-DD..YYYY-MM-DD.")
+    if date.fromisoformat(first) > date.fromisoformat(last):
+        raise ValueError(f"The window starts on {first}, after it ends on {last}.")
+    return first, last
 
 
 def _visits(db, key: str, kind: str = "dealer") -> List[Dict[str, Any]]:
+    if kind == "dates":
+        first, last = window(key)
+        return db.select(
+            f"SELECT {_COLUMNS} FROM visit_points WHERE visit_date >= %s AND visit_date <= %s "
+            "AND source_url <> '' ORDER BY dh_id LIMIT %s", (first, last, WINDOW_READ))
     column = KINDS[kind]
     return db.select(
-        "SELECT dh_id, source_url, dealer_id, post_user, visit_date, latitude, longitude, location "
-        f"FROM visit_points WHERE {column} = %s AND source_url <> '' ORDER BY dh_id LIMIT %s",
-        (str(key).strip(), MAX_VISITS))
+        f"SELECT {_COLUMNS} FROM visit_points WHERE {column} = %s AND source_url <> '' "
+        "ORDER BY dh_id LIMIT %s", (str(key).strip(), MAX_VISITS))
 
 
 def _name(key: str, kind: str = "dealer") -> Optional[str]:
     """The IHB's or the employee's name from the CRM directory, or None. Never fatal."""
+    if kind == "dates":
+        first, last = window(key)
+        return f"Visits {first} to {last}"
     try:
         from app.core.crm_directory import get_crm_directory
 
@@ -99,6 +130,42 @@ def overview(dealer_id: str, *, kind: str = "dealer", db=None) -> Dict[str, Any]
     db = db or get_record_db()
     key = str(dealer_id).strip()
     visits = _visits(db, key, kind)
+    rows, jobs = _rows(db, visits)
+    counts = Counter(row["status"] for row in rows)
+    pending = counts["waiting"] + counts["running"]
+    to_queue = counts["not run"]
+    steps: Dict[str, Counter] = {}
+    for job in jobs:
+        steps.setdefault(job["step"], Counter())[job["state"]] += 1
+    name = _name(key, kind) if visits else None
+    return {
+        "kind": kind,
+        "dealer_id": key,
+        # The subject's name: the IHB's, or the employee's for a `user` run.
+        "dealer_name": name,
+        "visits": len(rows),
+        "first_date": min((v["visit_date"] for v in visits if v["visit_date"]), default=None),
+        "last_date": max((v["visit_date"] for v in visits if v["visit_date"]), default=None),
+        "checked": len(rows) - pending - to_queue,
+        "pending": pending,
+        "to_queue": to_queue,
+        "outcomes": dict(counts),
+        "steps": {step: dict(states) for step, states in steps.items()},
+        "spent_inr": round(sum(float(job["cost_usd"] or 0.0) for job in jobs) * INR_PER_USD, 2),
+        "estimate": {
+            "door_inr": round(to_queue * INTAKE_INR, 2),
+            "past_door_inr_each": list(PAST_DOOR_INR),
+            "worst_inr": round(to_queue * (INTAKE_INR + PAST_DOOR_INR[1]), 2),
+        },
+        # Newest first, as the screen lists them; a date window shows its newest
+        # MAX_VISITS rather than sending every row of the month to the browser.
+        "rows": list(reversed(rows))[:MAX_VISITS],
+        "limit": MAX_VISITS,
+    }
+
+
+def _rows(db, visits: List[Dict[str, Any]]):
+    """Each visit with where it stands, oldest first, and every job behind them."""
     subjects = [visit_subject(v["dh_id"], v["source_url"]) for v in visits]
     JobStore(db).db  # noqa: B018 -- the table exists before it is read
     jobs = db.select(
@@ -134,35 +201,7 @@ def overview(dealer_id: str, *, kind: str = "dealer", db=None) -> Dict[str, Any]
             "status": _status(mine, verdict, pipeline.get(image_id, "")),
             "flag": (verdict or {}).get("fraud") or "",
         })
-    counts = Counter(row["status"] for row in rows)
-    pending = counts["waiting"] + counts["running"]
-    to_queue = counts["not run"]
-    steps: Dict[str, Counter] = {}
-    for job in jobs:
-        steps.setdefault(job["step"], Counter())[job["state"]] += 1
-    name = _name(key, kind) if visits else None
-    return {
-        "kind": kind,
-        "dealer_id": key,
-        # The subject's name: the IHB's, or the employee's for a `user` run.
-        "dealer_name": name,
-        "visits": len(rows),
-        "first_date": visits[0]["visit_date"] if visits else None,
-        "last_date": visits[-1]["visit_date"] if visits else None,
-        "checked": len(rows) - pending - to_queue,
-        "pending": pending,
-        "to_queue": to_queue,
-        "outcomes": dict(counts),
-        "steps": {step: dict(states) for step, states in steps.items()},
-        "spent_inr": round(sum(float(job["cost_usd"] or 0.0) for job in jobs) * INR_PER_USD, 2),
-        "estimate": {
-            "door_inr": round(to_queue * INTAKE_INR, 2),
-            "past_door_inr_each": list(PAST_DOOR_INR),
-            "worst_inr": round(to_queue * (INTAKE_INR + PAST_DOOR_INR[1]), 2),
-        },
-        "rows": list(reversed(rows)),  # newest first, as the screen lists them
-        "limit": MAX_VISITS,
-    }
+    return rows, jobs
 
 
 def queue(dealer_id: str, *, kind: str = "dealer", include_checked: bool = False,
@@ -172,14 +211,17 @@ def queue(dealer_id: str, *, kind: str = "dealer", include_checked: bool = False
     feeder does."""
     db = db or get_record_db()
     key = str(dealer_id).strip()
-    before = overview(key, kind=kind, db=db)
+    visits = _visits(db, key, kind)  # oldest first
+    rows, _ = _rows(db, visits)
     # Never one already in the line: the job store would hand the pending job back.
-    targets = {row["subject"] for row in before["rows"]
+    targets = {row["subject"] for row in rows
                if row["status"] == "not run"
                or (include_checked and row["status"] not in ("waiting", "running"))}
     jobs = JobStore(db)
     added: List[int] = []
-    for visit in _visits(db, key, kind):  # oldest first
+    for visit in visits:
+        if len(added) >= MAX_VISITS:  # one press; a date window carries on next time
+            break
         subject = visit_subject(visit["dh_id"], visit["source_url"])
         if subject not in targets:
             continue

@@ -3633,6 +3633,50 @@
           "response": []
         },
         {
+          "name": "Preview a date-window run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/queues/dates?date_from=2026-10-01&date_to=2026-10-31",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "queues",
+                "dates"
+              ],
+              "query": [
+                {
+                  "key": "date_from",
+                  "value": "2026-10-01"
+                },
+                {
+                  "key": "date_to",
+                  "value": "2026-10-31"
+                }
+              ]
+            },
+            "description": "`GET /api/v1/queues/dates`\n\nRead only: writes nothing and spends nothing.\n\nEvery IHB visit with a photo filed between the two dates (inclusive): run, waiting, left to run, cost. The Dealer run screen's Between dates side.\n\n**Responses:** 200 Successful Response · 400 Bad window · 422 Validation Error"
+          },
+          "response": []
+        },
+        {
           "name": "Queue every visit of one dealer [spends]",
           "event": [
             {
@@ -3729,6 +3773,55 @@
               ]
             },
             "description": "**Spends.** Queue one employee's visits through intake, verdict and stage, oldest first, with the same rules as a dealer's run. The queues' switches and daily caps apply."
+          },
+          "response": []
+        },
+        {
+          "name": "Queue a date-window run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx', function () {",
+                  "    pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/queues/dates?date_from=2026-10-01&date_to=2026-10-31",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "queues",
+                "dates"
+              ],
+              "query": [
+                {
+                  "key": "date_from",
+                  "value": "2026-10-01"
+                },
+                {
+                  "key": "date_to",
+                  "value": "2026-10-31"
+                },
+                {
+                  "key": "include_checked",
+                  "value": "false",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`POST /api/v1/queues/dates`\n\nQueues the window's visits never run on the intake queue, oldest first, at most 500 a press -- press again to carry on. Spends through the queues, under their switches and daily caps.\n\n**Responses:** 200 Successful Response · 400 Bad window · 422 Validation Error"
           },
           "response": []
         }

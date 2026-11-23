@@ -111,3 +111,46 @@ def test_the_api_previews_and_queues_an_employee(visits, client):
     preview = client.get("/api/v1/queues/users/U1")
     assert preview.status_code == 200 and preview.json()["to_queue"] == 3
     assert client.post("/api/v1/queues/users/U1").json()["queued"] == 3
+
+
+# --- a date window: every IHB visit filed between two dates ---------------------------
+
+
+def test_a_date_window_covers_every_visit_between_the_two_dates(visits):
+    found = dealer_run.overview("2026-05-01..2026-06-30", kind="dates", db=visits)
+    # 900002 and 900003 (DEALER) and 900005 (OTHER); April and July are outside.
+    assert found["visits"] == 3
+    assert (found["checked"], found["pending"], found["to_queue"]) == (0, 1, 2)
+    assert (found["first_date"], found["last_date"]) == ("2026-05-05", "2026-06-01")
+
+
+def test_queueing_a_date_window_adds_only_its_visits_never_run(visits, monkeypatch):
+    body = dealer_run.queue("2026-05-01..2026-06-30", kind="dates", db=visits)
+    assert body["queued"] == 2
+    queued = {row["subject"] for row in visits.select(
+        f"SELECT subject FROM {JOB_TABLE} WHERE job_id = ANY(%s)", (body["job_ids"],))}
+    assert queued == {"dh:900002", "dh:900005"}
+    assert dealer_run.queue("2026-05-01..2026-06-30", kind="dates", db=visits)["queued"] == 0
+
+
+def test_one_press_on_a_date_window_queues_at_most_the_cap(visits, monkeypatch):
+    monkeypatch.setattr(dealer_run, "MAX_VISITS", 1)
+    assert dealer_run.queue("2026-04-01..2026-12-31", kind="dates", db=visits)["queued"] == 1
+    # The next press carries on with the next visit never run.
+    assert dealer_run.queue("2026-04-01..2026-12-31", kind="dates", db=visits)["queued"] == 1
+
+
+@pytest.mark.parametrize("window", ["2026-06-30..2026-05-01", "2026-5-1..2026-06-30", "banana", ""])
+def test_a_bad_date_window_is_refused(window, visits):
+    with pytest.raises(ValueError):
+        dealer_run.overview(window, kind="dates", db=visits)
+
+
+def test_the_api_previews_and_queues_a_date_window(visits, client):
+    preview = client.get("/api/v1/queues/dates", params={"date_from": "2026-05-01", "date_to": "2026-06-30"})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["to_queue"] == 2
+    queued = client.post("/api/v1/queues/dates", params={"date_from": "2026-05-01", "date_to": "2026-06-30"})
+    assert queued.status_code == 200 and queued.json()["queued"] == 2
+    bad = client.get("/api/v1/queues/dates", params={"date_from": "2026-06-30", "date_to": "2026-05-01"})
+    assert bad.status_code == 400

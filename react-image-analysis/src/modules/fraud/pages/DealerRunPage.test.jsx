@@ -48,6 +48,21 @@ describe("the Dealer run search", () => {
     expect(onNavigate).toHaveBeenCalledWith("dealer", { dealerId: "4666", kind: "user" });
   });
 
+  it("runs every visit between two dates", async () => {
+    const onNavigate = mount("/dealer-run");
+    fireEvent.click(screen.getByRole("button", { name: "Between dates" }));
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-10-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show visits" }));
+    expect(onNavigate).toHaveBeenCalledWith("dealer", { dealerId: "2026-10-01..2026-10-31", kind: "dates" });
+  });
+
+  it("reads a date window's run from the URL", async () => {
+    mount("/dealer-run/dates/2026-10-01..2026-10-31");
+    await waitFor(() => expect(getDealerRun).toHaveBeenCalled());
+    expect(getDealerRun.mock.calls.at(-1)).toEqual(["/api", "2026-10-01..2026-10-31", expect.anything(), "dates"]);
+  });
+
   it("reads an employee's run from the URL", async () => {
     mount("/dealer-run/user/4666");
     await waitFor(() => expect(getDealerRun).toHaveBeenCalled());

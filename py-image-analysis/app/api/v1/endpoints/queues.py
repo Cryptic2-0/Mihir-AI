@@ -230,6 +230,39 @@ async def employee_run_queue(
         lambda: dealer_run.queue(emp_id, kind="user", include_checked=include_checked))
 
 
+def _window_key(date_from: str, date_to: str) -> str:
+    key = f"{(date_from or '').strip()}..{(date_to or '').strip()}"
+    try:
+        dealer_run.window(key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return key
+
+
+@router.get("/dates", status_code=status.HTTP_200_OK, tags=[TAG])
+async def window_run_overview(
+    date_from: str = Query(..., description="First visit date, YYYY-MM-DD"),
+    date_to: str = Query(..., description="Last visit date, YYYY-MM-DD (inclusive)"),
+):
+    """Every IHB visit filed between two dates: run, waiting, left to run, cost.
+    The Dealer run screen's date side."""
+    key = _window_key(date_from, date_to)
+    return await run_in_threadpool(lambda: dealer_run.overview(key, kind="dates"))
+
+
+@router.post("/dates", status_code=status.HTTP_200_OK, tags=[TAG])
+async def window_run_queue(
+    date_from: str = Query(..., description="First visit date, YYYY-MM-DD"),
+    date_to: str = Query(..., description="Last visit date, YYYY-MM-DD (inclusive)"),
+    include_checked: bool = Query(False, description="Also re-run visits already checked."),
+):
+    """Queue the window's visits never run, oldest first, at most `MAX_VISITS` a
+    press -- press again to carry on. The queues' switches and daily caps apply."""
+    key = _window_key(date_from, date_to)
+    return await run_in_threadpool(
+        lambda: dealer_run.queue(key, kind="dates", include_checked=include_checked))
+
+
 @router.get("/dealers/{dealer_id}", status_code=status.HTTP_200_OK, tags=[TAG])
 async def dealer_run_overview(dealer_id: str):
     """Every visit of one dealer since the date floor: run, waiting, left to run, cost."""

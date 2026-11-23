@@ -28,6 +28,7 @@ import {
   Stat,
   StatRow,
   Toggle,
+  fieldClass,
 } from "../components/ui.jsx";
 import { findDealersForHistory, findFieldUsers, getDealerRun, queueDealerRun } from "../api.js";
 import { estimateLine, isRunning, outcomeRows, runSubjectFromPath } from "../lib/dealerRun.js";
@@ -36,6 +37,9 @@ import { estimateLine, isRunning, outcomeRows, runSubjectFromPath } from "../lib
 const POLL_MS = 5000;
 const STEPS = ["intake", "verdict", "stage"];
 const STATES = ["waiting", "running", "done", "failed"];
+
+// What one press queues at most (`MAX_VISITS` in app/core/dealer_run.py).
+const MAX_PRESS = 500;
 
 function plural(count, word) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -55,6 +59,9 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
   const [loading, setLoading] = useState(false);
   const [queuing, setQueuing] = useState(false);
   const [includeChecked, setIncludeChecked] = useState(false);
+  // A date window's two ends, as the date inputs hold them.
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
 
   const load = useCallback(
     async (id, signal) => {
@@ -112,6 +119,11 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
   // Whoever is in the URL is whoever is shown.
   useEffect(() => {
     setKind(runKind);
+    if (runKind === "dates") {
+      const [first, last] = String(dealerId || "").split("..");
+      setFrom(first || "");
+      setTo(last || "");
+    }
     setNotice("");
     const controller = new AbortController();
     load(dealerId, controller.signal);
@@ -168,14 +180,44 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
               options={[
                 { value: "dealer", label: "IHB" },
                 { value: "user", label: "Field employee" },
+                { value: "dates", label: "Between dates" },
               ]}
             />
-            <SearchInput
-              value={term}
-              onChange={setTerm}
-              placeholder={kind === "user" ? "name or employee id" : "IHB name or number"}
-              className="w-60"
-            />
+            {kind === "dates" ? (
+              <>
+                <span className="text-xs text-muted-foreground">From</span>
+                <input
+                  type="date"
+                  aria-label="From"
+                  value={from}
+                  min="2026-04-01"
+                  onChange={(event) => setFrom(event.target.value)}
+                  className={`${fieldClass} !w-40`}
+                />
+                <span className="text-xs text-muted-foreground">To</span>
+                <input
+                  type="date"
+                  aria-label="To"
+                  value={to}
+                  min={from || "2026-04-01"}
+                  onChange={(event) => setTo(event.target.value)}
+                  className={`${fieldClass} !w-40`}
+                />
+                <GhostButton
+                  onClick={() => onNavigate("dealer", { dealerId: `${from}..${to}`, kind: "dates" })}
+                  disabled={!from || !to || from > to}
+                >
+                  Show visits
+                </GhostButton>
+              </>
+            ) : (
+              <SearchInput
+                value={term}
+                onChange={setTerm}
+                placeholder={kind === "user" ? "name or employee id" : "IHB name or number"}
+                className="w-60"
+              />
+            )}
             {(searching || loading) && <Spinner />}
           </div>
           {options.length > 0 && (
@@ -204,8 +246,9 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
         <p className="m-0 text-xs text-muted-foreground">
           Every visit of the IHB -- or every visit the field employee filed, whichever IHB it was
           for -- filed on or after 1 April with a photo runs through the same intake, verdict and
-          stage queues as a visit the feeder finds. Each queue's switch and daily cap apply, so a
-          run never spends past them.
+          stage queues as a visit the feeder finds. Between dates runs every IHB visit filed in the
+          range, up to {MAX_PRESS} a press -- press again to carry on. Each queue's switch and daily
+          cap apply, so a run never spends past them.
         </p>
       </Section>
 
@@ -214,8 +257,9 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
 
       {overview && overview.visits === 0 && (
         <Notice tone="warn">
-          {runKind === "user" ? "Employee" : "IHB"} {overview.dealer_id} has no visit with a photo
-          filed on or after 1 April.
+          {runKind === "dates"
+            ? `No IHB visit with a photo was filed between ${overview.dealer_id.replace("..", " and ")}.`
+            : `${runKind === "user" ? "Employee" : "IHB"} ${overview.dealer_id} has no visit with a photo filed on or after 1 April.`}
         </Notice>
       )}
 
@@ -223,7 +267,9 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
         <>
           <Section
             title={
-              overview.dealer_name
+              runKind === "dates" && overview.dealer_name
+                ? overview.dealer_name
+                : overview.dealer_name
                 ? `${overview.dealer_name} · ${overview.dealer_id}`
                 : `${runKind === "user" ? "Employee" : "IHB"} ${overview.dealer_id}`
             }
@@ -234,11 +280,11 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
             }
           >
             <StatRow>
-              <Stat label="Visits since 1 April" value={overview.visits} />
+              <Stat label={runKind === "dates" ? "Visits in the range" : "Visits since 1 April"} value={overview.visits} />
               <Stat label="Already checked" value={overview.checked} />
               <Stat label="In the queue" value={overview.pending} />
               <Stat label="Left to run" value={overview.to_queue} />
-              <Stat label="Spent on this dealer" value={`₹${overview.spent_inr}`} />
+              <Stat label={runKind === "dates" ? "Spent on these visits" : "Spent on this dealer"} value={`₹${overview.spent_inr}`} />
             </StatRow>
             <p className="m-0 text-sm">{estimateLine(overview)}</p>
             <Toggle
@@ -254,7 +300,11 @@ export default function DealerRunPage({ baseUrl, live, onNavigate }) {
                 disabled={!toRun || !live}
                 title={live ? undefined : "The fraud API is not answering"}
               >
-                {toRun ? `Queue ${plural(toRun, "visit")}` : "Nothing to queue"}
+                {!toRun
+                  ? "Nothing to queue"
+                  : toRun > (overview.limit || MAX_PRESS)
+                    ? `Queue the first ${plural(overview.limit || MAX_PRESS, "visit")} of ${toRun}`
+                    : `Queue ${plural(toRun, "visit")}`}
               </PrimaryButton>
             </div>
           </Section>

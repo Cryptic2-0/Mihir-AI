@@ -467,6 +467,10 @@ export function getQueues(base, signal) {
 /** One dealer's visits since the date floor: run, waiting, left to run, cost.
  *  See app/core/dealer_run.py. */
 export function getDealerRun(base, dealerId, signal, kind = "dealer") {
+  if (kind === "dates") {
+    const [date_from, date_to] = String(dealerId).split("..");
+    return send(v1(base, `/queues/dates${query({ date_from, date_to })}`), { method: "GET", signal });
+  }
   const path = kind === "user" ? "users" : "dealers";
   return send(v1(base, `/queues/${path}/${encodeURIComponent(dealerId)}`), { method: "GET", signal });
 }
@@ -474,6 +478,13 @@ export function getDealerRun(base, dealerId, signal, kind = "dealer") {
 /** Queue the dealer's visits never run (or, with includeChecked, every one not
  *  already waiting) on the intake queue, oldest first. */
 export function queueDealerRun(base, dealerId, { includeChecked = false, kind = "dealer" } = {}) {
+  if (kind === "dates") {
+    const [date_from, date_to] = String(dealerId).split("..");
+    return send(
+      v1(base, `/queues/dates${query({ date_from, date_to, include_checked: includeChecked || "" })}`),
+      { method: "POST" },
+    );
+  }
   const path = kind === "user" ? "users" : "dealers";
   return send(
     v1(base, `/queues/${path}/${encodeURIComponent(dealerId)}${query({ include_checked: includeChecked || "" })}`),
