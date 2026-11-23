@@ -350,6 +350,27 @@ def test_remove_decoys_drops_their_tables_and_every_row_their_photographs_left(s
     assert migrations.apply(db, RECORD_MIGRATIONS) == []
 
 
+# --- 0006: the print thumbnail leaves the record --------------------------------
+
+
+def test_drop_print_thumb_keeps_every_hash(scratch, tmp_path):
+    db = scratch("thumb")
+    migrations.apply(db, _before(tmp_path, "0006"))
+    db.execute("INSERT INTO image_prints (image_id, source_url, phash, width, height, thumb, crop_hashes) "
+               "VALUES ('img-a', 's3://a.jpg', 42, 640, 480, '\\x00ff'::bytea, ARRAY[1,2]::bigint[])")
+
+    assert "0006" in migrations.apply(db, RECORD_MIGRATIONS)
+
+    cols = {r["column_name"] for r in db.select(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'image_prints'")}
+    assert "thumb" not in cols
+    assert {"phash", "crop_hashes", "width", "height", "source_url"} <= cols
+    row = db.select("SELECT phash, crop_hashes FROM image_prints WHERE image_id = 'img-a'")[0]
+    assert row["phash"] == 42 and list(row["crop_hashes"]) == [1, 2]
+    assert migrations.apply(db, RECORD_MIGRATIONS) == []
+
+
 def test_pgvector_only_refuses_a_database_without_the_extension():
     """There is no second form to keep a vector in, so start-up says what to run."""
     spec = importlib.util.spec_from_file_location("pgvector_only", PGVECTOR_ONLY)

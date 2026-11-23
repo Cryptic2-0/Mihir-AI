@@ -158,7 +158,7 @@ def baseline_sql():
         # `basis` one is load-bearing: a screen that wants only the
         # ground-matched mappings filters on it.
         IMAGE_PROJECT_TABLE,
-        # The near-copy check's hash and thumbnail per photograph.
+        # The near-copy check's hashes per photograph.
         PRINT_TABLE,
         # The step queues' work list.
         JOB_TABLE,
