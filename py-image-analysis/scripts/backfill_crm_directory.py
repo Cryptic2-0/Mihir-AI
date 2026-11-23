@@ -28,16 +28,16 @@ from app.core.record_db import get_record_db  # noqa: E402
 # in this database is skipped, so the list can name everything that might.
 DEALER_SOURCES = [
     "image_comparisons.dealer_id", "image_intake.dealer_id", "image_pipeline.dealer_id",
-    "auto_watcher_runs.dealer_id", "image_projects.dealer_id",
+    "image_projects.dealer_id",
     "image_reviews.dealer_id", "image_workflow.dealer_id",
 ]
 USER_SOURCES = [
-    "image_intake.post_user", "image_pipeline.post_user", "auto_watcher_runs.post_user",
+    "image_intake.post_user", "image_pipeline.post_user",
     "image_reviews.post_user", "image_workflow.post_user",
 ]
 PROJECT_SOURCES = ["image_projects.project_id"]
-STAGE_DEALER_SOURCES = ["floor_readings.dealer_id", "project_floors.dealer_id"]
-STAGE_PROJECT_SOURCES = ["floor_readings.project_id", "project_floors.project_id"]
+STAGE_DEALER_SOURCES = ["floor_readings.dealer_id"]
+STAGE_PROJECT_SOURCES = ["floor_readings.project_id"]
 
 
 def _existing(db, sources):

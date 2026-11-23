@@ -3,7 +3,6 @@
     POST /auto/start    409: the queues are switched in config-manager
     POST /auto/stop     409: the same
     GET  /auto/status   the queues, in the shape the console already reads
-    GET  /auto/runs     what became of each upload the old watcher picked up
 
 The three switch keys are `py-image-analysis.v1.queueIntakeEnabled`,
 `queueVerdictEnabled` and `queueStageEnabled`. Starting and stopping used to run
@@ -11,30 +10,26 @@ the inline watcher; that watcher is deleted, and the step queues do its work.
 `GET /queues` is the full queue status, with the job lists and the requeue of a
 failed job beside it (the old `/auto/queue` routes are gone).
 
-`GET /auto/runs` is history and is unchanged: every verdict the old watcher
-reached is a row of `image_comparisons` and comes back through `GET /compare`.
+`GET /auto/runs` is gone with `auto_watcher_runs` (migration 0007): every
+verdict the old watcher reached is a row of `image_comparisons` and comes back
+through `GET /compare`.
 """
 import logging
 import threading
 import time
 from typing import Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.endpoints.queues import queues_snapshot
 from app.config import get_settings
-from app.core.auto_watch_record import get_auto_run_store
 from app.core.feeder import account_kind
 from app.core.judgement import judge_enabled
 from app.core.queue_worker import INR_PER_USD, worker_status
 from app.core.record_db import record_db_enabled
 from app.core.visit_db import get_visit_db
-from app.models.schemas import (
-    WatcherRun,
-    WatcherRunsResponse,
-    WatcherStatus,
-)
+from app.models.schemas import WatcherStatus
 
 logger = logging.getLogger(__name__)
 
@@ -277,79 +272,3 @@ async def watcher_status():
     queue answers 200 with an idle status and `error` set.
     """
     return await run_in_threadpool(safe_queue_status)
-
-
-@router.get(
-    "/runs",
-    response_model=WatcherRunsResponse,
-    status_code=status.HTTP_200_OK,
-    tags=["Auto watch"],
-)
-async def watcher_runs(
-    limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    since: Optional[str] = Query(
-        default=None,
-        description="Only uploads detected at or after this timestamp -- which is how a screen "
-                    "scopes itself to one watching session. The watcher is continuous, so "
-                    "'this session's results' is a time span, and the span starts at the "
-                    "`started_at` a start returned.",
-    ),
-    status_filter: Optional[str] = Query(
-        default=None,
-        alias="status",
-        description="done, no_circle, stopped or failed",
-    ),
-    fraud: Optional[str] = Query(
-        default=None,
-        description="The strongest fraud call found for the upload: fraud, suspected, "
-                    "no_evidence or indeterminate. This is the worklist filter.",
-    ),
-    dealer_id: Optional[str] = Query(default=None),
-):
-    """What became of each upload, newest first.
-
-    One row per upload rather than per verdict, because that is the unit anybody
-    asks about: *what happened to the photograph that just came in*. The verdicts
-    are in `image_comparisons` and `comparison_ids` is the join to them -- a row
-    here carries the strongest of them as a summary so a worklist can be ordered
-    and filtered without reading every verdict of every upload back first.
-
-    A `no_circle` row is not a failure and not a finding: the visit had no GPS
-    fix, or nothing else is filed near it. It is on the list because an upload
-    that was looked at and could not be checked must be distinguishable from one
-    that was never seen at all.
-
-    With no record database configured this answers `saving: false` and an empty
-    list rather than a 503 -- the watcher still works, it simply keeps nothing.
-    """
-    settings = get_settings()
-    if not record_db_enabled(settings):
-        return WatcherRunsResponse(
-            limit=limit, offset=offset, status=status_filter, fraud=fraud,
-            dealer_id=dealer_id, since=since, saving=False,
-            watcher=await run_in_threadpool(safe_queue_status),
-        )
-
-    store = get_auto_run_store()
-    rows = await run_in_threadpool(
-        store.all, limit, offset, status_filter, fraud, dealer_id, since
-    )
-    total = await run_in_threadpool(
-        store.count, status_filter, fraud, dealer_id, since
-    )
-    fraud_mix = await run_in_threadpool(store.fraud_mix, since)
-
-    return WatcherRunsResponse(
-        runs=[WatcherRun(**row) for row in rows],
-        total=total,
-        fraud_mix=fraud_mix,
-        limit=limit,
-        offset=offset,
-        status=status_filter,
-        fraud=fraud,
-        dealer_id=dealer_id,
-        since=since,
-        saving=True,
-        watcher=await run_in_threadpool(safe_queue_status),
-    )

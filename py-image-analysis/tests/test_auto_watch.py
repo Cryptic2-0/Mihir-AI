@@ -2,7 +2,7 @@
 
 The inline watcher these routes used to start, stop and report on is deleted;
 the three step queues do its work. What is pinned here is what the console still
-reads: `/auto/status` and `/auto/runs` keep their shape, `/auto/start` and
+reads: `/auto/status` keeps its shape, `/auto/runs` is gone with its table, `/auto/start` and
 `/auto/stop` refuse with a 409 naming the switches, and the account-kind label
 never makes a status wait on the visit database.
 """
@@ -176,19 +176,8 @@ ALL_OFF = ("The feeder is stopped, so no new CRM visits are picked up. "
            "All three queues are off. Switch them on in config-manager.")
 
 
-class _NoRuns:
-    def all(self, *args):
-        return []
-
-    def count(self, *args):
-        return 0
-
-    def fraud_mix(self, *args):
-        return []
-
-
 def test_auto_status_reads_the_queues_without_a_watcher(client, quiet_queues, monkeypatch):
-    """`/auto/status` and `/auto/runs` answer as they always did, off the queues.
+    """`/auto/status` answers as it always did, off the queues.
 
     The old inline watcher is gone, so nothing here may reach for one. The settings
     fields still carry the deployment's values, the account kind comes from the
@@ -207,7 +196,6 @@ def test_auto_status_reads_the_queues_without_a_watcher(client, quiet_queues, mo
     # The label is read off the visit database on a thread; known already here.
     monkeypatch.setattr(module, "_KIND_TITLES", {kind: "IHB OWNER"})
     monkeypatch.setattr(module, "_KIND_TITLES_ASKED_AT", time.monotonic())
-    monkeypatch.setattr(module, "get_auto_run_store", lambda: _NoRuns())
     monkeypatch.setattr(module, "record_db_enabled", lambda settings=None: True)
 
     body = client.get("/api/v1/auto/status").json()
@@ -241,9 +229,11 @@ def test_auto_status_reads_the_queues_without_a_watcher(client, quiet_queues, mo
         "last_upload_at": None, "source_newest_at": None, "source_dh_id": None,
     }
 
-    runs = client.get("/api/v1/auto/runs").json()
-    assert runs["runs"] == [] and runs["saving"] is True
-    assert runs["watcher"] == body
+
+
+def test_auto_runs_is_gone_with_its_table(client):
+    """`auto_watcher_runs` was dropped (migration 0007); the route that read it goes too."""
+    assert client.get("/api/v1/auto/runs").status_code == 404
 
 
 def test_the_old_watcher_is_gone():

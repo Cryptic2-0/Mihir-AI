@@ -445,25 +445,6 @@ export function abortable(promise, signal) {
   });
 }
 
-/**
- * What became of each upload the watcher picked up, newest first.
- *
- * One row per **upload**, not per verdict — the verdicts are ordinary saved
- * comparisons and `comparison_ids` is the join to them, which is what lets the
- * same finding appear on the Verdict screen beside the hand-made ones.
- *
- * `since` is how a screen scopes itself to one watching session: the watcher is
- * continuous, so "this session's results" is a time span, and the span starts at
- * the `started_at` that starting it returned.
- *
- * A `no_circle` row is neither a failure nor a finding — the visit had no GPS
- * fix, or nothing else is filed near it. It is on the list because an upload
- * that could not be checked has to be distinguishable from one never seen.
- */
-export function getWatcherRuns(base, params, signal) {
-  return send(v1(base, `/auto/runs${query(params)}`), { method: "GET", signal });
-}
-
 // --- The step queues ----------------------------------------------------------
 
 /**

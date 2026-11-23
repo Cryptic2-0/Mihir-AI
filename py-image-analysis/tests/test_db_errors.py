@@ -588,14 +588,3 @@ def test_intake_list_with_a_malformed_since_is_400_not_a_database_outage(wired):
     assert client.get("/api/v1/intake", params={"since": "2026-10-01"}).status_code == 200
 
 
-def test_auto_runs_with_a_malformed_since_is_400_not_a_database_outage(
-    client, record_tables, quiet_queues, monkeypatch
-):
-    from app.core.auto_watch_record import AutoRunRecordStore
-
-    store = AutoRunRecordStore(record_tables)
-    monkeypatch.setattr("app.api.v1.endpoints.auto.get_auto_run_store", lambda: store)
-    monkeypatch.setattr("app.api.v1.endpoints.auto.record_db_enabled", lambda settings=None: True)
-
-    _plain_reason(client.get("/api/v1/auto/runs", params={"since": "banana"}), "banana")
-    assert client.get("/api/v1/auto/runs", params={"since": "2026-10-01"}).status_code == 200

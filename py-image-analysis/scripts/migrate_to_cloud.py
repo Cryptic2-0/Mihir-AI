@@ -38,24 +38,22 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# The six tables this service owns, in the order they have to be created and
+# The five tables this service owns, in the order they have to be created and
 # filled. Named explicitly rather than copying every table in the database, so
 # anything else living there -- a scratch copy, somebody else's table -- is left
 # behind rather than quietly carried across.
 #
 # Being explicit costs a table when one is added and nobody edits this list: a
 # migration then reports every table it knows about as matching and says nothing
-# at all about the one it never looked at. `auto_watcher_runs` was missed exactly
-# that way. Anything added to scripts/postgres_init.sql belongs here too.
+# at all about the one it never looked at. Anything added to
+# scripts/postgres_init.sql belongs here too (`auto_watcher_runs` was listed here
+# until migration 0007 dropped it).
 TABLES = (
     "image_urls",
     "image_matches",
     "image_scenes",
     "image_vectors",
     "image_comparisons",
-    # Last, because it is the account of a run whose verdicts are the rows in
-    # image_comparisons -- copied after the thing it describes.
-    "auto_watcher_runs",
 )
 
 
