@@ -461,19 +461,26 @@ class QueueWorker:
 
     async def _loop(self, lane: int = 1) -> None:
         one = self._lane(lane)
+        tick_error = ""
         while not self._stopping:
             try:
                 result = await self.tick(one.number)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 -- a worker that dies is worse than one that logs
-                one.set_error(str(exc) or type(exc).__name__)
+                tick_error = one.set_error(str(exc) or type(exc).__name__)
                 logger.exception("%s worker lane %s tick failed", self.step, one.number)
                 # A store that is down fails every tick: wait twice as long each
                 # time, up to a minute, rather than log a traceback every 2 s.
                 one.backoff_s = min(MAX_BACKOFF_S, max(self._idle_s, one.backoff_s * 2))
                 await self._nap(one, one.backoff_s)
                 continue
+            # A tick that went through is the store answering again, so the error a
+            # failed tick left goes -- not one the tick just set about a job of its
+            # own, which stays until a job goes through (`_work`).
+            if tick_error and one.last_error == tick_error:
+                one.set_error("")
+            tick_error = ""
             one.backoff_s = 0.0
             if result in ("off", "capped", "standby"):
                 await self._nap(one, self.paused_sleep_s)

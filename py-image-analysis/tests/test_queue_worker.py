@@ -515,6 +515,62 @@ def test_a_failing_tick_backs_off_up_to_a_minute_and_resets_on_success():
     assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 2.0, 2.0]
 
 
+def test_a_tick_that_goes_through_clears_the_error_a_failed_tick_left():
+    """The record database went down and came back (stage, 2026-11-23): every
+    lane kept "Could not connect" on the Queues panel for hours, while ticking
+    idle, because only a finished JOB cleared it. A tick that goes through is
+    the store answering again, so the outage's error goes with it."""
+    outcomes = [RuntimeError("Could not connect to db"), "idle"]
+    seen = []
+
+    class Worker(QueueWorker):
+        async def tick(self, lane=1):
+            seen.append(self.status()["last_error"])
+            if not outcomes:
+                raise asyncio.CancelledError
+            out = outcomes.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return out
+
+    async def fake_sleep(seconds):
+        pass
+
+    worker = Worker("verdict", None, store=object(), switches=Switches(), settings=Settings())
+    worker._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        go(worker._loop())
+    assert seen == ["", "Could not connect to db", ""]
+
+
+def test_a_jobs_own_error_is_not_cleared_by_the_tick_that_reported_it(store, clock):
+    """A failed job's error is set inside a tick that itself goes through: that
+    error stays until a job succeeds, as before."""
+    store.add("verdict", subject="dh:1")
+
+    async def run(job):
+        raise StepFailure("judge down")
+
+    class Once(QueueWorker):
+        ticks = 0
+
+        async def tick(self, lane=1):
+            if Once.ticks:
+                raise asyncio.CancelledError
+            Once.ticks += 1
+            return await super().tick(lane)
+
+    async def fake_sleep(seconds):
+        pass
+
+    worker = Once("verdict", run, store=store, switches=Switches(), settings=Settings(),
+                  boundary=lambda: "2000-01-01 00:00:00")
+    worker._sleep = fake_sleep
+    with pytest.raises(asyncio.CancelledError):
+        go(worker._loop())
+    assert worker.status()["last_error"] == "judge down"
+
+
 def test_run_now_runs_that_job_out_of_turn(store):
     from app.core.queue_worker import run_now
 
