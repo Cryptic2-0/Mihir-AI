@@ -114,6 +114,10 @@ _BUCKET_WORDS = {
 # likely to be the finding. See app/core/near_copy.py.
 NEAR_COPY_BUCKET = "near_copy"
 
+# Downloads that fail one after another before the line-up stops trying for
+# this verdict. See `_check_frames`: S3 being down, not one bad photograph.
+_FETCH_FAILURES_IN_A_ROW = 3
+
 # Not one of the four, and deliberately not in `BUCKETS`. The four pick
 # photographs that may RESEMBLE the upload; this is the upload's own file, found
 # under another link, and it is identity rather than a way of looking.
@@ -1401,6 +1405,8 @@ def _upload_print(print_store, upload: Candidate, settings, budget: List[int], g
         return None
     if found is not None and found.has_pixels:
         return found
+    if not (upload.source_url or "").strip():
+        return _kept_original_print(print_store, upload.image_id, settings, gaps, keep=found is None)
     if budget[0] <= 0:
         gaps.append("the upload was past NEAR_COPY_FETCH_MAX, so no candidate was checked for an edited copy")
         return None
@@ -1412,6 +1418,37 @@ def _upload_print(print_store, upload: Candidate, settings, budget: List[int], g
             "an edited copy"
         )
     return fetched
+
+
+def _kept_original_print(print_store, image_id: str, settings, gaps: List[str], *, keep: bool):
+    """The print of an upload queued with no link, from its kept original.
+
+    A released challenge of a direct upload reaches the verdict with no link:
+    `INTAKE_KEEP_ORIGINAL`'s copy in `image_intake_photos` is the only one. With
+    the thumbnail gone from `image_prints`, that copy is where the pixels are.
+    """
+    from app.core.near_copy import fingerprint
+
+    data = None
+    try:
+        from app.core.intake_photo import get_intake_photo_store
+
+        data = get_intake_photo_store().original_for_image(image_id)
+    except Exception as exc:  # noqa: BLE001 -- a read that fails is a gap like a missing copy
+        logger.warning("Could not read the kept original of %s: %s", image_id, exc)
+    found = fingerprint(data, max_px=int(settings.near_copy_thumb_px)) if data else None
+    if found is None:
+        gaps.append(
+            "the upload has no link and no kept original, so no candidate was checked for an "
+            "edited copy"
+        )
+        return None
+    if keep:
+        try:
+            print_store.put(image_id, "", found)
+        except Exception as exc:  # noqa: BLE001 -- the print is still good for this verdict
+            logger.warning("Could not keep the print of %s: %s", image_id, exc)
+    return found
 
 
 def _by_print(print_store, upload_print, upload: Candidate, settings, gaps: List[str]):
@@ -1463,8 +1500,15 @@ def _check_frames(
     on_file = set(prints)
     needed = [one for one in wanted if not (one.image_id in prints and prints[one.image_id].has_pixels)]
     needed.sort(key=lambda one: (one.same_dealer is not True, -(one.similarity or 0.0)))
-    failed = over = 0
+    failed = over = skipped = in_a_row = 0
     for one in needed:
+        # Each failed download can take the whole IMAGE_FETCH_TIMEOUT_SECONDS;
+        # 31 of them would hold the job past QUEUE_STALE_AFTER_S and have it
+        # claimed -- and the judge paid -- twice. Failures in a row mean S3 is
+        # the problem, not the photograph.
+        if in_a_row >= _FETCH_FAILURES_IN_A_ROW:
+            skipped += 1
+            continue
         if budget[0] <= 0:
             over += 1
             continue
@@ -1473,8 +1517,10 @@ def _check_frames(
                              keep=one.image_id not in on_file)
         if found is None:
             failed += 1
+            in_a_row += 1
         else:
             prints[one.image_id] = found
+            in_a_row = 0
 
     lined_up = {one.image_id: prints[one.image_id] for one in wanted
                 if one.image_id in prints and prints[one.image_id].has_pixels}
@@ -1504,6 +1550,20 @@ def _check_frames(
         gaps.append(
             f"{over} of the {len(wanted)} candidates were past NEAR_COPY_FETCH_MAX, so they were "
             f"not checked for an edited copy"
+        )
+    if skipped:
+        gaps.append(
+            f"{skipped} of the {len(wanted)} candidates were not tried after "
+            f"{_FETCH_FAILURES_IN_A_ROW} downloads in a row failed, so they were not checked for "
+            f"an edited copy"
+        )
+    # A hash hit that never got its pixels is dropped below like noise, but it
+    # is not noise: it is the one photograph the search singled out.
+    lost = [one for one in wanted if one.buckets == [NEAR_COPY_BUCKET] and one.image_id not in lined_up]
+    if lost:
+        gaps.append(
+            f"{len(lost)} photograph(s) proposed by the hash search as a possible edited copy "
+            f"could not be lined up, so they were not checked for an edited copy and were left out"
         )
     # The hash search only ever proposes. What it found and the pixels did not
     # bear out is noise, and it does not go in front of the model.

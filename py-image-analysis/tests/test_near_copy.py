@@ -399,9 +399,9 @@ def _turned_copy(earlier):
     return ImageOps.grayscale(earlier).convert("RGB").transpose(Image.ROTATE_90)
 
 
-def _gather_one(prints, fetch_max=31):
+def _gather_one(prints, fetch_max=31, link="s3://upload.jpg"):
     return gather(
-        "s3://upload.jpg", "img_upload", dealer_id="D1", visit_date="2026-09-08", post_user="U1",
+        link, "img_upload", dealer_id="D1", visit_date="2026-09-08", post_user="U1",
         settings=near_settings(near_copy_fetch_max=fetch_max),
         visit_db=Visits([visit("s3://earlier.jpg")]),
         url_store=Urls({"s3://earlier.jpg": "img_earlier"}),
@@ -480,6 +480,94 @@ def test_a_hand_picked_pair_downloads_both_photos(monkeypatch):
     kept = frame_check(upload, [right], near_settings(near_copy_fetch_max=31), gaps, print_store=prints)
     assert kept == [right] and right.same_frame
     assert gaps == []
+
+
+class _KeptOriginals:
+    """`image_intake_photos` reduced to the one read the line-up makes."""
+
+    def __init__(self, originals):
+        self.originals = dict(originals)
+
+    def original_for_image(self, image_id):
+        return self.originals.get(image_id)
+
+
+def test_an_upload_with_no_link_is_lined_up_from_its_kept_original(monkeypatch):
+    """A released challenge is queued with no link; its original is the only copy."""
+    from app.core import intake_photo
+
+    earlier = scene(11)
+    upload = _turned_copy(earlier)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_earlier": printed(earlier)})
+    fetched = fake_fetch(monkeypatch, {"s3://earlier.jpg": jpeg(earlier)})
+    monkeypatch.setattr(intake_photo, "get_intake_photo_store",
+                        lambda: _KeptOriginals({"img_upload": jpeg(upload)}))
+    found = _gather_one(prints, link="")
+    assert found.candidates[0].same_frame
+    assert fetched == ["s3://earlier.jpg"]
+    assert _copy_gaps(found) == []
+
+
+def test_an_upload_with_no_link_and_no_kept_original_says_so(monkeypatch):
+    from app.core import intake_photo
+
+    earlier = scene(11)
+    prints = HashOnlyPrints({"img_upload": printed(_turned_copy(earlier)), "img_earlier": printed(earlier)})
+    fetched = fake_fetch(monkeypatch, {"s3://earlier.jpg": jpeg(earlier)})
+    monkeypatch.setattr(intake_photo, "get_intake_photo_store", lambda: _KeptOriginals({}))
+    found = _gather_one(prints, link="")
+    assert all(one.near_copy is None for one in found.candidates)
+    assert any("the upload has no link and no kept original" in gap for gap in found.gaps)
+    assert fetched == []
+
+
+def test_the_kept_original_is_found_by_its_image_id(record_tables):
+    from app.core.intake_photo import TABLE as PHOTO_TABLE, IntakePhotoStore
+
+    store = IntakePhotoStore(record_tables)
+    store.db.execute(f"DELETE FROM {PHOTO_TABLE} WHERE intake_id IN ('i-kept', 'i-thumb')")
+    original = jpeg(scene(25))
+    assert store.put("i-kept", original, image_id="img_kept", mime_type="image/jpeg")
+    assert store.put("i-thumb", jpeg(scene(26)), image_id="img_thumb_only", keep_original=False)
+    assert store.original_for_image("img_kept") == original
+    assert store.original_for_image("img_thumb_only") is None
+    assert store.original_for_image("img_absent") is None
+    record_tables.execute(f"DELETE FROM {PHOTO_TABLE} WHERE intake_id IN ('i-kept', 'i-thumb')")
+
+
+def test_a_hash_hit_that_will_not_download_is_said_to_be_left_out(monkeypatch):
+    """The one photograph the hash search found must not vanish without a word."""
+    upload = scene(13)
+    prints = HashOnlyPrints({"img_upload": printed(upload), "img_copy": printed(sepia(upload))},
+                            links={"img_copy": "s3://copy.jpg"})
+    fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload)})
+    found = gather(
+        "s3://upload.jpg", "img_upload", dealer_id="D9", visit_date="2026-09-08",
+        settings=near_settings(near_copy_fetch_max=31),
+        visit_db=Visits([], {"s3://copy.jpg": visit("s3://copy.jpg", dealer="D2")}),
+        url_store=Urls({}), vector_store=Vectors(), scene_store=Scenes(), print_store=prints,
+    )
+    assert found.candidates == []
+    assert any("proposed by the hash search" in gap and "not checked for an edited copy" in gap
+               for gap in found.gaps)
+
+
+def test_downloads_stop_after_three_failures_in_a_row(monkeypatch):
+    """A degraded S3 must not hold one verdict past the queue's stale window."""
+    upload = _turned_copy(scene(11))
+    links = [f"s3://v{n}.jpg" for n in range(6)]
+    prints = HashOnlyPrints({"img_upload": printed(upload)})
+    fetched = fake_fetch(monkeypatch, {"s3://upload.jpg": jpeg(upload)})
+    found = gather(
+        "s3://upload.jpg", "img_upload", dealer_id="D1", visit_date="2026-09-08", post_user="U1",
+        settings=near_settings(near_copy_fetch_max=31),
+        visit_db=Visits([visit(link) for link in links]),
+        url_store=Urls({link: f"img_v{n}" for n, link in enumerate(links)}),
+        vector_store=Vectors(), scene_store=Scenes(), print_store=prints,
+    )
+    assert len(fetched) == 1 + 3
+    assert any("were not tried after 3 downloads in a row failed, so they were not checked for an "
+               "edited copy" in gap for gap in found.gaps)
 
 
 # --- the verdict -------------------------------------------------------------------

@@ -217,6 +217,24 @@ class IntakePhotoStore:
             row["content_type"] = row.get("mime_type") or "image/jpeg"
         return row
 
+    def original_for_image(self, image_id: str) -> Optional[bytes]:
+        """The kept original of this photograph, or None when none was kept.
+
+        By `image_id`, which is the hash of these very bytes, so any row that
+        kept an original for it holds the same file. The near-copy line-up reads
+        it for an upload queued with no link -- a released challenge of a
+        direct upload -- whose original is the only copy anywhere.
+        """
+        if not image_id:
+            return None
+        row = self.db.select_one(
+            f"SELECT original FROM {TABLE} WHERE image_id = %s AND original IS NOT NULL "
+            f"ORDER BY stored_at DESC LIMIT 1",
+            (str(image_id)[:128],),
+        )
+        found = self._bytes(row.get("original")) if row else b""
+        return found or None
+
     def have(self, intake_ids) -> set:
         """Which of these checks have a picture. One query for a whole page.
 
