@@ -156,7 +156,7 @@ describe("the verdict list and its overlay", () => {
     expect(screen.queryByText(/Dealer's visits/)).toBeNull();
     expect(screen.getByTitle("IHB")).toBeTruthy();
     expect(screen.queryByTitle("Dealer")).toBeNull();
-    expect(screen.getByPlaceholderText("IHB number or name")).toBeTruthy();
+    expect(screen.getByPlaceholderText("IHB or FE — number or name")).toBeTruthy();
   });
 
   it("keeps ruled photographs off Needs a look and lists them under Decided", async () => {

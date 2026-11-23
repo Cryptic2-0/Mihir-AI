@@ -756,6 +756,12 @@ async def list_verdicts(
                     "number; anything else is resolved against `dealer_master` and filtered by "
                     "the numbers it returns. Never both at once -- see app/core/dealer_search.py.",
     ),
+    post_user: Optional[str] = Query(
+        None,
+        description="One field executive, by employee id: the uploader of the photograph "
+                    "under check (`left_post_user`), as the Employees view counts it. ANDs with "
+                    "`dealer_id`.",
+    ),
     state: Optional[List[int]] = Query(
         None,
         description="One or more `dealer_master.state_id` values -- repeat the parameter to "
@@ -886,14 +892,14 @@ async def list_verdicts(
 
     rows = await run_in_threadpool(
         lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
-                          awaiting, needs_person, pipeline_state, decided, rule),
+                          awaiting, needs_person, pipeline_state, decided, rule, post_user),
     )
     total = await run_in_threadpool(
         cache.cached,
-        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule])}",
+        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule, post_user])}",
         None,
         lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                            pipeline_state, decided, rule),
+                            pipeline_state, decided, rule, post_user),
     )
     # The fraud types on offer: each verdict rule that has fired, and on how
     # many photographs. Its own cache entry, so a pickers block cached before
@@ -920,14 +926,15 @@ async def list_verdicts(
     counters = await run_in_threadpool(
         # `tallies`: a block cached before `decided_total` existed is never
         # read back.
-        cache.cached, f"compare:tallies:{cache.key([number, ids])}", None,
+        cache.cached, f"compare:tallies:{cache.key([number, ids, post_user])}", None,
         lambda: {
             "flag_mix": store.flag_mix(number, ids),
-            "flagged_total": store.count(None, number, ids, None, True),
-            "awaiting_total": store.count(None, number, ids, None, None, None, True),
-            "needs_person_total": store.count(None, number, ids, None, None, None, None, True),
-            "decided_total": store.count(None, number, ids, decided=True),
-            "checked_total": store.count(None, number, ids, None, None),
+            "flagged_total": store.count(None, number, ids, None, True, post_user=post_user),
+            "awaiting_total": store.count(None, number, ids, None, None, None, True, post_user=post_user),
+            "needs_person_total": store.count(None, number, ids, None, None, None, None, True,
+                                              post_user=post_user),
+            "decided_total": store.count(None, number, ids, decided=True, post_user=post_user),
+            "checked_total": store.count(None, number, ids, None, None, post_user=post_user),
         },
     )
     flag_mix = counters["flag_mix"]
@@ -1039,6 +1046,7 @@ async def verdict_employees(
     needs_person: Optional[bool] = Query(None),
     rule: Optional[str] = Query(None, pattern="^[a-z0-9_]{1,64}$"),
     decided: Optional[bool] = Query(None),
+    post_user: Optional[str] = Query(None),
 ):
     """How many employees are behind the Verdict list, and how many times each.
 
@@ -1057,7 +1065,7 @@ async def verdict_employees(
         lambda: store.employee_counts(
             verdict=verdict, dealer_id=number, dealer_ids=ids, fraud=fraud, flagged=flagged,
             flag=flag, awaiting=awaiting, needs_person=needs_person, pipeline_state=pipeline_state,
-            decided=decided, rule=rule,
+            decided=decided, rule=rule, post_user=post_user,
         )
     )
     return EmployeeCountsResponse.from_rows(found)

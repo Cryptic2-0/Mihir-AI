@@ -813,6 +813,7 @@ async def intake_employees(
     dealer_id: Optional[str] = Query(None),
     state: Optional[List[int]] = Query(None),
     challenged: Optional[bool] = Query(None),
+    post_user: Optional[str] = Query(None),
 ):
     """How many employees are behind the Turned away list, and how many times each.
 
@@ -830,6 +831,7 @@ async def intake_employees(
         lambda: store.employee_counts(
             verdict=verdict, status=status_filter, reason=reason, dealer_id=number,
             dealer_ids=ids, pipeline_state=pipeline_state, challenged=challenged,
+            post_user=(post_user or "").strip() or None,
         )
     )
     return EmployeeCountsResponse.from_rows(found)

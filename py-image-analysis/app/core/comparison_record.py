@@ -616,6 +616,7 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
+        post_user: Optional[str] = None,
     ):
         """The filter shared by `all` and `count`, so the two cannot disagree.
 
@@ -710,6 +711,11 @@ class ComparisonRecordStore:
                 "ORDER BY v.judged_at DESC NULLS LAST, v.verdict_id LIMIT 1), ''), '[]')::jsonb @> %s::jsonb"
             )
             params.append(json.dumps([{"id": str(rule).strip()}]))
+        if post_user and str(post_user).strip():
+            # One field executive: the one who uploaded the photograph under
+            # check, which is the employee the Employees view counts a row under.
+            clauses.append(f"{TABLE}.left_post_user = %s")
+            params.append(str(post_user).strip())
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -728,6 +734,7 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
+        post_user: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -746,7 +753,7 @@ class ComparisonRecordStore:
             VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided, rule,
+            decided, rule, post_user,
         )
         sql = f"SELECT * FROM {TABLE} {where} {_ORDER_BY}"
         if limit is not None:
@@ -802,6 +809,7 @@ class ComparisonRecordStore:
         pipeline_state: Optional[str] = None,
         decided: Optional[bool] = None,
         rule: Optional[str] = None,
+        post_user: Optional[str] = None,
     ) -> int:
         if awaiting is not None or needs_person is not None or decided is not None:
             from app.core.review_record import ReviewStore
@@ -820,7 +828,7 @@ class ComparisonRecordStore:
             VerdictRecordStore(self.db).db
         where, params = self._where(
             verdict, dealer_id, dealer_ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state,
-            decided, rule,
+            decided, rule, post_user,
         )
         return int(self.db.scalar(f"SELECT COUNT(*) FROM {TABLE} {where}", params, 0))
 

@@ -63,6 +63,7 @@ import {
 } from "../components/ui.jsx";
 import {
   challengeIntake,
+  findFieldUsers,
   getIntakeChecks,
   getIntakeEmployees,
   intakePhotoUrl,
@@ -71,7 +72,7 @@ import {
 import { EMPTY, count, humanize, shortDate } from "../lib/format.js";
 
 const PAGE = 25;
-const DEFAULT_FILTERS = { verdict: "reupload", reason: "", dealerId: "", states: [], offset: 0, pipelineState: "" };
+const DEFAULT_FILTERS = { verdict: "reupload", reason: "", dealerId: "", postUser: "", states: [], offset: 0, pipelineState: "" };
 
 const VERDICTS = [
   { value: "reupload", label: "Turned away" },
@@ -478,7 +479,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   // sits there looking answered while the answer is still coming.
   const [busy, setBusy] = useState(false);
 
-  const [{ verdict, reason, dealerId, states, offset, pipelineState }, setFilters] = useReportFilters(DEFAULT_FILTERS);
+  const [{ verdict, reason, dealerId, postUser, states, offset, pipelineState }, setFilters] = useReportFilters(DEFAULT_FILTERS);
   const narrow = (patch) => setFilters((current) => ({ ...current, ...patch, offset: patch.offset ?? 0 }));
   const setOffset = (next) => narrow({ offset: next });
   const [stateMix, setStateMix] = useState([]);
@@ -492,7 +493,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   // landed yet.
   const [loadedOffset, setLoadedOffset] = useState(0);
   // What the rows on screen were loaded for -- see VerdictPage's `listKey`.
-  const listKey = [offset, verdict, reason, dealerId, stateKey, pipelineState].join("|");
+  const listKey = [offset, verdict, reason, dealerId, postUser, stateKey, pipelineState].join("|");
   const [loadedKey, setLoadedKey] = useState("");
   // A step that ran off the end of the page: which page it is waiting for, and
   // which end of it to open when it arrives.
@@ -534,13 +535,18 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
       verdict: verdict || undefined,
       reason: reason || undefined,
       dealer_id: dealerId.trim() || undefined,
+      post_user: postUser || undefined,
       // Repeated once per state by `query()`. Undefined when nothing is
       // chosen: `state=` would filter for the state whose id is blank.
       state: stateKey ? stateKey.split(",").map(Number) : undefined,
       // The Challenged view: only refusals somebody objected to.
       challenged: challengedOnly ? true : undefined,
     }),
-    [pipelineState, verdict, reason, dealerId, stateKey, challengedOnly],
+    [pipelineState, verdict, reason, dealerId, postUser, stateKey, challengedOnly],
+  );
+  const findUsers = useCallback(
+    (text, signal) => findFieldUsers(baseUrl, text, 8, signal).then((body) => body?.users || []),
+    [baseUrl],
   );
   const load = useCallback(
     (signal) => {
@@ -590,7 +596,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   // even though nothing on screen sets it any more: the API still takes it, and a
   // filter that cannot be cleared is worse than one that cannot be set.
   const filtered =
-    verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim()) || states.length > 0 || Boolean(pipelineState);
+    verdict !== "reupload" || Boolean(reason) || Boolean(dealerId.trim()) || Boolean(postUser) || states.length > 0
+    || Boolean(pipelineState);
 
   function clearFilters() {
     setFilters(DEFAULT_FILTERS);
@@ -761,6 +768,10 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
+            findUsers={findUsers}
+            user={postUser}
+            userLabel={postUser ? <UserName id={postUser} /> : null}
+            onUserChange={(next) => narrow({ postUser: next })}
           />
         }
         filters={
@@ -842,6 +853,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
               subtitle={[
                 reason && `Rule: ${humanize(reason)}`,
                 dealerId.trim() && `IHB ${dealerId.trim()}`,
+                postUser && `FE ${postUser}`,
                 states.length > 0 && `States: ${stateOptions.filter((one) => states.includes(one.value)).map((one) => one.label).join(", ")}`,
                 pipelineState && `Status: ${pipelineState === "held" ? "Held" : pipelineState === "released" ? "Released" : pipelineState}`,
               ].filter(Boolean).join(" · ")}

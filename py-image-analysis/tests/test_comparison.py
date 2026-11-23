@@ -343,3 +343,14 @@ def test_the_message_says_which_bar_was_cleared():
 def test_a_different_verdict_says_it_fell_below_the_bar():
     result = compare([1.0, 0.0], [0.0, 1.0])
     assert "below the 75% bar" in result.message
+
+
+def test_the_fe_filter_narrows_to_the_uploading_employee():
+    """The Detection box's FE pick: the uploader, `left_post_user`, as Employees counts it."""
+    from app.core.comparison_record import ComparisonRecordStore
+
+    where, params = ComparisonRecordStore._where(post_user=" E123 ")
+    assert "left_post_user = %s" in where and params == ["E123"]
+    where, params = ComparisonRecordStore._where(dealer_id="2331", post_user="E123")
+    assert " AND " in where and params == ["2331%", "E123"]
+    assert ComparisonRecordStore._where(post_user="  ") == ("", [])

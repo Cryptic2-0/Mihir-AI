@@ -28,7 +28,7 @@ import EvidenceImage from "./EvidenceImage.jsx";
  * Labels are the panel's 10px bold uppercase, and a table heads its columns the
  * same way over a slate-50 band.
  */
-import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
+import { Children, Fragment, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { EMPTY } from "../lib/format.js";
@@ -694,12 +694,24 @@ export function DealerSearch({
   value,
   onChange,
   options = [],
-  placeholder = "IHB number or name",
-  className = "w-40",
+  placeholder,
+  className,
+  // Field executives, when the screen can filter by one: `findUsers(text, signal)`
+  // answers `[{ emp_id, name }]`, `user` is the chosen employee id, `userLabel`
+  // what the chip shows for it, and `onUserChange` sets or clears it ("").
+  findUsers,
+  user = "",
+  userLabel = null,
+  onUserChange,
 }) {
+  const withUsers = typeof findUsers === "function";
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
+  const [people, setPeople] = useState([]);
   const boxRef = useRef(null);
+  // What the IHB filter was before typing started: text typed to find an FE is
+  // a search, so picking one puts the IHB filter back as it was.
+  const before = useRef(value);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -711,6 +723,25 @@ export function DealerSearch({
   }, [open]);
 
   const typed = String(value || "").trim().toLowerCase();
+
+  useEffect(() => {
+    if (!withUsers || !open || typed.length < 2) {
+      setPeople([]);
+      return undefined;
+    }
+    const stop = new AbortController();
+    const timer = setTimeout(() => {
+      Promise.resolve(findUsers(typed, stop.signal)).then(
+        (found) => setPeople(Array.isArray(found) ? found.slice(0, 8) : []),
+        () => {},
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      stop.abort();
+    };
+  }, [withUsers, findUsers, open, typed]);
+
   const shown = typed
     ? options.filter(
         (one) =>
@@ -718,9 +749,19 @@ export function DealerSearch({
           String(one.dealer_name || "").toLowerCase().includes(typed),
       )
     : options;
+  const items = [
+    ...shown.map((one) => ({ kind: "ihb", key: `ihb-${one.dealer_id}`, one })),
+    ...people.map((one) => ({ kind: "fe", key: `fe-${one.emp_id}`, one })),
+  ];
 
-  function choose(one) {
-    onChange(one.dealer_id);
+  function choose(item) {
+    if (item.kind === "fe") {
+      onUserChange?.(String(item.one.emp_id));
+      onChange(before.current);
+    } else {
+      onChange(item.one.dealer_id);
+      before.current = item.one.dealer_id;
+    }
     setOpen(false);
     setActive(-1);
   }
@@ -731,19 +772,38 @@ export function DealerSearch({
       setActive(-1);
       return;
     }
-    if (!open || !shown.length) return;
+    if (!open || !items.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActive((current) => (current + step + shown.length) % shown.length);
+      setActive((current) => (current + step + items.length) % items.length);
     } else if (event.key === "Enter" && active >= 0) {
       event.preventDefault();
-      choose(shown[active]);
+      choose(items[active]);
     }
   }
 
+  const label = (text) => (
+    <p className="m-0 px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">{text}</p>
+  );
+
   return (
-    <div ref={boxRef} className={`relative ${className}`}>
+    <div ref={boxRef} className={`relative flex items-center gap-1.5 ${className || (withUsers ? "w-64" : "w-40")}`}>
+      {withUsers && user && (
+        <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]">
+          <span className="text-muted-foreground">FE</span>
+          <span className="max-w-[7rem] truncate">{userLabel || user}</span>
+          <button
+            type="button"
+            aria-label="Clear FE"
+            title="Clear FE"
+            onClick={() => onUserChange?.("")}
+            className="cursor-pointer text-muted-foreground hover:text-foreground"
+          >
+            ×
+          </button>
+        </span>
+      )}
       <input
         value={value}
         onChange={(event) => {
@@ -751,50 +811,54 @@ export function DealerSearch({
           setOpen(true);
           setActive(-1);
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          before.current = value;
+          setOpen(true);
+        }}
         onKeyDown={onKeyDown}
-        placeholder={placeholder}
+        placeholder={placeholder || (withUsers ? "IHB or FE — number or name" : "IHB number or name")}
         spellCheck="false"
         autoComplete="off"
         role="combobox"
-        aria-expanded={open && shown.length > 0}
+        aria-expanded={open && items.length > 0}
         aria-autocomplete="list"
-        className={`${fieldClass} w-full`}
+        className={`${fieldClass} w-full min-w-0`}
       />
-      {open && shown.length > 0 && (
+      {open && items.length > 0 && (
         <div
           role="listbox"
-          className="absolute z-30 mt-1 w-72 max-h-72 overflow-y-auto scroll-thin
+          className="absolute left-0 top-full z-30 mt-1 w-72 max-h-72 overflow-y-auto scroll-thin
             bg-card border border-border rounded-xl shadow-xl p-1"
         >
-          {!typed && (
-            <p className="m-0 px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-              Recently checked
-            </p>
-          )}
-          {shown.map((one, index) => (
-            <button
-              key={one.dealer_id}
-              type="button"
-              role="option"
-              aria-selected={index === active}
-              // `onMouseDown`, not `onClick`: the input's blur fires first and
-              // would close the panel out from under the pointer.
-              onMouseDown={(event) => {
-                event.preventDefault();
-                choose(one);
-              }}
-              onMouseEnter={() => setActive(index)}
-              className={`w-full flex items-baseline gap-2 px-2 py-1.5 rounded-lg text-left
-                cursor-pointer transition-colors ${index === active ? "bg-muted" : ""}`}
-            >
-              {/* The NAME is what a suggestion offers. The number is still what
-                  the box searches and what `choose` sets as the filter value --
-                  it is simply not printed back at somebody who is reading. */}
-              <span className="text-[11px] text-foreground truncate">
-                {one.dealer_name || "no name on file"}
-              </span>
-            </button>
+          {!typed && label("Recently checked")}
+          {typed && withUsers && shown.length > 0 && label("IHBs")}
+          {items.map((item, index) => (
+            <Fragment key={item.key}>
+              {item.kind === "fe" && index === shown.length && label("Field executives")}
+              <button
+                type="button"
+                role="option"
+                aria-selected={index === active}
+                // `onMouseDown`, not `onClick`: the input's blur fires first and
+                // would close the panel out from under the pointer.
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  choose(item);
+                }}
+                onMouseEnter={() => setActive(index)}
+                className={`w-full flex items-baseline gap-2 px-2 py-1.5 rounded-lg text-left
+                  cursor-pointer transition-colors ${index === active ? "bg-muted" : ""}`}
+              >
+                {/* The NAME is what a suggestion offers. The number is still what
+                    the filter is set to -- it is simply not printed back at
+                    somebody who is reading. */}
+                <span className="text-[11px] text-foreground truncate">
+                  {item.kind === "fe"
+                    ? item.one.name || `Employee ${item.one.emp_id}`
+                    : item.one.dealer_name || "no name on file"}
+                </span>
+              </button>
+            </Fragment>
           ))}
         </div>
       )}

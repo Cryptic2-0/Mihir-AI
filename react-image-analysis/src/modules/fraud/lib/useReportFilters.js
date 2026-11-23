@@ -1,7 +1,7 @@
 import { useSearchParams } from "react-router-dom";
 import { useSearchWriter } from "./searchWriter.js";
 
-const PARAMS = { dealerId: "dealer_id", states: "state", pipelineState: "pipeline_state", stages: "stage" };
+const PARAMS = { dealerId: "dealer_id", postUser: "post_user", states: "state", pipelineState: "pipeline_state", stages: "stage" };
 
 // Keep inbound report links, the visible controls and browser history in sync.
 // `words` names the list filters whose values are words (stage names) rather

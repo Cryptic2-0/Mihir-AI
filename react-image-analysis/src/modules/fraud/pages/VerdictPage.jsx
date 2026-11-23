@@ -41,7 +41,7 @@ import {
   Spinner,
   areaClass,
 } from "../components/ui.jsx";
-import { decideReview, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
+import { decideReview, findFieldUsers, getReviewItem, getVerdictEmployees, getVerdicts } from "../api.js";
 import VerdictExport, { verdictEmployeeNames } from "../components/VerdictExport.jsx";
 import ListPdf from "../components/ListPdf.jsx";
 import { VerdictPdfEntry, verdictPdfNames } from "../components/ListPdfEntries.jsx";
@@ -54,7 +54,7 @@ const BADGES_IN_A_CELL = 2;
 // `rule` is the fraud type: one verdict rule that fired ("Edited copy on another
 // account"), finer than `reason`, which is the flag it raised ("Same photograph").
 const DEFAULT_FILTERS = {
-  show: "flagged", reason: "", rule: "", dealerId: "", states: [], offset: 0, pipelineState: "",
+  show: "flagged", reason: "", rule: "", dealerId: "", postUser: "", states: [], offset: 0, pipelineState: "",
 };
 
 /** A rule's outcome, as its menu hint. */
@@ -685,7 +685,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   );
   useEffect(() => window.localStorage.setItem("vv.verdictView", view), [view]);
 
-  const { show, reason, rule: fraudType, dealerId, states, offset, pipelineState } = filters;
+  const { show, reason, rule: fraudType, dealerId, postUser, states, offset, pipelineState } = filters;
   // The dependency `load` keys on. An array literal is a new object every render,
   // so a `useCallback` depending on `states` directly would rebuild on each one
   // and the effect below would refetch forever.
@@ -706,7 +706,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
 
   // What a load was for, so a list still showing the last filter's rows is not
   // read as this filter's (the open row would be dropped as missing).
-  const listKey = [offset, show, reason, fraudType, dealerId, stateKey, pipelineState].join("|");
+  const listKey = [offset, show, reason, fraudType, dealerId, postUser, stateKey, pipelineState].join("|");
   // The screen's filters as the list request sends them, shared with Export CSV
   // so the file is always the list on screen, every page of it.
   const listFilters = useMemo(
@@ -721,12 +721,17 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
       flag: reason || undefined,
       rule: fraudType || undefined,
       dealer_id: dealerId.trim() || undefined,
+      post_user: postUser || undefined,
       // Repeated once per state by `query()`. Undefined rather than an empty
       // array when nothing is chosen: `state=` would be a filter for the
       // state whose id is blank, which is no rows.
       state: stateKey ? stateKey.split(",").map(Number) : undefined,
     }),
-    [pipelineState, show, reason, fraudType, dealerId, stateKey],
+    [pipelineState, show, reason, fraudType, dealerId, postUser, stateKey],
+  );
+  const findUsers = useCallback(
+    (text, signal) => findFieldUsers(baseUrl, text, 8, signal).then((body) => body?.users || []),
+    [baseUrl],
   );
   const load = useCallback(
     (signal) => {
@@ -907,7 +912,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // one even though the tiles set it: a filter you can turn on from a tile and
   // can only turn off from that same tile is a filter somebody loses.
   const filtered =
-    show !== "flagged" || Boolean(reason) || Boolean(fraudType) || Boolean(dealerId.trim()) || states.length > 0
+    show !== "flagged" || Boolean(reason) || Boolean(fraudType) || Boolean(dealerId.trim()) || Boolean(postUser) || states.length > 0
     || Boolean(pipelineState);
 
   function clearFilters() {
@@ -1066,6 +1071,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             value={dealerId}
             onChange={(next) => narrow({ dealerId: next })}
             options={recentDealers}
+            findUsers={findUsers}
+            user={postUser}
+            userLabel={postUser ? <UserName id={postUser} /> : null}
+            onUserChange={(next) => narrow({ postUser: next })}
           />
         }
         // Everything but the tab and the IHB in one menu (Soumya, 2026-10-29:
@@ -1147,6 +1156,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
                 fraudType && `Fraud type: ${ruleMix.find((one) => one.id === fraudType)?.name || fraudType}`,
                 reason && `Reason: ${chosen?.label || reason}`,
                 dealerId.trim() && `IHB ${dealerId.trim()}`,
+                postUser && `FE ${postUser}`,
                 states.length > 0 && `States: ${stateOptions.filter((one) => states.includes(one.value)).map((one) => one.label).join(", ")}`,
                 pipelineState && `Status: ${PIPELINE_WORD[pipelineState] || pipelineState}`,
               ].filter(Boolean).join(" · ")}

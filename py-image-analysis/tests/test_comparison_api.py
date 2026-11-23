@@ -1615,3 +1615,19 @@ def test_the_list_filters_by_the_fraud_type_that_fired(client, record_db):
 def test_a_fraud_type_that_is_not_a_rule_id_is_refused(client):
     assert client.get("/api/v1/compare", params={"rule": "x; DROP"}).status_code == 422
 
+
+
+def test_the_fe_filter_narrows_the_list_its_tallies_and_the_employees(client, record_tables):
+    """Detection's search box picks a field executive: the uploader of the pair."""
+    first = save(client, LEFT, RIGHT)
+    save(client, THIRD, RIGHT)
+    record_tables.execute("UPDATE image_comparisons SET left_post_user = 'E1' WHERE comparison_id = %s",
+                          (first["comparison_id"],))
+
+    body = client.get("/api/v1/compare?post_user=E1").json()
+    assert body["total"] == 1
+    assert [row["comparison_id"] for row in body["verdicts"]] == [first["comparison_id"]]
+    assert body["checked_total"] == 1
+    assert client.get("/api/v1/compare?post_user=nobody").json()["total"] == 0
+    employees = client.get("/api/v1/compare/employees?post_user=E1").json()
+    assert [row["emp_id"] for row in employees["employees"]] == ["E1"]

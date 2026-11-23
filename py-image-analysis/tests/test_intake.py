@@ -1283,6 +1283,11 @@ def test_employees_counts_how_many_times_each_employee_was_checked(
     refused = client.get("/api/v1/intake/employees", params={"verdict": "reupload"}).json()
     assert [(one["emp_id"], one["rows"]) for one in refused["employees"]] == [("4447", 2), ("2950", 1)]
 
+    # Detection's search box can pick one field executive.
+    one = client.get("/api/v1/intake/employees", params={"post_user": "2950"}).json()
+    assert [(row["emp_id"], row["rows"]) for row in one["employees"]] == [("2950", 1)]
+    assert client.get("/api/v1/intake", params={"post_user": "2950"}).json()["total"] == 1
+
 
 def test_pipeline_links_filter_the_existing_intake_list_and_its_count(
     client, intake_records, record_tables, monkeypatch, quiet_intake_decorations
