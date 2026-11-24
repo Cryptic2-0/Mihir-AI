@@ -119,6 +119,8 @@ AGENTS.md
 frontend/
 /app/
 py-image-analysis/scripts/copy_corpus_from_stage.py
+py-image-analysis/scripts/copy_results_from_stage.py
+py-image-analysis/tests/test_copy_results_from_stage.py
 py-image-analysis/scripts/count_ihbs_home_not_site.py
 py-image-analysis/scripts/count_ihbs_without_site.py
 py-image-analysis/scripts/count_visits_by_location.py
