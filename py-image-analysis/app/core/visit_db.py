@@ -1254,7 +1254,10 @@ class VisitDatabase:
             clauses.append(f"`{other}` = %s")
             params.append(_to_int(chosen) if other == self.user_column else chosen)
         window, window_params = self._history_window(date_from, date_to)
-        column = f"`{self.order_column}`"
+        # The visit's own day, not `entry_timestamp`: that one is ON UPDATE
+        # CURRENT_TIMESTAMP, and a bulk update on 2026-10-14 put every visit
+        # from April on into October.
+        column = f"`{self.date_column}`"
         rows = self._select(
             f"SELECT YEAR({column}) AS y, MONTH({column}) AS m, COUNT(*) AS filed "
             f"FROM `{self.table}` WHERE {' AND '.join(clauses + window)} "
@@ -1300,7 +1303,7 @@ class VisitDatabase:
         # whose visit total on the rail does not include it.
         window, window_params = self._history_window(date_from, date_to)
         marks = ", ".join(["%s"] * len(wanted))
-        column = f"`{self.order_column}`"
+        column = f"`{self.date_column}`"  # the same month the strip counts it in
         rows = self._select(
             f"SELECT `{self.url_column}`, `{other}`, YEAR({column}), MONTH({column}) "
             f"FROM `{self.table}` "
@@ -1757,16 +1760,19 @@ class VisitDatabase:
         already one id -- re-checking what kind of account it is would drop a
         person's visits to accounts this service does not index, which is a
         silent hole in exactly the history somebody is auditing.
+
+        On the visit's own `date`, not `entry_timestamp`, which is when the row
+        was last touched (ON UPDATE CURRENT_TIMESTAMP; rewritten 2026-10-14).
         """
         clauses, params = self._floor()
         start = window_date(date_from, "date_from") if date_from else None
         if start is not None:
             if self.min_date is not None and start < self.min_date:
                 start = self.min_date
-            clauses.append(f"`{self.order_column}` >= %s")
+            clauses.append(f"`{self.date_column}` >= %s")
             params.append(start)
         if date_to:
-            clauses.append(f"`{self.order_column}` < %s")
+            clauses.append(f"`{self.date_column}` < %s")
             params.append(window_date(date_to, "date_to") + timedelta(days=1))
         return clauses, params
 
@@ -1798,7 +1804,7 @@ class VisitDatabase:
         sql = (
             f"SELECT {selected} FROM `{self.table}` "
             f"WHERE {' AND '.join([subject] + window + extra)} "
-            f"ORDER BY `{self.order_column}` DESC, `dh_id` DESC "
+            f"ORDER BY `{self.date_column}` DESC, `dh_id` DESC "
             f"LIMIT %s OFFSET %s"
         )
         params = (

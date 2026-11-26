@@ -1116,3 +1116,42 @@ def test_office_visits_asks_nothing_for_no_visits():
     assert db.office_visits([]) == set()
     assert db.office_visits([_visit(1, dealer="")]) == set()
     assert statements == []
+
+
+# --- History reads key on the visit's own date --------------------------------
+#
+# `entry_timestamp` is `ON UPDATE CURRENT_TIMESTAMP`: it is when the row was last
+# touched. On 2026-10-14 a bulk update stamped 2,884,301 rows with that afternoon,
+# and every visit an employee filed from April on landed in October's month strip
+# (2624: 1,137 on prod). `date` is the day the visit was filed.
+
+
+def test_the_month_strip_counts_visits_by_the_day_they_were_filed():
+    db, statements, _ = db_with_rows([])
+    db.visits_by_month(emp_id=2624)
+    sql, _ = statements[0]
+    assert "YEAR(`date`)" in sql and "MONTH(`date`)" in sql
+    assert "entry_timestamp" not in sql
+
+
+def test_a_finding_is_placed_in_the_month_its_visit_was_filed():
+    db, statements, _ = db_with_rows([])
+    db.placement_of_urls(["u/1"], emp_id=2624)
+    sql, _ = statements[0]
+    assert "YEAR(`date`)" in sql and "entry_timestamp" not in sql
+
+
+def test_a_history_page_runs_newest_visit_first_by_its_own_date():
+    db, statements, _ = db_with_rows([])
+    db.visits_for_user(2624)
+    sql, _ = statements[0]
+    assert "ORDER BY `date` DESC, `dh_id` DESC" in sql
+
+
+def test_a_history_window_is_a_window_on_the_visit_date():
+    db, statements, _ = db_with_rows([])
+    db.visits_for_user(2624, date_from="2026-06-01", date_to="2026-08-31")
+    sql, params = statements[0]
+    assert "`date` >= %s" in sql and "`date` < %s" in sql
+    assert "`entry_timestamp` >= %s" not in sql
+    assert params[:3] == (2624, date(2026, 6, 1), date(2026, 9, 1))
