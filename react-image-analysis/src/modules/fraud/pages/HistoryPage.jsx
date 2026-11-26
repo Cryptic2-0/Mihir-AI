@@ -52,6 +52,7 @@ import { ReportPage } from "../components/ReportFrame.jsx";
 import {
   STAGE_TONE, STAGE_WORD, Thumb, VisitDetail,
 } from "../components/VisitParts.jsx";
+import VisitVerdict, { opensAsVerdict } from "../components/VisitVerdict.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName } from "../components/Subject.jsx";
@@ -525,6 +526,8 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const pages = Math.max(Math.ceil(total / PAGE), 1);
   const page = Math.floor(offset / PAGE);
   const openAt = visits.findIndex((row) => row.dh_id === openId);
+  const VisitWindow = opensAsVerdict(openAt >= 0 ? visits[openAt] : null, narrow.outcome)
+    ? VisitVerdict : VisitDetail;
   // A visit in the URL that the loaded page does not hold (a stale link) closes.
   useDropMissingOpen(
     visitParam,
@@ -1031,8 +1034,12 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         </SeeAllModal>
       )}
 
-      <VisitDetail
+      {/* A flagged or fraud visit opens in the Verdict screen's window; any other
+          in the visit window. */}
+      <VisitWindow
         row={openAt >= 0 ? rows[openAt] : null}
+        baseUrl={baseUrl}
+        onChanged={() => load()}
         onNavigate={onNavigate}
         loading={Boolean(stepTo)}
         onClose={() => {
