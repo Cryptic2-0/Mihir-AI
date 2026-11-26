@@ -4918,6 +4918,10 @@ class CoverageModel(BaseModel):
     examined: int = Field(
         default=0, description="Photographs looked at by either route -- the larger of the two."
     )
+    fraud: int = Field(
+        default=0, description="Photographs head office ruled fraud (the flag upheld on fraud "
+                               "grounds), as the fraud employee report counts them."
+    )
     known: bool = Field(
         default=True,
         description="False when no record database could be read, so the four counts are "

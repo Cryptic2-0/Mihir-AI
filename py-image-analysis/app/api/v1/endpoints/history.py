@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.core.comparison_record import get_comparison_record_store
 from app.core.fraud_employees import build_report
 from app.core.fraud_report_detail import build_detail
-from app.core.history import activity_for, coverage_for, outcomes_for_urls
+from app.core.history import activity_for, coverage_for, outcomes_for_urls, ruled_fraud_urls
 from app.core.crm_directory import get_crm_directory
 from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_model import REUPLOAD_RULES
@@ -312,8 +312,9 @@ async def field_user_history(
     outcome: str = Query(
         "all",
         description="`all`, or one of our own findings: `refused` (turned away at the "
-                    "front door) or `flagged` (a comparison came back fraud or suspected). "
-                    "**Either one implies `examined=only`** -- a finding is something this "
+                    "front door), `flagged` (a comparison came back fraud or suspected) or "
+                    "`fraud` (head office ruled it fraud). "
+                    "**Any one implies `examined=only`** -- a finding is something this "
                     "service looked at -- so it overrides `examined` rather than combining "
                     "with it.",
     ),
@@ -342,6 +343,9 @@ async def field_user_history(
     coverage = await _in_threadpool(
         coverage_for, post_user=str(emp_id), visits=who.visits
     )
+    if coverage.known:
+        coverage.fraud = len(await _in_threadpool(
+            lambda: _ruled_fraud(_our_urls(post_user=str(emp_id)))))
     return HistoryResponse(
         kind="user",
         user=_user_model(who),
@@ -501,8 +505,9 @@ async def dealer_history(
     outcome: str = Query(
         "all",
         description="`all`, or one of our own findings: `refused` (turned away at the "
-                    "front door) or `flagged` (a comparison came back fraud or suspected). "
-                    "**Either one implies `examined=only`** -- a finding is something this "
+                    "front door), `flagged` (a comparison came back fraud or suspected) or "
+                    "`fraud` (head office ruled it fraud). "
+                    "**Any one implies `examined=only`** -- a finding is something this "
                     "service looked at -- so it overrides `examined` rather than combining "
                     "with it.",
     ),
@@ -548,6 +553,9 @@ async def dealer_history(
     coverage = await _in_threadpool(
         coverage_for, dealer_id=dealer_id, visits=total, urls=own_urls
     )
+    if coverage.known:
+        coverage.fraud = len(await _in_threadpool(
+            lambda: _ruled_fraud(_our_urls(dealer_id=dealer_id))))
     return HistoryResponse(
         kind="dealer",
         dealer=DealerOption(
@@ -881,7 +889,22 @@ _WORSE = {"": 0, "clean": 1, "unclear": 2, "suspected": 3, "fraud": 4}
 EXAMINED = ("all", "only", "never")
 # Our own findings, not CRM fields. Either one is a photograph we examined, so
 # both imply `examined=only` -- see `_filters`.
-OUTCOMES = ("all", "refused", "flagged")
+OUTCOMES = ("all", "refused", "flagged", "fraud")
+
+
+def _excluded_reviewers() -> list:
+    """Reviewers whose rulings are tests, not head office's word."""
+    return [one.strip() for one in str(get_settings().fraud_report_excluded_reviewers or "").split(",")
+            if one.strip()]
+
+
+def _ruled_fraud(links) -> set:
+    """Which of a subject's photographs head office ruled fraud: the "Fraud" tab."""
+    try:
+        return ruled_fraud_urls(links, excluded=_excluded_reviewers())
+    except RecordDatabaseError as exc:
+        logger.warning("Could not read head office's fraud rulings: %s", exc)
+        return set()
 
 
 def _our_urls(*, post_user: Optional[str] = None, dealer_id: Optional[str] = None) -> list:
@@ -1008,8 +1031,13 @@ def _filters(
         # `outcome=flagged&examined=never` ask for visits that are both a
         # finding and unexamined, whose only honest answer is none.
         links = _our_urls(post_user=post_user, dealer_id=dealer_id)
-        kinds = outcomes_for_urls(links)
-        terms["urls"] = [link for link in links if kinds.get(link) == finding]
+        if finding == "fraud":
+            # Head office's word, not the check's: the photographs it ruled fraud.
+            ruled = _ruled_fraud(links)
+            terms["urls"] = [link for link in links if link in ruled]
+        else:
+            kinds = outcomes_for_urls(links)
+            terms["urls"] = [link for link in links if kinds.get(link) == finding]
         terms["without_urls"] = False
     elif want != "all":
         terms["urls"] = _our_urls(post_user=post_user, dealer_id=dealer_id)

@@ -51,6 +51,8 @@ class Coverage:
     refused: int = 0
     verdicts: int = 0
     flagged: int = 0
+    # Photographs head office ruled fraud -- see `ruled_fraud_urls`.
+    fraud: int = 0
     # False when there is no record database at all, so a screen can say "not
     # known" rather than draw four zeros that look like a clean record.
     known: bool = True
@@ -67,6 +69,7 @@ class Coverage:
             "refused": self.refused,
             "verdicts": self.verdicts,
             "flagged": self.flagged,
+            "fraud": self.fraud,
             "examined": self.examined,
             "known": self.known,
         }
@@ -221,6 +224,40 @@ def activity_for(db, emp_id: str) -> Dict[str, Optional[int]]:
         logger.warning("Could not count the visits indexed for %s: %s", emp, exc)
         visits = None
     return {"photos_checked": checked, "photos_flagged": flagged, "visits_filed": visits}
+
+
+def ruled_fraud_urls(urls, *, excluded=(), db=None) -> set:
+    """Which of these photographs head office ruled FRAUD: History's "Fraud" tab.
+
+    The fraud employee report's rule (`app/core/fraud_employees.py`): the flag
+    upheld (`decision` = 0) on grounds that include `fraud`, by a named reviewer
+    who is not in `excluded`. A refusal upheld, an approval, an open row and an
+    objection the employee withdrew (blank reviewer) are not fraud. One bounded
+    `IN (...)`, like `outcomes_for_urls`.
+    """
+    from app.core.review_record import REASON_FRAUD, reason_tokens
+
+    listed = [str(one) for one in (urls or []) if str(one or "").strip()]
+    if not listed:
+        return set()
+    if db is None:
+        if not record_db_enabled():
+            return set()
+        db = get_record_db()
+    skip = {str(name).strip().lower() for name in excluded or () if str(name or "").strip()}
+    marks = ", ".join(["%s"] * len(listed))
+    found = set()
+    for row in db.select(
+        f"SELECT source_url, reason, reviewer FROM image_reviews "
+        f"WHERE decision = 0 AND source_url IN ({marks})",
+        tuple(listed),
+    ):
+        reviewer = str(row.get("reviewer") or "").strip()
+        if not reviewer or reviewer.lower() in skip:
+            continue
+        if REASON_FRAUD in reason_tokens(row.get("reason")):
+            found.add(str(row.get("source_url")))
+    return found
 
 
 def outcomes_for_urls(urls) -> Dict[str, str]:
