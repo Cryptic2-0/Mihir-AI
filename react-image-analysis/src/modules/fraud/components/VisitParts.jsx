@@ -9,7 +9,7 @@
 import EvidenceImage from "./EvidenceImage.jsx";
 import { DealerName, UserName } from "./Subject.jsx";
 import { Badge, Eyebrow, GhostButton, ImageFrame, Modal, Notice, Spinner } from "./ui.jsx";
-import { EMPTY, dayOnly, shortDate } from "../lib/format.js";
+import { EMPTY, dayOnly, filedAt, shortDate } from "../lib/format.js";
 
 /**
  * Where a photograph got to, in one word and one sentence.
@@ -286,7 +286,7 @@ export function VisitDetail({ row, onClose, onPrev, onNext, loading, onNavigate 
           <div>
             <Eyebrow>The visit</Eyebrow>
             <Line label="visit date">{row.visit_date}</Line>
-            <Line label="filed at">{shortDate(row.entry_timestamp)}</Line>
+            <Line label="filed at">{filedAt(row.entry_timestamp, row.visit_date)}</Line>
             <Line label="dealer">
               {row.dealer_id ? (
                 <DealerName id={row.dealer_id} name={row.dealer_name} />

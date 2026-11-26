@@ -45,6 +45,20 @@ export function dayOnly(value) {
 }
 
 /**
+ * When a visit was filed, only when `entry_timestamp` falls on the visit's own day.
+ *
+ * The CRM column is ON UPDATE CURRENT_TIMESTAMP -- it is when the row was last
+ * touched -- and a bulk update on 2026-10-14 stamped that afternoon on visits
+ * filed back to 2023. A timestamp from another day says nothing about the visit.
+ */
+export function filedAt(stamp, visitDay) {
+  const text = shortDate(stamp);
+  const day = visitDay ? String(visitDay).slice(0, 10) : "";
+  if (text === EMPTY || !day) return text;
+  return text.slice(0, 10) === day ? text : EMPTY;
+}
+
+/**
  * A distance in metres, at the precision a reviewer can act on.
  *
  * Under a kilometre reads in metres, above it in kilometres — "43,180 m" is a
