@@ -1317,3 +1317,13 @@ export function getLookalikes(base, params, signal) {
 export function getLookalike(base, imageId, params, signal) {
   return send(v1(base, `/lookalikes/${encodeURIComponent(imageId)}${query(params)}`), { method: "GET", signal });
 }
+
+/** The look-alike catch-up: running or not, the last finished run, photos not yet read. */
+export function getLookalikeFill(base, signal) {
+  return send(v1(base, "/lookalikes/fill"), { method: "GET", signal });
+}
+
+/** Find look-alikes for the photos embedded since the last run, in the background. 409 if one runs. */
+export function startLookalikeFill(base, by = signedInReviewer()) {
+  return send(v1(base, `/lookalikes/fill${query({ by: by || undefined })}`), { method: "POST" });
+}

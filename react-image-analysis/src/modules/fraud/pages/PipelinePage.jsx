@@ -55,6 +55,7 @@ import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
 import QueuesPanel, { useQueues } from "../components/QueuesPanel.jsx";
+import LookalikeFill from "../components/LookalikeFill.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName, UserName } from "../components/Subject.jsx";
@@ -1336,6 +1337,9 @@ export default function PipelinePage({ baseUrl, live, revision, onNavigate }) {
       <div id="queues" className="scroll-mt-24">
         <QueuesPanel baseUrl={baseUrl} queues={queues} expandedStep={searchParams.get("queue")} onNavigate={onNavigate} onChanged={() => load()} />
       </div>
+
+      {/* The look-alike pairs, caught up on a press: see LookalikeFill. */}
+      <LookalikeFill baseUrl={baseUrl} />
 
       <Section
         title="The funnel, gate by gate"
