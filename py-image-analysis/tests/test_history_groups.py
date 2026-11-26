@@ -1,0 +1,102 @@
+"""History's Groups view: a subject's flagged (or fraud) photos with the photos they
+were flagged against, joined where they share a photo or are look-alikes."""
+from app.core.history_groups import build_groups
+
+
+def _pair(cid, left, right, fraud="fraud", **side):
+    return {"comparison_id": cid, "left_url": left, "right_url": right, "fraud": fraud,
+            "left_dealer_id": side.get("ld", "D1"), "right_dealer_id": side.get("rd", "D9"),
+            "left_post_user": "7", "right_post_user": side.get("ru", "8"),
+            "left_visit_date": side.get("lday", "2026-10-02"), "right_visit_date": side.get("rday", "2026-09-01")}
+
+
+def test_photos_sharing_a_matched_photo_are_one_group_with_it():
+    groups = build_groups(
+        ["own/a", "own/b", "own/c"],
+        [_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/x", fraud="suspected"),
+         _pair("c3", "own/c", "out/y")],
+        [],
+    )
+    assert [sorted(p["url"] for p in g["photos"]) for g in groups] == [
+        ["out/x", "own/a", "own/b"], ["out/y", "own/c"]]
+    first = groups[0]
+    assert first["own"] == 2 and first["ihbs"] == 2
+    by_url = {p["url"]: p for p in first["photos"]}
+    assert by_url["own/a"]["own"] is True and by_url["own/a"]["comparison_id"] == "c1"
+    assert by_url["out/x"]["own"] is False and by_url["out/x"]["dealer_id"] == "D9"
+    assert by_url["out/x"]["post_user"] == "8" and by_url["out/x"]["comparison_id"] in {"c1", "c2"}
+    assert first["first_visit"] == "2026-09-01" and first["last_visit"] == "2026-10-02"
+
+
+def test_look_alikes_join_groups_but_add_no_new_photos():
+    groups = build_groups(
+        ["own/a", "own/b"],
+        [_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/y")],
+        [{"a_url": "out/x", "b_url": "out/y"}, {"a_url": "own/a", "b_url": "stranger/z"}],
+    )
+    assert len(groups) == 1
+    assert sorted(p["url"] for p in groups[0]["photos"]) == ["out/x", "out/y", "own/a", "own/b"]
+
+
+def test_a_photo_with_no_flagged_match_stands_alone_and_comes_last():
+    groups = build_groups(
+        ["own/a", "own/b", "own/lonely"],
+        [_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/x"),
+         _pair("c9", "own/lonely", "out/q", fraud="clean")],
+        [],
+    )
+    assert [g["own"] for g in groups] == [2, 1]
+    assert [p["url"] for p in groups[-1]["photos"]] == ["own/lonely"]
+    # Nothing flagged it against another photo, but it still opens its own comparison.
+    assert groups[-1]["photos"][0]["comparison_id"] == "c9"
+
+
+def test_the_worst_comparison_is_the_one_a_photo_opens():
+    groups = build_groups(
+        ["own/a"],
+        [_pair("c1", "own/a", "out/x", fraud="suspected"), _pair("c2", "own/a", "out/y", fraud="fraud")],
+        [],
+    )
+    own = next(p for p in groups[0]["photos"] if p["own"])
+    assert own["comparison_id"] == "c2"
+
+
+def test_nothing_in_nothing_out():
+    assert build_groups([], [], []) == []
+
+
+def test_the_route_groups_the_tab_the_screen_is_on(client, monkeypatch):
+    import app.api.v1.endpoints.history as module
+
+    monkeypatch.setattr(module, "_our_urls", lambda **_: ["own/a", "own/b", "own/c"])
+    monkeypatch.setattr(module, "outcomes_for_urls", lambda links: {"own/a": "flagged", "own/b": "flagged"})
+    monkeypatch.setattr(module, "ruled_fraud_urls", lambda links, excluded=(): {"own/c"})
+    asked = []
+
+    def grouped(own, db):
+        asked.append(sorted(own))
+        return [{"photos": [{"url": u, "own": True, "comparison_id": None, "dealer_id": "D1",
+                             "post_user": "7", "visit_date": None} for u in own],
+                 "own": len(own), "ihbs": 1, "first_visit": None, "last_visit": None}]
+
+    monkeypatch.setattr(module, "groups_for", grouped)
+    monkeypatch.setattr(module, "get_record_db", lambda: object())
+    monkeypatch.setattr(module, "record_db_enabled", lambda: True, raising=False)
+
+    class _Directory:
+        def dealer_names(self, ids):
+            return {"D1": "Gupta Builders"}
+
+        def user_names(self, ids):
+            return {"7": "Asha Rao"}
+
+    monkeypatch.setattr(module, "get_crm_directory", lambda: _Directory())
+
+    flagged = client.get("/api/v1/history/users/7/groups?outcome=flagged").json()
+    fraud = client.get("/api/v1/history/dealers/D1/groups?outcome=fraud").json()
+    assert asked == [["own/a", "own/b"], ["own/c"]]
+    assert flagged["outcome"] == "flagged" and flagged["photos"] == 2
+    photo = flagged["groups"][0]["photos"][0]
+    assert photo["dealer_name"] == "Gupta Builders" and photo["user_name"] == "Asha Rao"
+    assert fraud["groups"][0]["own"] == 1
+    assert client.get("/api/v1/history/users/7/groups?outcome=refused").status_code == 400

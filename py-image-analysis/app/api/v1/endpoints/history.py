@@ -30,6 +30,7 @@ from app.core.comparison_record import get_comparison_record_store
 from app.core.fraud_employees import build_report
 from app.core.fraud_report_detail import build_detail
 from app.core.history import activity_for, coverage_for, outcomes_for_urls, ruled_fraud_urls
+from app.core.history_groups import groups_for
 from app.core.crm_directory import get_crm_directory
 from app.core.intake_challenge import get_intake_challenge_store
 from app.core.intake_model import REUPLOAD_RULES
@@ -608,6 +609,70 @@ def _employee_profile(emp_id: int) -> dict:
         "manager": manager,
         "joined": str(profile.get("joined") or "")[:10] or None,
     }
+
+
+GROUPED = ("flagged", "fraud")
+
+
+def _grouped(post_user: Optional[str], dealer_id: Optional[str], outcome: str) -> dict:
+    """The Groups view of one tab: the subject's flagged (or head office's fraud)
+    photos with the photos they were flagged against. See `app/core/history_groups.py`.
+    Named from the CRM directory; a directory that cannot be read leaves ids."""
+    links = _our_urls(post_user=post_user, dealer_id=dealer_id)
+    if outcome == "fraud":
+        own = _ruled_fraud(links)
+    else:
+        kinds = outcomes_for_urls(links)
+        own = {link for link in links if kinds.get(link) == "flagged"}
+    own = [link for link in links if link in own]
+    try:
+        groups = groups_for(own, get_record_db()) if own else []
+    except RecordDatabaseError as exc:
+        logger.warning("Could not group a history's photographs: %s", exc)
+        groups = []
+    photos = [photo for group in groups for photo in group["photos"]]
+    dealers = {photo["dealer_id"] for photo in photos if photo.get("dealer_id")}
+    users = {photo["post_user"] for photo in photos if photo.get("post_user")}
+    dealer_names, user_names = {}, {}
+    try:
+        directory = get_crm_directory()
+        dealer_names = directory.dealer_names(dealers) if dealers else {}
+        user_names = directory.user_names(users) if users else {}
+    except (VisitDatabaseError, RecordDatabaseError) as exc:
+        logger.warning("Could not name a history's groups: %s", exc)
+    for photo in photos:
+        photo["dealer_name"] = dealer_names.get(str(photo.get("dealer_id") or "")) or None
+        photo["user_name"] = user_names.get(str(photo.get("post_user") or "")) or None
+    return {"outcome": outcome, "photos": len(own), "groups": groups}
+
+
+def _group_outcome(outcome: str) -> str:
+    word = str(outcome or "").strip().lower()
+    if word not in GROUPED:
+        raise HTTPException(status_code=400, detail="Groups are for the flagged and fraud tabs.")
+    return word
+
+
+@router.get("/users/{emp_id}/groups", tags=[TAG])
+async def field_user_groups(
+    emp_id: int,
+    outcome: str = Query("flagged", description="`flagged` (the check's word) or `fraud` (head office's)."),
+):
+    """One employee's flagged or fraud photos grouped by likeness, each group with the
+    photos they were flagged against. No model call."""
+    word = _group_outcome(outcome)
+    return await _in_threadpool(_grouped, str(emp_id), None, word)
+
+
+@router.get("/dealers/{dealer_id}/groups", tags=[TAG])
+async def dealer_groups(
+    dealer_id: str,
+    outcome: str = Query("flagged", description="`flagged` (the check's word) or `fraud` (head office's)."),
+):
+    """One IHB's flagged or fraud photos grouped by likeness, as for an employee."""
+    _dealer_number(dealer_id)
+    word = _group_outcome(outcome)
+    return await _in_threadpool(_grouped, None, dealer_id, word)
 
 
 @router.get("/users/{emp_id}/profile", response_model=EmployeeProfile, tags=[TAG])
