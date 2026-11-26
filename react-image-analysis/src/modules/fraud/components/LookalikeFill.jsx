@@ -2,11 +2,12 @@
  * "Find look-alikes" on the Pipeline page: the API runs
  * `scripts/fill_lookalikes.py --new` in the background -- every photo embedded
  * since the last run is matched against the stored photos at 95%, through the
- * pgvector index. No model call, no cost. The look-alike pairs feed the Look-alike
- * photos page and History's Groups.
+ * pgvector index. No model call, no cost. The pairs feed the Look-alike photos page.
  *
- * Polls while a run is going. The work falls on the record database (a cold run
- * reads the vector index from disk), so it is a press, not a loop.
+ * New photos are kept by the fraud check itself (its corpus search's 95% matches),
+ * so this is for the photos embedded before that, or anything it missed. It runs
+ * in small batches with a rest between them, because the stage record database
+ * has 1 GB of memory and the index does not fit: slow on purpose.
  */
 import { useCallback, useEffect, useState } from "react";
 
@@ -59,7 +60,7 @@ export default function LookalikeFill({ baseUrl, poll = 3000 }) {
   return (
     <Section
       title="Look-alike photos"
-      subtitle="Pairs of stored photos 95% or more alike, for the Look-alike page and History's Groups"
+      subtitle="Pairs of stored photos 95% or more alike, for the Look-alike photos page"
       aside={(
         <Btn size="sm" kind="primary" busy={pressing} disabled={!state || running || pressing} onClick={press}>
           Find look-alikes
@@ -90,8 +91,9 @@ export default function LookalikeFill({ baseUrl, poll = 3000 }) {
         {state?.error && <Notice tone="bad">The last run failed: {state.error}</Notice>}
         {error && <Notice tone="bad">{error}</Notice>}
         <span className="text-[11px] text-muted-foreground">
-          No model call and no cost. The record database does the work; a first run after a while
-          reads the vector index from disk and is slower.
+          New photos are added as the fraud check runs; this catches up the older ones. No model
+          call and no cost. It reads 100 photos at a time with a rest between, so it is slow on
+          purpose and the database keeps answering everyone else — best pressed outside busy hours.
         </span>
       </div>
     </Section>
