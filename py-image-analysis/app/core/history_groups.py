@@ -8,18 +8,23 @@ group holds the subject's own photos AND the photos they were flagged against:
 
 * each own photo is joined to every photo a FLAGGED comparison matched it with
   (`image_comparisons`, fraud or suspected, the upload on the left);
-* any two photos already in play that are look-alikes (`image_lookalikes`, 95%,
-  the Look-alike page's pairs) are joined too. Look-alikes join groups but add no
-  photo of their own: a 95% twin of a matched photo that nothing flagged is not
-  evidence about this subject.
+* any two photos already in play that are 90% or more alike by their stored
+  vectors are joined too. That joins groups but adds no photo of its own: a twin
+  of a matched photo that nothing flagged is not evidence about this subject.
 
-Vector similarity at 90% was measured and left out: on one employee's photos the
-90-95% band is mostly their own face at different sites.
+90%, not the Look-alike page's 95% (Soumya, 2026-11-26): every photo here is
+already flagged, so the 90-95% band's usual false match -- one employee's face at
+two different sites -- matters less than re-photographed sites the 95% bar splits.
+Read straight from `image_vectors` among the photos in play (tens, so no index
+walk), so Groups do not wait on the `image_lookalikes` fill.
 
 No model call, no new table: two reads over a list the tab already holds.
 `build_groups` is pure; `groups_for` reads the rows and hands them in.
 """
 from typing import Any, Dict, Iterable, List, Optional
+
+# The likeness that joins two photos already in play.
+MIN_SIMILARITY = 0.90
 
 _FLAGGED = ("fraud", "suspected")
 _WORSE = {"": 0, "clean": 1, "unclear": 2, "suspected": 3, "fraud": 4}
@@ -34,7 +39,8 @@ def _word(row: Dict[str, Any]) -> str:
 
 
 def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
-                 lookalikes: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                 alike: Iterable[Dict[str, Any]],
+                 filings: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """The groups, most of the subject's own photos first.
 
     `comparisons` are rows of `image_comparisons` with the subject's photos on the
@@ -89,10 +95,19 @@ def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
             parent[right] = right
         join(left, right)
 
-    for row in lookalikes:
+    for row in alike:
         a, b = _text(row.get("a_url")), _text(row.get("b_url"))
         if a in parent and b in parent:
             join(a, b)
+
+    # An own photo no comparison describes -- a turned-away one never reached the
+    # fraud check -- takes its IHB, filer and date from its intake check.
+    for url, filed in (filings or {}).items():
+        photo = info.get(url)
+        if not photo or not photo["own"]:
+            continue
+        for key in ("dealer_id", "post_user", "visit_date"):
+            photo[key] = photo[key] or _text(filed.get(key)) or None
 
     members: Dict[str, List[Dict[str, Any]]] = {}
     for url, photo in info.items():
@@ -116,9 +131,26 @@ def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
     return groups
 
 
-def groups_for(own: Iterable[str], db) -> List[Dict[str, Any]]:
+def _alike_sql(schema: str) -> str:
+    """Every pair of the listed photos whose stored vectors are `min` or more alike.
+    Positional parameters (`record_db.select` takes no names): namespace, dimension,
+    namespace, dimension, the links, the links, the bar."""
+    distance = f"v1.embedding_v OPERATOR({schema}.<=>) v2.embedding_v"
+    return (
+        "SELECT u1.source_url AS a_url, u2.source_url AS b_url "
+        "FROM image_urls u1 JOIN image_urls u2 ON u1.source_url < u2.source_url "
+        "JOIN image_vectors v1 ON v1.doc_id = u1.image_id AND v1.namespace = %s AND v1.dimension = %s "
+        "JOIN image_vectors v2 ON v2.doc_id = u2.image_id AND v2.namespace = %s AND v2.dimension = %s "
+        "WHERE u1.source_url = ANY(%s) AND u2.source_url = ANY(%s) "
+        "AND v1.embedding_v IS NOT NULL AND v2.embedding_v IS NOT NULL "
+        f"AND 1 - ({distance}) >= %s"
+    )
+
+
+def groups_for(own: Iterable[str], db, *, namespace: str = "", dimension: int = 1536,
+               min_similarity: float = MIN_SIMILARITY) -> List[Dict[str, Any]]:
     """`build_groups` over the record database: the subject's comparisons, then the
-    look-alike pairs among every photo those brought in. Two bounded `IN (...)`s."""
+    pairs `min_similarity` alike among every photo those brought in. Two reads."""
     mine = [url for url in dict.fromkeys(_text(one) for one in own) if url]
     if not mine:
         return []
@@ -133,9 +165,25 @@ def groups_for(own: Iterable[str], db) -> List[Dict[str, Any]]:
         _text(row.get("right_url")) for row in comparisons
         if _word(row) in _FLAGGED and _text(row.get("right_url"))
     }
-    in_play = ", ".join(["%s"] * len(nodes))
-    lookalikes = db.select(
-        f"SELECT a_url, b_url FROM image_lookalikes WHERE a_url IN ({in_play}) AND b_url IN ({in_play})",
-        tuple(nodes) * 2,
-    ) or []
-    return build_groups(mine, comparisons, lookalikes)
+    alike = []
+    schema = _vector_schema(db)
+    if schema and len(nodes) > 1:
+        links = sorted(nodes)
+        alike = db.select(_alike_sql(schema), (
+            namespace, dimension, namespace, dimension, links, links, float(min_similarity),
+        )) or []
+    filings = {
+        _text(row.get("source_url")): row for row in db.select(
+            "SELECT DISTINCT ON (source_url) source_url, dealer_id, post_user, visit_date "
+            "FROM image_intake WHERE source_url = ANY(%s) ORDER BY source_url, checked_at DESC",
+            (mine,),
+        ) or []
+    }
+    return build_groups(mine, comparisons, alike, filings)
+
+
+def _vector_schema(db) -> Optional[str]:
+    """Where pgvector is installed; without it, groups are joined by comparisons alone."""
+    from app.core.lookalikes import _vector_schema as schema_of
+
+    return schema_of(db)

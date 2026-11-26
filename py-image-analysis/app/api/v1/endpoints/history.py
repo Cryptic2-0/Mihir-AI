@@ -611,22 +611,25 @@ def _employee_profile(emp_id: int) -> dict:
     }
 
 
-GROUPED = ("flagged", "fraud")
+GROUPED = ("refused", "flagged", "fraud")
 
 
 def _grouped(post_user: Optional[str], dealer_id: Optional[str], outcome: str) -> dict:
-    """The Groups view of one tab: the subject's flagged (or head office's fraud)
-    photos with the photos they were flagged against. See `app/core/history_groups.py`.
+    """The Groups view of one tab: the subject's turned-away, flagged or (head
+    office's) fraud photos, with the photos they were flagged against, joined at 90%
+    likeness. See `app/core/history_groups.py`.
     Named from the CRM directory; a directory that cannot be read leaves ids."""
     links = _our_urls(post_user=post_user, dealer_id=dealer_id)
     if outcome == "fraud":
         own = _ruled_fraud(links)
     else:
         kinds = outcomes_for_urls(links)
-        own = {link for link in links if kinds.get(link) == "flagged"}
+        own = {link for link in links if kinds.get(link) == outcome}
     own = [link for link in links if link in own]
     try:
-        groups = groups_for(own, get_record_db()) if own else []
+        settings = get_settings()
+        groups = groups_for(own, get_record_db(), namespace=settings.vector_namespace,
+                            dimension=settings.embedding_dimension) if own else []
     except RecordDatabaseError as exc:
         logger.warning("Could not group a history's photographs: %s", exc)
         groups = []
@@ -649,7 +652,8 @@ def _grouped(post_user: Optional[str], dealer_id: Optional[str], outcome: str) -
 def _group_outcome(outcome: str) -> str:
     word = str(outcome or "").strip().lower()
     if word not in GROUPED:
-        raise HTTPException(status_code=400, detail="Groups are for the flagged and fraud tabs.")
+        raise HTTPException(status_code=400,
+                            detail="Groups are for the turned away, flagged and fraud tabs.")
     return word
 
 

@@ -68,12 +68,13 @@ def test_nothing_in_nothing_out():
 def test_the_route_groups_the_tab_the_screen_is_on(client, monkeypatch):
     import app.api.v1.endpoints.history as module
 
-    monkeypatch.setattr(module, "_our_urls", lambda **_: ["own/a", "own/b", "own/c"])
-    monkeypatch.setattr(module, "outcomes_for_urls", lambda links: {"own/a": "flagged", "own/b": "flagged"})
+    monkeypatch.setattr(module, "_our_urls", lambda **_: ["own/a", "own/b", "own/c", "own/d"])
+    monkeypatch.setattr(module, "outcomes_for_urls",
+                        lambda links: {"own/a": "flagged", "own/b": "flagged", "own/d": "refused"})
     monkeypatch.setattr(module, "ruled_fraud_urls", lambda links, excluded=(): {"own/c"})
     asked = []
 
-    def grouped(own, db):
+    def grouped(own, db, **_):
         asked.append(sorted(own))
         return [{"photos": [{"url": u, "own": True, "comparison_id": None, "dealer_id": "D1",
                              "post_user": "7", "visit_date": None} for u in own],
@@ -94,9 +95,61 @@ def test_the_route_groups_the_tab_the_screen_is_on(client, monkeypatch):
 
     flagged = client.get("/api/v1/history/users/7/groups?outcome=flagged").json()
     fraud = client.get("/api/v1/history/dealers/D1/groups?outcome=fraud").json()
-    assert asked == [["own/a", "own/b"], ["own/c"]]
+    refused = client.get("/api/v1/history/users/7/groups?outcome=refused").json()
+    assert asked == [["own/a", "own/b"], ["own/c"], ["own/d"]]
+    assert refused["outcome"] == "refused" and refused["photos"] == 1
     assert flagged["outcome"] == "flagged" and flagged["photos"] == 2
     photo = flagged["groups"][0]["photos"][0]
     assert photo["dealer_name"] == "Gupta Builders" and photo["user_name"] == "Asha Rao"
     assert fraud["groups"][0]["own"] == 1
-    assert client.get("/api/v1/history/users/7/groups?outcome=refused").status_code == 400
+    assert client.get("/api/v1/history/users/7/groups?outcome=all").status_code == 400
+
+
+class _VectorsDb:
+    """Answers the two reads `groups_for` makes, and keeps the similarity read's SQL."""
+
+    def __init__(self, comparisons, alike):
+        self.comparisons, self.alike, self.sql = comparisons, alike, []
+
+    def select(self, sql, params=()):
+        self.sql.append((sql, params))
+        if "FROM image_comparisons" in sql:
+            return self.comparisons
+        if "FROM image_intake" in sql:
+            return [{"source_url": "own/a", "dealer_id": "D1", "post_user": "7", "visit_date": "2026-10-02"}]
+        if "pg_extension" in sql:
+            return [{"schema": "public"}]
+        if "image_vectors" in sql:
+            return self.alike
+        raise AssertionError(sql)
+
+
+def test_groups_join_photos_90_percent_alike_read_from_the_vectors():
+    from app.core.history_groups import MIN_SIMILARITY, groups_for
+
+    db = _VectorsDb([_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/y")],
+                    [{"a_url": "out/x", "b_url": "out/y"}])
+    groups = groups_for(["own/a", "own/b"], db, namespace="ns", dimension=1536)
+    assert MIN_SIMILARITY == 0.90
+    assert len(groups) == 1 and groups[0]["own"] == 2
+    sql, params = next((s, p) for s, p in db.sql if "image_vectors" in s)
+    assert "image_lookalikes" not in sql
+    assert params[:4] == ("ns", 1536, "ns", 1536) and params[-1] == 0.90
+    assert params[4] == params[5] == ["out/x", "out/y", "own/a", "own/b"]
+    assert "%(" not in sql
+
+
+def test_turned_away_photos_group_by_likeness_and_take_their_filing_from_intake():
+    """A refused photo never reached the fraud check: no comparison names it, so
+    likeness alone groups it, and its intake check says where and when it was filed."""
+    groups = build_groups(
+        ["own/r1", "own/r2", "own/r3"], [],
+        [{"a_url": "own/r1", "b_url": "own/r2"}],
+        {"own/r1": {"dealer_id": "D1", "post_user": "7", "visit_date": "2026-10-03"},
+         "own/r3": {"dealer_id": "D2", "post_user": "7", "visit_date": "2026-10-05"}},
+    )
+    assert [sorted(p["url"] for p in g["photos"]) for g in groups] == [["own/r1", "own/r2"], ["own/r3"]]
+    first = {p["url"]: p for p in groups[0]["photos"]}
+    assert first["own/r1"]["dealer_id"] == "D1" and first["own/r1"]["visit_date"] == "2026-10-03"
+    assert first["own/r1"]["comparison_id"] is None
+
