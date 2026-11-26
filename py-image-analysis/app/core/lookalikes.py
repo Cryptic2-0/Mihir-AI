@@ -275,6 +275,29 @@ def last_run(db) -> Optional[Dict[str, Any]]:
     return rows[0] if rows else None
 
 
+def remember(db, image_id: str, hits: Iterable[Tuple[Any, Any, Any]],
+             min_similarity: float = MIN_SIMILARITY) -> int:
+    """Store the fraud check's own corpus-wide matches for one upload.
+
+    The check already finds the nearest stored photographs of every upload, scored,
+    and threw the scores away; the ones at or above `min_similarity` are this
+    table's pairs, so keeping them costs one small write and no extra index walk.
+    `hits` are `(id, similarity, metadata)` as `vector_store.search` returns them.
+    Pairs already stored are refreshed, like a fill's.
+    """
+    own = str(image_id or "").strip()
+    if not own:
+        return 0
+    pairs: Dict[Tuple[str, str], float] = {}
+    for other, score, _ in hits or []:
+        other = str(other or "").strip()
+        if not other or other == own or score is None or float(score) < min_similarity:
+            continue
+        key = pair_key(own, other)
+        pairs[key] = max(float(score), pairs.get(key, 0.0))
+    return _upsert(db, pairs) if pairs else 0
+
+
 # --- the Pipeline page's button ------------------------------------------------
 #
 # `scripts/fill_lookalikes.py --new`, run by the API in a background thread: only
@@ -282,7 +305,11 @@ def last_run(db) -> Optional[Dict[str, Any]]:
 # a second press while one runs is refused. Measured on stage (2026-11-26): the API
 # holds under 1 MB per batch and one pooled connection; the work is the database's:
 # a cold batch of 500 read ~3.6 GB of index pages through a 128 MB shared_buffers
-# in ~60 s, the same batch warm took ~2 s, with no temp files.
+# in ~60 s, the same batch warm took ~2 s, with no temp files. That server has 1 GB
+# of memory, so the index never stays warm: the button reads small batches and
+# rests between them, slower but leaving the database answering everyone else.
+GENTLE_BATCH = 100
+GENTLE_PAUSE_S = 2.0
 
 _JOB_LOCK = threading.Lock()
 _JOB: Dict[str, Any] = {}
@@ -304,7 +331,7 @@ def _now() -> str:
 
 
 def start_new_fill(get_db: Callable[[], Any], *, namespace: str, dimension: int, by: str = "",
-                   pause_s: float = 0.2,
+                   batch: int = GENTLE_BATCH, pause_s: float = GENTLE_PAUSE_S,
                    spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> bool:
     """Start a `--new` fill in the background; False when one is already running."""
     with _JOB_LOCK:
@@ -323,7 +350,7 @@ def start_new_fill(get_db: Callable[[], Any], *, namespace: str, dimension: int,
             run = last_run(db)
             result = fill(db, namespace=namespace, dimension=dimension,
                           since=run.get("scanned_to") if run else None,
-                          pause_s=pause_s, on_batch=progress)
+                          batch=batch, pause_s=pause_s, on_batch=progress)
             with _JOB_LOCK:
                 _JOB.update(photos=result.photos, pairs=result.pairs)
         except Exception as exc:  # noqa: BLE001 -- the page says why; the next press tries again

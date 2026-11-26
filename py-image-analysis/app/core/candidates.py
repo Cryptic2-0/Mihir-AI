@@ -630,6 +630,23 @@ def _by_place(report, limit: int) -> List[Tuple[str, Dict[str, Any]]]:
     return picked
 
 
+def _record_db_for_lookalikes():
+    """The record database to keep look-alike pairs in, or None without one."""
+    from app.core.record_db import get_record_db, record_db_enabled
+
+    return get_record_db() if record_db_enabled() else None
+
+
+def _remember_lookalikes(upload_image_id: str, hits) -> None:
+    """Store the corpus search's 95%+ matches in `image_lookalikes` (see
+    `lookalikes.remember`). One small write, only when there is a match that close."""
+    from app.core import lookalikes
+
+    db = _record_db_for_lookalikes()
+    if db is not None:
+        lookalikes.remember(db, upload_image_id, hits)
+
+
 def _by_match(
     vector_store, upload_image_id: str, limit: int, gaps: List[str]
 ) -> List[Tuple[str, Dict[str, Any]]]:
@@ -666,6 +683,12 @@ def _by_match(
         _read_error(gaps, 'The corpus-wide match search failed', exc)
         gaps.append("the corpus-wide similarity search failed, so nothing was picked by it")
         return []
+    # The same matches, kept as look-alike pairs (95%+) for the Look-alike page, so
+    # it is current without a separate run over the index. Never at the check's cost.
+    try:
+        _remember_lookalikes(upload_image_id, hits)
+    except Exception as exc:  # noqa: BLE001 -- a missed pair is caught up by the button
+        logger.warning("Could not keep the upload's look-alike pairs: %s", exc)
 
     picked: List[Tuple[str, Dict[str, Any]]] = []
     for doc_id, score, metadata in hits:

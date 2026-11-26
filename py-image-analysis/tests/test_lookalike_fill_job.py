@@ -98,3 +98,23 @@ def test_the_routes_start_one_run_and_report_it(client, monkeypatch):
     assert started.status_code == 202 and started.json()["running"] is True
     assert started.json()["by"] == "soumya" and len(held) == 1
     assert client.post("/api/v1/lookalikes/fill").status_code == 409
+
+
+def test_the_button_runs_gently_for_a_small_database(monkeypatch):
+    """The stage record database has 1 GB of memory and a 962 MB vector index, so a
+    run takes small batches with a rest between them rather than the script's 500."""
+    calls = []
+    monkeypatch.setattr(lookalikes, "fill", lambda handle, **kw: calls.append(kw) or lookalikes.FillResult())
+    lookalikes.start_new_fill(lambda: _Db(), namespace="", dimension=1536, spawn=lambda work: work())
+    assert calls[0]["batch"] == lookalikes.GENTLE_BATCH == 100
+    assert calls[0]["pause_s"] == lookalikes.GENTLE_PAUSE_S == 2.0
+
+
+def test_the_fraud_checks_own_matches_are_remembered_at_95_percent(monkeypatch):
+    written = []
+    monkeypatch.setattr(lookalikes, "_upsert", lambda db, pairs: written.append(pairs) or len(pairs))
+    hits = [("img-up", 1.0, {}), ("img-b", 0.97, {}), ("img-a", 0.951, {}), ("img-c", 0.93, {})]
+    assert lookalikes.remember(object(), "img-up", hits) == 2
+    assert written == [{("img-b", "img-up"): 0.97, ("img-a", "img-up"): 0.951}]
+    assert lookalikes.remember(object(), "img-up", [("img-c", 0.5, {})]) == 0
+    assert len(written) == 1
