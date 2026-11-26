@@ -1,11 +1,13 @@
 /**
- * History's Groups view, on the Flagged and Fraud tabs: the subject's photos with
- * the photos they were flagged against, one card per group, biggest first (built
- * by `GET /history/{users|dealers}/{id}/groups`, see app/core/history_groups.py).
+ * History's Groups view, on the Turned away, Flagged and Fraud tabs: the subject's
+ * photos with the photos they were flagged against, joined at 90% likeness, one
+ * card per group, biggest first (built by `GET /history/{users|dealers}/{id}/groups`,
+ * see app/core/history_groups.py).
  *
  * "Theirs" is the subject's own photo; "Matched" is one filed elsewhere that a
  * flagged comparison put beside it. A photo with a comparison opens it in the
- * Verdict window; one without stays a picture.
+ * Verdict window; one without (a turned-away photo never reached the fraud check)
+ * stays a picture.
  */
 import EvidenceImage from "./EvidenceImage.jsx";
 import { Badge } from "./ui.jsx";

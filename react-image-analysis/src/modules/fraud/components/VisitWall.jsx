@@ -191,7 +191,7 @@ export function MonthGroups({ rows, named, onOpen, emptyMessage, inset = "px-5" 
  * @param view,onView  "grid" or "list", shared with the See all popup so the screen
  *   remembers one choice. Without `onView` there is no switch and the card is a wall.
  * @param renderList  Draws the given rows as the list (the screen's own table).
- * @param renderGroups When given, a third view, "groups" (Flagged and Fraud only).
+ * @param renderGroups When given, a third view, "groups" (Turned away, Flagged and Fraud).
  */
 export function VisitCard({
   title, note, rows, total, outcome, onOutcome, coverage, filters, filterCount, chips,

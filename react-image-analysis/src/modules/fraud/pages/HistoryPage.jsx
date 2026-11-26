@@ -617,9 +617,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     ? "No visits match these filters. Clear them to see the rest of the history."
     : "No visits are filed in this window.";
 
-  // Groups: the Flagged and Fraud tabs only. Read when shown, for the whole tab --
+  // Groups: the Turned away, Flagged and Fraud tabs. Read when shown, for the whole tab --
   // the typed filters and the month do not narrow it, the tab and the subject do.
-  const groupable = narrow.outcome === "flagged" || narrow.outcome === "fraud";
+  const groupable = ["refused", "flagged", "fraud"].includes(narrow.outcome);
   const shownView = view === "groups" && !groupable ? "grid" : view;
   const groupKey = shownView === "groups" && chosen ? `${kind}|${idOf(chosen)}|${narrow.outcome}` : "";
   const [grouped, setGrouped] = useState({ key: "", groups: null, error: "" });
@@ -702,9 +702,10 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         error={current.error}
         loading={!current.error}
         onOpen={setGroupPhoto}
-        emptyMessage={narrow.outcome === "fraud"
-          ? "Head office has not ruled any of these photos fraud."
-          : "No flagged photos to group."}
+        emptyMessage={{
+          refused: "No turned-away photos to group.",
+          fraud: "Head office has not ruled any of these photos fraud.",
+        }[narrow.outcome] || "No flagged photos to group."}
       />
     );
   };

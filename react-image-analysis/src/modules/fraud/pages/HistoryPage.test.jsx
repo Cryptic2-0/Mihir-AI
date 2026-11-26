@@ -409,7 +409,7 @@ describe("See all", () => {
 
 
 describe("Groups on the Flagged and Fraud tabs", () => {
-  it("groups the Fraud tab's photos, and offers Groups only on Flagged and Fraud", async () => {
+  it("groups the Fraud tab's photos, and offers Groups on every tab but All", async () => {
     getHistoryGroups.mockResolvedValue({ outcome: "fraud", photos: 2, groups: [{
       own: 2, ihbs: 1, first_visit: "2026-05-14", last_visit: "2026-06-05",
       photos: [
@@ -430,6 +430,10 @@ describe("Groups on the Flagged and Fraud tabs", () => {
     expect(getHistoryGroups.mock.calls[0].slice(0, 4)).toEqual(["/api", "user", 4666, "fraud"]);
 
     fireEvent.click(screen.getByRole("button", { name: /^Turned away/ }));
+    await waitFor(() => expect(getHistoryGroups.mock.calls.at(-1)[3]).toBe("refused"));
+    expect(screen.getByRole("button", { name: "Groups" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^All/ }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Groups" })).toBeNull());
   });
 });
