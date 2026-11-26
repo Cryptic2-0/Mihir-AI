@@ -1119,7 +1119,18 @@ async def get_verdict(comparison_id: str):
     approval = await run_in_threadpool(get_approval_record_store().get, comparison_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No saved verdict with that id.")
-    return _from_row(row, approval=approval)
+    # Decorated as `list_verdicts` decorates a page, so a screen that opens one
+    # row by id (History's flagged visits) draws the Verdict screen's window.
+    rows = [row]
+    names = await run_in_threadpool(names_for, rows)
+    places = await run_in_threadpool(places_for, rows)
+    projects = await run_in_threadpool(_projects_for, rows)
+    fired = await run_in_threadpool(_fired_rules, rows)
+    dealer = row.get("dealer_id") or ""
+    return _from_row(row, approval=approval,
+                     dealer_name=names.get(dealer), dealer_place=places.get(dealer),
+                     project=projects.get(row.get("left_url") or ""),
+                     rules=fired.get(row["comparison_id"]))
 
 
 @router.delete(

@@ -1631,3 +1631,28 @@ def test_the_fe_filter_narrows_the_list_its_tallies_and_the_employees(client, re
     assert client.get("/api/v1/compare?post_user=nobody").json()["total"] == 0
     employees = client.get("/api/v1/compare/employees?post_user=E1").json()
     assert [row["emp_id"] for row in employees["employees"]] == ["E1"]
+
+
+def test_one_saved_verdict_carries_what_its_list_row_carries(client, monkeypatch):
+    """History opens a flagged visit in the Verdict screen's window, from this one
+    row: so it carries the IHB's name and place, the site, and the rules that fired,
+    exactly as the list row does -- not a barer copy that draws a different window."""
+    import app.api.v1.endpoints.compare as module
+
+    saved = save(client)
+    cid = saved["comparison_id"]
+
+    class _Project:
+        project_id, basis, trustworthy = 9, "nearest", True
+
+    monkeypatch.setattr(module, "names_for", lambda rows: {r.get("dealer_id") or "": "Gupta Builders" for r in rows})
+    monkeypatch.setattr(module, "places_for", lambda rows: {r.get("dealer_id") or "": "Siliguri" for r in rows})
+    monkeypatch.setattr(module, "_projects_for", lambda rows: {r.get("left_url") or "": _Project() for r in rows})
+    monkeypatch.setattr(module, "_fired_rules", lambda rows, store=None: {
+        r["comparison_id"]: [{"id": "r1", "name": "Shared between accounts", "outcome": "fraud"}] for r in rows})
+
+    fetched = client.get(f"/api/v1/compare/{cid}").json()
+    assert fetched["dealer_name"] == "Gupta Builders"
+    assert fetched["dealer_place"] == "Siliguri"
+    assert fetched["project_id"] == 9 and fetched["project_trustworthy"] is True
+    assert [one["name"] for one in fetched["rules"]] == ["Shared between accounts"]
