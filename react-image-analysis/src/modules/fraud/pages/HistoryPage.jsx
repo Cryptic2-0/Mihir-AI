@@ -635,7 +635,8 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         ? `${narrow.dateFrom || "the floor"} to ${narrow.dateTo || "now"}`
         : "",
     narrow.outcome === "refused" ? "turned away only"
-      : narrow.outcome === "flagged" ? "flagged only" : "",
+      : narrow.outcome === "flagged" ? "flagged only"
+        : narrow.outcome === "fraud" ? "ruled fraud by head office" : "",
   ].filter(Boolean).join(" · ");
 
   // The narrowings that came from clicking elsewhere on the page, each removable

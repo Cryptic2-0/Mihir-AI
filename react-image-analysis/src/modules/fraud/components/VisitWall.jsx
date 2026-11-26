@@ -98,7 +98,8 @@ export function VisitFilters({ narrow, onFilter, filtered, onClear, onRefresh, s
 }
 
 /**
- * All / Turned away / Flagged, with how many of each the subject's whole filing holds.
+ * All / Turned away / Flagged / Fraud, with how many of each the subject's whole filing
+ * holds. Flagged is the check's word; Fraud is head office's -- the flag upheld.
  *
  * The counts are the subject's, not the narrowed list's: they are the same figures the
  * coverage line states, and they do not move when a month is clicked. When the record
@@ -116,6 +117,7 @@ export function OutcomeTabs({ value, onChange, coverage }) {
         { value: "all", label: `All ${count(coverage?.visits ?? 0)}` },
         { value: "refused", label: `Turned away ${figure(coverage?.refused)}` },
         { value: "flagged", label: `Flagged ${figure(coverage?.flagged)}` },
+        { value: "fraud", label: `Fraud ${figure(coverage?.fraud)}` },
       ]}
     />
   );
