@@ -1186,6 +1186,15 @@ export function findDealersForHistory(base, q, limit = 25, signal, scope = "ours
  * -- see app/core/history.py for why the second may never be shown without the
  * first.
  */
+/** One subject's flagged (or head office's fraud) photos grouped by likeness. */
+export function getHistoryGroups(base, kind, id, outcome, signal) {
+  const path = kind === "dealer" ? "dealers" : "users";
+  return send(
+    v1(base, `/history/${path}/${encodeURIComponent(id)}/groups${query({ outcome })}`),
+    { method: "GET", signal },
+  );
+}
+
 export function getHistory(base, kind, id, params, signal) {
   const path = kind === "dealer" ? "dealers" : "users";
   return send(

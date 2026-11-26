@@ -37,8 +37,9 @@ const VIEW_LABELS = {
   list: <span title="List" aria-label="List">☰</span>,
   grid: <span title="Grid" aria-label="Grid">▦</span>,
   employees: "Employees",
+  groups: "Groups",
 };
-const VIEW_ORDER = ["list", "grid", "employees"];
+const VIEW_ORDER = ["list", "grid", "groups", "employees"];
 
 /** List / grid / employees, drawn the same on every screen and in that order. */
 export function ViewSwitch({ value, onChange, views = ["list", "grid"] }) {

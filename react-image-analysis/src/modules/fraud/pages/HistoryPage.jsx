@@ -53,6 +53,7 @@ import {
   STAGE_TONE, STAGE_WORD, Thumb, VisitDetail,
 } from "../components/VisitParts.jsx";
 import VisitVerdict, { opensAsVerdict } from "../components/VisitVerdict.jsx";
+import PhotoGroups from "../components/PhotoGroups.jsx";
 
 import DataTable, { nextSort } from "../components/DataTable.jsx";
 import { DealerName, ProjectName } from "../components/Subject.jsx";
@@ -74,6 +75,7 @@ import {
   findFieldUsers,
   getHistory,
   getHistoryBreakdown,
+  getHistoryGroups,
 } from "../api.js";
 import { EMPTY, MIN_DATE, count, dayOnly } from "../lib/format.js";
 import { monthWord } from "../lib/months.js";
@@ -615,6 +617,29 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     ? "No visits match these filters. Clear them to see the rest of the history."
     : "No visits are filed in this window.";
 
+  // Groups: the Flagged and Fraud tabs only. Read when shown, for the whole tab --
+  // the typed filters and the month do not narrow it, the tab and the subject do.
+  const groupable = narrow.outcome === "flagged" || narrow.outcome === "fraud";
+  const shownView = view === "groups" && !groupable ? "grid" : view;
+  const groupKey = shownView === "groups" && chosen ? `${kind}|${idOf(chosen)}|${narrow.outcome}` : "";
+  const [grouped, setGrouped] = useState({ key: "", groups: null, error: "" });
+  const [groupPhoto, setGroupPhoto] = useState(null);
+  useEffect(() => {
+    if (!groupKey || !live) return undefined;
+    const controller = new AbortController();
+    setGrouped({ key: groupKey, groups: null, error: "" });
+    getHistoryGroups(baseUrl, kind, idOf(chosen), narrow.outcome, controller.signal)
+      .then((body) => setGrouped({ key: groupKey, groups: body.groups || [], error: "" }))
+      .catch((exc) => {
+        if (exc.name !== "AbortError") {
+          setGrouped({ key: groupKey, groups: null, error: `The groups did not load: ${exc.message}` });
+        }
+      });
+    return () => controller.abort();
+  // `groupKey` carries the subject and the tab; `revision` re-reads after a change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupKey, baseUrl, live, revision]);
+
   if (!live) {
     return <PageState kind="offline" title="Not connected" detail="Nothing to show." />;
   }
@@ -668,6 +693,21 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   ].filter(Boolean).length;
 
   const hint = `Click a photograph for what happened to it. “Not looked at” is not a pass.`;
+
+  const renderGroups = () => {
+    const current = grouped.key === groupKey ? grouped : { groups: null, error: "" };
+    return (
+      <PhotoGroups
+        groups={current.groups}
+        error={current.error}
+        loading={!current.error}
+        onOpen={setGroupPhoto}
+        emptyMessage={narrow.outcome === "fraud"
+          ? "Head office has not ruled any of these photos fraud."
+          : "No flagged photos to group."}
+      />
+    );
+  };
   // The visits as a table: the card's preview and the See all popup draw the same one.
   const visitTable = (shown) => (
     <DataTable
@@ -949,9 +989,10 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
             onSeeAll={() => writeQuery({ all: "visits" })}
             emptyMessage={emptyMessage}
             hint={hint}
-            view={view}
+            view={shownView}
             onView={setView}
             renderList={visitTable}
+            renderGroups={groupable ? renderGroups : undefined}
           />
         </div>
       )}
@@ -1007,8 +1048,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
                   options={[
                     { value: "grid", label: "Photos" },
                     { value: "list", label: "List" },
+                    ...(groupable ? [{ value: "groups", label: "Groups" }] : []),
                   ]}
-                  value={view}
+                  value={shownView}
                   onChange={setView}
                 />
               </div>
@@ -1016,13 +1058,13 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
               <ActiveChips chips={chips} />
             </div>
           )}
-          note={view === "grid" ? hint : hint.replace("photograph", "row")}
+          note={shownView === "list" ? hint.replace("photograph", "row") : hint}
           range={total
             ? `${count(offset + 1)}–${count(Math.min(offset + PAGE, total))} of ${count(total)}`
             : null}
           pager={<Pager total={total} limit={PAGE} offset={offset} onOffset={setOffset} />}
         >
-          {view === "grid" ? (
+          {shownView === "groups" ? renderGroups() : shownView === "grid" ? (
             <MonthGroups
               rows={rows}
               named={Boolean(narrow.counterpart)}
@@ -1032,6 +1074,24 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
             />
           ) : visitTable(rows)}
         </SeeAllModal>
+      )}
+
+      {/* A photo opened from Groups: its comparison, in the Verdict window. */}
+      {groupPhoto && (
+        <VisitVerdict
+          row={{
+            comparison_id: groupPhoto.comparison_id,
+            stage: "flagged",
+            source_url: groupPhoto.url,
+            visit_date: groupPhoto.visit_date,
+            dealer_id: groupPhoto.dealer_id,
+            dealer_name: groupPhoto.dealer_name,
+          }}
+          baseUrl={baseUrl}
+          onNavigate={onNavigate}
+          onChanged={() => load()}
+          onClose={() => setGroupPhoto(null)}
+        />
       )}
 
       {/* A flagged or fraud visit opens in the Verdict screen's window; any other

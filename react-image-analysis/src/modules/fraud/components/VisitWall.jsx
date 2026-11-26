@@ -191,12 +191,14 @@ export function MonthGroups({ rows, named, onOpen, emptyMessage, inset = "px-5" 
  * @param view,onView  "grid" or "list", shared with the See all popup so the screen
  *   remembers one choice. Without `onView` there is no switch and the card is a wall.
  * @param renderList  Draws the given rows as the list (the screen's own table).
+ * @param renderGroups When given, a third view, "groups" (Flagged and Fraud only).
  */
 export function VisitCard({
   title, note, rows, total, outcome, onOutcome, coverage, filters, filterCount, chips,
-  onOpen, onSeeAll, emptyMessage, named, hint, view = "grid", onView, renderList,
+  onOpen, onSeeAll, emptyMessage, named, hint, view = "grid", onView, renderList, renderGroups,
 }) {
   const listed = view === "list" && renderList;
+  const grouped = view === "groups" && renderGroups;
   const preview = rows.slice(0, PREVIEW);
   return (
     <ReportFrame
@@ -208,18 +210,21 @@ export function VisitCard({
       filterCount={filterCount}
       chips={chips}
       views={onView && renderList
-        ? <ViewSwitch value={view} onChange={onView} views={["list", "grid"]} />
+        ? <ViewSwitch value={view} onChange={onView}
+          views={renderGroups ? ["list", "grid", "groups"] : ["list", "grid"]} />
         : null}
       // The "not a pass" half stays however short this gets: "Not looked at" read as
       // a clean bill is the one misreading this screen has to prevent.
       hint={listed ? hint.replace("photograph", "row") : hint}
-      footer={total > 0 ? (
+      footer={total > 0 && !grouped ? (
         <GhostButton size="sm" onClick={onSeeAll}>
           See all {count(total)} visit{total === 1 ? "" : "s"}
         </GhostButton>
       ) : null}
     >
-      {listed ? (
+      {grouped ? (
+        renderGroups()
+      ) : listed ? (
         <div className="pt-1 px-2 min-w-0 overflow-x-auto">{renderList(preview)}</div>
       ) : (
         <div className="pt-3">

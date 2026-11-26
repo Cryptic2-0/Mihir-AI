@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import {
   findFieldUsers, getEmployeeProfile, getFraudEmployee, getFraudEmployees, getHistory,
-  getHistoryBreakdown,
+  getHistoryBreakdown, getHistoryGroups,
 } from "../api.js";
 import { historySubject, routeFor, screenFromLocation } from "../routes.js";
 import HistoryPage from "./HistoryPage.jsx";
@@ -16,6 +16,7 @@ vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
   getFraudEmployees: vi.fn(), getEmployeeProfile: vi.fn(), getFraudEmployee: vi.fn(),
+  getHistoryGroups: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -403,5 +404,32 @@ describe("See all", () => {
     await screen.findByRole("heading", { name: NAME });
 
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+
+describe("Groups on the Flagged and Fraud tabs", () => {
+  it("groups the Fraud tab's photos, and offers Groups only on Flagged and Fraud", async () => {
+    getHistoryGroups.mockResolvedValue({ outcome: "fraud", photos: 2, groups: [{
+      own: 2, ihbs: 1, first_visit: "2026-05-14", last_visit: "2026-06-05",
+      photos: [
+        { url: "https://x/a.png", own: true, comparison_id: "c1", dealer_id: "D1", dealer_name: "Tausik",
+          post_user: "4666", visit_date: "2026-05-14" },
+        { url: "https://x/b.png", own: true, comparison_id: "c2", dealer_id: "D1", dealer_name: "Tausik",
+          post_user: "4666", visit_date: "2026-06-05" },
+      ],
+    }] });
+    open("/history/user/4666");
+    expect(await screen.findByRole("heading", { name: NAME })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Groups" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Fraud/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Groups" }));
+
+    await waitFor(() => expect(screen.getByText(/2 of theirs/)).toBeTruthy());
+    expect(getHistoryGroups.mock.calls[0].slice(0, 4)).toEqual(["/api", "user", 4666, "fraud"]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Turned away/ }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Groups" })).toBeNull());
   });
 });
