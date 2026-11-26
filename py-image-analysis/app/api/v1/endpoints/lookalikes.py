@@ -149,6 +149,43 @@ async def list_lookalikes(
         raise HTTPException(status_code=503, detail=_DOWN) from None
 
 
+def _fill_status():
+    from app.config import get_settings
+
+    settings = get_settings()
+    return lookalikes.job_status(_db(), namespace=settings.vector_namespace,
+                                 dimension=settings.embedding_dimension)
+
+
+@router.get("/fill", tags=["CRMIT Fraud"])
+async def lookalike_fill_status():
+    """The Pipeline page's "Find look-alikes": whether a run is going, how far it got,
+    the last finished run, and how many photographs no run has read yet. Declared
+    above `/{image_id}`, which would otherwise read "fill" as a photograph."""
+    try:
+        return await run_in_threadpool(_fill_status)
+    except RecordDatabaseError as exc:
+        logger.warning("Look-alike fill status failed: %s", exc)
+        raise HTTPException(status_code=503, detail=_DOWN) from None
+
+
+@router.post("/fill", status_code=202, tags=["CRMIT Fraud"])
+async def start_lookalike_fill(by: str = Query("", description="Who pressed the button")):
+    """Find look-alikes for the photographs embedded since the last run
+    (`scripts/fill_lookalikes.py --new`), in the background. No model call, no cost;
+    the work is the record database's. 409 while one is already running."""
+    from app.config import get_settings
+
+    _db()
+    settings = get_settings()
+    started = lookalikes.start_new_fill(get_record_db, namespace=settings.vector_namespace,
+                                        dimension=settings.embedding_dimension, by=by)
+    if not started:
+        raise HTTPException(status_code=409, detail="A look-alike run is already going.")
+    logger.info("Look-alike fill started%s", f" by {by}" if by else "")
+    return await run_in_threadpool(_fill_status)
+
+
 @router.get("/{image_id}", tags=["CRMIT Fraud"])
 async def one_lookalike(
     image_id: str,

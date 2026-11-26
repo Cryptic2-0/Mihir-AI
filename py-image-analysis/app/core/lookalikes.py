@@ -32,6 +32,7 @@ pairs with older photographs are found from the new side.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -272,6 +273,86 @@ def last_run(db) -> Optional[Dict[str, Any]]:
     """The newest fill: when, at what bar, how far it read, and whether it finished."""
     rows = db.select(f"SELECT * FROM {RUNS} WHERE name = %s", (RUN_NAME,))
     return rows[0] if rows else None
+
+
+# --- the Pipeline page's button ------------------------------------------------
+#
+# `scripts/fill_lookalikes.py --new`, run by the API in a background thread: only
+# the photographs embedded since the last finished run. One at a time per process;
+# a second press while one runs is refused. Measured on stage (2026-11-26): the API
+# holds under 1 MB per batch and one pooled connection; the work is the database's:
+# a cold batch of 500 read ~3.6 GB of index pages through a 128 MB shared_buffers
+# in ~60 s, the same batch warm took ~2 s, with no temp files.
+
+_JOB_LOCK = threading.Lock()
+_JOB: Dict[str, Any] = {}
+
+
+def reset_job() -> None:
+    """Forget the last button run (tests)."""
+    with _JOB_LOCK:
+        _JOB.clear()
+        _JOB.update(running=False, started_at=None, finished_at=None, photos=0, pairs=0,
+                    error="", by="")
+
+
+reset_job()
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def start_new_fill(get_db: Callable[[], Any], *, namespace: str, dimension: int, by: str = "",
+                   pause_s: float = 0.2,
+                   spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> bool:
+    """Start a `--new` fill in the background; False when one is already running."""
+    with _JOB_LOCK:
+        if _JOB["running"]:
+            return False
+        _JOB.update(running=True, started_at=_now(), finished_at=None, photos=0, pairs=0,
+                    error="", by=str(by or "").strip())
+
+    def progress(result: FillResult) -> None:
+        with _JOB_LOCK:
+            _JOB.update(photos=result.photos, pairs=result.pairs)
+
+    def work() -> None:
+        try:
+            db = get_db()
+            run = last_run(db)
+            result = fill(db, namespace=namespace, dimension=dimension,
+                          since=run.get("scanned_to") if run else None,
+                          pause_s=pause_s, on_batch=progress)
+            with _JOB_LOCK:
+                _JOB.update(photos=result.photos, pairs=result.pairs)
+        except Exception as exc:  # noqa: BLE001 -- the page says why; the next press tries again
+            logger.exception("Look-alike fill from the Pipeline page failed")
+            with _JOB_LOCK:
+                _JOB["error"] = str(exc) or type(exc).__name__
+        finally:
+            with _JOB_LOCK:
+                _JOB.update(running=False, finished_at=_now())
+
+    (spawn or (lambda target: threading.Thread(target=target, name="lookalike-fill",
+                                                daemon=True).start()))(work)
+    return True
+
+
+def job_status(db, *, namespace: str, dimension: int) -> Dict[str, Any]:
+    """The button's state, the last finished run, and how many photographs it has not read."""
+    with _JOB_LOCK:
+        job = dict(_JOB)
+    run = last_run(db)
+    since = run.get("scanned_to") if run else None
+    where = "namespace = %s AND dimension = %s AND embedding_v IS NOT NULL"
+    params: List[Any] = [namespace, dimension]
+    if since:
+        where += " AND updated_at > %s"
+        params.append(since)
+    job["waiting"] = int(db.scalar(f"SELECT count(*) FROM {VECTORS} WHERE {where}", tuple(params), 0) or 0)
+    job["last_run"] = run
+    return job
 
 
 # --- reading ------------------------------------------------------------------
