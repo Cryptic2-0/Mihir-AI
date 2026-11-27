@@ -31,7 +31,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.record_db import RecordDatabaseError, get_record_db, record_db_enabled
-from app.core.verdict_rules import STARTING_RULE_SET, validate
+from app.core.verdict_rules import STARTING_RULE_SET, validate, with_later_rules
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +246,6 @@ def active_rule_set(settings=None) -> Tuple[Dict[str, Any], Optional[int], str]:
                      f"verdict rules version {live['version']} could not be used, so the "
                      f"starting rules were used")
         else:
-            found = (live["rule_set"], live["version"], "")
+            found = (with_later_rules(live["rule_set"]), live["version"], "")
     _remembered = (now + _REMEMBER_S, found)
     return found

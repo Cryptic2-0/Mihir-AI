@@ -26,6 +26,7 @@ SPEC_IDS = [
     "judge_other",
     "different_building",
     "shared_between_accounts",
+    "photographed_off_a_screen",
     "no_building_work",
     "ai_picture_shape",
     "selfie_let_through",

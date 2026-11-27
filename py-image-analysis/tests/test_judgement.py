@@ -1526,3 +1526,22 @@ def test_a_flag_the_model_made_and_a_rule_took_keeps_the_models_photo():
                                        primary_subject="dealer_shop_interior"), settings=_on())
 
     assert answer["candidate"] == 1
+
+
+def test_a_photo_of_a_screen_is_suspected_with_nothing_to_compare_it_with():
+    """Stage, 2026-11-27 (img-7f80d200): a photo of a screen whose original is not on
+    file. The questionnaire and the model both read a screen; no rule took it, so it
+    passed. 20 of 4,674 verdicts on stage read a screen, and nearly all are one."""
+    from app.core.judgement import apply_rules
+
+    answer = {"candidate": 1, "pair": "close", "fraud": "suspected",
+              "fraud_kind": "photographed_off_a_screen", "fraud_confidence": 0.6,
+              "reason": "The upload looks rephotographed."}
+    _notes, fired, _facts, _dealer = apply_rules(
+        answer, _brief_reading(construction_present=True, rephotograph_suspected=True),
+        settings=_on())
+
+    assert "photographed_off_a_screen" in {one["id"] for one in fired}
+    assert answer["fraud"] == "suspected"
+    assert answer["fraud_kind"] == "photographed_off_a_screen"
+    assert answer["reason"].startswith("It is a photo of a screen or a print")

@@ -176,3 +176,20 @@ def test_round_trip_on_the_database(record_tables):
     assert real.active()["version"] == 2
     assert real.activate(1)["active"] is True
     record_tables.execute(f"DELETE FROM {TABLE}")
+
+
+def test_a_version_stored_before_a_later_starting_rule_keeps_its_edits_and_gains_it(store):
+    """`photographed_off_a_screen` was added 2026-11-27. A version published before
+    it must stay live -- falling back to the starting rules would drop its edits --
+    and the new rule joins it as it starts."""
+    older = _stricter()
+    older["rules"] = [one for one in older["rules"] if one["id"] != "photographed_off_a_screen"]
+    store.publish(older)
+
+    rules, version, gap = active_rule_set()
+
+    assert version == 1 and gap == ""
+    assert rule(rules, "judge_reused")["when"][1]["value"] == 0.95
+    assert rule(rules, "photographed_off_a_screen") is not None
+    assert rule(rules, "photographed_off_a_screen") == rule(STARTING_RULE_SET,
+                                                            "photographed_off_a_screen")

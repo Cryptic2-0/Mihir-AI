@@ -167,6 +167,12 @@ STARTING_RULE_SET: Dict[str, Any] = {
         _rule("shared_between_accounts", "Shared between accounts", "same_area",
               [("same_view_other_account", "is", True)], "suspected", "wrong_place",
               "It lines up with a photo of the same view filed on another account."),
+        # Added 2026-11-27. The questionnaire's reading, not the judge's: on stage
+        # it read a screen on 20 of 4,674 verdicts and nearly all were one; the
+        # judge's `photographed_off_a_screen` alone was mostly real camera shots.
+        _rule("photographed_off_a_screen", "Photographed off a screen", "tampering",
+              [("screen_photo", "is", True)], "suspected", "photographed_off_a_screen",
+              "It is a photo of a screen or a print, not of the site."),
         _rule("no_building_work", "No building work", "same_area",
               [("building_work", "is", "no")], "suspected", "staged_or_unrelated",
               "The photo shows no building work."),
@@ -210,6 +216,28 @@ OPTIONAL_COUNT_SETTINGS = ("same_user_matches",)
 # A starting rule can be switched off and its numbers changed. It cannot be
 # removed, because the wording and the settle step in `judgement` are tied to it.
 BUILTIN_IDS = tuple(one["id"] for one in STARTING_RULE_SET["rules"])
+# Starting rules added after versions were already stored. A stored version may
+# lack them -- refusing it would drop its edits for the starting rules -- and
+# `with_later_rules` adds them, as they start, when it is read.
+LATER_BUILTIN_IDS = ("photographed_off_a_screen",)
+
+
+def with_later_rules(rule_set: Dict[str, Any]) -> Dict[str, Any]:
+    """`rule_set` with any later starting rule it lacks added, in starting order."""
+    have = {one.get("id") for one in rule_set.get("rules") or []}
+    missing = [one for one in STARTING_RULE_SET["rules"]
+               if one["id"] in LATER_BUILTIN_IDS and one["id"] not in have]
+    if not missing:
+        return rule_set
+    order = [one["id"] for one in STARTING_RULE_SET["rules"]]
+    rules = list(rule_set.get("rules") or [])
+    for one in missing:
+        # Before the first rule that comes after it in the starting order.
+        after = order[order.index(one["id"]) + 1:]
+        spot = next((i for i, have_one in enumerate(rules) if have_one.get("id") in after),
+                    len(rules))
+        rules.insert(spot, dict(one))
+    return {**rule_set, "rules": rules}
 
 
 # --- checking a rule set -------------------------------------------------------
@@ -301,7 +329,7 @@ def validate(rule_set: Any) -> List[str]:
     for one in rules:
         problems.extend(_rule_problems(one, seen))
     for rule_id in BUILTIN_IDS:
-        if rule_id not in seen:
+        if rule_id not in seen and rule_id not in LATER_BUILTIN_IDS:
             problems.append(
                 f"The starting rule {rule_id} is missing. Switch it off instead of removing it."
             )
