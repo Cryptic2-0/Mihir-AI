@@ -1695,6 +1695,11 @@ class Settings(BaseSettings):
     # How many index entries a filtered index walk may visit before it gives up
     # (pgvector's `hnsw.max_scan_tuples`, 20,000 by default).
     vector_filter_max_scan_tuples: int = 50000
+    # How many candidates an index search looks at (pgvector's `hnsw.ef_search`,
+    # 40 by default), however few it returns. At 40 the fraud check missed a
+    # screen photo of a stored photograph, truly second-nearest of 122,996;
+    # at 200 it came back second, ~0.2 s (stage, 2026-11-27).
+    vector_ef_search: int = 200
 
     @model_validator(mode="after")
     def _vector_store_is_configured(self):

@@ -129,7 +129,8 @@ ON CONFLICT (namespace, doc_id) DO UPDATE SET
 # The pgvector column and its index, made by the migrations.
 INDEX_COLUMN = "embedding_v"
 _INDEX_NAME = f"{TABLE}_idx_{INDEX_COLUMN}"
-# pgvector's HNSW search returns at most `hnsw.ef_search` rows (40 by default);
+# pgvector's HNSW search returns at most `hnsw.ef_search` rows (40 by default;
+# we ask for VECTOR_EF_SEARCH, see `_ef_search`);
 # a search asking for more raises it for that one query, up to pgvector's ceiling.
 _EF_SEARCH_DEFAULT = 40
 _EF_SEARCH_MAX = 1000
@@ -912,7 +913,7 @@ class PgVectorStore(VectorStore):
         literal = vector_literal(query)
         plan = _PLAN_SQL + _ITERATIVE_SQL + _MAX_SCAN_SQL
         with self.db.transaction() as cursor:
-            cursor.execute(plan, (str(min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))),
+            cursor.execute(plan, (str(self._ef_search(top_k)),
                                   str(int(self.settings.vector_filter_max_scan_tuples))))
             cursor.execute(
                 f"SELECT t.doc_id, t.metadata_json, {distance} AS distance FROM {TABLE} t, "
@@ -957,13 +958,19 @@ class PgVectorStore(VectorStore):
         hits = [(row["doc_id"], _similarity(row["distance"]), _metadata_of(row)) for row in rows]
         return sorted(hits, key=lambda hit: -hit[1])[:top_k]
 
+    def _ef_search(self, top_k: int) -> int:
+        """`hnsw.ef_search` for one search: `VECTOR_EF_SEARCH`, or `top_k` when it
+        asks for more, never past pgvector's ceiling."""
+        floor = max(_EF_SEARCH_DEFAULT, int(self.settings.vector_ef_search or 0))
+        return min(_EF_SEARCH_MAX, max(floor, int(top_k)))
+
     def _search_indexed(self, query: List[float], top_k: int) -> List[SearchHit]:
         """One indexed query."""
         distance = self._distance()
         literal = vector_literal(query)
         plan = _PLAN_SQL + (_ITERATIVE_SQL if self._index.iterative else "")
         with self.db.transaction() as cursor:
-            cursor.execute(plan, (str(min(_EF_SEARCH_MAX, max(_EF_SEARCH_DEFAULT, top_k))),))
+            cursor.execute(plan, (str(self._ef_search(top_k)),))
             cursor.execute(
                 f"SELECT doc_id, metadata_json, {distance} AS distance FROM {TABLE} "
                 f"WHERE namespace = %s AND dimension = %s AND {INDEX_COLUMN} IS NOT NULL "

@@ -927,3 +927,36 @@ def test_counting_the_matches_does_not_read_the_embeddings(store, record_tables)
     probes = [sql for sql in statements if "LATERAL" in sql]
     assert probes and "embedding" not in probes[0].split("FROM")[0], probes
 
+
+
+def test_an_indexed_search_looks_at_200_candidates_however_few_it_returns(
+        indexed, record_tables, monkeypatch):
+    """At pgvector's 40 the fraud check missed a screen photo of a stored photograph:
+    0.863 alike, truly second-nearest of 122,996, absent from the top 60 (stage,
+    2026-11-27, img-f3c3db0b). At 200 it came back second, still ~0.2 s."""
+    from contextlib import contextmanager
+
+    indexed.upsert(["v0"], [unit(1, 0, 0, 0)])
+    asked, real = [], record_tables.transaction
+
+    class _Recording:
+        def __init__(self, cursor):
+            self._cursor = cursor
+
+        def execute(self, sql, params=None):
+            if "hnsw.ef_search" in sql:
+                asked.append(params[0])
+            return self._cursor.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    @contextmanager
+    def recording():
+        with real() as cursor:
+            yield _Recording(cursor)
+
+    monkeypatch.setattr(record_tables, "transaction", recording)
+    indexed.search(unit(1, 0, 0, 0), top_k=11)
+
+    assert asked == ["200"]
