@@ -1475,3 +1475,54 @@ async def test_the_pair_carries_its_scene_comparison_beside_the_cosine(judging):
 
     assert 0.0 < result.get("scene_agreement") < 1.0
     assert result.get("scene_differences") == ["construction_stage"]
+
+
+def test_a_flag_the_rules_carry_points_at_the_photo_the_leading_rule_read():
+    """Stage, 2026-11-27 (f109c0af): a photo of a screen showing another account's
+    photo, 0.83 alike. The model named the field user's own unrelated photo for
+    `photographed_off_a_screen`; no rule takes that call, so it was struck, and
+    `shared_between_accounts` flagged it -- but the verdict stayed on the model's
+    pick, so the window showed a 0.65 photo beside a reason about another one."""
+    from app.config import get_settings
+    from app.core.candidates import Candidate, CandidateSet
+    from app.core.judgement import apply_rules, build_brief
+
+    brief = build_brief(
+        CandidateSet(
+            upload=Candidate(index=0, source_url="s3://up.jpg", image_id="img-up",
+                             dealer_id="D1", fields={"construction_present": False,
+                                                     "primary_subject": "other"}),
+            candidates=[
+                Candidate(index=1, source_url="s3://own.jpg", image_id="img-own",
+                          similarity=0.65, dealer_id="D0", same_dealer=False,
+                          same_user=True, fields={}),
+                Candidate(index=2, source_url="s3://theirs.jpg", image_id="img-theirs",
+                          similarity=0.83, dealer_id="D9", same_dealer=False,
+                          same_user=False, near_copy="same_view", distance_m=517000.0,
+                          fields={}),
+            ],
+        ),
+        get_settings(),
+    )
+    answer = {"candidate": 1, "pair": "close", "fraud": "suspected",
+              "fraud_kind": "photographed_off_a_screen", "fraud_confidence": 0.6,
+              "reason": "Candidate 1 is also a photo of a screen."}
+
+    _notes, fired, _facts, _dealer = apply_rules(answer, brief, settings=_on())
+
+    assert "shared_between_accounts" in {one["id"] for one in fired}
+    assert answer["fraud"] == "suspected"
+    assert answer["reason"].startswith("It lines up with a photo of the same view")
+    assert answer["candidate"] == 2
+
+
+def test_a_flag_the_model_made_and_a_rule_took_keeps_the_models_photo():
+    """The model's own call stands, so the photo it named stays the pair."""
+    from app.core.judgement import apply_rules
+
+    answer = {"candidate": 1, "pair": "close", "fraud": "suspected", "fraud_kind": "wrong_time",
+              "fraud_confidence": 0.6, "reason": "The dates do not line up with the visit."}
+    apply_rules(answer, _brief_reading(construction_present=False,
+                                       primary_subject="dealer_shop_interior"), settings=_on())
+
+    assert answer["candidate"] == 1

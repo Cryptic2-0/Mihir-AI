@@ -1334,8 +1334,11 @@ def apply_rules(
                                   door_selfie=brief.door_selfie)
     fired = verdict_rules.evaluate(rule_set, facts)
     ids = {one.get("id") for one in fired}
+    model_call = str(answer.get("fraud") or "")
     if judged:
         notes += _strike_unaccepted(answer, rule_set, fired, said=said)
+    # The model's flag survived the strike: the photo it named is its evidence.
+    stands = judged and model_call in _RANK and str(answer.get("fraud") or "") == model_call
 
     # The raises, last, because they only raise. The two with sentences of their
     # own first, as before the rules; then every other rule that flagged, last
@@ -1355,7 +1358,30 @@ def apply_rules(
         if one.get("id") in handled or one.get("id") in takes:
             continue
         _raise_for(answer, brief, one, rule_set, said=said)
+    if not stands:
+        _point_at_rule_evidence(answer, brief, rule_set, fired, takes)
     return notes, fired, facts, dealer
+
+
+def _point_at_rule_evidence(answer: Dict[str, Any], brief: Brief, rule_set: Dict[str, Any],
+                            fired: List[Dict[str, Any]], takes: set) -> None:
+    """Name the photo the leading fired rule read, when the rules carry the flag.
+
+    The pair shown is `answer["candidate"]`. When the model's own call was struck,
+    the photo it named is no longer evidence for anything, and a flag a rule
+    raised must sit beside the photo its reason is about (stage f109c0af: a 0.65
+    photo shown under "lines up with ... another account", which was a 0.83 one).
+    Rules about the upload alone name no photo and change nothing. Mutates `answer`.
+    """
+    for one in fired:
+        if one.get("id") in takes or one.get("outcome") not in _RANK:
+            continue
+        whole = verdict_rules.rule(rule_set, one.get("id")) or {}
+        for condition in whole.get("when") or []:
+            index = verdict_facts.source(brief, condition.get("fact"))
+            if index is not None:
+                answer["candidate"] = index
+                return
 
 
 def _unasked(brief: Brief, reason: str, settings=None, *, failed: bool = False) -> Judgement:
