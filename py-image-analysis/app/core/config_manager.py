@@ -85,12 +85,6 @@ CONFIG_KEYS: Dict[str, str] = {
     "DB_USER": "dbUser",
     "DB_PASSWORD": "dbPassword",
     "DB_NAME": "dbName",
-    # The shared stage Redis, under the name the other services read it by
-    # (`global.redis.server.url`, the CAS and Document Manager too). Its URL names
-    # no database, so `redisDb` -- py-ai-pjp's spelling -- picks ours; unset, it
-    # is REDIS_DB's default of 4. See app/core/cache.py.
-    "REDIS_URL": "redis.server.url",
-    "REDIS_DB": "redisDb",
     # Reupload policy for a refused photograph, tuned by operations without a
     # deploy. Missing keys fall back to the defaults in app/config.py.
     "REUPLOAD_MAX_ATTEMPTS": "reuploadMaxAttempts",

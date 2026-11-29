@@ -85,13 +85,9 @@ VALUES ('py-image-analysis.v1.recordDbPassword', @group_id, '', '', 'Record DB p
 INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
 VALUES ('py-image-analysis.v1.recordDbName', @group_id, '', 'uzi_image_analysis', 'Record DB name', 1, NOW(), NOW());
 
--- ─── Redis: this service's database on the shared server ─────────────────────
--- The server itself is NOT seeded: `redis.server.url` resolves through the shared
--- `global.redis.server.url` (redis://10.10.141.234:6379 on stage), as it does for
--- the CAS and the Document Manager. That URL names no database, so this picks
--- ours: py-ai-pjp keeps to 5, others to 0. Unset, REDIS_DB's default (4) holds.
-INSERT INTO global_config (`key`, group_id, `value`, default_value, short_description, is_active, created_at, updated_at)
-VALUES ('py-image-analysis.v1.redisDb', @group_id, '', '4', 'Redis database number on the shared server', 1, NOW(), NOW());
+-- No Redis key: the service caches in its own memory since 2026-11-30
+-- (app/core/cache.py). A `py-image-analysis.v1.redisDb` row left from before is
+-- read by nothing.
 
 -- ─── Queue switches ──────────────────────────────────────────────────────────
 -- Read LIVE every ~30 s by the queue workers (app/core/queue_switches.py), not at

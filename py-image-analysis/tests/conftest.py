@@ -52,10 +52,9 @@ if not (
 ):
     os.environ["RECORD_DB_HOST"] = NO_RECORD_DB
 os.environ["SEED_SAMPLE_IMAGE"] = "false"
-# No cache under test. A developer's .env points REDIS_URL at the local
-# container, and a suite that read through it would see one test's counts in
-# the next. tests/test_cache.py drives the cache with its own stand-in.
-os.environ["REDIS_URL"] = ""
+# No cache under test: a suite that read through it would see one test's
+# counts in the next. tests/test_cache.py switches it on for itself.
+os.environ["CACHE_ENABLED"] = "false"
 # `TestClient` runs the lifespan, and the lifespan starts the background loops,
 # which would read the CRM and the record database between tests.
 os.environ["BACKGROUND_TASKS_ENABLED"] = "false"

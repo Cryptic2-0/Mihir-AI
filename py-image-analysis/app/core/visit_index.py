@@ -14,10 +14,12 @@ photograph, a position, on or after `DB_MIN_DATE`, on an account of
     visit_index_state   how far that table is complete, and for which settings
     pia:geo:visits      the same positions as a Redis geo set, for the lookup
 
-**Postgres is the record; Redis is the accelerator.** A search asks the geo set
+**Postgres is the record; Redis was the accelerator.** A search asks the geo set
 for the visit ids in range and reads those rows from `visit_points`. When Redis
 is down, empty or behind, the same rows come from `visit_points` by its own
-index -- a few milliseconds slower and otherwise identical.
+index -- a few milliseconds slower and otherwise identical. Since 2026-11-30 no
+Redis is configured (prod has none), so that index is what answers; the geo
+set is used only when a client is handed in.
 
 **Only trusted when complete.** A search over a partial index would silently
 return fewer neighbours, and a missed neighbour is a missed fraud. So the index
@@ -382,21 +384,13 @@ class VisitIndex:
     # --- the Redis mirror ---------------------------------------------------------
 
     def _client(self):
-        if self._redis is not None:
-            return self._redis
-        if not bool(self.settings.visit_index_redis):
-            return None
-        from app.core import cache
-
-        return cache._usable()
+        # No Redis is configured since 2026-11-30 (see app/core/cache.py), so the
+        # geo set exists only when a client is handed in; otherwise Postgres's
+        # own index answers every search.
+        return self._redis
 
     def _mirror_failed(self, exc: Exception) -> None:
-        if self._redis is None:
-            from app.core import cache
-
-            cache._failed(exc)
-        else:
-            logger.debug("Visit index mirror unavailable: %s", exc)
+        logger.debug("Visit index mirror unavailable: %s", exc)
 
     @staticmethod
     def _mirror_stamp(state: Dict[str, Any]) -> str:

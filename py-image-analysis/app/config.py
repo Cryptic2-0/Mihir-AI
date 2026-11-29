@@ -947,16 +947,10 @@ class Settings(BaseSettings):
     visit_db_pool_max_age_s: float = 600.0
 
     # --- The cache -------------------------------------------------------------
-    # Redis in front of the screens' counts, breakdowns and lookups. See
-    # app/core/cache.py. Empty means no cache: every value is computed, as
-    # before. From config-manager's `redis.server.url`, which every service
-    # shares (`global.redis.server.url`, the stage Redis on the database host);
-    # config-manager beats a local .env's `redis://localhost:6379/0`.
-    redis_url: str = ""
-    # The Redis database this service keeps to, when REDIS_URL names none. The
-    # server is shared: py-ai-pjp keeps to 5 and others to 0, so ours is 4
-    # (empty when this was set, 2026-10-14). config-manager key `redisDb`.
-    redis_db: int = 4
+    # This process's own memory in front of the screens' counts, breakdowns and
+    # lookups. See app/core/cache.py. No Redis: prod has none, so stage keeps
+    # none either (2026-11-30). Off, every value is computed on every read.
+    cache_enabled: bool = True
     # The expiry of a cached value. Our own writes clear what they change, so
     # this only bounds how stale a count can be after a SEPARATE process -- a
     # script -- wrote to the same tables.
@@ -967,9 +961,6 @@ class Settings(BaseSettings):
     # within 300 m" is a lookup and not a 1.97 s scan of the CRM's whole visit
     # table. See app/core/visit_index.py. Off, the search scans the CRM as before.
     visit_index_enabled: bool = True
-    # Mirror the positions into a Redis geo set (REDIS_URL) for the lookup.
-    # Postgres stays the record; off, or with Redis down, its own index answers.
-    visit_index_redis: bool = True
     # How many dh_ids one CRM read covers while building or syncing.
     visit_index_chunk: int = 20000
     # How many of the newest dh_ids every sync re-reads. A visit row is written

@@ -51,7 +51,7 @@ def index(record_tables):
         crm=Crm([visit(101, "2025-12-01"), visit(102, "2026-05-01"), visit(103, None),
                  visit(104, "2026-04-01")]),
         settings=Settings(record_db_host="db.example.com", account_type_id=10,
-                          db_min_date="2026-04-01", visit_index_redis=False),
+                          db_min_date="2026-04-01"),
     )
 
     def empty():
