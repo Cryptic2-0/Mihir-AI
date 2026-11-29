@@ -359,6 +359,34 @@ def test_the_list_is_newest_first(client):
     assert verdicts[0]["verdict"] == "different"
 
 
+def test_the_lists_rows_and_counters_are_read_at_the_same_time(client, monkeypatch):
+    """One after another they cost the sum of every count; together, the slowest one.
+
+    The page's rows and its flag counts each wait for the other at a barrier:
+    read one after the other, the first waits alone and the barrier breaks.
+    """
+    import threading
+
+    from app.core import comparison_record
+
+    save(client, LEFT, RIGHT)
+    store = comparison_record._comparison_records
+    meet = threading.Barrier(3, timeout=5)
+
+    def together(read):
+        def wrapped(*args, **kwargs):
+            meet.wait()
+            return read(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(store, "all", together(store.all))
+    monkeypatch.setattr(store, "flag_mix", together(store.flag_mix))
+    monkeypatch.setattr(store, "verdict_mix", together(store.verdict_mix))
+    body = client.get("/api/v1/compare").json()
+    assert body["total"] == 1
+    assert len(body["verdicts"]) == 1
+
+
 def test_the_mix_counts_every_saved_row_not_this_page(client):
     save(client, LEFT, RIGHT)
     save(client, LEFT, THIRD)

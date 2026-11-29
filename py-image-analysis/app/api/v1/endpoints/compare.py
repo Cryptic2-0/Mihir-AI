@@ -55,6 +55,7 @@ readings are already on screen in the Side by side table. See the note above
 `ComparisonVerdict` in app/models/schemas.py; a test asserts it by name against
 the questionnaire's own field list.
 """
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -881,34 +882,29 @@ async def list_verdicts(
     store = get_comparison_record_store()
     number, ids = await _dealers_for(store, dealer_id, state)
 
+    # Every read below is independent of the others, so they run at the same
+    # time: one after another, a page cost the sum of about thirty round trips
+    # (2.2-3 s on stage with no cache, 2026-11-29); together it costs the
+    # slowest few. At most `_READS_AT_ONCE` hold a connection at a time, so a
+    # page never takes the pool from the step queues.
+    reads = asyncio.Semaphore(_READS_AT_ONCE)
+
+    def read(call, *args):
+        return _read(reads, call, *args)
+
     # The pickers and whole-table counters, which no filter moves: the
     # states on offer, the dealer box's first suggestions, and the verdict
     # and fraud mixes. Cached, and cleared by every write to the table.
-    pickers = await run_in_threadpool(
-        cache.cached, "compare:pickers", None, lambda: _pickers(store)
-    )
-    state_mix = pickers["state_mix"]
-    recent_dealers = pickers["recent_dealers"]
+    async def pickers_now():
+        state_mix, recent, mix, fraud_mix = await asyncio.gather(
+            read(lambda: states_present(store.dealer_ids())),
+            read(_recent_dealers, store),
+            read(store.verdict_mix),
+            read(store.fraud_mix),
+        )
+        return {"state_mix": state_mix, "recent_dealers": recent, "mix": mix,
+                "fraud_mix": fraud_mix}
 
-    rows = await run_in_threadpool(
-        lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
-                          awaiting, needs_person, pipeline_state, decided, rule, post_user),
-    )
-    total = await run_in_threadpool(
-        cache.cached,
-        f"compare:total:{cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person, pipeline_state, decided, rule, post_user])}",
-        None,
-        lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
-                            pipeline_state, decided, rule, post_user),
-    )
-    # The fraud types on offer: each verdict rule that has fired, and on how
-    # many photographs. Its own cache entry, so a pickers block cached before
-    # it existed is never read back without it.
-    rule_mix = await run_in_threadpool(
-        cache.cached, "compare:rule_mix", None, lambda: _rule_mix(store)
-    )
-    mix = pickers["mix"]
-    fraud_mix = pickers["fraud_mix"]
     # The counters narrowed by the dealer and by nothing else. Both halves
     # of the dealer answer, not just the number: `resolve` sets `ids` and
     # not `number` for a name, and the state block above clears `number` as
@@ -923,45 +919,68 @@ async def list_verdicts(
     # would report work under a heading that does not describe it.
     # `needs_person_total` is the two together, counted the way the "Needs a
     # look" list is filtered -- the number printed under that name.
-    counters = await run_in_threadpool(
+    async def tallies_now():
+        values = await asyncio.gather(
+            read(store.flag_mix, number, ids),
+            read(lambda: store.count(None, number, ids, None, True, post_user=post_user)),
+            read(lambda: store.count(None, number, ids, None, None, None, True,
+                                     post_user=post_user)),
+            read(lambda: store.count(None, number, ids, None, None, None, None, True,
+                                     post_user=post_user)),
+            read(lambda: store.count(None, number, ids, decided=True, post_user=post_user)),
+            read(lambda: store.count(None, number, ids, None, None, post_user=post_user)),
+        )
+        return dict(zip(("flag_mix", "flagged_total", "awaiting_total", "needs_person_total",
+                         "decided_total", "checked_total"), values))
+
+    total_key = cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
+                           pipeline_state, decided, rule, post_user])
+    pickers, rows, total, rule_mix, counters = await asyncio.gather(
+        cache.cached_async("compare:pickers", None, pickers_now),
+        read(lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
+                               awaiting, needs_person, pipeline_state, decided, rule, post_user)),
+        cache.cached_async(
+            f"compare:total:{total_key}", None,
+            lambda: read(lambda: store.count(verdict, number, ids, fraud, flagged, flag, awaiting,
+                                             needs_person, pipeline_state, decided, rule,
+                                             post_user)),
+        ),
+        # The fraud types on offer: each verdict rule that has fired, and on how
+        # many photographs. Its own cache entry, so a pickers block cached before
+        # it existed is never read back without it.
+        cache.cached_async("compare:rule_mix", None, lambda: read(_rule_mix, store)),
         # `tallies`: a block cached before `decided_total` existed is never
         # read back.
-        cache.cached, f"compare:tallies:{cache.key([number, ids, post_user])}", None,
-        lambda: {
-            "flag_mix": store.flag_mix(number, ids),
-            "flagged_total": store.count(None, number, ids, None, True, post_user=post_user),
-            "awaiting_total": store.count(None, number, ids, None, None, None, True, post_user=post_user),
-            "needs_person_total": store.count(None, number, ids, None, None, None, None, True,
-                                              post_user=post_user),
-            "decided_total": store.count(None, number, ids, decided=True, post_user=post_user),
-            "checked_total": store.count(None, number, ids, None, None, post_user=post_user),
-        },
+        cache.cached_async(f"compare:tallies:{cache.key([number, ids, post_user])}", None,
+                           tallies_now),
     )
+    state_mix = pickers["state_mix"]
+    recent_dealers = pickers["recent_dealers"]
+    mix = pickers["mix"]
+    fraud_mix = pickers["fraud_mix"]
     flag_mix = counters["flag_mix"]
     flagged_total = counters["flagged_total"]
     awaiting_total = counters["awaiting_total"]
     needs_person_total = counters["needs_person_total"]
     decided_total = counters["decided_total"]
     checked_total = counters["checked_total"]
-    # One query for the whole page's approvals rather than one per row --
-    # see `ApprovalRecordStore.for_ids`.
-    approvals = await run_in_threadpool(
-        get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]
+
+    # What decorates the page's own rows, all of it read at once too.
+    # Approvals: one query for the page rather than one per row -- see
+    # `ApprovalRecordStore.for_ids`. Places: where the account is registered,
+    # which is not where the photograph was taken. Projects: which CRM site each
+    # upload is of, keyed by the LEFT link -- the upload being reviewed; the
+    # right half is a reference, very often another visit at another account.
+    # Reviews: what the head office queue says about each row's photograph.
+    approvals, names, places, projects, orientations, reviews, fired = await asyncio.gather(
+        read(get_approval_record_store().for_ids, [row["comparison_id"] for row in rows]),
+        read(names_for, rows),
+        read(places_for, rows),
+        read(_projects_for, rows),
+        read(_orientations, rows),
+        read(_reviews, rows),
+        read(_fired_rules, rows, store),
     )
-    names = await run_in_threadpool(names_for, rows)
-    # Where the account is registered, which is not where the photograph was
-    # taken. One primary-key lookup for the whole page, like the names.
-    places = await run_in_threadpool(places_for, rows)
-    # Which CRM site each upload is of. One indexed read for the page,
-    # keyed by the LEFT link -- the upload being reviewed. The right half
-    # is a reference, very often another visit at another account, and
-    # its site is not this row's subject.
-    projects = await run_in_threadpool(_projects_for, rows)
-    orientations = await run_in_threadpool(_orientations, rows)
-    # What the head office queue says about each row's photograph. One read
-    # for the page, beside the approvals -- see `_reviews`.
-    reviews = await run_in_threadpool(_reviews, rows)
-    fired = await run_in_threadpool(_fired_rules, rows, store)
 
     return ComparisonVerdictsResponse(
         verdicts=[
@@ -1083,23 +1102,26 @@ def _rule_mix(store) -> List[Dict[str, Any]]:
         return []
 
 
-def _pickers(store) -> Dict[str, Any]:
-    """What the Verdict screen offers and counts whatever the filter is."""
-    # The states on offer, read off the accounts that actually appear on a
-    # saved row rather than off all 566,934 in the master.
-    saved_dealers = store.dealer_ids()
-    # What the dealer box offers before anything is typed, with names: a list
-    # of bare account numbers is not something anybody can choose from.
+# How many of one Verdict page's reads may hold a database connection at once.
+# The record database's pool (`RECORD_DB_POOL_SIZE`, 10) is shared with the step
+# queues, so a page takes a few connections and never the lot.
+_READS_AT_ONCE = 4
+
+
+async def _read(limit: asyncio.Semaphore, call, *args):
+    """One blocking read in the threadpool, once `limit` has a place for it."""
+    async with limit:
+        return await run_in_threadpool(call, *args)
+
+
+def _recent_dealers(store) -> List[Dict[str, Any]]:
+    """What the dealer box offers before anything is typed, with names: a list
+    of bare account numbers is not something anybody can choose from. (The
+    states on offer, beside it, are read off the accounts that actually appear
+    on a saved row rather than off all 566,934 in the master.)"""
     latest = store.recent_dealers(10)
     latest_names = names_for([{"dealer_id": one} for one in latest])
-    return {
-        "state_mix": states_present(saved_dealers),
-        "recent_dealers": [
-            {"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest
-        ],
-        "mix": store.verdict_mix(),
-        "fraud_mix": store.fraud_mix(),
-    }
+    return [{"dealer_id": one, "dealer_name": latest_names.get(one) or None} for one in latest]
 
 
 @router.get(
