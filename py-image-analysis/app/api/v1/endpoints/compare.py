@@ -894,7 +894,11 @@ async def list_verdicts(
 
     # The pickers and whole-table counters, which no filter moves: the
     # states on offer, the dealer box's first suggestions, and the verdict
-    # and fraud mixes. Cached, and cleared by every write to the table.
+    # and fraud mixes. Each reads every pair (689k on prod: 0.4-1.4 s apiece,
+    # 2026-11-30), so they are cached under `verdictboard:` for BOARD_TTL_S and
+    # NOT cleared by the verdict queue's writes, which came every few seconds
+    # and kept them cold -- every visit paid ~5 s. A head office ruling or
+    # approval still clears them. See app/core/cache.py.
     async def pickers_now():
         state_mix, recent, mix, fraud_mix = await asyncio.gather(
             read(lambda: states_present(store.dealer_ids())),
@@ -925,8 +929,9 @@ async def list_verdicts(
 
     total_key = cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
                            pipeline_state, decided, rule, post_user])
+    board = cache.BOARD_TTL_S
     pickers, rows, total, rule_mix, counters = await asyncio.gather(
-        cache.cached_async("compare:pickers", None, pickers_now),
+        cache.cached_async("verdictboard:pickers", board, pickers_now),
         read(lambda: store.all(limit, offset, verdict, number, ids, fraud, flagged, flag,
                                awaiting, needs_person, pipeline_state, decided, rule, post_user)),
         cache.cached_async(
@@ -938,10 +943,9 @@ async def list_verdicts(
         # The fraud types on offer: each verdict rule that has fired, and on how
         # many photographs. Its own cache entry, so a pickers block cached before
         # it existed is never read back without it.
-        cache.cached_async("compare:rule_mix", None, lambda: read(_rule_mix, store)),
-        # `tallies`: a block cached before `decided_total` existed is never
-        # read back.
-        cache.cached_async(f"compare:tallies:{cache.key([number, ids, post_user])}", None,
+        cache.cached_async("verdictboard:rule_mix", board, lambda: read(_rule_mix, store)),
+        # The counters: up to BOARD_TTL_S behind the queue, current after a ruling.
+        cache.cached_async(f"verdictboard:tallies:{cache.key([number, ids, post_user])}", board,
                            tallies_now),
     )
     state_mix = pickers["state_mix"]
@@ -1024,7 +1028,7 @@ async def _dealers_for(store, dealer_id: Optional[str], state: Optional[List[int
     number, ids = await run_in_threadpool(resolve_dealer, dealer_id)
     if state:
         in_states = await run_in_threadpool(
-            cache.cached, f"compare:in_states:{cache.key(sorted(state))}", None,
+            cache.cached, f"verdictboard:in_states:{cache.key(sorted(state))}", cache.BOARD_TTL_S,
             lambda: dealers_in_states(store.dealer_ids(), state),
         )
         if ids is not None:

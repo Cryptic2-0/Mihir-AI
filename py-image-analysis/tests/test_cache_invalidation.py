@@ -113,3 +113,39 @@ def test_each_table_clears_its_own_areas_and_stats(monkeypatch):
     monkeypatch.setattr(cache, "invalidate", lambda *prefixes: seen.append(set(prefixes)))
     cache.invalidate_tables({"image_comparisons", "image_workflow"})
     assert seen == [{"compare:", "pipeline:", "stats:"}]
+
+
+@pytest.mark.parametrize("table", ["image_comparisons", "image_verdicts", "image_pipeline"])
+def test_the_queues_writes_leave_the_verdict_board_warm(monkeypatch, table):
+    """Prod 2026-11-30: the verdict queue wrote a pair every few seconds and each
+    write cleared the Verdict screen's whole-table menus (~5 s to rebuild on 689k
+    pairs), so every visit paid it. They now just expire."""
+    seen = []
+    monkeypatch.setattr(cache, "invalidate", lambda *prefixes: seen.append(set(prefixes)))
+    cache.invalidate_tables({table})
+    assert "verdictboard:" not in seen[0] and "compare:" in seen[0]
+
+
+@pytest.mark.parametrize("table", ["image_reviews", "image_approvals", "verdict_rule_versions", "crm_dealers"])
+def test_what_a_person_does_clears_the_verdict_board(monkeypatch, table):
+    seen = []
+    monkeypatch.setattr(cache, "invalidate", lambda *prefixes: seen.append(set(prefixes)))
+    cache.invalidate_tables({table})
+    assert "verdictboard:" in seen[0]
+
+
+def test_the_verdict_board_expires_on_its_own(monkeypatch):
+    monkeypatch.setattr(cache, "_enabled", lambda: True)
+    now = [1000.0]
+    monkeypatch.setattr(cache, "_now", lambda: now[0])
+    cache.clear()
+    try:
+        computed = []
+        compute = lambda: computed.append(1) or len(computed)
+        assert cache.cached("verdictboard:pickers", cache.BOARD_TTL_S, compute) == 1
+        cache.invalidate_tables({"image_comparisons"})          # a queue write: still warm
+        assert cache.cached("verdictboard:pickers", cache.BOARD_TTL_S, compute) == 1
+        now[0] += cache.BOARD_TTL_S + 1                          # past its lifetime
+        assert cache.cached("verdictboard:pickers", cache.BOARD_TTL_S, compute) == 2
+    finally:
+        cache.clear()

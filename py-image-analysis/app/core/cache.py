@@ -22,7 +22,14 @@ of ids and names -- and every read hands back a fresh copy a caller may change.
 A value that is not plain data is returned but not kept.
 
 Keys are `<area>:<detail>`. The area is the invalidation prefix:
-`compare:`, `intake:`, `pipeline:`, `ladder:`, `stats:`, `crm:`.
+`compare:`, `verdictboard:`, `intake:`, `pipeline:`, `ladder:`, `stats:`, `crm:`.
+
+**`verdictboard:` is the one area the queues do not clear** (2026-11-30). It
+holds the Verdict screen's whole-table menus and counters, which on prod read
+every one of 689k pairs -- about 5 s a load. The verdict queue writes a pair every
+few seconds, so cleared on each write they were never warm. They now live for
+`BOARD_TTL_S` whatever the queue does; a head office ruling or approval, which a
+reviewer expects to see at once, still clears them.
 """
 import hashlib
 import json
@@ -38,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 # How many values are kept at once. The oldest written goes first.
 MAX_ENTRIES = 2000
+
+# How long the Verdict screen's menus and counters live (`verdictboard:`).
+BOARD_TTL_S = 60
 
 _entries: "OrderedDict[str, Tuple[float, str]]" = OrderedDict()
 _lock = threading.Lock()
@@ -138,24 +148,26 @@ def clear() -> None:
 # Which cached areas a write to each table makes stale. Read by
 # `invalidate_tables`, which the database layer calls after every write -- so a
 # new store that writes one of these tables is covered without remembering to.
-# `stats:` is cleared by every write, so it is not listed.
+# `stats:` is cleared by every write, so it is not listed. `verdictboard:` is
+# cleared only by what a person does (a ruling, an approval, a rule or dealer
+# change), never by the queues' own writes -- see the module docstring.
 TABLE_PREFIXES = {
     "image_comparisons": ("compare:",),
-    "image_approvals": ("compare:",),
+    "image_approvals": ("compare:", "verdictboard:"),
     "image_intake": ("intake:",),
     "image_intake_challenges": ("intake:",),
     "image_intake_photos": ("intake:",),
     "image_pipeline": ("pipeline:", "intake:", "compare:"),
     # The Verdict screen counts and labels the head office queue too.
-    "image_reviews": ("pipeline:", "review:", "compare:"),
+    "image_reviews": ("pipeline:", "review:", "compare:", "verdictboard:"),
     "image_tamper_checks": ("pipeline:", "review:"),
     "image_verdicts": ("compare:",),
-    "verdict_rule_versions": ("compare:",),
+    "verdict_rule_versions": ("compare:", "verdictboard:"),
     "image_workflow": ("pipeline:",),
     "construction_stages": ("ladder:",),
     "stage_prompt_versions": ("ladder:",),
     "floor_readings": ("stage:",),
-    "crm_dealers": ("crm:", "compare:", "intake:"),
+    "crm_dealers": ("crm:", "compare:", "verdictboard:", "intake:"),
     "crm_users": ("crm:",),
     "crm_projects": ("crm:",),
 }
