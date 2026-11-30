@@ -314,7 +314,7 @@ function FailedJobs({ baseUrl, step, label, failed, onRequeued }) {
     const ask =
       `Put all ${count(failed)} failed ${label.toLowerCase()} job(s) back in the queue, ` +
       "in their original places, with their attempts reset? While the queue is on, " +
-      "each one is checked again and paid for, up to its daily cap.";
+      "each one is checked and paid for, up to the queue's daily cap.";
     if (!window.confirm(ask)) return;
     setBusy("all");
     setError("");
