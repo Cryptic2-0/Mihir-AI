@@ -8,6 +8,7 @@
     POST /queues/feeder/stop              the feeder stops reading the CRM
     GET  /queues/{step}/jobs              a page of one queue's jobs
     POST /queues/jobs/{job_id}/requeue    a failed job back into the line
+    POST /queues/{step}/requeue-failed    every failed job of one queue back into the line
     POST /queues/{step}/clear             delete every waiting job of intake or verdict
     GET  /queues/dealers/{dealer_id}      one dealer's visits since the floor: run,
                                           waiting, left to run, cost (app/core/dealer_run.py)
@@ -182,6 +183,24 @@ async def requeue_job(job_id: int):
             status_code=404, detail="There is no failed job with that id, so nothing was requeued."
         )
     return {"requeued": True, "job": job}
+
+
+@router.post("/{step}/requeue-failed", status_code=status.HTTP_200_OK, tags=[TAG])
+async def requeue_failed(
+    step: str,
+    by: Optional[str] = Form(None, description="Who pressed Re-queue all, if anyone is signed in"),
+):
+    """Every failed job of one queue back into the line, as Re-queue does each.
+
+    A visit already queued again stays failed, and a visit that failed as several
+    jobs goes back once. 404 for an unknown queue; 502 when the database fails.
+    """
+    if step not in STEPS:
+        raise HTTPException(status_code=404, detail=f"No such queue: {step}. Steps are {', '.join(STEPS)}.")
+    counts = await run_in_threadpool(get_job_store().requeue_failed, step)
+    logger.info("Re-queued %d failed %s job(s)%s", counts["requeued"], step,
+                f", pressed by {by}" if by else "")
+    return {"step": step, **counts}
 
 
 # The queues the console may empty.

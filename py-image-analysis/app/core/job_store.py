@@ -509,6 +509,43 @@ class JobStore:
                 return False
             raise
 
+    def requeue_failed(self, step: str) -> Dict[str, int]:
+        """Every `failed` job of one step back to `waiting`, as `requeue` does each.
+
+        One per visit: a visit already pending in the step is left failed, and of
+        a visit that failed as several jobs only the newest goes back. If a visit
+        is queued between the choosing and the update, the one statement is
+        refused and the jobs are requeued one by one instead. Returns how many went
+        back and how many of the step's jobs are still failed.
+        """
+        step = _text(step)
+        chosen = (
+            f"SELECT DISTINCT ON (f.subject) f.job_id FROM {TABLE} f "
+            f"WHERE f.step = %s AND f.state = '{STATE_FAILED}' AND NOT EXISTS ("
+            f"SELECT 1 FROM {TABLE} p WHERE p.step = f.step AND p.subject = f.subject "
+            f"AND p.state IN ('{STATE_WAITING}', '{STATE_RUNNING}')) "
+            "ORDER BY f.subject, f.job_id DESC"
+        )
+        try:
+            requeued = int(
+                self.db.execute(
+                    f"UPDATE {TABLE} SET state = '{STATE_WAITING}', attempts = 0, "
+                    "not_before = NULL, finished_at = NULL "
+                    f"WHERE state = '{STATE_FAILED}' AND job_id IN ({chosen})",
+                    (step,),
+                )
+            )
+        except RecordDatabaseError as exc:
+            if getattr(exc.__cause__, "sqlstate", None) != UNIQUE_VIOLATION:
+                raise
+            ids = [row["job_id"] for row in self.db.select(chosen, (step,))]
+            requeued = sum(1 for job_id in ids if self.requeue(job_id))
+        left = self.db.select_one(
+            f"SELECT COUNT(*) AS n FROM {TABLE} WHERE step = %s AND state = '{STATE_FAILED}'",
+            (step,),
+        )
+        return {"requeued": requeued, "still_failed": _as_int((left or {}).get("n")) or 0}
+
     def release(self, job_id: int, reason: str = "handed back at shutdown",
                 *, cost_usd: float = 0.0, started_at: Optional[str] = None) -> bool:
         """A `running` job back to `waiting`, ready at once and no attempt counted.

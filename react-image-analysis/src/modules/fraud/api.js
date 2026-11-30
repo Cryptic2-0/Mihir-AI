@@ -508,6 +508,17 @@ export function requeueJob(base, jobId) {
 }
 
 /**
+ * Every failed job of one queue back into the line. A visit already queued again
+ * stays failed. Answers `{step, requeued, still_failed}`.
+ */
+export function requeueFailed(base, step, by = signedInReviewer()) {
+  return send(v1(base, `/queues/${encodeURIComponent(step)}/requeue-failed`), {
+    method: "POST",
+    body: form({ by }),
+  });
+}
+
+/**
  * The feeder's Start: it reads the CRM again within one poll. It resumes where it
  * stopped, queueing every IHB visit filed meanwhile; `fromNow` skips those.
  * Answers `{feeder, feeder_switch}`.

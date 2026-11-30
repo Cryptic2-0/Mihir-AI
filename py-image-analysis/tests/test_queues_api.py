@@ -93,6 +93,27 @@ def test_failed_jobs_are_listed_and_requeued(client, jobs):
     assert client.post("/api/v1/queues/jobs/999999999/requeue").status_code == 404
 
 
+def test_every_failed_job_of_a_queue_is_requeued_in_one_press(client, jobs):
+    for subject in ("dh:1", "dh:2"):
+        job = jobs.add("verdict", subject=subject)
+        for _ in range(3):
+            jobs.claim("verdict")
+            jobs.fail(job["job_id"], "boom", wait_s=0)
+    stuck = jobs.add("intake", subject="dh:3")
+    for _ in range(3):
+        jobs.claim("intake")
+        jobs.fail(stuck["job_id"], "boom", wait_s=0)
+
+    answer = client.post("/api/v1/queues/verdict/requeue-failed", data={"by": "ops"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"step": "verdict", "requeued": 2, "still_failed": 0}
+    queues = client.get("/api/v1/queues").json()["queues"]
+    assert (queues["verdict"]["waiting"], queues["verdict"]["failed"]) == (2, 0)
+    assert queues["intake"]["failed"] == 1
+
+    assert client.post("/api/v1/queues/nope/requeue-failed").status_code == 404
+
+
 def test_active_intake_jobs_match_the_funnel_and_paginate(client, jobs):
     done = jobs.add("intake", subject="dh:1")
     jobs.claim("intake")

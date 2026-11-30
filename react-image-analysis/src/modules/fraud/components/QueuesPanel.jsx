@@ -1,8 +1,9 @@
 /**
  * The three step queues and the feeder, at the top of the Pipeline screen.
  *
- * Three things can be pressed: the feeder's Start and Stop, Clear on the intake and
- * verdict queues, and Re-queue on a failed job. The queue switches (queueIntakeEnabled, queueVerdictEnabled,
+ * Four things can be pressed: the feeder's Start and Stop, Clear on the intake and
+ * verdict queues, Re-queue on a failed job, and Re-queue all on a queue's failed
+ * jobs. The queue switches (queueIntakeEnabled, queueVerdictEnabled,
  * queueStageEnabled) live in config-manager and the page only shows what the
  * service read from there -- including when it could not read them:
  * `unreachable`, `stale` and `unset` are drawn as what they are and never as a
@@ -15,6 +16,7 @@ import {
   clearQueue,
   getQueueJobs,
   getQueues,
+  requeueFailed,
   requeueJob,
   startFeeder,
   stopFeeder,
@@ -266,10 +268,15 @@ function ClearQueue({ baseUrl, step, label, waiting, onCleared }) {
   );
 }
 
-/** The failed jobs of one queue, each with a Re-queue. Loaded when it is opened. */
-function FailedJobs({ baseUrl, step, failed, onRequeued }) {
+/**
+ * The failed jobs of one queue, each with a Re-queue, and a Re-queue all above
+ * them. Loaded when it is opened.
+ */
+function FailedJobs({ baseUrl, step, label, failed, onRequeued }) {
   const [jobs, setJobs] = useState(null);
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  // A job id while one Re-queue runs, "all" while Re-queue all runs.
   const [busy, setBusy] = useState(0);
   // Cleared on unmount so a Re-queue that outlives the panel sets no state.
   const mounted = useRef(true);
@@ -302,10 +309,39 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
     return () => controller.abort();
   }, [load, failed]);
 
+  async function againAll() {
+    if (busy) return;
+    const ask =
+      `Put all ${count(failed)} failed ${label.toLowerCase()} job(s) back in the queue, ` +
+      "in their original places, with their attempts reset? While the queue is on, " +
+      "each one is checked again and paid for, up to its daily cap.";
+    if (!window.confirm(ask)) return;
+    setBusy("all");
+    setError("");
+    setNote("");
+    try {
+      const body = await requeueFailed(baseUrl, step);
+      if (mounted.current) {
+        const left = Number(body.still_failed) || 0;
+        setNote(
+          `${count(body.requeued)} re-queued` +
+            (left ? `; ${count(left)} left failed because the visit is already queued again.` : "."),
+        );
+      }
+      await load();
+      onRequeued?.();
+    } catch (exc) {
+      if (mounted.current) setError(exc.message);
+    } finally {
+      if (mounted.current) setBusy(0);
+    }
+  }
+
   async function again(job) {
     if (busy) return;
     setBusy(job.job_id);
     setError("");
+    setNote("");
     try {
       await requeueJob(baseUrl, job.job_id);
       await load();
@@ -319,6 +355,24 @@ function FailedJobs({ baseUrl, step, failed, onRequeued }) {
 
   return (
     <div className="px-5 pb-4 flex flex-col gap-2">
+      <div className="flex items-center gap-3 flex-wrap">
+        <span className="text-[11px] text-muted-foreground">
+          {count(failed)} failed
+          {jobs && jobs.length < failed ? `, newest ${count(jobs.length)} shown` : ""}
+        </span>
+        {note && <span className="text-[11px] text-foreground/85">{note}</span>}
+        <span className="ml-auto">
+          <Btn
+            size="sm"
+            busy={busy === "all"}
+            disabled={Boolean(busy)}
+            onClick={againAll}
+            title={`Put every failed ${label.toLowerCase()} job back in its queue, in its original place, with its attempts reset`}
+          >
+            Re-queue all {count(failed)}
+          </Btn>
+        </span>
+      </div>
       {error && <Notice tone="bad">{error}</Notice>}
       {jobs === null && !error && (
         <span className="text-[11px] text-muted-foreground">Loading the failed jobs…</span>
@@ -444,7 +498,13 @@ function QueueRow({ baseUrl, step, label, queue, onChanged, expanded, onNavigate
         )}
       </div>
       {failed > 0 && (
-        <FailedJobs baseUrl={baseUrl} step={step} failed={failed} onRequeued={onChanged} />
+        <FailedJobs
+          baseUrl={baseUrl}
+          step={step}
+          label={label}
+          failed={failed}
+          onRequeued={onChanged}
+        />
       )}
       {expanded && <QueueJobs baseUrl={baseUrl} onNavigate={onNavigate} />}
     </li>

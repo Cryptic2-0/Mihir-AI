@@ -282,6 +282,72 @@ def test_requeue_declines_a_visit_queued_again_and_raises_on_a_real_failure(stor
         JobStore(db=Down()).requeue(a["job_id"])
 
 
+def _failed(store, step, subject):
+    job = store.add(step, subject=subject)
+    for _ in range(MAX_ATTEMPTS):
+        store.claim(step)
+        store.fail(job["job_id"], "boom", wait_s=0)
+    assert store.get(job["job_id"])["state"] == "failed"
+    return job
+
+
+def test_requeue_failed_puts_back_every_failed_job_of_one_step(store):
+    a = _failed(store, "verdict", "dh:1")
+    b = _failed(store, "verdict", "dh:2")
+    other = _failed(store, "intake", "dh:3")
+    done = store.add("verdict", subject="dh:4")
+    store.claim("verdict")
+    store.finish(done["job_id"])
+
+    assert store.requeue_failed("verdict") == {"requeued": 2, "still_failed": 0}
+    for job in (a, b):
+        got = store.get(job["job_id"])
+        assert (got["state"], got["attempts"], got["not_before"]) == ("waiting", 0, None)
+    assert store.get(other["job_id"])["state"] == "failed"
+    assert store.get(done["job_id"])["state"] == "done"
+    # In their old places, oldest first.
+    assert store.claim("verdict")["job_id"] == a["job_id"]
+    assert store.requeue_failed("verdict") == {"requeued": 0, "still_failed": 0}
+
+
+def test_requeue_failed_leaves_visits_already_pending_and_takes_one_per_visit(store):
+    pending = _failed(store, "verdict", "dh:1")
+    older = _failed(store, "verdict", "dh:2")
+    newer = _failed(store, "verdict", "dh:2")  # failed twice, as two jobs
+    store.add("verdict", subject="dh:1")  # the same visit, queued again
+
+    assert store.requeue_failed("verdict") == {"requeued": 1, "still_failed": 2}
+    assert store.get(pending["job_id"])["state"] == "failed"
+    assert store.get(newer["job_id"])["state"] == "waiting"
+    assert store.get(older["job_id"])["state"] == "failed"
+
+
+def test_requeue_failed_goes_one_by_one_when_a_visit_is_queued_meanwhile(store, record_tables, clock):
+    from app.core.record_db import RecordDatabaseError
+
+    a = _failed(store, "verdict", "dh:1")
+    b = _failed(store, "verdict", "dh:2")
+
+    class Racing:
+        """The bulk update meets dh:1 queued again just before it."""
+
+        def __getattr__(self, name):
+            return getattr(record_tables, name)
+
+        def execute(self, sql, params=()):
+            if "job_id IN (SELECT DISTINCT ON" in sql:
+                store.add("verdict", subject="dh:1")
+                cause = Exception("duplicate key")
+                cause.sqlstate = "23505"
+                raise RecordDatabaseError("duplicate key") from cause
+            return record_tables.execute(sql, params)
+
+    racing = JobStore(db=Racing(), clock=clock)
+    assert racing.requeue_failed("verdict") == {"requeued": 1, "still_failed": 1}
+    assert store.get(a["job_id"])["state"] == "failed"
+    assert store.get(b["job_id"])["state"] == "waiting"
+
+
 def test_done_jobs_older_than_30_days_are_purged(store, clock):
     old = store.add("stage", subject="dh:1")
     store.claim("stage")
