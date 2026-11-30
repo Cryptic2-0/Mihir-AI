@@ -38,7 +38,6 @@ import { useListLoad } from "../lib/listLoad.js";
 import { useDelayed } from "../lib/useDelayed.js";
 import { useEmployeeFacts } from "../lib/useEmployeeFacts.js";
 import { ScreenSkeleton } from "../components/Skeleton.jsx";
-import FraudEmployees from "../components/FraudEmployees.jsx";
 import FraudReportModal from "../components/FraudReportModal.jsx";
 import FindingsCard from "../components/FindingsCard.jsx";
 import MonthGraph from "../components/MonthGraph.jsx";
@@ -845,9 +844,6 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
           </div>
         </Section>
       )}
-
-      {/* Head office's upheld rulings, per employee, while nobody is chosen. */}
-      {!chosen && <FraudEmployees baseUrl={baseUrl} live={live} revision={revision} />}
 
       {/* The skeleton only while there is nothing to replace, and only for a
           slow load. Once a subject is on screen, a page turn keeps the list as

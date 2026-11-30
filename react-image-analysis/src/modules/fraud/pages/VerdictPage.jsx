@@ -38,7 +38,6 @@ import { decideReview, findFieldUsers, getVerdictEmployees, getVerdicts } from "
 import VerdictExport, { verdictEmployeeNames } from "../components/VerdictExport.jsx";
 import ListPdf from "../components/ListPdf.jsx";
 import { VerdictPdfEntry, verdictPdfNames } from "../components/ListPdfEntries.jsx";
-import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly, waitingWord } from "../lib/format.js";
 
@@ -240,9 +239,10 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // Table or wall. In localStorage because it is a reading preference, not a
   // filter — somebody who works in the grid should not have to choose it again
   // every time they come back. Its own key, not Turned away's: the two screens
-  // are read differently and a person may well want one of each.
+  // are read differently and a person may well want one of each. A stored
+  // "employees" (the view that moved to the Employees screen) reads as the list.
   const [view, setView] = useState(
-    () => window.localStorage.getItem("vv.verdictView") || "list",
+    () => (window.localStorage.getItem("vv.verdictView") === "grid" ? "grid" : "list"),
   );
   useEffect(() => window.localStorage.setItem("vv.verdictView", view), [view]);
 
@@ -730,7 +730,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
             />
           </>
         }
-        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
+        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid"]} />}
         notices={[
           !live && { tone: "warn", text: "Not connected — nothing to show." },
           error && { tone: "bad", text: error },
@@ -748,17 +748,8 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
         offset={offset}
         // Through `narrow`, so the offset and the filters are one update.
         onOffset={(next) => narrow({ offset: next })}
-        hideFooter={view === "employees"}
       >
-        {view === "employees" ? (
-          <EmployeeCounts
-            baseUrl={baseUrl}
-            fetch={getVerdictEmployees}
-            params={listFilters}
-            kind="verdict"
-            tag={`verdict-employees-${pipelineState || show || "all"}`}
-          />
-        ) : view === "grid" ? (
+        {view === "grid" ? (
           <div className="max-h-[60vh] overflow-y-auto scroll-thin">
             <PairGrid rows={rows} onOpen={openRow} emptyMessage={emptyMessage} />
           </div>

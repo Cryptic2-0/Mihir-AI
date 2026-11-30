@@ -59,6 +59,7 @@ vi.mock("@/modules/fraud/pages/IntakeLogPage.jsx", () => ({
 }));
 vi.mock("@/modules/fraud/pages/StageDetectionPage.jsx", () => ({ default: () => <Screen name="stage" /> }));
 vi.mock("@/modules/fraud/pages/CrmitFraudPage.jsx", () => ({ default: () => <Screen name="crmit" /> }));
+vi.mock("@/modules/fraud/pages/EmployeesPage.jsx", () => ({ default: () => <Screen name="employees" /> }));
 // The real page reads its subject off the path itself; the stub does the same.
 vi.mock("@/modules/fraud/pages/DealerRunPage.jsx", async () => {
   const { runSubjectFromPath } = await import("@/modules/fraud/lib/dealerRun.js");

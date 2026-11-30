@@ -7,6 +7,7 @@ import ForbiddenNotice from "@/shared/ui/ForbiddenNotice";
 
 import DealerRunPage from "./pages/DealerRunPage.jsx";
 import CrmitFraudPage from "./pages/CrmitFraudPage.jsx";
+import EmployeesPage from "./pages/EmployeesPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
 import IntakeLogPage from "./pages/IntakeLogPage.jsx";
 import PipelinePage from "./pages/PipelinePage.jsx";
@@ -52,7 +53,11 @@ const SCREEN_COPY = {
   stage: ["Stage detection", "Construction progress inferred from the photographs filed for each site."],
   intake: ["Detection", "Photographs rejected before they were embedded or indexed."],
   challenged: ["Detection", "Refused photographs an employee objected to, and what head office made of them."],
-  dealer: ["Dealer run", "Every visit of one dealer since 1 April, through the real queues."],
+  employees: [
+    "Employees",
+    "Who is behind what the checks found: detected fraud, turned away, and fraud head office confirmed.",
+  ],
+  dealer: ["Dealer run","Every visit of one dealer since 1 April, through the real queues."],
   history: ["History", "Everything one field employee or dealer filed, with verification coverage."],
   crmit: [
     "Look-alike photos",
@@ -243,6 +248,7 @@ export default function FraudModule() {
               )}
               {screen === "intake" && <IntakeLogPage {...shared} onNavigate={navigate} />}
               {screen === "challenged" && <IntakeLogPage {...shared} onNavigate={navigate} challengedOnly />}
+              {screen === "employees" && <EmployeesPage {...shared} />}
               {screen === "dealer" && <DealerRunPage {...shared} onNavigate={navigate} />}
               {screen === "rules" && <RulesPage {...shared} />}
               {screen === "crmit" && <CrmitFraudPage {...shared} onNavigate={navigate} />}

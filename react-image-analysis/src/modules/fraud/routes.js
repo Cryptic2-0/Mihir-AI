@@ -65,6 +65,14 @@ export const SCREENS = [
     report: true,
   },
   {
+    // Who is behind it: detected fraud, turned away and head office's confirmed
+    // fraud, per employee. Was the Detection screens' Employees view.
+    screen: "employees",
+    path: "/employees",
+    match: ["/employees/*"],
+    nav: { group: "fraud", label: "Employees" },
+  },
+  {
     screen: "stage",
     path: "/report/stage",
     match: ["/report/stage/*"],

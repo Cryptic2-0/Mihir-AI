@@ -179,10 +179,11 @@ describe("History keeps its place", () => {
     expect(getHistory.mock.calls.every((call) => call[1] === "dealer")).toBe(true);
   });
 
-  it("shows the fraud employees while nobody is chosen", async () => {
+  it("keeps the search while nobody is chosen; the fraud employees moved to Employees", async () => {
     open("/history");
-    expect(await screen.findByRole("heading", { name: "Fraud employees" })).toBeTruthy();
-    expect(await screen.findByText("Ekramul Haque")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Whose history" })).toBeTruthy();
+    expect(screen.getByPlaceholderText("name or employee id")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Fraud employees" })).toBeNull();
   });
 
   it("does not show them with somebody open", async () => {

@@ -32,7 +32,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import VerdictExport from "../components/VerdictExport.jsx";
 import ListPdf from "../components/ListPdf.jsx";
 import { IntakePdfEntry, intakePdfNames } from "../components/ListPdfEntries.jsx";
-import EmployeeCounts from "../components/EmployeeCounts.jsx";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { intakeCsv } from "../lib/intakeCsv.js";
 import { useListLoad } from "../lib/listLoad.js";
@@ -521,9 +520,10 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
   }, [openId]);
   // Table or wall. Kept in localStorage because it is a reading preference, not
   // a filter — somebody who works in the grid should not have to choose it again
-  // every time they come back to the screen.
+  // every time they come back to the screen. A stored "employees" (the view that
+  // moved to the Employees screen) reads as the list.
   const [view, setView] = useState(
-    () => window.localStorage.getItem("vv.intakeView") || "list",
+    () => (window.localStorage.getItem("vv.intakeView") === "grid" ? "grid" : "list"),
   );
   useEffect(() => window.localStorage.setItem("vv.intakeView", view), [view]);
 
@@ -865,7 +865,7 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
             />
           </>
         }
-        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid", "employees"]} />}
+        views={<ViewSwitch value={view} onChange={setView} views={["list", "grid"]} />}
         notices={[
           !enabled && {
             tone: "warn",
@@ -880,17 +880,8 @@ export default function IntakeLogPage({ baseUrl, live, revision, onNavigate, cha
         limit={PAGE}
         offset={offset}
         onOffset={setOffset}
-        hideFooter={view === "employees"}
       >
-        {view === "employees" ? (
-          <EmployeeCounts
-            baseUrl={baseUrl}
-            fetch={getIntakeEmployees}
-            params={listFilters}
-            kind="intake"
-            tag={challengedOnly ? "challenged-employees" : `turned-away-employees${pipelineState ? `-${pipelineState}` : ""}`}
-          />
-        ) : view === "grid" ? (
+        {view === "grid" ? (
           <div className="max-h-[60vh] overflow-y-auto scroll-thin">
             <PhotoGrid
               checks={checks}

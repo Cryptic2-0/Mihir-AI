@@ -1,5 +1,5 @@
 /**
- * Fraud employees — the History page's report of head office's upheld rulings.
+ * Fraud employees — the Employees screen's report of head office's upheld rulings.
  *
  * Only a person's word puts anybody here: a ruling head office UPHELD ("Fraud"
  * on the Verdict screen). Confirmed frauds and refusals upheld (a photograph
@@ -32,7 +32,7 @@ function saveCsv(employees) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export default function FraudEmployees({ baseUrl, live, revision }) {
+export default function FraudEmployees({ baseUrl, live, revision, title: heading = "Fraud employees" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [hideRefusalOnly, setHideRefusalOnly] = useState(false);
@@ -76,7 +76,7 @@ export default function FraudEmployees({ baseUrl, live, revision }) {
 
   return (
     <Section
-      title="Fraud employees"
+      title={heading}
       aside={
         <span className="flex items-center gap-2">
           <GhostButton size="sm" onClick={() => setHideRefusalOnly((on) => !on)}>
