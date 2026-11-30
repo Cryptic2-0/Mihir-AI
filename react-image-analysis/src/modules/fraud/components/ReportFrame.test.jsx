@@ -21,7 +21,6 @@ describe("ReportFrame", () => {
         search={<b>S</b>}
         filters={<b>F</b>}
         actions={<b>A</b>}
-        exportCsv={<b>E</b>}
         views={<b>V</b>}
       />,
     );
@@ -30,7 +29,6 @@ describe("ReportFrame", () => {
       screen.getByText("S"),
       screen.getByRole("button", { name: "Filters" }),
       screen.getByText("A"),
-      screen.getByText("E"),
       screen.getByText("V"),
     ];
     for (let at = 1; at < order.length; at += 1) expect(before(order[at - 1], order[at])).toBe(true);

@@ -11,10 +11,13 @@ import { Dropdown, GhostButton, Notice, Pager, Section, Segmented, SummaryLine }
  * where, and in what order, is decided here and nowhere else:
  *
  *   header   title (+ note)                         badges · Summary
- *   toolbar  tabs · search · Filters (n) · chips    actions · export · views
+ *   toolbar  tabs · search · Filters (n) · chips    actions · views
  *   picks    quick-pick buttons (optional)
  *   notices  not connected / error / not being kept
- *   body     the table, grid or employees view
+ *   body     the table or grid
+ *
+ * No export slot: CSV and PDF downloads were removed everywhere (CTO,
+ * 2026-11-30: data breach risk).
  *   footer   hint                                   1–25 of N · pager
  */
 
@@ -68,7 +71,6 @@ export function ReportFrame({
   onClearFilters,
   chips = [],
   actions,
-  exportCsv,
   views,
   picks,
   notices = [],
@@ -107,7 +109,7 @@ export function ReportFrame({
       )}
     </span>
   );
-  const right = actions || exportCsv || views;
+  const right = actions || views;
   const listed = Number(total) > 0;
 
   return (
@@ -136,7 +138,6 @@ export function ReportFrame({
         {right && (
           <span className="ml-auto flex flex-wrap items-center gap-3">
             {actions}
-            {exportCsv}
             {views}
           </span>
         )}

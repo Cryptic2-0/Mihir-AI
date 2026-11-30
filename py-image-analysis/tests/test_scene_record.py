@@ -7,12 +7,9 @@ a `DECIMAL` giving back the cost that went in, and -- the one the CSV could not
 express -- a presence flag that was never asked coming back as None rather than
 as False.
 """
-import csv
-import io
-
 import pytest
 
-from app.core.scene_record import SCENE_COLUMNS, SceneRecordStore, split_list
+from app.core.scene_record import SceneRecordStore, split_list
 
 from tests.conftest import ingest, make_image
 
@@ -193,30 +190,6 @@ def test_get_many_is_the_join_and_skips_ids_with_no_row(store):
     store.put(row("img-1"))
     found = store.get_many(["img-1", "img-missing"])
     assert list(found) == ["img-1"]
-
-
-def test_export_renders_every_column(store):
-    store.put(row())
-    body = store.to_csv()
-    assert body.splitlines()[0] == ",".join(SCENE_COLUMNS)
-    assert "Building Construction" in body
-
-
-def test_the_export_still_spells_flags_true_and_false(store):
-    """Regression: the flags became SMALLINT, and a raw dump would say 1/0.
-
-    Every scenes.csv anybody has already downloaded says `true`, so a filter on
-    `steel_visible == "true"` has to keep working across the storage change.
-    """
-    store.put(row(steel_visible=True, bricks_visible=False))
-    exported = dict(zip(SCENE_COLUMNS, next(csv.reader(io.StringIO(store.to_csv()).readlines()[1:]))))
-
-    assert exported["steel_visible"] == "true"
-    assert exported["bricks_visible"] == "false"
-    # Never asked is blank, not "false" -- the tri-state survives the export too.
-    assert exported["gst_number_visible"] == ""
-    # DECIMAL(16,8) would stringify as 0.00053000; the export has always said 0.00053.
-    assert exported["cost_usd"] == "0.00053"
 
 
 # --- through the API --------------------------------------------------------

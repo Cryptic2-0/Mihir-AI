@@ -3,7 +3,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
-import EmployeeCounts, { employeesCsv } from "./EmployeeCounts.jsx";
+import EmployeeCounts from "./EmployeeCounts.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("./Subject.jsx", () => ({ UserName: ({ id }) => <span>user {id}</span> }));
@@ -34,11 +34,9 @@ describe("the Employees view", () => {
     expect(screen.getByText("Refused")).toBeTruthy();
   });
 
-  it("writes the summary as CSV, one line per employee", () => {
-    const [header, first] = employeesCsv("intake", BODY.employees).slice(1).trimEnd().split("\r\n");
-    expect(header).toBe("emp_id,rows,refused,accepted,objected,ihbs,first_visit,last_visit,last_checked");
-    expect(first).toBe("4447,3,2,1,0,2,2026-10-01,2026-10-03,2026-11-19 12:00:00");
-    expect(employeesCsv("verdict", []).slice(1).trimEnd())
-      .toBe("emp_id,rows,photos,ihbs,first_visit,last_visit,last_checked");
+  it("offers no download: the counts stay on screen", async () => {
+    render(<EmployeeCounts baseUrl="/api" fetch={vi.fn(async () => BODY)} params={{}} kind="intake" />);
+    await waitFor(() => expect(screen.getByText("user 4447")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /csv|pdf|download|export/i })).toBeNull();
   });
 });

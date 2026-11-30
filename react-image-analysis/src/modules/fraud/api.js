@@ -844,11 +844,6 @@ export function getPipeline(base, params, signal) {
   return send(v1(base, `/pipeline${query(params)}`), { method: "GET", signal });
 }
 
-/** The pipeline funnel per employee (`{employees: {id: counts}}`), at most 500 ids a call. */
-export function getPipelineEmployees(base, users, signal) {
-  return send(v1(base, `/pipeline/employees${query({ users: (users || []).join(",") })}`), { method: "GET", signal });
-}
-
 /**
  * One photograph's row: where it is, how long it has been there, and what failed.
  *

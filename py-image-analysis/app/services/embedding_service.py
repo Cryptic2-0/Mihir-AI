@@ -2621,11 +2621,6 @@ class EmbeddingService:
             logger.warning("Could not total the scene records: %s", exc)
             return empty
 
-    async def scene_csv(self) -> str:
-        if not self.settings.scene_log_enabled:
-            return ""
-        return await run_in_threadpool(self.records.to_csv)
-
     async def delete(self, image_id: str) -> None:
         """Remove an image everywhere it is described.
 

@@ -702,8 +702,10 @@ reports whether it landed.
 ```bash
 GET /api/v1/scenes?limit=50&scene=Building%20Construction   # browse, filter, page
 GET /api/v1/scenes/{image_id}                               # one row
-GET /api/v1/scenes/export.csv                               # download the file
 ```
+
+There is no CSV or PDF export anywhere, in the API or the console (removed
+2026-11-30: a data breach risk).
 
 Filtering happens over `image_scenes`, not over the vectors — "what is in my
 corpus" is a `WHERE` clause on readable columns, not a scan of 6 KiB rows that
@@ -1732,7 +1734,6 @@ spending hours retrying. Re-running resumes from the cache.
 | `GET /api/v1/brands/dealer` | One account's declared brand against the ones read off its photographs |
 | `GET /api/v1/scenes` | Browse the recorded answers; filter by `scene` / `construction_state`, page with `limit` / `offset` |
 | `GET /api/v1/scenes/{id}` | One image's row |
-| `GET /api/v1/scenes/export.csv` | Download every row |
 | `GET /api/v1/stats` | Vector counts, record count, and total tokens/cost spent on the corpus |
 | `GET /health` | Liveness |
 

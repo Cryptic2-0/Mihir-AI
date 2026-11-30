@@ -6340,40 +6340,6 @@
           "response": []
         },
         {
-          "name": "Export scene answers as CSV",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('HTTP 2xx', function () {",
-                  "    pm.response.to.be.success;",
-                  "});"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{base_url}}/api/v1/scenes/export.csv",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "scenes",
-                "export.csv"
-              ]
-            },
-            "description": "`GET /api/v1/scenes/export.csv`\n\nRead only: writes nothing and spends nothing.\n\n---\n\nDownload every row as CSV -- the file on disk, served verbatim.\n\n**Responses:** 200 Successful Response"
-          },
-          "response": []
-        },
-        {
           "name": "One image's scene answers",
           "event": [
             {

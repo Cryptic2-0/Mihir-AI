@@ -92,8 +92,7 @@ describe("Fraud employees", () => {
     expect(screen.getByText("Ekramul Haque")).toBeTruthy();
   });
 
-  it("opens an employee's report with each fraud as a case, and prints it as a PDF", async () => {
-    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+  it("opens an employee's report with each fraud as a case, on screen only", async () => {
     render(<FraudEmployees baseUrl="/api" live revision={0} />);
     const report = await openReport();
 
@@ -105,29 +104,9 @@ describe("Fraud employees", () => {
     expect(within(report).getByText("Refusals upheld (1)")).toBeTruthy();
     expect(within(report).getByText("The building is not in the frame")).toBeTruthy();
     expect(getFraudEmployee).toHaveBeenCalledWith("/api", "3453", expect.anything());
-
-    fireEvent.click(within(report).getByRole("button", { name: "Download PDF" }));
-    expect(print).toHaveBeenCalled();
-  });
-
-  it("keeps Download PDF off until the report has loaded, since the print copy is built from it", async () => {
-    const print = vi.spyOn(window, "print").mockImplementation(() => {});
-    let release;
-    getFraudEmployee.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
-    render(<FraudEmployees baseUrl="/api" live revision={0} />);
-    const report = await openReport();
-    const download = () => within(report).getByRole("button", { name: "Download PDF" });
-
-    expect(within(report).getByText("Loading the report…")).toBeTruthy();
-    expect(download().disabled).toBe(true);
-    fireEvent.click(download());
-    expect(print).not.toHaveBeenCalled();
-
-    release(DETAIL);
-    await within(report).findByText(HEADLINE);
-    await waitFor(() => expect(download().disabled).toBe(false));
-    fireEvent.click(download());
-    expect(print).toHaveBeenCalledTimes(1);
+    // No PDF (CTO, 2026-11-30): nothing in the report downloads or prints.
+    expect(within(report).queryByRole("button", { name: /pdf|download|print/i })).toBeNull();
+    expect(document.querySelector(".fraud-report-print")).toBeNull();
   });
 
   it("says what the different-IHB count means without assuming which photo came first", async () => {
@@ -222,25 +201,11 @@ describe("Fraud employees", () => {
     render(<FraudEmployees baseUrl="/api" live revision={0} />);
     const failed = await openReport();
     expect(await within(failed).findByText("The report could not be read")).toBeTruthy();
-    expect(within(failed).getByRole("button", { name: "Download PDF" }).disabled).toBe(true);   // nothing to print
   });
 
-  it("exports the list as shown to a CSV", async () => {
-    let saved = null;
-    URL.createObjectURL = vi.fn((blob) => { saved = blob; return "blob:fraud"; });
-    URL.revokeObjectURL = vi.fn();
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  it("offers no CSV of the list", async () => {
     render(<FraudEmployees baseUrl="/api" live revision={0} />);
     await screen.findByText("Ekramul Haque");
-
-    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-    await waitFor(() => expect(saved).not.toBeNull());
-    const text = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.readAsText(saved);
-    });
-    expect(text).toContain("3453,Ekramul Haque,1,1,confirmed fraud");
-    expect(text).toContain("refusal upheld");
+    expect(screen.queryByRole("button", { name: /csv|export|download/i })).toBeNull();
   });
 });

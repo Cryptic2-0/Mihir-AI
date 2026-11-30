@@ -34,10 +34,7 @@ import {
   PageState,
   Segmented,
 } from "../components/ui.jsx";
-import { decideReview, findFieldUsers, getVerdictEmployees, getVerdicts } from "../api.js";
-import VerdictExport, { verdictEmployeeNames } from "../components/VerdictExport.jsx";
-import ListPdf from "../components/ListPdf.jsx";
-import { VerdictPdfEntry, verdictPdfNames } from "../components/ListPdfEntries.jsx";
+import { decideReview, findFieldUsers, getVerdicts } from "../api.js";
 import { FilterRow, ReportFrame, ReportPage, ViewSwitch } from "../components/ReportFrame.jsx";
 import { EMPTY, count, dayOnly, waitingWord } from "../lib/format.js";
 
@@ -268,8 +265,7 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
   // What a load was for, so a list still showing the last filter's rows is not
   // read as this filter's (the open row would be dropped as missing).
   const listKey = [offset, show, reason, fraudType, dealerId, postUser, stateKey, pipelineState].join("|");
-  // The screen's filters as the list request sends them, shared with Export CSV
-  // so the file is always the list on screen, every page of it.
+  // The screen's filters as the list request sends them.
   const listFilters = useMemo(
     () => ({
       pipeline_state: pipelineState || undefined,
@@ -697,38 +693,6 @@ export default function VerdictPage({ baseUrl, live, revision, onChanged, onNavi
               onClear: () => narrow({ pipelineState: "" }),
             }]
             : []
-        }
-        exportCsv={
-          <>
-            <VerdictExport
-              baseUrl={baseUrl}
-              params={listFilters}
-              tag={`verdicts-${pipelineState || show || "all"}`}
-              names={verdictEmployeeNames(baseUrl)}
-            />
-            {/* The same list as one PDF, every entry with its photographs. */}
-            <ListPdf
-              baseUrl={baseUrl}
-              params={listFilters}
-              fetchPage={getVerdicts}
-              rowsKey="verdicts"
-              title={`Verdict — ${(SHOW.find((one) => one.value === show) || SHOW[0]).label}`}
-              subtitle={[
-                fraudType && `Fraud type: ${ruleMix.find((one) => one.id === fraudType)?.name || fraudType}`,
-                reason && `Reason: ${chosen?.label || reason}`,
-                dealerId.trim() && `IHB ${dealerId.trim()}`,
-                postUser && `FE ${postUser}`,
-                states.length > 0 && `States: ${stateOptions.filter((one) => states.includes(one.value)).map((one) => one.label).join(", ")}`,
-                pipelineState && `Status: ${PIPELINE_WORD[pipelineState] || pipelineState}`,
-              ].filter(Boolean).join(" · ")}
-              tag={`verdicts-${pipelineState || show || "all"}`}
-              names={verdictPdfNames(baseUrl)}
-              Entry={VerdictPdfEntry}
-              // Grouped by the employee who uploaded, as the Employees view counts them.
-              employeeOf={(row) => row.left_post_user}
-              fetchEmployees={getVerdictEmployees}
-            />
-          </>
         }
         views={<ViewSwitch value={view} onChange={setView} views={["list", "grid"]} />}
         notices={[

@@ -1,44 +1,24 @@
 /**
  * One employee's fraud report, in its window: the frauds as cases, the refusals that
- * stood, a Details menu choosing what each case shows, and Download PDF.
+ * stood, and a Details menu choosing what each case shows. On screen only: no
+ * Download PDF (removed 2026-11-30 at the CTO's word, a data breach risk).
  *
  * Lifted out of `FraudEmployees` so the two places that open it -- a row in head
  * office's list, and "See all" on an employee's own page -- open the same report
  * rather than two that drift. The caller reads the report (`getFraudEmployee`) and
  * hands it in, because the page has it already and a second read would be a second
  * wait for the same answer.
- *
- * While it is open the page prints only the report. The print copy is laid out
- * off-screen rather than hidden: a photograph turned upright is sized from its
- * measured frame, and a `display: none` copy has no size, so it would print sideways.
- *
- * It is measured at 700px and printed at the page's own width, which is about 718px on
- * A4 with default margins. A turned photograph is sized once, from the frame it was
- * measured in (the frame's ResizeObserver does not run again in the print layout), and
- * `overflow: hidden` clips whatever outgrows the frame it prints in. So the measuring
- * width stays under the printable one: the printed frames are the same size or larger
- * than the ones the photographs were fitted to, never smaller.
  */
 import { useState } from "react";
-import { createPortal } from "react-dom";
 
 import DetailsMenu from "./DetailsMenu.jsx";
 import FraudCase from "./FraudCase.jsx";
 import SeeAllModal from "./SeeAllModal.jsx";
-import { Btn, Notice } from "./ui.jsx";
+import { Notice } from "./ui.jsx";
 import { count, dayOnly } from "../lib/format.js";
 import { defaultTicks, loadTicks, saveTicks } from "../lib/reportDetails.js";
 
-const PRINT_CSS = `
-.fraud-report-print { position: fixed; left: -10000px; top: 0; width: 700px; }
-@media print {
-  body > *:not(.fraud-report-print) { display: none !important; }
-  .fraud-report-print { position: static !important; width: auto !important; }
-  .fraud-report-print .fraud-card { break-inside: avoid; }
-}
-`;
-
-export function today() {
+function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
@@ -190,46 +170,29 @@ export default function FraudReportModal({ person, detail, error = "", onClose }
   }
 
   return (
-    <>
-      <SeeAllModal
-        title={title}
-        subtitle="Head office's confirmed rulings"
-        maxWidth="860px"
-        onClose={onClose}
-        aside={(
-          <span className="flex items-center gap-2">
-            <DetailsMenu
-              ticks={ticks}
-              coverage={detail?.coverage || {}}
-              crmOk={detail ? detail.sources?.crm !== "unavailable" : true}
-              onChange={setTick}
-              onReset={() => setAll(defaultTicks())}
-              onAll={() => setAll(Object.fromEntries(Object.keys(defaultTicks()).map((key) => [key, true])))}
-            />
-            {/* The print copy is built from the loaded report: until then it would print blank. */}
-            <Btn size="sm" kind="primary" disabled={!detail} onClick={() => window.print()}>
-              Download PDF
-            </Btn>
-          </span>
-        )}
-      >
-        {detail ? (
-          <Report person={person} detail={detail} ticks={ticks} />
-        ) : error ? (
-          <Notice tone="bad">{error}</Notice>
-        ) : (
-          <p className="m-0 text-xs text-muted-foreground">Loading the report…</p>
-        )}
-      </SeeAllModal>
-      {detail &&
-        createPortal(
-          <div className="fraud-report-print p-6 bg-white text-black">
-            <style>{PRINT_CSS}</style>
-            <h2 className="m-0 mb-3 text-lg font-bold">{title} — fraud report</h2>
-            <Report person={person} detail={detail} ticks={ticks} />
-          </div>,
-          document.body,
-        )}
-    </>
+    <SeeAllModal
+      title={title}
+      subtitle="Head office's confirmed rulings"
+      maxWidth="860px"
+      onClose={onClose}
+      aside={(
+        <DetailsMenu
+          ticks={ticks}
+          coverage={detail?.coverage || {}}
+          crmOk={detail ? detail.sources?.crm !== "unavailable" : true}
+          onChange={setTick}
+          onReset={() => setAll(defaultTicks())}
+          onAll={() => setAll(Object.fromEntries(Object.keys(defaultTicks()).map((key) => [key, true])))}
+        />
+      )}
+    >
+      {detail ? (
+        <Report person={person} detail={detail} ticks={ticks} />
+      ) : error ? (
+        <Notice tone="bad">{error}</Notice>
+      ) : (
+        <p className="m-0 text-xs text-muted-foreground">Loading the report…</p>
+      )}
+    </SeeAllModal>
   );
 }

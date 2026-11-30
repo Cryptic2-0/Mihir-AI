@@ -5,7 +5,7 @@
  * is shown while nobody is chosen -- so a supervisor who opened an employee's page saw
  * counts and a photo wall and not the one thing that person's manager is asked about.
  * This is that report's front page: the headline of each confirmed fraud, and "See all"
- * for the full cases, the refusals that stood, and the PDF.
+ * for the full cases and the refusals that stood.
  *
  * **Only a person's word puts anything here**: a ruling head office UPHELD. A photograph
  * the checks flagged and nobody has ruled on is not a finding of this card, and an

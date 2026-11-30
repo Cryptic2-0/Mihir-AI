@@ -1,7 +1,6 @@
-"""Tests for the /scenes routes -- browsing and exporting the recorded answers."""
+"""Tests for the /scenes routes -- browsing the recorded answers (no export)."""
 import pytest
 
-from app.core.scene_record import SCENE_COLUMNS
 from app.core.vision_client import SceneAnalysis
 
 from tests.conftest import ingest, make_image
@@ -97,21 +96,13 @@ def test_an_unknown_id_is_a_404(client):
     assert client.get("/api/v1/scenes/never-ingested").status_code == 404
 
 
-def test_the_export_is_csv_with_every_column(client):
+def test_there_is_no_csv_export(client):
+    """Removed 2026-11-30 at the CTO's word (data breach risk): the old address is
+    just an image id nobody has, so nothing downloads."""
     ingest(client, make_image(), image_id="s-export")
     response = client.get("/api/v1/scenes/export.csv")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/csv")
-    assert "scenes.csv" in response.headers["content-disposition"]
-    lines = response.text.splitlines()
-    assert lines[0] == ",".join(SCENE_COLUMNS)
-    assert "s-export" in lines[1]
-
-
-def test_an_empty_store_exports_a_header_and_nothing_else(client):
-    body = client.get("/api/v1/scenes/export.csv").text
-    assert body.strip() == ",".join(SCENE_COLUMNS)
+    assert response.status_code == 404
+    assert "content-disposition" not in response.headers
 
 
 def test_image_detail_carries_the_scene_record(client):

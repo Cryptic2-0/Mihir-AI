@@ -2,13 +2,12 @@
 
 Every row here has a vector in the `scene` namespace with the same
 `image_id`. The vector is what ranking runs on; these are the answers
-themselves -- browsable, filterable and exportable as the CSV they are stored
-in.
+themselves -- browsable and filterable. No CSV export (removed 2026-11-30 at the
+CTO's word, a data breach risk).
 """
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import PlainTextResponse
 
 from app.models.schemas import SceneRecord, SceneRecordsResponse
 from app.services.embedding_service import EmbeddingService, get_embedding_service
@@ -48,17 +47,6 @@ async def list_scenes(
     records = [SceneRecord(**row) for row in rows]
     return SceneRecordsResponse(
         records=records, total=total, totals=await service.scene_totals()
-    )
-
-
-@router.get("/export.csv", response_class=PlainTextResponse, tags=["Scenes"])
-async def export_scenes(service: EmbeddingService = Depends(get_embedding_service)):
-    """Download every row as CSV -- the file on disk, served verbatim."""
-    body = await service.scene_csv()
-    return PlainTextResponse(
-        content=body,
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="scenes.csv"'},
     )
 
 

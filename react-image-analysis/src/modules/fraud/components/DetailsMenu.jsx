@@ -1,6 +1,5 @@
 /**
- * The report's "Details" button and its popup of ticks: which details each case shows
- * on screen and prints in the PDF.
+ * The report's "Details" button and its popup of ticks: which details each case shows.
  *
  * The popup is drawn in a portal, fixed under the button, the way `Tip` in `ui.jsx`
  * is: the report sits in a modal that clips anything absolutely positioned inside it.

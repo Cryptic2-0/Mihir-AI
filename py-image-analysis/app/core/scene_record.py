@@ -25,16 +25,14 @@ This was a CSV until now -- an append log with last-write-wins on read, because
 rewriting a 59,000-row file on every ingest would have made ingestion O(n). The
 table does not have that problem: `INSERT ... ON CONFLICT DO UPDATE` is the same
 rule, enforced by the primary key rather than by the reader, and a delete is one
-statement instead of a compaction. `/api/v1/scenes.csv` still exports the CSV,
-which was the only part of the file anybody actually wanted.
+statement instead of a compaction. There is no CSV export any more (CTO,
+2026-11-30: data breach risk); `GET /api/v1/scenes` lists the rows.
 
 The questionnaire in app/core/image_fields.py decides the columns `to_row`
 writes and the INSERT names. A field added there is a column too, so it is also
 a new migration (`migrations/record/`): "blank means never answered" -- NULL,
 not '' -- is the distinction its column type has to keep.
 """
-import csv
-import io
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -353,25 +351,6 @@ def _cell(value) -> str:
     return str(value)
 
 
-def _export_cell(row: Dict[str, Any], column: str) -> str:
-    """One stored value as the CSV export has always spelled it.
-
-    The export predates the table and its dialect is a contract: flags read
-    `true`/`false`/blank, not `1`/`0`, and a cost reads `0.00053`, not the
-    `DECIMAL` string `0.00053000`. See `to_csv`.
-    """
-    value = row.get(column)
-    if column in BOOL_COLUMNS:
-        answered = _as_bool(value)
-        return "" if answered is None else ("true" if answered else "false")
-    if column in FLOAT_COLUMNS:
-        number = _as_float(value)
-        return "" if number is None else repr(number)
-    if column in TIMESTAMP_COLUMNS:
-        return _as_timestamp(value) or ""
-    return _cell(value)
-
-
 class SceneRecordStore:
     """The `image_scenes` table, keyed by `image_id`.
 
@@ -562,29 +541,6 @@ class SceneRecordStore:
             "avg_tokens_per_image": round(tokens / images, 1) if images else 0.0,
             "avg_cost_per_image_usd": round(cost / images, 8) if images else 0.0,
         }
-
-    def to_csv(self) -> str:
-        """The whole table as CSV text, for download.
-
-        Written from the stored values rather than the normalised ones: a
-        spreadsheet wants `equipment` as one semicolon-joined cell, which is
-        what the column holds, not the list `normalise` turns it back into.
-
-        The flags are the exception. They are `SMALLINT` in the table now, and
-        dumping them raw would put `1`/`0` in an export that has always said
-        `true`/`false` -- every scenes.csv anyone has already downloaded spells
-        it that way, and a filter on `steel_visible == "true"` would silently
-        match nothing. `cost_usd` gets the same treatment for the same reason:
-        `DECIMAL(16,8)` stringifies as `0.00053000`, not `0.00053`. The export's
-        dialect is a contract with whoever is reading it, and the storage
-        changing underneath is not their problem.
-        """
-        buffer = io.StringIO()
-        writer = csv.DictWriter(buffer, fieldnames=SCENE_COLUMNS)
-        writer.writeheader()
-        for row in self.db.select(f"SELECT * FROM {TABLE} {_ORDER_BY}"):
-            writer.writerow({column: _export_cell(row, column) for column in SCENE_COLUMNS})
-        return buffer.getvalue()
 
 
 _scene_records: Optional[SceneRecordStore] = None

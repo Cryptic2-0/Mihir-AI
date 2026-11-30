@@ -10,27 +10,14 @@
  * A row opens that employee's report. The list carries counts; the report is read
  * when it opens (`GET /history/fraud-employees/{emp_id}`) and drawn by
  * `FraudReportModal`, the same window an employee's own page opens from its Findings
- * card. Export CSV downloads the list as shown.
+ * card. Nothing here downloads: no CSV, no PDF (CTO, 2026-11-30: data breach risk).
  */
 import { useEffect, useMemo, useState } from "react";
 
-import FraudReportModal, { today } from "./FraudReportModal.jsx";
-import { Btn, GhostButton, Notice, Section } from "./ui.jsx";
+import FraudReportModal from "./FraudReportModal.jsx";
+import { GhostButton, Notice, Section } from "./ui.jsx";
 import { getFraudEmployee, getFraudEmployees } from "../api.js";
-import { fraudCsv } from "../lib/fraudCsv.js";
 import { count, shortDate } from "../lib/format.js";
-
-function saveCsv(employees) {
-  const blob = new Blob([fraudCsv(employees)], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `fraud-employees-${today()}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
 
 export default function FraudEmployees({ baseUrl, live, revision, title: heading = "Fraud employees" }) {
   const [data, setData] = useState(null);
@@ -78,14 +65,9 @@ export default function FraudEmployees({ baseUrl, live, revision, title: heading
     <Section
       title={heading}
       aside={
-        <span className="flex items-center gap-2">
-          <GhostButton size="sm" onClick={() => setHideRefusalOnly((on) => !on)}>
-            {hideRefusalOnly ? "Show refusal-only" : "Hide refusal-only"}
-          </GhostButton>
-          <Btn size="sm" disabled={!employees.length} onClick={() => saveCsv(employees)}>
-            Export CSV
-          </Btn>
-        </span>
+        <GhostButton size="sm" onClick={() => setHideRefusalOnly((on) => !on)}>
+          {hideRefusalOnly ? "Show refusal-only" : "Hide refusal-only"}
+        </GhostButton>
       }
     >
       <p className="m-0 text-xs text-muted-foreground">

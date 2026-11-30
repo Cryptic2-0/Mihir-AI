@@ -1,13 +1,12 @@
 /**
- * The Employees view on the Verdict and Turned away screens: how many employees
- * are behind the list under its filters, and how many times each, most first,
- * over the whole list rather than one page, and the summary as a CSV.
+ * A section of the Employees screen: how many employees are behind a list under
+ * its filters, and how many times each, most first, over the whole list rather
+ * than one page. On screen only: no CSV (CTO, 2026-11-30: data breach risk).
  */
 import { useEffect, useState } from "react";
 
-import { GhostButton, Notice, Spinner } from "./ui.jsx";
+import { Notice, Spinner } from "./ui.jsx";
 import { UserName } from "./Subject.jsx";
-import { cell } from "../lib/fraudCsv.js";
 import { count, shortDate } from "../lib/format.js";
 
 /** Columns per screen: the front door has a refused / accepted / objected split. */
@@ -30,31 +29,11 @@ function columnsFor(kind) {
   ];
 }
 
-/** The summary as CSV text, with a byte-order mark for Excel. */
-export function employeesCsv(kind, employees) {
-  const columns = columnsFor(kind);
-  const lines = [columns.map((one) => one.key).join(",")];
-  for (const row of employees) lines.push(columns.map((one) => cell(row[one.key])).join(","));
-  return "﻿" + lines.join("\r\n") + "\r\n";
-}
-
-function save(text, name) {
-  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 /**
- * `fetch` is the screen's api.js getter (`getVerdictEmployees` or
- * `getIntakeEmployees`); `params` are its list filters, as the list sends them.
+ * `fetch` is the api.js getter (`getVerdictEmployees` or `getIntakeEmployees`);
+ * `params` are the list filters it sends.
  */
-export default function EmployeeCounts({ baseUrl, fetch, params, kind = "verdict", tag = "employees" }) {
+export default function EmployeeCounts({ baseUrl, fetch, params, kind = "verdict" }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,13 +67,6 @@ export default function EmployeeCounts({ baseUrl, fetch, params, kind = "verdict
               <strong>{count(data.total_rows)}</strong> {kind === "intake" ? "checks" : "rows"}
             </span>
           )}
-          <GhostButton
-            size="sm"
-            disabled={!employees.length}
-            onClick={() => save(employeesCsv(kind, employees), `${tag}-${new Date().toISOString().slice(0, 10)}.csv`)}
-          >
-            Download CSV
-          </GhostButton>
         </span>
       </div>
       {error && <Notice tone="bad">{error}</Notice>}

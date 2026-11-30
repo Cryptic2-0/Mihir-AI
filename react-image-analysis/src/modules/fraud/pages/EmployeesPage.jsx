@@ -50,7 +50,6 @@ export default function EmployeesPage({ baseUrl, live, revision }) {
             fetch={getVerdictEmployees}
             params={DETECTED}
             kind="verdict"
-            tag="detected-fraud-employees"
           />
         </Section>
       )}
@@ -65,7 +64,6 @@ export default function EmployeesPage({ baseUrl, live, revision }) {
             fetch={getIntakeEmployees}
             params={TURNED_AWAY}
             kind="intake"
-            tag="turned-away-employees"
           />
         </Section>
       )}
