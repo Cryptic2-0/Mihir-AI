@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import EmployeesPage from "./EmployeesPage.jsx";
 import { getFraudEmployees, getIntakeEmployees, getVerdictEmployees } from "../api.js";
@@ -25,21 +26,56 @@ vi.mock("../api.js", async (importOriginal) => ({
   getFraudEmployee: vi.fn(async () => ({})),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function Address() {
+  const { search } = useLocation();
+  return <output data-testid="search">{search}</output>;
+}
+
+function open(url = "/employees") {
+  render(
+    <MemoryRouter initialEntries={[url]}>
+      <EmployeesPage baseUrl="/api" live revision={0} />
+      <Address />
+    </MemoryRouter>,
+  );
+}
 
 describe("the Employees screen", () => {
-  it("shows detected fraud, turned away and confirmed fraud, each per employee", async () => {
-    render(<EmployeesPage baseUrl="/api" live revision={0} />);
+  it("has three buttons and opens on detected fraud, over every flagged pair", async () => {
+    open();
     for (const name of ["Detected fraud", "Turned away", "Confirmed fraud"]) {
-      expect(screen.getByRole("heading", { name })).toBeTruthy();
+      expect(screen.getByRole("button", { name })).toBeTruthy();
     }
     expect(await screen.findByText("user 2624")).toBeTruthy();
-    expect(await screen.findByText("user 4145")).toBeTruthy();
-    expect(await screen.findByText("Ekramul Haque")).toBeTruthy();
-    // Over everything: the flagged pairs and the refusals, no screen's filters.
-    await waitFor(() => expect(getVerdictEmployees).toHaveBeenCalled());
     expect(getVerdictEmployees.mock.calls[0][1]).toEqual({ flagged: true });
+    // One section at a time: the others are not read until chosen.
+    expect(getIntakeEmployees).not.toHaveBeenCalled();
+    expect(getFraudEmployees).not.toHaveBeenCalled();
+  });
+
+  it("switches to turned away and to confirmed fraud, and keeps the choice in the address", async () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Turned away" }));
+    expect(await screen.findByText("user 4145")).toBeTruthy();
     expect(getIntakeEmployees.mock.calls[0][1]).toEqual({ verdict: "reupload" });
-    expect(getFraudEmployees).toHaveBeenCalled();
+    expect(screen.getByTestId("search").textContent).toBe("?show=turned_away");
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirmed fraud" }));
+    expect(await screen.findByText("Ekramul Haque")).toBeTruthy();
+    expect(screen.queryByText("user 4145")).toBeNull();
+    expect(screen.getByTestId("search").textContent).toBe("?show=confirmed");
+  });
+
+  it("opens on the section a link names, and on detected fraud for one it does not know", async () => {
+    open("/employees?show=confirmed");
+    expect(await screen.findByText("Ekramul Haque")).toBeTruthy();
+    cleanup();
+    open("/employees?show=nonsense");
+    expect(await screen.findByText("user 2624")).toBeTruthy();
   });
 });
