@@ -1,7 +1,7 @@
 /**
  * History's Groups view, on the Turned away, Flagged and Fraud tabs: the subject's
- * photos with the photos they were flagged against, joined at 90% likeness, one
- * card per group, biggest first (built by `GET /history/{users|dealers}/{id}/groups`,
+ * photos with the photos they were flagged against, joined at 90% likeness within
+ * one IHB and 95% across IHBs, one card per group, biggest first (built by `GET /history/{users|dealers}/{id}/groups`,
  * see app/core/history_groups.py).
  *
  * "Theirs" is the subject's own photo; "Matched" is one filed elsewhere that a

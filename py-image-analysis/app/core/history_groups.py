@@ -8,13 +8,16 @@ group holds the subject's own photos AND the photos they were flagged against:
 
 * each own photo is joined to every photo a FLAGGED comparison matched it with
   (`image_comparisons`, fraud or suspected, the upload on the left);
-* any two photos already in play that are 90% or more alike by their stored
-  vectors are joined too. That joins groups but adds no photo of its own: a twin
-  of a matched photo that nothing flagged is not evidence about this subject.
+* any two photos already in play that are alike by their stored vectors are
+  joined too: 90% when both were filed for the same IHB, 95% otherwise. That
+  joins groups but adds no photo of its own: a twin of a matched photo that
+  nothing flagged is not evidence about this subject.
 
-90%, not the Look-alike page's 95% (Soumya, 2026-11-26): every photo here is
-already flagged, so the 90-95% band's usual false match -- one employee's face at
-two different sites -- matters less than re-photographed sites the 95% bar splits.
+Why two bars. 90% everywhere (2026-11-26) chained one employee's selfies into one
+group: his face makes any two of them 90-95% alike whatever the site, and one
+link per step is enough (prod 2026-11-30: 4145's turned-away photos made one group
+of 78 over 68 IHBs; 2624's flagged ones, 265 photos). Within one IHB that band is
+the same site photographed again, which 95% would split; across IHBs it takes 95%.
 Read straight from `image_vectors` among the photos in play (tens, so no index
 walk), so Groups do not wait on the `image_lookalikes` fill.
 
@@ -23,8 +26,10 @@ No model call, no new table: two reads over a list the tab already holds.
 """
 from typing import Any, Dict, Iterable, List, Optional
 
-# The likeness that joins two photos already in play.
+# The likeness that joins two photos already in play filed for the same IHB, and
+# the one it takes across two IHBs (or when either IHB is unknown).
 MIN_SIMILARITY = 0.90
+ACROSS_IHBS_SIMILARITY = 0.95
 
 _FLAGGED = ("fraud", "suspected")
 _WORSE = {"": 0, "clean": 1, "unclear": 2, "suspected": 3, "fraud": 4}
@@ -45,7 +50,9 @@ def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
 
     `comparisons` are rows of `image_comparisons` with the subject's photos on the
     left (any verdict: an unflagged one only names the comparison a lone photo
-    opens). `lookalikes` are rows of `image_lookalikes`. Each group is
+    opens). `alike` are `{a_url, b_url, similarity}` pairs; a pair joins at
+    `MIN_SIMILARITY` within one IHB and `ACROSS_IHBS_SIMILARITY` otherwise, and a
+    pair without a similarity does not join. Each group is
     `{photos, own, ihbs, first_visit, last_visit}`; each photo is `{url, own,
     comparison_id, dealer_id, post_user, visit_date}`. An own photo opens its
     worst comparison; a matched photo, the flagged comparison that brought it in.
@@ -95,19 +102,24 @@ def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
             parent[right] = right
         join(left, right)
 
-    for row in alike:
-        a, b = _text(row.get("a_url")), _text(row.get("b_url"))
-        if a in parent and b in parent:
-            join(a, b)
-
     # An own photo no comparison describes -- a turned-away one never reached the
-    # fraud check -- takes its IHB, filer and date from its intake check.
+    # fraud check -- takes its IHB, filer and date from its intake check. Before the
+    # likeness joins, which need its IHB.
     for url, filed in (filings or {}).items():
         photo = info.get(url)
         if not photo or not photo["own"]:
             continue
         for key in ("dealer_id", "post_user", "visit_date"):
             photo[key] = photo[key] or _text(filed.get(key)) or None
+
+    for row in alike:
+        a, b = _text(row.get("a_url")), _text(row.get("b_url"))
+        if a not in parent or b not in parent or row.get("similarity") is None:
+            continue
+        ihb = info[a]["dealer_id"]
+        same_ihb = bool(ihb) and ihb == info[b]["dealer_id"]
+        if float(row["similarity"]) >= (MIN_SIMILARITY if same_ihb else ACROSS_IHBS_SIMILARITY):
+            join(a, b)
 
     members: Dict[str, List[Dict[str, Any]]] = {}
     for url, photo in info.items():
@@ -132,12 +144,13 @@ def build_groups(own: Iterable[str], comparisons: Iterable[Dict[str, Any]],
 
 
 def _alike_sql(schema: str) -> str:
-    """Every pair of the listed photos whose stored vectors are `min` or more alike.
+    """Every pair of the listed photos whose stored vectors are `min` or more alike,
+    with that likeness: `build_groups` holds pairs across IHBs to a higher bar.
     Positional parameters (`record_db.select` takes no names): namespace, dimension,
     namespace, dimension, the links, the links, the bar."""
     distance = f"v1.embedding_v OPERATOR({schema}.<=>) v2.embedding_v"
     return (
-        "SELECT u1.source_url AS a_url, u2.source_url AS b_url "
+        f"SELECT u1.source_url AS a_url, u2.source_url AS b_url, 1 - ({distance}) AS similarity "
         "FROM image_urls u1 JOIN image_urls u2 ON u1.source_url < u2.source_url "
         "JOIN image_vectors v1 ON v1.doc_id = u1.image_id AND v1.namespace = %s AND v1.dimension = %s "
         "JOIN image_vectors v2 ON v2.doc_id = u2.image_id AND v2.namespace = %s AND v2.dimension = %s "

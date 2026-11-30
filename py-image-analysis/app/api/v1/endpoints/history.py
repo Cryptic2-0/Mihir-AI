@@ -617,7 +617,7 @@ GROUPED = ("refused", "flagged", "fraud")
 def _grouped(post_user: Optional[str], dealer_id: Optional[str], outcome: str) -> dict:
     """The Groups view of one tab: the subject's turned-away, flagged or (head
     office's) fraud photos, with the photos they were flagged against, joined at 90%
-    likeness. See `app/core/history_groups.py`.
+    likeness within one IHB and 95% across IHBs. See `app/core/history_groups.py`.
     Named from the CRM directory; a directory that cannot be read leaves ids."""
     links = _our_urls(post_user=post_user, dealer_id=dealer_id)
     if outcome == "fraud":

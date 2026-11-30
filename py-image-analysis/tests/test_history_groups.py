@@ -32,7 +32,8 @@ def test_look_alikes_join_groups_but_add_no_new_photos():
     groups = build_groups(
         ["own/a", "own/b"],
         [_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/y")],
-        [{"a_url": "out/x", "b_url": "out/y"}, {"a_url": "own/a", "b_url": "stranger/z"}],
+        [{"a_url": "out/x", "b_url": "out/y", "similarity": 0.96},
+         {"a_url": "own/a", "b_url": "stranger/z", "similarity": 0.99}],
     )
     assert len(groups) == 1
     assert sorted(p["url"] for p in groups[0]["photos"]) == ["out/x", "out/y", "own/a", "own/b"]
@@ -127,12 +128,14 @@ class _VectorsDb:
 def test_groups_join_photos_90_percent_alike_read_from_the_vectors():
     from app.core.history_groups import MIN_SIMILARITY, groups_for
 
+    # Both matched photos are filed under D9 (see `_pair`), so 90% is enough.
     db = _VectorsDb([_pair("c1", "own/a", "out/x"), _pair("c2", "own/b", "out/y")],
-                    [{"a_url": "out/x", "b_url": "out/y"}])
+                    [{"a_url": "out/x", "b_url": "out/y", "similarity": 0.91}])
     groups = groups_for(["own/a", "own/b"], db, namespace="ns", dimension=1536)
     assert MIN_SIMILARITY == 0.90
     assert len(groups) == 1 and groups[0]["own"] == 2
     sql, params = next((s, p) for s, p in db.sql if "image_vectors" in s)
+    assert "AS similarity" in sql
     assert "image_lookalikes" not in sql
     assert params[:4] == ("ns", 1536, "ns", 1536) and params[-1] == 0.90
     assert params[4] == params[5] == ["out/x", "out/y", "own/a", "own/b"]
@@ -144,12 +147,58 @@ def test_turned_away_photos_group_by_likeness_and_take_their_filing_from_intake(
     likeness alone groups it, and its intake check says where and when it was filed."""
     groups = build_groups(
         ["own/r1", "own/r2", "own/r3"], [],
-        [{"a_url": "own/r1", "b_url": "own/r2"}],
+        [{"a_url": "own/r1", "b_url": "own/r2", "similarity": 0.91}],
         {"own/r1": {"dealer_id": "D1", "post_user": "7", "visit_date": "2026-10-03"},
+         "own/r2": {"dealer_id": "D1", "post_user": "7", "visit_date": "2026-10-04"},
          "own/r3": {"dealer_id": "D2", "post_user": "7", "visit_date": "2026-10-05"}},
     )
     assert [sorted(p["url"] for p in g["photos"]) for g in groups] == [["own/r1", "own/r2"], ["own/r3"]]
     first = {p["url"]: p for p in groups[0]["photos"]}
     assert first["own/r1"]["dealer_id"] == "D1" and first["own/r1"]["visit_date"] == "2026-10-03"
     assert first["own/r1"]["comparison_id"] is None
+
+
+def _filed(**dealers):
+    return {"own/" + url: {"dealer_id": dealer, "post_user": "7", "visit_date": "2026-10-01"}
+            for url, dealer in dealers.items()}
+
+
+def _alike(a, b, similarity):
+    return {"a_url": "own/" + a, "b_url": "own/" + b, "similarity": similarity}
+
+
+def _sets(groups):
+    return sorted(sorted(p["url"][4:] for p in g["photos"]) for g in groups)
+
+
+def test_one_employees_selfies_at_different_ihbs_do_not_join_at_90():
+    """Prod 2026-11-30, employee 4145: his face makes his selfies 90-95% alike at
+    any site, and chained they made one group of 78 photos over 68 IHBs."""
+    urls = ["a", "b", "c", "d"]
+    groups = build_groups(
+        ["own/" + u for u in urls], [],
+        [_alike("a", "b", 0.93), _alike("b", "c", 0.92), _alike("c", "d", 0.94)],
+        _filed(a="D1", b="D2", c="D3", d="D4"),
+    )
+    assert _sets(groups) == [["a"], ["b"], ["c"], ["d"]]
+
+
+def test_across_ihbs_it_takes_95_and_within_one_ihb_90():
+    groups = build_groups(
+        ["own/a", "own/b", "own/c", "own/d", "own/e"], [],
+        [_alike("a", "b", 0.91),    # same IHB, re-photographed: joins
+         _alike("c", "d", 0.95),    # different IHBs, at the bar: joins
+         _alike("d", "e", 0.949)],  # different IHBs, under it: does not
+        _filed(a="D1", b="D1", c="D2", d="D3", e="D4"),
+    )
+    assert _sets(groups) == [["a", "b"], ["c", "d"], ["e"]]
+
+
+def test_a_photo_with_no_known_ihb_needs_95_to_join():
+    groups = build_groups(
+        ["own/a", "own/b", "own/c"], [],
+        [_alike("a", "b", 0.93), _alike("a", "c", 0.97)],
+        _filed(a="D1"),
+    )
+    assert _sets(groups) == [["a", "c"], ["b"]]
 
