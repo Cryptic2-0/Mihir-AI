@@ -362,7 +362,7 @@ def test_the_list_is_newest_first(client):
 def test_the_lists_rows_and_counters_are_read_at_the_same_time(client, monkeypatch):
     """One after another they cost the sum of every count; together, the slowest one.
 
-    The page's rows and its flag counts each wait for the other at a barrier:
+    The page's rows, its counters and its verdict mix each wait for the others at a barrier:
     read one after the other, the first waits alone and the barrier breaks.
     """
     import threading
@@ -380,7 +380,7 @@ def test_the_lists_rows_and_counters_are_read_at_the_same_time(client, monkeypat
         return wrapped
 
     monkeypatch.setattr(store, "all", together(store.all))
-    monkeypatch.setattr(store, "flag_mix", together(store.flag_mix))
+    monkeypatch.setattr(store, "tallies", together(store.tallies))
     monkeypatch.setattr(store, "verdict_mix", together(store.verdict_mix))
     body = client.get("/api/v1/compare").json()
     assert body["total"] == 1

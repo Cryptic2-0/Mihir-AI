@@ -285,34 +285,78 @@ def _flag_predicate(key: Optional[str] = None) -> tuple:
 # every review through ORs no index serves -- 22.8M comparisons, 3.9 s for one
 # predicate and ~20 s for a cold "Needs a look" (stage, 2026-11-20). The two arms
 # are a UNION rather than an OR in the join for the same reason.
-def _review_sql(decision: str, one_per_photo: bool = True) -> str:
-    keep = (
-        "(r.subject = '' OR (("
-        "  (r.source_url <> '' AND r.source_url = c.left_url)"
-        "  OR r.comparison_id = c.comparison_id)"
-        "  AND (r.dealer_id = '' OR c.left_dealer_id = '' OR r.dealer_id = c.left_dealer_id)"
-        "  AND (r.visit_date = '' OR c.left_visit_date IS NULL"
-        "       OR LEFT(r.visit_date, 10) = c.left_visit_date::text)))"
-    )
-    if one_per_photo:
-        keep += (
-            " AND (r.comparison_id = c.comparison_id"
-            "   OR (COALESCE(TRIM(r.comparison_id), '') = '' AND NOT EXISTS ("
-            f"      SELECT 1 FROM {TABLE} o WHERE o.left_url_sha256 = c.left_url_sha256"
-            "      AND (COALESCE(o.similarity, -2) > COALESCE(c.similarity, -2)"
-            "           OR (COALESCE(o.similarity, -2) = COALESCE(c.similarity, -2)"
-            "               AND o.comparison_id < c.comparison_id)))))"
-        )
+#
+# **A review that names its pair goes straight to it** (2026-11-30). The old form
+# expanded every pair of every reviewed photograph and then ran "is there a more
+# similar pair" once per candidate: 91 ms of the 170 ms "Needs a look" took on
+# stage, now about 11 ms. The lead pair -- most similar, lowest id on a tie, NULL
+# similarity as -2 -- is one `DISTINCT ON` over the photographs whose review names
+# no pair, the same pair the old NOT EXISTS kept. tests/test_comparison_speed.py
+# runs the old SQL beside this one on seeded rows.
+_REVIEW_KEEP = (
+    "(r.subject = '' OR (("
+    "  (r.source_url <> '' AND r.source_url = c.left_url)"
+    "  OR r.comparison_id = c.comparison_id)"
+    "  AND (r.dealer_id = '' OR c.left_dealer_id = '' OR r.dealer_id = c.left_dealer_id)"
+    "  AND (r.visit_date = '' OR c.left_visit_date IS NULL"
+    "       OR LEFT(r.visit_date, 10) = c.left_visit_date::text)))"
+)
+
+
+_NAMES_NONE = "COALESCE(TRIM(r.comparison_id), '') = ''"
+
+
+def _review_pairs(decision: str) -> str:
+    """Every (pair, review) a review of `decision` reaches through its photograph,
+    by both arms, with the review's own `keep` clause."""
     return (
-        f"{TABLE}.comparison_id IN ("
-        f"SELECT c.comparison_id FROM image_reviews r JOIN {TABLE} c ON c.left_image_id = r.image_id "
-        f"WHERE r.image_id <> '' AND {decision} AND {keep} "
-        "UNION "
-        "SELECT c.comparison_id FROM image_reviews r "
-        "JOIN image_urls u ON u.image_id = r.image_id AND u.image_id <> '' "
+        "SELECT c.comparison_id, c.left_url_sha256 "
+        f"FROM image_reviews r JOIN {TABLE} c ON c.left_image_id = r.image_id "
+        f"WHERE r.image_id <> '' AND {decision} AND {_REVIEW_KEEP} "
+        "UNION ALL "
+        "SELECT c.comparison_id, c.left_url_sha256 "
+        "FROM image_reviews r JOIN image_urls u ON u.image_id = r.image_id AND u.image_id <> '' "
         f"JOIN {TABLE} c ON c.left_url_sha256 = u.url_sha256 "
-        f"WHERE {decision} AND {keep})"
+        f"WHERE {decision} AND {_REVIEW_KEEP}"
     )
+
+
+def _review_ids(decision: str, one_per_photo: bool = True) -> str:
+    """The SELECT of `comparison_id`s `_review_sql` tests a row against.
+
+    One row per photograph splits by what the review names. A review naming a
+    pair keeps only that pair, so it is looked up by its key and then checked to
+    be one of the review's photograph's pairs -- by `left_image_id`, or by the
+    photograph's link hash in `image_urls` -- rather than expanding every pair
+    of the photograph first (743 open reviews were 27,628 candidate pairs on
+    stage, 2026-11-30, nearly all thrown away). A review naming none keeps its
+    photograph's lead pair, found among the pairs of only those photographs.
+    """
+    if not one_per_photo:
+        return f"SELECT k.comparison_id FROM ({_review_pairs(decision)}) k"
+    named = (
+        f"SELECT c.comparison_id FROM image_reviews r JOIN {TABLE} c ON c.comparison_id = r.comparison_id "
+        f"WHERE {decision} AND NOT {_NAMES_NONE} "
+        "AND ((r.image_id <> '' AND c.left_image_id = r.image_id) OR EXISTS ("
+        "  SELECT 1 FROM image_urls u WHERE u.url_sha256 = c.left_url_sha256 "
+        "  AND u.image_id = r.image_id AND u.image_id <> '')) "
+        f"AND {_REVIEW_KEEP}"
+    )
+    unnamed = _review_pairs(f"{decision} AND {_NAMES_NONE}")
+    return (
+        f"WITH unnamed AS MATERIALIZED ({unnamed}), "
+        "lead AS ("
+        "  SELECT DISTINCT ON (o.left_url_sha256) o.comparison_id "
+        f"  FROM {TABLE} o WHERE o.left_url_sha256 IN (SELECT left_url_sha256 FROM unnamed) "
+        "  ORDER BY o.left_url_sha256, COALESCE(o.similarity, -2) DESC, o.comparison_id) "
+        f"{named} "
+        "UNION ALL "
+        "SELECT u.comparison_id FROM unnamed u JOIN lead l ON l.comparison_id = u.comparison_id"
+    )
+
+
+def _review_sql(decision: str, one_per_photo: bool = True) -> str:
+    return f"{TABLE}.comparison_id IN ({_review_ids(decision, one_per_photo)})"
 
 
 # **One row per photograph for a pipeline-state list** (In review, Cleared,
@@ -328,15 +372,43 @@ def _review_sql(decision: str, one_per_photo: bool = True) -> str:
 # subquery per row: the per-row form compared every pair with every other pair of
 # its photograph over unindexed columns and took 91 s on stage's 53k pairs where
 # the plain state filter takes 1.6 s (2026-11-19).
-_NAMED_PAIR_SQL = (
+#
+# **Started from the photographs in the state** (2026-11-30). The pass above ran
+# over all 86k pairs (sorted on disk) and was then joined to the state's
+# photographs through an OR no index serves, 3.2M row tests: 300-690 ms a tab on
+# stage. Now the state's photographs reach their pairs by three indexed arms --
+# `left_image_id`, or, with it blank, the link or the link hash in `image_urls` --
+# and the named pair is picked among the pairs of only those photographs. Same
+# rows; tests/test_comparison_speed.py runs the old SQL beside it. The state is
+# a parameter three times.
+_PIPELINE_STATE_SQL = (
     f"{TABLE}.comparison_id IN ("
-    "SELECT DISTINCT ON (c.left_url_sha256) c.comparison_id "
-    f"FROM {TABLE} c LEFT JOIN submission_verdicts s ON s.comparison_id = c.comparison_id "
-    "  AND (s.image_id = NULLIF(c.left_image_id, '') OR (COALESCE(c.left_image_id, '') = '' "
-    "       AND s.image_id IN (SELECT u.image_id FROM image_urls u "
-    "                          WHERE u.url_sha256 = c.left_url_sha256 AND u.image_id <> ''))) "
-    "ORDER BY c.left_url_sha256, (s.comparison_id IS NULL), COALESCE(c.similarity, -2) DESC, "
-    "c.comparison_id)"
+    "WITH hit AS MATERIALIZED ("
+    # OFFSET 0 keeps the lookup per photograph, by index: flattened, the planner
+    # hashed all 86k pairs to find the ~14k of 743 photographs.
+    "  SELECT c.comparison_id, c.left_url_sha256 FROM image_pipeline p JOIN LATERAL ("
+    f"    SELECT x.comparison_id, x.left_url_sha256 FROM {TABLE} x WHERE x.left_image_id = p.image_id "
+    "    OFFSET 0) c ON TRUE WHERE p.state = %s AND p.image_id <> '' "
+    "  UNION ALL "
+    "  SELECT c.comparison_id, c.left_url_sha256 FROM image_pipeline p JOIN LATERAL ("
+    f"    SELECT x.comparison_id, x.left_url_sha256 FROM {TABLE} x WHERE x.left_url = p.source_url "
+    "    AND COALESCE(x.left_image_id, '') = '' OFFSET 0) c ON TRUE WHERE p.state = %s "
+    "  UNION ALL "
+    "  SELECT c.comparison_id, c.left_url_sha256 FROM image_pipeline p "
+    f"    JOIN image_urls u ON u.image_id = p.image_id JOIN {TABLE} c ON c.left_url_sha256 = u.url_sha256 "
+    "    WHERE p.state = %s AND COALESCE(c.left_image_id, '') = ''), "
+    "named AS ("
+    "  SELECT DISTINCT ON (c.left_url_sha256) c.comparison_id "
+    "  FROM (SELECT DISTINCT left_url_sha256 FROM hit) g JOIN LATERAL ("
+    "    SELECT x.comparison_id, x.left_url_sha256, x.left_image_id, x.similarity "
+    f"    FROM {TABLE} x WHERE x.left_url_sha256 = g.left_url_sha256 OFFSET 0) c ON TRUE "
+    "  LEFT JOIN submission_verdicts s ON s.comparison_id = c.comparison_id "
+    "    AND (s.image_id = NULLIF(c.left_image_id, '') OR (COALESCE(c.left_image_id, '') = '' "
+    "         AND s.image_id IN (SELECT u.image_id FROM image_urls u "
+    "                            WHERE u.url_sha256 = c.left_url_sha256 AND u.image_id <> ''))) "
+    "  ORDER BY c.left_url_sha256, (s.comparison_id IS NULL), COALESCE(c.similarity, -2) DESC, "
+    "    c.comparison_id) "
+    "SELECT h.comparison_id FROM hit h JOIN named n ON n.comparison_id = h.comparison_id)"
 )
 
 _AWAITING_SQL = _review_sql("r.decision IS NULL")
@@ -648,14 +720,8 @@ class ComparisonRecordStore:
         clauses: List[str] = []
         params: List[Any] = []
         if pipeline_state:
-            clauses.append(
-                "EXISTS (SELECT 1 FROM image_pipeline p WHERE p.state = %s AND ("
-                f"p.image_id = NULLIF({TABLE}.left_image_id, '') OR ("
-                f"COALESCE({TABLE}.left_image_id, '') = '' AND (p.source_url = {TABLE}.left_url OR "
-                f"p.image_id IN (SELECT u.image_id FROM image_urls u WHERE u.url_sha256 = {TABLE}.left_url_sha256)))))"
-            )
-            params.append(pipeline_state)
-            clauses.append(_NAMED_PAIR_SQL)
+            clauses.append(_PIPELINE_STATE_SQL)
+            params += [pipeline_state] * 3
         if verdict:
             clauses.append("LOWER(verdict) = %s")
             params.append(str(verdict).strip().lower())
@@ -699,8 +765,22 @@ class ComparisonRecordStore:
             # A photograph head office has ruled on is not work on any of its
             # pairs, flagged or not: it is on the Decided list instead (stage,
             # 2026-10-29, where ruled flagged pairs stayed on "Needs a look").
+            #
+            # Read as two small sets rather than a test of every pair (2026-11-30):
+            # the flagged pairs come off their partial index (283 of 85,918 on
+            # stage) and the awaiting ones off the reviews, so the 86k-row scan
+            # that "flagged OR awaiting" forced is gone. Same rows as
+            # `((flag) OR awaiting) AND NOT ruled`; tests/test_comparison_speed.py
+            # checks the two side by side.
+            # The ruled pairs are taken away inside the small set (EXCEPT), not
+            # tested against every pair of the table.
             predicate, values = _flag_predicate()
-            both = f"((({predicate}) OR {_AWAITING_SQL}) AND NOT {_RULED_SQL})"
+            both = (
+                f"{TABLE}.comparison_id IN ("
+                f"(SELECT f.comparison_id FROM {TABLE} f WHERE {predicate} "
+                f"UNION ALL SELECT a.comparison_id FROM ({_review_ids('r.decision IS NULL')}) a) "
+                f"EXCEPT SELECT d.comparison_id FROM ({_review_ids('r.decision IS NOT NULL', False)}) d)"
+            )
             clauses.append(both if needs_person else f"NOT {both}")
             params += values
         if decided is not None:
@@ -710,11 +790,22 @@ class ComparisonRecordStore:
             # photograph's NEWEST verdict in the log -- what the row shows as
             # "Rules that fired". Finer than `flag`: an edited copy on the same
             # account and on another are two rules under one "Same photograph".
+            #
+            # Found from the verdicts out (2026-11-30): the photographs whose
+            # newest verdict carries the rule, then their pairs by index -- by
+            # `left_image_id`, or with it blank by the link hash in `image_urls`.
+            # The per-pair lookup this replaced ran 86k times, 340 ms on stage.
+            # Same rows; tests/test_comparison_speed.py checks the old SQL beside it.
             clauses.append(
-                "COALESCE(NULLIF((SELECT v.rules FROM image_verdicts v WHERE v.image_id = COALESCE("
-                f"NULLIF({TABLE}.left_image_id, ''), (SELECT u.image_id FROM image_urls u "
-                f"WHERE u.url_sha256 = {TABLE}.left_url_sha256 AND u.image_id <> '' LIMIT 1)) "
-                "ORDER BY v.judged_at DESC NULLS LAST, v.verdict_id LIMIT 1), ''), '[]')::jsonb @> %s::jsonb"
+                f"{TABLE}.comparison_id IN ("
+                "WITH fired AS MATERIALIZED ("
+                "  SELECT n.image_id FROM (SELECT DISTINCT ON (v.image_id) v.image_id, v.rules "
+                "    FROM image_verdicts v ORDER BY v.image_id, v.judged_at DESC NULLS LAST, v.verdict_id) n "
+                "  WHERE n.image_id <> '' AND COALESCE(NULLIF(n.rules, ''), '[]')::jsonb @> %s::jsonb) "
+                f"SELECT c.comparison_id FROM fired f JOIN {TABLE} c ON c.left_image_id = f.image_id "
+                "UNION ALL "
+                "SELECT c.comparison_id FROM fired f JOIN image_urls u ON u.image_id = f.image_id "
+                f"JOIN {TABLE} c ON c.left_url_sha256 = u.url_sha256 AND COALESCE(c.left_image_id, '') = '')"
             )
             params.append(json.dumps([{"id": str(rule).strip()}]))
         if post_user and str(post_user).strip():
@@ -938,6 +1029,61 @@ class ComparisonRecordStore:
                 }
             )
         return rows
+
+    def tallies(
+        self,
+        dealer_id: Optional[str] = None,
+        dealer_ids: Optional[List[str]] = None,
+        post_user: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """The Verdict screen's counters, in ONE statement.
+
+        Exactly what `flag_mix(dealer...)` and the five `count(...)` calls the
+        screen made answer -- each counter is the same `_where` clause -- but
+        as sub-counts of one statement: one round trip instead of ten, and each
+        sub-count takes its own best path (the flagged rows' partial index, the
+        review sets, the key). One scan with a `COUNT(*) FILTER` per counter was
+        tried first and was slower: every counter tested on every one of 86k
+        rows (150 ms on stage, 2026-11-30). The reason counts ignore
+        `post_user`, as `flag_mix` always has; the totals apply it.
+        """
+        from app.core.review_record import ReviewStore
+
+        ReviewStore(self.db).db
+        columns: List[str] = []
+        params: List[Any] = []
+
+        def count(name: str, where: str, values: List[Any]) -> None:
+            columns.append(f"(SELECT COUNT(*) FROM {TABLE} {where}) AS {name}")
+            params.extend(values)
+
+        base, base_params = self._where(dealer_id=dealer_id, dealer_ids=dealer_ids)
+        for index, rule in enumerate(FLAG_RULES):
+            predicate, values = _rule_predicate(rule)
+            where = f"{base} AND {predicate}" if base else f"WHERE {predicate}"
+            count(f"rule_{index}", where, base_params + values)
+        totals = {
+            "flagged_total": {"flagged": True},
+            "awaiting_total": {"awaiting": True},
+            "needs_person_total": {"needs_person": True},
+            "decided_total": {"decided": True},
+            "checked_total": {},
+        }
+        for name, one in totals.items():
+            where, values = self._where(dealer_id=dealer_id, dealer_ids=dealer_ids,
+                                        post_user=post_user, **one)
+            count(name, where, values)
+        row = self.db.select_one(f"SELECT {', '.join(columns)}", params) or {}
+        out: Dict[str, Any] = {
+            "flag_mix": [
+                {"key": rule["key"], "label": rule["label"], "reason": rule["reason"],
+                 "rows": int(row.get(f"rule_{index}") or 0)}
+                for index, rule in enumerate(FLAG_RULES)
+            ],
+        }
+        for name in totals:
+            out[name] = int(row.get(name) or 0)
+        return out
 
     def _mix(self, column: str, key: str = "verdict") -> List[Dict[str, Any]]:
         expression = f"COALESCE(NULLIF(TRIM({column}), ''), 'unknown')"

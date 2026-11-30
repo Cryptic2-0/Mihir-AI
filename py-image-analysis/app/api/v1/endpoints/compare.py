@@ -919,19 +919,9 @@ async def list_verdicts(
     # would report work under a heading that does not describe it.
     # `needs_person_total` is the two together, counted the way the "Needs a
     # look" list is filtered -- the number printed under that name.
+    # One scan for all of them -- see `ComparisonRecordStore.tallies`.
     async def tallies_now():
-        values = await asyncio.gather(
-            read(store.flag_mix, number, ids),
-            read(lambda: store.count(None, number, ids, None, True, post_user=post_user)),
-            read(lambda: store.count(None, number, ids, None, None, None, True,
-                                     post_user=post_user)),
-            read(lambda: store.count(None, number, ids, None, None, None, None, True,
-                                     post_user=post_user)),
-            read(lambda: store.count(None, number, ids, decided=True, post_user=post_user)),
-            read(lambda: store.count(None, number, ids, None, None, post_user=post_user)),
-        )
-        return dict(zip(("flag_mix", "flagged_total", "awaiting_total", "needs_person_total",
-                         "decided_total", "checked_total"), values))
+        return await read(store.tallies, number, ids, post_user)
 
     total_key = cache.key([verdict, number, ids, fraud, flagged, flag, awaiting, needs_person,
                            pipeline_state, decided, rule, post_user])
