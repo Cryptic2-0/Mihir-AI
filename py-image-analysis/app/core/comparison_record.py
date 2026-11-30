@@ -41,6 +41,7 @@ The table is made by `migrations/record/0001_baseline.sql`, applied at start-up
 import hashlib
 import json
 import logging
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
@@ -208,16 +209,21 @@ def _rule_predicate(rule: Dict[str, Any]) -> tuple:
     `LOWER(TRIM(...))` and not a bare comparison: these columns are `TEXT NOT
     NULL DEFAULT ''`, so a row written before the question was asked holds the
     empty string, and a rule must not match it.
+
+    **Literals, not parameters** (2026-11-30). The partial index
+    `image_comparisons_idx_flagged` (migration 0008) is used only when a query
+    states its predicate word for word, and a `$1` never does. The values are
+    code constants from `FLAG_RULES`, and each is checked to be a plain word
+    before it is written into SQL.
     """
-    values = [value.lower() for value in rule["values"]]
-    tests = [
-        f"LOWER(TRIM({column})) IN ({', '.join(['%s'] * len(values))})"
-        for column in rule["columns"]
-    ]
-    params: List[Any] = []
-    for _ in rule["columns"]:
-        params += values
-    return f"({' OR '.join(tests)})", params
+    values = []
+    for value in rule["values"]:
+        value = str(value).lower()
+        if not re.fullmatch(r"[a-z_]+", value):
+            raise ValueError(f"flag value {value!r} is not a plain word")
+        values.append(f"'{value}'")
+    tests = [f"LOWER(TRIM({column})) IN ({', '.join(values)})" for column in rule["columns"]]
+    return f"({' OR '.join(tests)})", []
 
 
 def _flag_predicate(key: Optional[str] = None) -> tuple:
