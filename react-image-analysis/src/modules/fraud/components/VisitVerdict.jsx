@@ -22,7 +22,12 @@ export function opensAsVerdict(row, outcome) {
   return row.stage === "flagged" || outcome === "flagged" || outcome === "fraud";
 }
 
-export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, loading, onNavigate, onChanged }) {
+/**
+ * `onRuled` runs once a ruling has saved: the caller moves on to the next photo,
+ * as the Verdict screen does (`moveOn`).
+ */
+export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, loading, onNavigate,
+                                       onChanged, onRuled }) {
   const id = row?.comparison_id || "";
   const [state, setState] = useState({ id: "", verdict: null, failed: false });
   const [deciding, setDeciding] = useState("");
@@ -62,6 +67,7 @@ export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, lo
       });
       setReads((n) => n + 1);
       onChanged?.();
+      onRuled?.();
     } catch (exc) {
       setFailure({ id, message: `The ruling was not saved: ${exc.message}` });
     } finally {

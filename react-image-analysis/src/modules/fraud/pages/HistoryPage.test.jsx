@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import {
   findFieldUsers, getEmployeeProfile, getFraudEmployee, getFraudEmployees, getHistory,
-  getHistoryBreakdown, getHistoryGroups, getVerdict,
+  getHistoryBreakdown, getHistoryGroups, getVerdict, decideReview, getReviewItem,
 } from "../api.js";
 import { historySubject, routeFor, screenFromLocation } from "../routes.js";
 import HistoryPage from "./HistoryPage.jsx";
@@ -16,7 +16,7 @@ vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
   getFraudEmployees: vi.fn(), getEmployeeProfile: vi.fn(), getFraudEmployee: vi.fn(),
-  getHistoryGroups: vi.fn(), getVerdict: vi.fn(),
+  getHistoryGroups: vi.fn(), getVerdict: vi.fn(), decideReview: vi.fn(), getReviewItem: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -466,5 +466,91 @@ describe("Groups on the Flagged and Fraud tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Previous" }));
     await waitFor(() => expect(getVerdict.mock.calls.at(-1)[1]).toBe("c1"));
+  });
+});
+describe("after a ruling, History moves on as the Verdict screen does", () => {
+  const flagged = (dh_id) => ({ ...visit(dh_id), stage: "flagged", comparison_id: `c${dh_id}` });
+  const PAGE_ROWS = (from, to) => Array.from({ length: to - from + 1 }, (_, at) => flagged(from + at));
+
+  function serve(before, after) {
+    let ruled = false;
+    decideReview.mockImplementation(async () => { ruled = true; return {}; });
+    getHistory.mockImplementation(async (_base, _kind, _id, terms) => {
+      const page = (ruled ? after : before)(terms.offset || 0);
+      return { kind: "user", user: PERSON, ...page, coverage: { known: true, visits: 60, flagged: 0 } };
+    });
+    getVerdict.mockImplementation(async (_base, id) => ({
+      comparison_id: id, review_state: "awaiting", review_image_id: `img-${id}`, review_subject: "",
+    }));
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+  }
+
+  async function ruleFraud() {
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Fraud" }));
+    await waitFor(() => expect(decideReview).toHaveBeenCalled());
+  }
+
+  it("opens the visit after it when the ruled one stays in the list", async () => {
+    const page = () => ({ visits: [flagged(1), flagged(2)], total: 2 });
+    serve(page, page);
+    open("/history/user/4666?visit=1");
+    await ruleFraud();
+    await waitFor(() => expect(url()).toBe("/history/user/4666?visit=2"));
+  });
+
+  it("opens the one that slid into its place when the ruled one leaves Flagged", async () => {
+    serve(() => ({ visits: [flagged(1), flagged(2)], total: 2 }),
+      () => ({ visits: [flagged(2)], total: 1 }));
+    open("/history/user/4666?visit=1");
+    await ruleFraud();
+    await waitFor(() => expect(url()).toBe("/history/user/4666?visit=2"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("turns the page after the last visit on it", async () => {
+    const page = (offset) => (offset ? { visits: [flagged(51)], total: 51 }
+      : { visits: PAGE_ROWS(1, 50), total: 51 });
+    serve(page, page);
+    open("/history/user/4666?visit=50");
+    await ruleFraud();
+    await waitFor(() => expect(url()).toMatch(/visit=51/));
+    expect(url()).toMatch(/offset=50/);
+  });
+
+  it("keeps the window open when Next turns the page, ruling or not", async () => {
+    const page = (offset) => (offset ? { visits: [flagged(51)], total: 51 }
+      : { visits: PAGE_ROWS(1, 50), total: 51 });
+    serve(page, page);
+    open("/history/user/4666?visit=50");
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await waitFor(() => expect(url()).toMatch(/visit=51/));
+  });
+
+  it("closes after the very last visit", async () => {
+    serve(() => ({ visits: [flagged(1)], total: 1 }), () => ({ visits: [], total: 0 }));
+    open("/history/user/4666?visit=1");
+    await ruleFraud();
+    await waitFor(() => expect(url()).toBe("/history/user/4666"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("goes to the next group photo when ruled from Groups", async () => {
+    const page = () => ({ visits: [flagged(1)], total: 1 });
+    serve(page, page);
+    getHistoryGroups.mockResolvedValue({ outcome: "flagged", photos: 2, groups: [
+      { own: 2, ihbs: 1, first_visit: "2026-05-14", photos: [
+        { url: "https://x/a.png", own: true, comparison_id: "c1", dealer_id: "D1", visit_date: "2026-05-14" },
+        { url: "https://x/b.png", own: true, comparison_id: "c2", dealer_id: "D1", visit_date: "2026-06-05" },
+      ] },
+    ] });
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    fireEvent.click(screen.getByRole("button", { name: /^Flagged/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Groups" }));
+    const group = await screen.findByRole("group");
+    fireEvent.click(within(group).getAllByRole("button")[0]);
+    await ruleFraud();
+    await waitFor(() => expect(getVerdict.mock.calls.at(-1)[1]).toBe("c2"));
   });
 });

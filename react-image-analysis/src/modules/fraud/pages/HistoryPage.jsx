@@ -252,6 +252,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   // A step that ran off the end of the page: which page it waits for, and which
   // end of it to open when it arrives.
   const [stepTo, setStepTo] = useState(null);
+  // A ruling just saved in the open window: which visit, where it sat, and the
+  // page it was ruled on. Resolved when the reload lands (see `moveOn`).
+  const [moveAfter, setMoveAfter] = useState(null);
   const [sort, setSort] = useState({ key: null, dir: "desc" });
   // The graph and the IHB card: their own fetch. Separate state from the list's,
   // because they describe the whole history and do not move when the list is
@@ -530,10 +533,14 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
   const VisitWindow = opensAsVerdict(openAt >= 0 ? visits[openAt] : null, narrow.outcome)
     ? VisitVerdict : VisitDetail;
   // A visit in the URL that the loaded page does not hold (a stale link) closes.
+  // Not while a visit just opened has yet to reach the URL: the router writes a
+  // render later, and in between the visit being left -- off the page, or ruled
+  // out of Flagged -- would be taken for a stale one and the window closed.
+  const urlCaughtUp = String(openIdRef.current ?? "") === visitParam;
   useDropMissingOpen(
     visitParam,
     visits.map((row) => String(row.dh_id)),
-    Boolean(data) && !loading && loadedKey === listKey && !stepTo,
+    Boolean(data) && !loading && loadedKey === listKey && !stepTo && !moveAfter && urlCaughtUp,
     setOpenId,
   );
 
@@ -572,6 +579,34 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     openRow(visits[at].dh_id);
     setStepTo(null);
   }, [stepTo, loadedOffset, visits, openRow]);
+
+  /**
+   * After a ruling, the next visit, as the Verdict screen moves on. Waits for the
+   * reload the ruling started: on Flagged the ruled visit leaves the list and the
+   * next one slides into its place; elsewhere it stays and the next is the one
+   * after it. Off the end of the page it turns the page; at the very end, closes.
+   */
+  function moveOn() {
+    const at = visits.findIndex((row) => row.dh_id === openIdRef.current);
+    if (at < 0) return;
+    setMoveAfter({ id: visits[at].dh_id, at, data });
+  }
+  useEffect(() => {
+    if (!moveAfter || data === moveAfter.data || loading || loadedKey !== listKey) return;
+    const still = visits.findIndex((row) => row.dh_id === moveAfter.id);
+    const next = still >= 0 ? still + 1 : moveAfter.at;
+    setMoveAfter(null);
+    if (next < visits.length) {
+      openRow(visits[next].dh_id);
+    } else if (page + 1 < pages) {
+      const toOffset = (page + 1) * PAGE;
+      setStepTo({ offset: toOffset, edge: "first" });
+      setOffset(toOffset);
+    } else {
+      openRow(null);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moveAfter, data, loading, loadedKey, listKey]);
 
   const columns = useMemo(
     () => [
@@ -1099,6 +1134,8 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
           onNavigate={onNavigate}
           onChanged={() => load()}
           onClose={() => setGroupPhoto(null)}
+          // After a ruling, the next group photo; after the last, the window closes.
+          onRuled={() => setGroupPhoto(groupStops[groupAt + 1] || null)}
           onPrev={groupAt > 0 ? () => setGroupPhoto(groupStops[groupAt - 1]) : null}
           onNext={groupAt >= 0 && groupAt < groupStops.length - 1
             ? () => setGroupPhoto(groupStops[groupAt + 1]) : null}
@@ -1111,8 +1148,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         row={openAt >= 0 ? rows[openAt] : null}
         baseUrl={baseUrl}
         onChanged={() => load()}
+        onRuled={moveOn}
         onNavigate={onNavigate}
-        loading={Boolean(stepTo)}
+        loading={Boolean(stepTo || moveAfter)}
         onClose={() => {
           openRow(null);
           setStepTo(null);
