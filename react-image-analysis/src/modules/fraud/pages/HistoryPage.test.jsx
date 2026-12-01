@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import {
   findFieldUsers, getEmployeeProfile, getFraudEmployee, getFraudEmployees, getHistory,
-  getHistoryBreakdown, getHistoryGroups,
+  getHistoryBreakdown, getHistoryGroups, getVerdict,
 } from "../api.js";
 import { historySubject, routeFor, screenFromLocation } from "../routes.js";
 import HistoryPage from "./HistoryPage.jsx";
@@ -16,7 +16,7 @@ vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   findFieldUsers: vi.fn(), findDealersForHistory: vi.fn(), getHistory: vi.fn(), getHistoryBreakdown: vi.fn(),
   getFraudEmployees: vi.fn(), getEmployeeProfile: vi.fn(), getFraudEmployee: vi.fn(),
-  getHistoryGroups: vi.fn(),
+  getHistoryGroups: vi.fn(), getVerdict: vi.fn(),
 }));
 vi.mock("../components/Subject.jsx", () => ({
   DealerName: () => null, ProjectName: () => null, UserName: () => null,
@@ -436,5 +436,35 @@ describe("Groups on the Flagged and Fraud tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^All/ }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Groups" })).toBeNull());
+  });
+  it("steps through the group photos with Previous and Next, as the other views do", async () => {
+    getVerdict.mockImplementation(async (base, id) => ({ comparison_id: id, review_state: "upheld" }));
+    getHistoryGroups.mockResolvedValue({ outcome: "fraud", photos: 3, groups: [
+      { own: 1, ihbs: 1, first_visit: "2026-05-14", photos: [
+        { url: "https://x/a.png", own: true, comparison_id: "c1", dealer_id: "D1", visit_date: "2026-05-14" },
+        { url: "https://x/m.png", own: false, comparison_id: null, dealer_id: "D9", visit_date: "2026-05-01" },
+      ] },
+      { own: 1, ihbs: 1, first_visit: "2026-06-05", photos: [
+        { url: "https://x/b.png", own: true, comparison_id: "c2", dealer_id: "D1", visit_date: "2026-06-05" },
+      ] },
+    ] });
+    open("/history/user/4666");
+    await screen.findByRole("heading", { name: NAME });
+    fireEvent.click(screen.getByRole("button", { name: /^Fraud/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Groups" }));
+    await waitFor(() => expect(screen.getAllByText(/1 of theirs/).length).toBe(2));
+
+    const tiles = screen.getAllByRole("group").map((one) => within(one).queryByRole("button"));
+    fireEvent.click(tiles[0]);
+    await waitFor(() => expect(getVerdict.mock.calls.at(-1)[1]).toBe("c1"));
+    expect(screen.getByRole("button", { name: "Previous" }).disabled).toBe(true);
+
+    // The matched photo with no comparison is a picture, not a stop.
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(getVerdict.mock.calls.at(-1)[1]).toBe("c2"));
+    expect(screen.getByRole("button", { name: "Next" }).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await waitFor(() => expect(getVerdict.mock.calls.at(-1)[1]).toBe("c1"));
   });
 });

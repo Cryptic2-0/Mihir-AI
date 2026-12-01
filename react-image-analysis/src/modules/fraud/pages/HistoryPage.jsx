@@ -643,6 +643,16 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
     return <PageState kind="offline" title="Not connected" detail="Nothing to show." />;
   }
 
+  // The group photos a window can open (those with a comparison), in card order:
+  // what Previous and Next step through once one is open.
+  const groupStops = (grouped.key === groupKey ? grouped.groups || [] : [])
+    .flatMap((group) => group.photos)
+    .filter((photo) => photo.comparison_id);
+  const groupAt = groupPhoto
+    ? groupStops.findIndex((photo) => photo.url === groupPhoto.url
+      && photo.comparison_id === groupPhoto.comparison_id)
+    : -1;
+
   const subject = data?.kind === "dealer" ? data.dealer : data?.user;
   const counterpartWord = kind === "user" ? "IHB" : "Field employee";
   // Which counterpart the list is narrowed to, as a NAME: the label kept when it was
@@ -1073,7 +1083,8 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
         </SeeAllModal>
       )}
 
-      {/* A photo opened from Groups: its comparison, in the Verdict window. */}
+      {/* A photo opened from Groups: its comparison, in the Verdict window. Previous
+          and Next walk the photos that open one, group by group, as on the cards. */}
       {groupPhoto && (
         <VisitVerdict
           row={{
@@ -1088,6 +1099,9 @@ export default function HistoryPage({ baseUrl, live, revision, onNavigate, subje
           onNavigate={onNavigate}
           onChanged={() => load()}
           onClose={() => setGroupPhoto(null)}
+          onPrev={groupAt > 0 ? () => setGroupPhoto(groupStops[groupAt - 1]) : null}
+          onNext={groupAt >= 0 && groupAt < groupStops.length - 1
+            ? () => setGroupPhoto(groupStops[groupAt + 1]) : null}
         />
       )}
 
