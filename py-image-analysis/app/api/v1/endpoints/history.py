@@ -342,7 +342,7 @@ async def field_user_history(
     rows = await _in_threadpool(_decorate, db, visits, who.label)
 
     coverage = await _in_threadpool(
-        coverage_for, post_user=str(emp_id), visits=who.visits
+        coverage_for, post_user=str(emp_id), visits=who.visits, awaiting_only=True
     )
     if coverage.known:
         coverage.fraud = len(await _in_threadpool(
@@ -552,7 +552,8 @@ async def dealer_history(
         logger.warning("Could not list dealer %s's own photographs: %s", dealer_id, exc)
         own_urls = None
     coverage = await _in_threadpool(
-        coverage_for, dealer_id=dealer_id, visits=total, urls=own_urls
+        coverage_for, dealer_id=dealer_id, visits=total, urls=own_urls,
+        awaiting_only=True,
     )
     if coverage.known:
         coverage.fraud = len(await _in_threadpool(

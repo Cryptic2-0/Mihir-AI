@@ -61,3 +61,37 @@ def test_an_unknown_outcome_still_means_everything(monkeypatch):
 
     terms = module._filters(None, None, "all", "nonsense", post_user="2624")
     assert "urls" not in terms
+
+
+def test_flagged_is_what_still_waits_for_head_office(record_tables):
+    """A ruled flag leaves History's Flagged tab and count; the report's count stays."""
+    from app.core.history import coverage_for, outcomes_for_urls
+
+    db = record_tables
+    db.execute("DELETE FROM image_comparisons")
+    db.execute("DELETE FROM image_reviews")
+    try:
+        urls = ["u/open", "u/upheld", "u/cleared", "u/reopened", "u/none"]
+        for n, url in enumerate(urls):
+            db.execute(
+                "INSERT INTO image_comparisons (comparison_id, left_url, right_url, left_post_user, fraud) "
+                "VALUES (%s, %s, 'm', '2624', 'suspected')", (f"{n}" * 64, url))
+        _ruling(db, "i1", "u/open", decision=None, reviewer="")
+        _ruling(db, "i2", "u/upheld", decision=0)
+        _ruling(db, "i3", "u/cleared", decision=1)
+        # Ruled under one visit, reopened under another: still waiting.
+        _ruling(db, "i4", "u/reopened", decision=0)
+        db.execute(
+            "INSERT INTO image_reviews (image_id, subject, source_url, reason, decision, reviewer, "
+            "opened_at) VALUES ('i4', 'dh:2', 'u/reopened', 'fraud', NULL, '', now())")
+
+        kinds = outcomes_for_urls(urls, db=db)
+        assert {u for u, w in kinds.items() if w == "flagged"} == {"u/open", "u/reopened", "u/none"}
+        assert kinds["u/upheld"] == "examined" and kinds["u/cleared"] == "examined"
+
+        assert coverage_for(post_user="2624", db=db, awaiting_only=True).flagged == 3
+        assert coverage_for(post_user="2624", db=db).flagged == 5
+        assert coverage_for(post_user="x", urls=urls, db=db, awaiting_only=True).flagged == 3
+    finally:
+        db.execute("DELETE FROM image_reviews")
+        db.execute("DELETE FROM image_comparisons")

@@ -36,6 +36,14 @@ __all__ = ["Coverage", "activity_for", "coverage_for", "outcomes_for_urls"]
 # written by three different code paths over its life.
 _FLAGGED = ("fraud", "suspected")
 
+# Photographs head office has ruled on, with no review on them still open. History's
+# Flagged tab is the photographs WAITING for a ruling (2026-12-01): one upheld moves
+# to the Fraud tab, one cleared drops out. A reopened review is open again.
+_RULED_SQL = (
+    "SELECT source_url FROM image_reviews WHERE COALESCE(source_url, '') <> '' "
+    "GROUP BY source_url HAVING bool_and(decision IS NOT NULL)"
+)
+
 
 @dataclass
 class Coverage:
@@ -82,6 +90,7 @@ def coverage_for(
     visits: int = 0,
     urls: Optional[list] = None,
     db=None,
+    awaiting_only: bool = False,
 ) -> Coverage:
     """The four counts for one subject. Four indexed-ish counts, nothing spent.
 
@@ -119,6 +128,9 @@ def coverage_for(
         return Coverage(visits=visits, known=False)
 
     placeholders = ", ".join(["%s"] * len(_FLAGGED))
+    # `awaiting_only`: History's Flagged count, which leaves out what head office
+    # has ruled on. The fraud employee report keeps "flagged by the check".
+    waiting = f"AND left_url NOT IN ({_RULED_SQL}) " if awaiting_only else ""
     listed = [str(one) for one in (urls or []) if str(one or "").strip()]
     try:
         db = db if db is not None else get_record_db()
@@ -137,7 +149,7 @@ def coverage_for(
             ) or {}
             verdicts = db.select_one(
                 f"SELECT COUNT(DISTINCT left_url) AS verdicts, "
-                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) {waiting}"
                 f"THEN left_url END) AS flagged "
                 f"FROM image_comparisons WHERE left_url IN ({marks})",
                 (*_FLAGGED, *listed),
@@ -168,7 +180,7 @@ def coverage_for(
             ) or {}
             verdicts = db.select_one(
                 "SELECT COUNT(DISTINCT left_url) AS verdicts, "
-                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) {waiting}"
                 "THEN left_url END) AS flagged "
                 "FROM image_comparisons WHERE left_post_user = %s "
                 "AND COALESCE(left_url, '') <> ''",
@@ -183,7 +195,7 @@ def coverage_for(
             ) or {}
             verdicts = db.select_one(
                 "SELECT COUNT(DISTINCT left_url) AS verdicts, "
-                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) "
+                f"COUNT(DISTINCT CASE WHEN LOWER(TRIM(fraud)) IN ({placeholders}) {waiting}"
                 "THEN left_url END) AS flagged "
                 "FROM image_comparisons WHERE left_dealer_id = %s "
                 "AND COALESCE(left_url, '') <> ''",
@@ -260,10 +272,12 @@ def ruled_fraud_urls(urls, *, excluded=(), db=None) -> set:
     return found
 
 
-def outcomes_for_urls(urls) -> Dict[str, str]:
+def outcomes_for_urls(urls, *, db=None) -> Dict[str, str]:
     """What this service did with each of these photographs, in one word each.
 
-    `url -> "flagged" | "refused" | "examined"`. Links nothing here has seen are
+    `url -> "flagged" | "refused" | "examined"`. "flagged" is a flag still
+    waiting for head office: once ruled on, the photograph keeps the word it had
+    before. Links nothing here has seen are
     ABSENT from the result rather than mapped to a word: "not examined" is the
     commonest thing true of a photograph on any real history, and it is the
     caller's denominator, not a finding to be listed alongside two findings.
@@ -285,7 +299,7 @@ def outcomes_for_urls(urls) -> Dict[str, str]:
     placeholders = ", ".join(["%s"] * len(_FLAGGED))
     out: Dict[str, str] = {}
     try:
-        db = get_record_db()
+        db = db if db is not None else get_record_db()
         for row in db.select(
             f"SELECT DISTINCT source_url FROM image_intake "
             f"WHERE source_url IN ({marks})",
@@ -315,7 +329,8 @@ def outcomes_for_urls(urls) -> Dict[str, str]:
                 out[str(link)] = "refused"
         for row in db.select(
             f"SELECT DISTINCT left_url FROM image_comparisons "
-            f"WHERE LOWER(TRIM(fraud)) IN ({placeholders}) AND left_url IN ({marks})",
+            f"WHERE LOWER(TRIM(fraud)) IN ({placeholders}) AND left_url IN ({marks}) "
+            f"AND left_url NOT IN ({_RULED_SQL})",
             (*_FLAGGED, *listed),
         ):
             link = row.get("left_url")

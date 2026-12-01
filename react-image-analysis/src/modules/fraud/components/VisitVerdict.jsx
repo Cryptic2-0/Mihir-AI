@@ -26,6 +26,9 @@ export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, lo
   const id = row?.comparison_id || "";
   const [state, setState] = useState({ id: "", verdict: null, failed: false });
   const [deciding, setDeciding] = useState("");
+  // A ruling that did not save, said in the window: without it the buttons reset
+  // and the photo stays in Flagged with nothing to say why.
+  const [failure, setFailure] = useState({ id: "", message: "" });
   const [reads, setReads] = useState(0);
 
   useEffect(() => {
@@ -52,12 +55,15 @@ export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, lo
     const imageId = verdict.review_image_id;
     if (!imageId || deciding) return;
     setDeciding(imageId);
+    setFailure({ id: "", message: "" });
     try {
       await decideReview(baseUrl, imageId, {
         approved, subject: verdict.subject ?? verdict.review_subject ?? "", note,
       });
       setReads((n) => n + 1);
       onChanged?.();
+    } catch (exc) {
+      setFailure({ id, message: `The ruling was not saved: ${exc.message}` });
     } finally {
       setDeciding("");
     }
@@ -74,6 +80,7 @@ export default function VisitVerdict({ row, baseUrl, onClose, onPrev, onNext, lo
       onNext={onNext}
       onDecideReview={rule}
       deciding={deciding}
+      error={failure.id === id ? failure.message : ""}
     />
   );
 }

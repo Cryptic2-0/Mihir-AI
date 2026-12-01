@@ -273,7 +273,7 @@ const LINK =
  * over the ruling: the reasons in full, the model's call, where head office stands.
  */
 export default function VerdictOverlay({ row, onClose, onDecideReview, deciding, onPrev, onNext,
-                  loading, baseUrl, onNavigate }) {
+                  loading, baseUrl, onNavigate, error = "" }) {
   // Held open while the next page is fetched. Stepping off the end of a page
   // asks the server for the next one, and closing the overlay for that second
   // would throw somebody out of the row they were reading.
@@ -362,12 +362,17 @@ export default function VerdictOverlay({ row, onClose, onDecideReview, deciding,
       }
       footer={
         row.review_state === "awaiting" ? (
-          <DecisionBar
-            key={`${row.review_image_id}|${subject}`}
-            row={row}
-            busy={deciding === row.review_image_id}
-            onDecide={onDecideReview}
-          />
+          <div className="flex flex-col gap-2.5">
+            {error && (
+              <p role="alert" className="text-sm text-destructive">{error}</p>
+            )}
+            <DecisionBar
+              key={`${row.review_image_id}|${subject}`}
+              row={row}
+              busy={deciding === row.review_image_id}
+              onDecide={onDecideReview}
+            />
+          </div>
         ) : null
       }
     >

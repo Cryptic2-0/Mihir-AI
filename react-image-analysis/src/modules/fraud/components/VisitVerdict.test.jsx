@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import { getVerdict } from "../api.js";
+import { decideReview, getReviewItem, getVerdict } from "../api.js";
 import VisitVerdict, { opensAsVerdict } from "./VisitVerdict.jsx";
 
 vi.hoisted(async () => { globalThis.React = (await import("react")).default; });
 vi.mock("../api.js", async (importOriginal) => ({
   ...await importOriginal(),
   getVerdict: vi.fn(),
+  decideReview: vi.fn(),
   getReviewItem: vi.fn(async () => ({ rules: [], judge_reason: "" })),
 }));
 
@@ -63,5 +64,27 @@ describe("a flagged visit, opened", () => {
     render(<VisitVerdict row={VISIT} baseUrl="/api" onClose={() => {}} />);
 
     await waitFor(() => expect(screen.getByText("What happened to it")).toBeTruthy());
+  });
+
+  it("says so when a ruling cannot be saved, instead of resetting quietly", async () => {
+    getVerdict.mockResolvedValue({
+      comparison_id: "c1",
+      left_url: "https://example.invalid/a.png",
+      right_url: "https://example.invalid/b.png",
+      judgement: { fraud: "suspected" },
+      review_state: "awaiting",
+      review_image_id: "img-1",
+      review_subject: "dh:7",
+    });
+    getReviewItem.mockResolvedValue({ rules: [], judge_reason: "" });
+    decideReview.mockRejectedValue(new Error("The service is unreachable."));
+    const onChanged = vi.fn();
+    render(<VisitVerdict row={VISIT} baseUrl="/api" onClose={() => {}} onChanged={onChanged} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Fraud" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("The service is unreachable.");
+    expect(decideReview.mock.calls[0][1]).toBe("img-1");
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });
