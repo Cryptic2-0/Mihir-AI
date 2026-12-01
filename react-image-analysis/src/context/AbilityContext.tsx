@@ -15,13 +15,17 @@ export type AppAbility = MongoAbility<[string, string]>;
 // Deny-all until /authz/me resolves, so gated UI never flashes before grants load.
 const emptyAbility = (): AppAbility => createMongoAbility<AppAbility>([]);
 
-const abilityFromGrants = (grants: string[]): AppAbility =>
-  createMongoAbility<AppAbility>(
+const abilityFromGrants = (grants: string[], isSuperAdmin = false): AppAbility => {
+  // A SUPER_ADMIN gets an empty grant list and isSuperAdmin: true from /authz/me, and
+  // passes everything, as in the CRM panel's own copy of this context.
+  if (isSuperAdmin) return createMongoAbility<AppAbility>([{ action: 'manage', subject: 'all' }]);
+  return createMongoAbility<AppAbility>(
     grants
       .map((g) => g.split(':'))
       .filter(([subject, action]) => subject && action)
       .map(([subject, action]) => ({ action, subject })),
   );
+};
 
 interface AbilityState { ability: AppAbility; ready: boolean }
 const StateCtx = createContext<AbilityState | undefined>(undefined);
@@ -39,10 +43,10 @@ export function AbilityProvider({ children }: { children: ReactNode }) {
     setReady(false);
 
     const fetchGrants = () => {
-      client.get<{ error: boolean; result: { grants: string[] } }>('/authz/me')
+      client.get<{ error: boolean; result: { grants: string[]; isSuperAdmin?: boolean } }>('/authz/me')
         .then(({ data }) => {
           if (!alive) return;
-          setAbility(abilityFromGrants(data?.result?.grants ?? []));
+          setAbility(abilityFromGrants(data?.result?.grants ?? [], data?.result?.isSuperAdmin));
           setReady(true);
         })
         .catch(() => {

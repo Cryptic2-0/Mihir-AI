@@ -33,6 +33,18 @@ describe('AbilityContext', () => {
     expect(screen.queryByText('edit-product')).toBeNull();
   });
 
+  it('lets a SUPER_ADMIN through with no grants, as the CRM does', async () => {
+    getMock.mockResolvedValue({ data: { error: false, result: { grants: [], isSuperAdmin: true } } });
+
+    render(
+      <AbilityProvider>
+        <Can I="VIEW" a="VISIT_VERIFICATION"><span>console</span></Can>
+      </AbilityProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText('console')).toBeTruthy());
+  });
+
   it('fails closed when /authz/me errors (deny-all)', async () => {
     getMock.mockRejectedValue(new Error('network'));
 

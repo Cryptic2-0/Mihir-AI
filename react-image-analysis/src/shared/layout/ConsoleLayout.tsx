@@ -2,6 +2,8 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
+import { useAbility } from '@/context/AbilityContext';
+import ForbiddenNotice from '@/shared/ui/ForbiddenNotice';
 import { BreadcrumbProvider } from '@/context/BreadcrumbContext';
 import { ChromeVisibilityProvider, useChromeVisibility } from '@/context/ChromeVisibilityContext';
 import { titleCase } from '@/lib/fields';
@@ -35,6 +37,12 @@ type NavSection = { key: string; label: string; icon: ReactNode; items: NavItem[
 // stage and prod, so '/' is the panel; VITE_CRM_CONSOLE_URL overrides it (local dev).
 const CRM_HOME = import.meta.env.VITE_CRM_CONSOLE_URL || '/';
 
+// The CRM's grant for this console: "View Visit Verification" on an employee's
+// Module Permissions in buildyn-crm (module VISIT_VERIFICATION, seeded by its
+// sync-authz-modules.ts). Without it every screen here is closed, typed URL or
+// not; a SUPER_ADMIN passes as they do in the CRM.
+const CONSOLE_MODULE = 'VISIT_VERIFICATION';
+
 export default function ConsoleLayout() {
   return (
     <ChromeVisibilityProvider>
@@ -56,6 +64,10 @@ function ConsoleLayoutInner() {
   const [showOrgModal, setShowOrgModal] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const { can, ready: grantsReady } = useAbility();
+  const granted = grantsReady && can('VIEW', CONSOLE_MODULE);
+  // The employee's own account page stays open: it is theirs, not the module's.
+  const ownPage = location.pathname === '/account';
 
   const activeStyle = (active: boolean) =>
     active
@@ -69,7 +81,7 @@ function ConsoleLayoutInner() {
   const isItemActive = (item: NavItem) => shown !== undefined && item.screens.includes(shown);
   const isSectionActive = (section: NavSection) => section.items.some(isItemActive);
 
-  const sections: NavSection[] = [
+  const sections: NavSection[] = !granted ? [] : [
     {
       key: 'fraud',
       label: 'Fraud detection',
@@ -150,7 +162,7 @@ function ConsoleLayoutInner() {
             </button>
           ))}
           {/* Auto watch: blinks while the watcher runs, and a press flips it. */}
-          <WatcherLight variant="rail" />
+          {granted && <WatcherLight variant="rail" />}
           <div className="mt-auto flex flex-col items-center gap-1">
             <button
               type="button"
@@ -286,7 +298,11 @@ function ConsoleLayoutInner() {
           </div>
           <main ref={mainRef} className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto overflow-x-hidden">
             <ScreenBoundary resetKey={location.pathname + location.search}>
-              <Outlet />
+              {granted || ownPage ? (
+                <Outlet />
+              ) : grantsReady ? (
+                <ForbiddenNotice message="Ask an administrator to grant you View Visit Verification in the CRM's Module Permissions." />
+              ) : null}
             </ScreenBoundary>
           </main>
         </div>

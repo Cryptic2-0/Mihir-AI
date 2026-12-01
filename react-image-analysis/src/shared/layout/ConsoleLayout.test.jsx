@@ -19,7 +19,21 @@ vi.mock("@/shared/layout/ThemePalette", () => ({ default: () => null }));
 vi.mock("@/modules/org/components/OrgHierarchyModal", () => ({ default: () => null }));
 vi.mock("@/modules/fraud/components/WatcherLight.jsx", () => ({ default: () => null }));
 
-afterEach(cleanup);
+// The signed-in employee's grants, as /authz/me would give them. Each test
+// starts granted; the access tests below take it away.
+const access = { ready: true, granted: true };
+vi.mock("@/context/AbilityContext", () => ({
+  useAbility: () => ({
+    ready: access.ready,
+    can: (action, subject) => access.granted && action === "VIEW" && subject === "VISIT_VERIFICATION",
+  }),
+}));
+
+afterEach(() => {
+  cleanup();
+  access.ready = true;
+  access.granted = true;
+});
 
 const Boom = () => {
   throw new Error("module shell crashed");
@@ -127,5 +141,53 @@ describe("ConsoleLayout", () => {
   it("lights Detection on Challenged, the third of its views", () => {
     // Detection matched Flagged pairs and Turned away but not Challenged.
     expect(navAt("/report/challenged").lit).toEqual(["Detection"]);
+  });
+});
+
+/** The console at `url` with a stand-in screen, as the employee's grants allow. */
+function consoleAt(url) {
+  render(
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route element={<ConsoleLayout />}>
+          <Route path="account" element={<p>my account</p>} />
+          <Route path="*" element={<p>a screen</p>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe("ConsoleLayout access", () => {
+  it("shows the screen to an employee granted View Visit Verification", () => {
+    consoleAt("/rules");
+    expect(screen.getByText("a screen")).toBeTruthy();
+    expect(screen.queryByText("You don't have access to this")).toBeNull();
+  });
+
+  it("shows no access, not the screen, on a typed URL without the grant", () => {
+    access.granted = false;
+    consoleAt("/report/verdict");
+    expect(screen.getByText("You don't have access to this")).toBeTruthy();
+    expect(screen.queryByText("a screen")).toBeNull();
+  });
+
+  it("hides every menu link without the grant", () => {
+    access.granted = false;
+    expect(navAt("/rules").links).toEqual([]);
+  });
+
+  it("draws nothing gated while the grants are still loading", () => {
+    access.ready = false;
+    access.granted = false;
+    consoleAt("/rules");
+    expect(screen.queryByText("a screen")).toBeNull();
+    expect(screen.queryByText("You don't have access to this")).toBeNull();
+  });
+
+  it("still opens the employee's own account page without the grant", () => {
+    access.granted = false;
+    consoleAt("/account");
+    expect(screen.getByText("my account")).toBeTruthy();
   });
 });

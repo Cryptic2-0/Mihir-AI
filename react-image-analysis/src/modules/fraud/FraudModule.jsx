@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
-import { useAbility } from "@/context/AbilityContext";
 import { usePageBreadcrumbs } from "@/context/BreadcrumbContext";
-import ForbiddenNotice from "@/shared/ui/ForbiddenNotice";
 
 import DealerRunPage from "./pages/DealerRunPage.jsx";
 import CrmitFraudPage from "./pages/CrmitFraudPage.jsx";
@@ -84,11 +82,9 @@ function StatusPill({ live, offline, label }) {
 export default function FraudModule() {
   const location = useLocation();
   const routerNavigate = useNavigate();
-  const { can, ready: abilityReady } = useAbility();
   const screen = screenFromLocation(location.pathname);
   const inDetection = DETECTION_SCREENS.has(screen);
   const [title, blurb] = SCREEN_COPY[screen] || SCREEN_COPY.rules;
-  const requireGrant = import.meta.env.VITE_REQUIRE_FRAUD_GRANT === "true";
 
   usePageBreadcrumbs(
     [{ label: "Fraud detection", to: routeFor("rules") }, { label: title }],
@@ -178,10 +174,6 @@ export default function FraudModule() {
   const live = connection === "live";
   const offline = connection === "offline";
   const connectionLabel = connection === "checking" ? "checking…" : live ? "live" : "offline";
-
-  if (requireGrant && abilityReady && !can("VIEW", "FRAUD")) {
-    return <ForbiddenNotice message="You do not have permission to view fraud detection." />;
-  }
 
   return (
     <EvidenceImageProvider baseUrl={DEFAULT_BASE}>
