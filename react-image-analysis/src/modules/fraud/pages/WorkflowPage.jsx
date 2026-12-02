@@ -450,6 +450,8 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
       // stage that produced nothing. The screen no longer decides how far a
       // photograph got from whichever fetches happened to succeed.
       reached: real?.flow?.reached ?? 0,
+      // The CRM link, drawn at the front door when no thumbnail was kept.
+      sourceUrl: intake?.source_url || real?.anchor?.source_url || null,
       // `headline_stage`, which is what a floor reading calls its rung. This read
       // `real?.floor?.stage` -- a field the reading does not have -- and fell
       // back to `verdict.judgement.stage`, which stopped existing when the stage
@@ -1270,9 +1272,11 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="flex flex-col gap-2">
               <div className="w-full aspect-4/3 rounded-2xl border border-border bg-muted grid place-items-center text-muted-foreground overflow-hidden">
-                {facts.intake?.has_photo ? (
+                {facts.intake?.has_photo || facts.sourceUrl ? (
                   <EvidenceImage
-                    src={intakePhotoUrl(baseUrl, facts.intake.intake_id)}
+                    src={facts.intake?.has_photo
+                      ? intakePhotoUrl(baseUrl, facts.intake.intake_id)
+                      : facts.sourceUrl}
                     alt="The photograph the front door looked at"
                     className="w-full h-full object-cover"
                   />
@@ -1287,7 +1291,9 @@ export default function WorkflowPage({ baseUrl, live, onNavigate, subject }) {
               <span className="text-[11px] text-muted-foreground">
                 {facts.intake?.has_photo
                   ? "The thumbnail kept at check time — the original bytes are dropped as soon as the check answers."
-                  : "No thumbnail was kept for this check, so there is nothing to show."}
+                  : facts.sourceUrl
+                    ? "The photograph from its CRM link."
+                    : "No link and no thumbnail for this check, so there is nothing to show."}
               </span>
             </div>
 

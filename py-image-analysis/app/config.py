@@ -263,7 +263,11 @@ class Settings(BaseSettings):
     # Off keeps the old behaviour exactly -- no bytes, and the screen says the
     # link was not kept. Turn it off where holding a copy of a rejected
     # photograph is not wanted; the log row is unaffected either way.
-    intake_photo_enabled: bool = True
+    #
+    # OFF since 2026-12-02. Every check on stage and prod arrives with a CRM S3
+    # link, so the copy duplicated S3 (prod: 5.5 GB, ~0.9 GB a day). The screens
+    # and the app draw the link when no copy is kept.
+    intake_photo_enabled: bool = False
     # The long edge, in pixels. 320 is enough to see what the photograph is of and
     # to judge a framing call, which is the only question this picture is here to
     # answer. Raising it multiplies the storage roughly with the square.
@@ -281,7 +285,10 @@ class Settings(BaseSettings):
     # thumbnail alone. `IntakePhotoStore.drop_originals()` releases them in one
     # statement when the testing phase ends, leaving the thumbnails and the log
     # untouched.
-    intake_keep_original: bool = True
+    #
+    # OFF since 2026-12-02 with INTAKE_PHOTO_ENABLED (it only applies while that
+    # is on). A re-fit fetches the photographs again from their links.
+    intake_keep_original: bool = False
     # **The gate in front of the corpus.** On, no image is embedded or put
     # through the fifty-eight-field questionnaire until the intake check has
     # accepted it: `EmbeddingService.ingest_image` runs the check on every image
